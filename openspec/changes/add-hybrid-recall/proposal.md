@@ -27,7 +27,7 @@ The Rust query API will expose recall as a structured operation, with source ref
 
 # Dependencies
 
-- [Evidence memory](../add-evidence-memory/proposal.md): eligible records, source spans, assertion status, temporal validity, and evidence ancestry.
+- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md): eligible records, source spans, assertion status, temporal validity, and evidence ancestry.
 - [Datalog views](../add-datalog-views/proposal.md): exact relation queries and their coverage contract; lexical baseline can land first.
 - [Retention and retraction](../add-retention-and-retraction/proposal.md): deletion barriers, invalidation, and replay suppression.
 - [Canonical workspace](../archive/2026-11-10-add-canonical-workspace/proposal.md): committed source revisions and publication identity.

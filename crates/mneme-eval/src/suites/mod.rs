@@ -11,6 +11,7 @@ use crate::HarnessError;
 use crate::fixture::{Case, FixtureFile, ResolvedFixture};
 use crate::report::SuiteOutcome;
 
+pub mod evidence;
 pub mod typed_records;
 pub mod workspace;
 
@@ -30,6 +31,11 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("workspace/idempotency", workspace::idempotency),
     ("workspace/publication", workspace::publication),
     ("workspace/recovery", workspace::recovery),
+    ("evidence/sources", evidence::sources),
+    ("evidence/lifecycle", evidence::lifecycle),
+    ("evidence/time", evidence::time),
+    ("evidence/support", evidence::support),
+    ("evidence/explanation", evidence::explanation),
 ];
 
 /// Find a runner by suite id.

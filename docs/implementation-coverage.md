@@ -156,6 +156,79 @@ suites in `crates/mneme-eval` and `mneme workspace` CLI commands.
 | Missing or hash-invalid required blobs cause an explicit integrity failure, never empty content | `blob::read`, `Workspace::load_snapshot`, `Workspace::recover` | `missing_or_corrupt_record_blob_is_an_explicit_integrity_failure`, `corrupt_blob_content_is_an_explicit_integrity_failure` | passed |
 | Scenario: a committed source blob is corrupted | integrity failure before success | corrupt-blob test | passed |
 
+## Evidence memory (`add-evidence-memory`)
+
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-evidence-memory`; the implemented
+baseline is [`openspec/specs/evidence-memory/spec.md`](../openspec/specs/evidence-memory/spec.md).
+Implemented in `crates/mneme-memory` (schema v2 decision/extraction/completeness
+fields, span/source validation, belief views, conflicts, derivation eligibility,
+ancestry/corroboration, explanations, action/checkpoint checks) with evidence
+suites in `crates/mneme-eval` and `mneme memory` CLI inspection commands.
+Retention task 2.4 is satisfied at its conservative boundary: no policy entry
+asserts reversal, and the untouched-history baseline is described explicitly.
+The retention change still owns retention policy, barriers, erasure generations,
+and replay suppression; evidence memory does not claim those are implemented.
+
+### Requirement: Evidence anchors to exact source revisions
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Evidence names exact source revision, origin, scope, and span/selector; spans validate; unavailable content is not fabricated | evidence builders, `MemoryView::validate_evidence`, `source_status` | `invalid_span_rejects_the_whole_batch`, `source_change_after_extraction_keeps_the_pinned_citation`; evaluation `evidence/sources` | passed |
+| Scenario: source changes after extraction | pinned revision resolution over retained history | source-change test and evaluation case | passed |
+| Scenario: evidence span is invalid | inclusive span bound check before commit | invalid-span test and evaluation case | passed |
+
+### Requirement: Assertions preserve origin and epistemic lifecycle
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Origin, typed claim, stance, lifecycle, attribution; extraction lineage; decisions required for promotion | schema v2 fields, `build_proposed_assertion`, `build_decision`, `lifecycle_decision_valid` | `acceptance_requires_a_matching_decision`, `accepted_absence_requires_an_explicit_completeness_basis`; evaluation `evidence/lifecycle` | passed |
+| Scenario: model extraction is recorded | model-extraction origin requires extraction model/prompt | evaluation `model-extraction-needs-lineage` | passed |
+| Scenario: stored proposed assertion is repeatedly summarized | retrieval/explanation never mutates lifecycle | `proposed_assertion_is_not_promoted_by_retrieval_or_explanation`; evaluation proposal case | passed |
+
+### Requirement: Claims are qualified by context and time
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Scope and valid/recorded time qualify claims; unknown/open bounds explicit; hypotheses isolated; current view pins revision/time | `BeliefView`, `current_beliefs`, store recorded time | `future_and_unknown_validity_do_not_answer_the_current_view`, `hypothesis_scope_is_isolated_and_promotion_is_explicit`, retroactive correction test; evaluation `evidence/time` | passed |
+| Scenario: future change learned early / hypothesis useful to planner | valid-time filter and explicit promotion decision | future and hypothesis tests/evaluation | passed |
+
+### Requirement: Disagreement and unknown remain explicit
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Incompatible claims retained; explicit resolution; no accepted absence from partial evidence | `conflicts`, conflict-resolution decisions, completeness check | `conflicts_remain_visible_and_resolution_is_recorded`, `disjoint_validity_does_not_create_a_conflict`, `accepted_absence_requires_an_explicit_completeness_basis`; evaluation conflicts | passed |
+
+### Requirement: Derivations capture complete alternative supports
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Complete per-derivation premises, rule/version, evaluation revision/scope, alternatives; cycle-safe eligibility | `derivation_alternatives`, `assertion_eligible`, committed revision ancestry | `derivations_offer_independent_alternatives_and_survive_one_withdrawal`, `cyclic_derivations_are_never_eligible`; evaluation derivations/cycles | passed |
+
+### Requirement: Corroboration respects evidence ancestry
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Ancestry retained; copies do not imply independence; roots identified; cycles rejected | evidence ancestry, `evidence_roots`, `corroboration` | `corroboration_counts_distinct_sources_not_record_copies`, `cyclic_evidence_ancestry_is_rejected`; evaluation corroboration | passed |
+
+### Requirement: Revision and withdrawal preserve meaning
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Supersession/retraction attributed; dependent eligibility updates; prior revisions retained; no opposite claim | lifecycle decision validation, `record_revisions`, eligibility recomputation | `correction_retraction_and_history_do_not_assert_the_opposite`, `supersession_is_explicit_and_preserves_the_prior_revision` | passed |
+
+### Requirement: Explanations expose support availability
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Bounded explanation identifies assertion/source/decision/derivation/rule/scope/revision; retained vs pruned/erased/inaccessible/corrupt; no fabricated quote | `Explanation`, `SourceStatus`, `Policy` bounds | `pruned_source_is_reported_without_inventing_an_excerpt`, `erased_and_inaccessible_sources_are_labelled_without_text`, corrupt integrity failure; evaluation `evidence/explanation` | passed |
+
+### Requirement: Action memories distinguish intent from outcome
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Intent/attempt/observation/outcome distinct; completed action needs observed outcome; checkpoints name episodes/revision | episode builders, `has_observed_outcome`, checkpoint validation | `action_intent_without_an_observed_outcome_cannot_be_completed` | passed |
+
 ## Memory evaluation scaffold (`add-memory-evaluation`)
 
 | Obligation | Implementation | Executable evidence | Result |
@@ -172,12 +245,12 @@ The remaining capabilities are not mapped scenario by scenario because no
 implementation or executable acceptance evidence exists for them. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
-fail. This explicitly does not claim partial coverage by count. The workspace
-capability is implemented and will leave this table when its change is archived.
+fail. This explicitly does not claim partial coverage by count. The
+typed-records and workspace-transactions capabilities are archived;
+evidence-memory is implemented and will leave this table when archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-evidence-memory | evidence-memory | `evidence/sources`, `evidence/lifecycle`, `evidence/time`, `evidence/support`, `evidence/explanation` | unimplemented |
 | add-retention-and-retraction | memory-retention | `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay` | unimplemented |
 | add-datalog-views | datalog-views | `datalog/rules`, `datalog/completeness`, `datalog/limits` | unimplemented |
 | add-hybrid-recall | memory-retrieval | `recall/lexical`, `recall/fusion`, `recall/budget`, `recall/scope` | unimplemented |
@@ -194,8 +267,8 @@ capability is implemented and will leave this table when its change is archived.
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 123 tests across core unit, core scenarios, store unit/integration, evaluation unit/harness, CLI unit/subprocess |
-| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); remaining capabilities: unimplemented; report written to `target/acceptance/report.json`; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: both implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed; built `mneme-0.1.0` with the CLI, SQLite-backed store, and release binary. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false` because this host's Nix `min-free` is 100 GiB, which otherwise deadlocks auto-GC before any build starts. The configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 123-test workspace run inside the Nix build, including all 23 store integration tests). Same auto-GC overrides and remote-builder note as above. |
+| `cargo test --workspace --all-targets --all-features` | passed: 144 tests across core unit, core scenarios, store unit/integration, memory integration, evaluation unit/harness, CLI unit/subprocess |
+| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); remaining capabilities: unimplemented; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: three implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
+| `nix build --no-link .#default` | passed on the committed evidence-slice source with the CLI, SQLite-backed store, and evidence policy. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 144-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |

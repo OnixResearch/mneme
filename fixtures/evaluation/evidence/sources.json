@@ -1,0 +1,22 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evidence/sources",
+  "cases": [
+    {
+      "id": "exact-span-returns-exact-bytes",
+      "expect": "exact-span",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "out-of-range-span-is-rejected",
+      "expect": "invalid-span",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "source-change-keeps-pinned-citation",
+      "expect": "source-change",
+      "sourceFiles": ["workspace/project.adoc"]
+    }
+  ]
+}

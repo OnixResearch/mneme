@@ -3,9 +3,9 @@
 Status: partially implemented, 2026-11-10. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
 explains how the pieces fit together. The typed-record contract, SQLite/blob
-workspace coordinator, and evaluation harness scaffold exist in Rust; evidence,
-retention, retrieval, reasoning, documents, the API, and the desktop UI remain
-proposed.
+workspace coordinator, attributed evidence/belief policy, and evaluation harness
+scaffold exist in Rust; retention, retrieval, reasoning, documents, the API, and
+the desktop UI remain proposed.
 
 ## Product boundary
 

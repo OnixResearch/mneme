@@ -1,10 +1,10 @@
 # Roadmap and dependency plan
 
-`typed-records` and `canonical-workspace` are implemented and archived; every
-other change remains a proposal. Phase numbers describe implementation order,
-not dates, effort estimates or completed milestones. Capabilities can be
-delivered in small slices while their broader change remains open. The
-machine-readable dependency inventory is [plan.json](plan.json).
+`typed-records`, `canonical-workspace`, and `evidence-memory` are implemented and
+archived; every other change remains a proposal. Phase numbers describe
+implementation order, not dates, effort estimates or completed milestones.
+Capabilities can be delivered in small slices while their broader change remains
+open. The machine-readable dependency inventory is [plan.json](plan.json).
 
 ## Change dependencies
 
@@ -13,7 +13,7 @@ machine-readable dependency inventory is [plan.json](plan.json).
 | [add-preserves-record-model](../openspec/changes/archive/2026-11-10-add-preserves-record-model/proposal.md) | `typed-records` | None | 0 |
 | [add-memory-evaluation](../openspec/changes/add-memory-evaluation/proposal.md) | `memory-evaluation` | Scaffold first; suites activate with each implementation | 0 onward |
 | [add-canonical-workspace](../openspec/changes/archive/2026-11-10-add-canonical-workspace/proposal.md) | `workspace-transactions` | `add-preserves-record-model` | 1 |
-| [add-evidence-memory](../openspec/changes/add-evidence-memory/proposal.md) | `evidence-memory` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
+| [add-evidence-memory](../openspec/changes/archive/2026-11-10-add-evidence-memory/proposal.md) | `evidence-memory` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
 | [add-retention-and-retraction](../openspec/changes/add-retention-and-retraction/proposal.md) | `memory-retention` | `add-canonical-workspace`, `add-evidence-memory` | 1 |
 | [add-asciidoc-documents](../openspec/changes/add-asciidoc-documents/proposal.md) | `document-authoring` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
 | [add-datalog-views](../openspec/changes/add-datalog-views/proposal.md) | `datalog-views` | `add-canonical-workspace`, `add-evidence-memory` | 2 |

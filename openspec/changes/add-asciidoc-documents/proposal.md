@@ -35,5 +35,5 @@ These are the runtime prerequisites; [the dependency plan](../../../docs/plan.js
 
 ### Downstream integration, not prerequisites
 
-- [Evidence memory](../add-evidence-memory/proposal.md) can consume document evidence once available; it does not block saving and previewing an ordinary document.
+- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md) can consume document evidence once available; it does not block saving and previewing an ordinary document.
 - [Workspace interface](../add-workspace-ui/proposal.md) consumes document commands for its source editor and preview. Document authoring does not depend on the UI, so this relationship creates no dependency cycle.

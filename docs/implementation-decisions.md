@@ -1,10 +1,10 @@
 # Implementation decisions
 
-Status: phase 1 of the twelve-change plan. The typed-record contract and the
-canonical workspace coordinator are implemented, verified, and archived; the
-evaluation harness scaffold is implemented. Every other capability remains open.
-This file records decisions and their rationale, not evidence that a capability
-is complete. Executable results live in
+Status: phase 1 of the twelve-change plan. The typed-record contract, canonical
+workspace coordinator, and evidence memory policy are implemented, verified, and
+archived; the evaluation harness scaffold is implemented. Every other capability
+remains open. This file records decisions and their rationale, not evidence that
+a capability is complete. Executable results live in
 [implementation-coverage.md](implementation-coverage.md) and the recurring
 [progress log](implementation-progress.md).
 
@@ -267,15 +267,115 @@ than duplicating or overriding them.
   content and never mutates the working file itself. A stale or malformed
   candidate leaves the last-known-good snapshot authoritative.
 
+## Evidence memory decisions
+
+### Reuse assessment
+
+No memory-ir assertion, provenance, policy, or evaluation source is available in
+this workspace, and no compatibility pilot has run. The documented
+`memory-ir-contracts-core`, `memory-ir-policy-core`, and planner contracts remain
+candidate adapters with unresolved licensing and semantic mapping. `mneme-memory`
+implements evidence policy independently; it does not copy or claim compatibility
+with those crates. A later adapter must pin a source revision, run that core's
+checks, and translate results through Mneme's decision, scope, time, ancestry and
+retention rules rather than owning a second policy.
+
+### Schema version 2
+
+`add-evidence-memory` introduces a production schema version 2 while retaining
+version 1 interpretation:
+
+- a `decision` record kind with decision kind, target, actor, named
+  policy/version, input revision, outcome, rationale, evidence, and optional
+  related records;
+- assertion fields `decision` (reference to the attributed decision),
+  `extraction` (`<extraction model prompt>`), and `completeness` (a declared
+  basis such as `declared-complete`);
+- source-revision `availability` (`retained`, `pruned`, `erased`,
+  `inaccessible`);
+- episode `related` references and checkpoint `revision`.
+
+Existing version 1 records remain readable. The store and CLI validate against a
+production registry containing versions 1 and 2; the synthetic migration schema
+used by typed-record tests remains a distinct fixture-only version 2.
+
+### Assertions, decisions, and time
+
+- Every new assertion starts proposed. Accepted, disputed, retracted, and
+  superseded revisions require a matching decision record in the same batch, and
+  the decision and assertion link to each other. Decision input revision must be
+  the current base; decisions cannot be reused to promote later content.
+- Acceptance requires kind `acceptance` and outcome `accepted`; retraction,
+  supersession, and conflict resolution have their own kinds and outcomes.
+  Storing, retrieving, explaining, or summarizing a proposed assertion never
+  changes its lifecycle.
+- Model-extracted assertions carry extraction model/prompt lineage. Accepted
+  negative claims require a declared-complete basis; partial evidence cannot be
+  committed as accepted absence.
+- Current-belief views pin a workspace revision, scope, and instant. Accepted
+  claims are eligible only when valid time applies at that instant; unknown
+  validity does not answer a known-time view, future-effective claims are
+  excluded today, and hypothetical-scope claims stay outside ordinary project
+  memory unless a separate accepted revision promotes them into that scope.
+- Recorded time/order come from the store; prior assertion revisions remain in
+  the ledger and are returned by `record_revisions`.
+
+### Evidence and ancestry
+
+- New evidence requires retained source bytes, a validated span or anchor, and a
+  pinned source revision. Spans are inclusive byte offsets checked against the
+  retained bytes. A changed source revision does not move an old citation:
+  explanation resolves the pinned historical revision.
+- Current source availability overlays historical citations, so a later pruning
+  or erasure state suppresses excerpts without rewriting the historical record.
+- Evidence ancestry references are resolved in the committed snapshot. Cyclic
+  evidence ancestry is rejected before commit.
+- Corroboration roots are `(source record, source revision)` identities. Copies
+  and summaries that share one root count once; three summaries of one source are
+  not three independent observations.
+
+### Derivations and conflicts
+
+- Each derivation records one complete premise set. Alternative justifications
+  are separate derivation records. Eligibility requires an accepted conclusion,
+  a valid acceptance decision, and either grounded evidence or a complete
+  derivation whose premises are assertions/episodes or derivations that are
+  themselves eligible. Derivation evaluation revisions must be committed
+  ancestors; cycles with no grounded premise never qualify.
+- Retraction withdraws eligibility without creating an opposite assertion.
+  Independent derivations survive a withdrawn premise.
+- Conflicts are detected for accepted/disputed claims with the same
+  subject/predicate in one scope and overlapping validity when stances oppose or
+  functional values differ. Resolution is an explicit `conflict-resolution`
+  decision and disputed assertion revisions; incompatible claims remain visible
+  rather than being deleted or last-write-won.
+
+### Actions, explanation, and interfaces
+
+- Episode types distinguish intent, attempt, observation, and outcome. A
+  completed-action assertion needs an observed outcome episode in its evidence
+  ancestry; an intent or an attempt with unknown result cannot become a completed
+  action. Checkpoints name episodes, verified outcomes, and the workspace
+  revision used for resumption.
+- Explanations are bounded by node and excerpt limits. They report assertion,
+  decision, scope, evidence, derivations, roots, and the evaluation revision.
+  Retained spans yield exact bytes; pruned, erased, inaccessible, or corrupt
+  support yields no excerpt and an explicit availability. A corrupt committed
+  snapshot fails the store's integrity check before any explanation is produced.
+- `mneme memory explain|beliefs|conflicts|corroboration|revisions` exposes the
+  same policy through the CLI.
+
 ## Current mismatches and limits
 
-- Payload schemas are deliberately minimal. Evidence ancestry cycles, conflict
-  policy, retention barriers, task outcomes and document semantics are owned by
-  their capabilities; this phase only declares shared identity, time, reference
-  and lifecycle fields.
-- `SnapshotIndex` knows current records plus explicitly recorded revisions. A
-  pinned reference to a historical revision is accepted only when that revision
-  is registered in the index; the workspace history adapter must populate it.
+- Evidence policy is a bounded local implementation, not a universal ontology or
+  calibrated truth model. Confidence values are retained but not combined into a
+  belief score; conflict cardinality is a simple functional-value rule.
+- Retention and access policy are not implemented. Source availability overlays
+  historical citations for explanation, but no erasure barrier currently owns
+  which evidence is targeted, cached, exported, or replayed.
+- Retrieval, Datalog, consolidation, documents, API/MCP, and the UI are not
+  implemented. `mneme memory` inspects one committed snapshot; it is not the
+  bounded context packer or agent transport.
 - The human Preserves text writer is diagnostic-only. There is no text parser, so
   `examples/memory.pr` remains illustrative and is not a supported schema.
 - The store is a local filesystem/SQLite prototype. It claims no atomicity across
@@ -283,14 +383,14 @@ than duplicating or overriding them.
   backup or replica recovery, and no multi-process coordinator beyond SQLite
   locking plus the base-revision CAS. `Workspace::open` does not auto-recover;
   recovery is an explicit operation whose report is the evidence.
-- Eligibility generations are fencing metadata only. Retention and access policy
-  decide what a barrier erases or hides; no erasure barrier implementation exists
-  yet.
+- Eligibility generations are fencing metadata only. Retention decides what a
+  barrier erases or hides; no erasure barrier implementation exists yet.
 - Projection registration records revision/scope/generation envelopes but does
   not build lexical, vector, or Datalog indexes. Resolution returns explicit
   compatibility outcomes, and canonical record reads work with no projection.
-- The Nix application package now contains the CLI with the SQLite-backed store.
-  The desktop UI and MCP service are not implemented, and no claim is made that
-  the UI foundation compiles under this toolchain until the UI phase adds it.
+- The Nix application package now contains the CLI with the SQLite-backed store
+  and evidence policy. The desktop UI and MCP service are not implemented, and no
+  claim is made that the UI foundation compiles under this toolchain until the UI
+  phase adds it.
 - No backup, replica or external-store erasure claim is made; those behaviours
   are not implemented.

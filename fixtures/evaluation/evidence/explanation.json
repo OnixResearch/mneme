@@ -1,0 +1,22 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evidence/explanation",
+  "cases": [
+    {
+      "id": "pruned-source-has-no-excerpt",
+      "expect": "pruned",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "corrupt-source-is-reported-as-corrupt",
+      "expect": "corrupt",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "explanation-respects-the-node-budget",
+      "expect": "bounded",
+      "sourceFiles": ["workspace/project.adoc"]
+    }
+  ]
+}

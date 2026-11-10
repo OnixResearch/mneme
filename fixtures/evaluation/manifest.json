@@ -67,6 +67,36 @@
       "suite": "workspace/barriers",
       "path": "workspace/barriers.json",
       "description": "Eligibility generation checks for pinned reads and publication."
+    },
+    {
+      "id": "evidence-sources",
+      "suite": "evidence/sources",
+      "path": "evidence/sources.json",
+      "description": "Exact source spans, pinned citations, and source replacement."
+    },
+    {
+      "id": "evidence-lifecycle",
+      "suite": "evidence/lifecycle",
+      "path": "evidence/lifecycle.json",
+      "description": "Proposed claims, explicit acceptance, and extraction lineage."
+    },
+    {
+      "id": "evidence-time",
+      "suite": "evidence/time",
+      "path": "evidence/time.json",
+      "description": "Future-effective claims and hypothesis isolation."
+    },
+    {
+      "id": "evidence-support",
+      "suite": "evidence/support",
+      "path": "evidence/support.json",
+      "description": "Derivation alternatives, cycles, corroboration, and conflicts."
+    },
+    {
+      "id": "evidence-explanation",
+      "suite": "evidence/explanation",
+      "path": "evidence/explanation.json",
+      "description": "Pruned and corrupt support, and bounded explanations."
     }
   ]
 }

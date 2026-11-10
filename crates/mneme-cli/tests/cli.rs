@@ -70,7 +70,7 @@ fn record_validate_accepts_valid_and_rejects_unsupported_version() {
     assert!(stdout(&output).contains("schema=1"));
     assert!(stdout(&output).contains("scope=project:cedar"));
 
-    let invalid = fixture("typed-records/records/entity-schema-version-2.json");
+    let invalid = fixture("typed-records/records/entity-schema-version-99.json");
     let output = run(&["record", "validate", invalid.to_str().expect("utf8 path")]);
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("unsupported-schema-version"));
@@ -262,6 +262,41 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
     let status: serde_json::Value = serde_json::from_str(&stdout(&status)).expect("status JSON");
     assert_eq!(status["sequence"], 1);
     assert_eq!(status["recordCount"], 5);
+
+    let assertion_id = records
+        .iter()
+        .find(|record| record["kind"] == "assertion")
+        .and_then(|record| record["recordId"].as_str())
+        .expect("assertion id")
+        .to_owned();
+    let explained = run(&["memory", "explain", root_text, &assertion_id]);
+    assert!(explained.status.success(), "{}", stderr(&explained));
+    let explained: serde_json::Value =
+        serde_json::from_str(&stdout(&explained)).expect("explanation JSON");
+    assert_eq!(explained["assertion"]["lifecycle"], "proposed");
+    assert_eq!(explained["evidence"][0]["availability"], "retained");
+    assert!(explained["evidence"][0]["excerptBase64"].is_string());
+
+    let beliefs = run(&[
+        "memory",
+        "beliefs",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--at",
+        "2026-11-10T00:00:00Z",
+    ]);
+    assert!(beliefs.status.success(), "{}", stderr(&beliefs));
+    let beliefs: serde_json::Value = serde_json::from_str(&stdout(&beliefs)).expect("beliefs JSON");
+    assert_eq!(beliefs["beliefs"].as_array().map(Vec::len), Some(0));
+
+    let revisions = run(&["memory", "revisions", root_text, &assertion_id]);
+    assert!(revisions.status.success(), "{}", stderr(&revisions));
+    let revisions: serde_json::Value =
+        serde_json::from_str(&stdout(&revisions)).expect("revisions JSON");
+    let revisions = revisions.as_array().expect("revision list");
+    assert_eq!(revisions.len(), 1);
+    assert_eq!(revisions[0]["lifecycle"], "proposed");
 
     let barriered = run(&["workspace", "barrier", root_text]);
     assert!(barriered.status.success());

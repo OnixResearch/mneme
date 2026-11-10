@@ -87,11 +87,18 @@ cargo run -p mneme-cli -- workspace status /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace commit /tmp/mneme-workspace command.json
 cargo run -p mneme-cli -- workspace snapshot /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace recover /tmp/mneme-workspace
+cargo run -p mneme-cli -- memory explain /tmp/mneme-workspace <assertion-id>
+cargo run -p mneme-cli -- memory beliefs /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
+cargo run -p mneme-cli -- memory conflicts /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
+cargo run -p mneme-cli -- memory revisions /tmp/mneme-workspace <record-id>
 ```
 
 `command.json` is a versioned `mneme.workspace-command` document; its records
 are tagged Preserves values and its source/publication bytes are strict Base64.
-See [implementation decisions](docs/implementation-decisions.md#canonical-workspace-decisions).
+`memory` commands inspect the same committed revision with evidence, decisions,
+derivation eligibility, and bounded excerpts. See
+[implementation decisions](docs/implementation-decisions.md#canonical-workspace-decisions)
+and [evidence decisions](docs/implementation-decisions.md#evidence-memory-decisions).
 
 Useful evaluation commands are:
 

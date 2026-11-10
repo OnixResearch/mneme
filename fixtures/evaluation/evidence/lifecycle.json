@@ -1,0 +1,22 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evidence/lifecycle",
+  "cases": [
+    {
+      "id": "proposal-is-not-promoted-by-retrieval",
+      "expect": "proposal",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "explicit-acceptance-decision",
+      "expect": "acceptance",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "model-extraction-needs-lineage",
+      "expect": "extraction-lineage",
+      "sourceFiles": ["workspace/project.adoc"]
+    }
+  ]
+}

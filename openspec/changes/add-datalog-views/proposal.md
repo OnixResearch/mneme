@@ -28,6 +28,6 @@ The Rust core will gain a projection boundary and query envelope consumed by ret
 # Dependencies
 
 - [Canonical workspace](../archive/2026-11-10-add-canonical-workspace/proposal.md): committed snapshots, serialized publication, and revision identity.
-- [Evidence memory](../add-evidence-memory/proposal.md): assertion status, temporal fields, exact sources, and evidence ancestry.
+- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md): assertion status, temporal fields, exact sources, and evidence ancestry.
 - [Retention and retraction](../add-retention-and-retraction/proposal.md): current eligibility and deletion barriers when projections are present.
 - [Shared architecture](../../../docs/architecture.md): authority and cross-engine constraints.

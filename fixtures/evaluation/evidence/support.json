@@ -1,0 +1,27 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evidence/support",
+  "cases": [
+    {
+      "id": "derivations-are-separate-complete-justifications",
+      "expect": "derivations",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "pure-derivation-cycles-are-not-support",
+      "expect": "cycles",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "copied-evidence-shares-one-root",
+      "expect": "corroboration",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "incompatible-claims-remain-visible",
+      "expect": "conflicts",
+      "sourceFiles": ["workspace/project.adoc"]
+    }
+  ]
+}

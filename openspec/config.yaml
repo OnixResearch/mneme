@@ -4,7 +4,8 @@ context: |
   external agent memory. Implemented in Rust: the versioned Preserves record
   contract, the
   SQLite/immutable-blob workspace coordinator with CAS/idempotency/publication/
-  recovery, and the staged evaluation-harness scaffold. Evidence, retention,
+  recovery, attributed evidence/belief policy with decisions and bounded
+  explanations, and the staged evaluation-harness scaffold. Retention,
   retrieval, reasoning, documents, API, MCP, UI, and full evaluation
   capabilities remain active and unimplemented; strict acceptance fails while
   their required suites are absent. There are no benchmark results.

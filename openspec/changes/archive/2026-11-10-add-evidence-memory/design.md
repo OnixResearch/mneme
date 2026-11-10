@@ -2,7 +2,7 @@
 
 Mneme combines a human knowledge workspace with external agent memory. Its new typed-record model and revisioned workspace will supply identity, exact source snapshots, and transaction boundaries. This change defines what the stored memory means; it is not an extractor implementation or a new query engine.
 
-The [W3C PROV data model](https://www.w3.org/TR/prov-dm/) provides useful distinctions among entities, activities, attribution, and derivation. We will use those concepts as design references without requiring RDF storage or claiming PROV conformance. The existing `OnixResearch/memory-ir` contracts should be assessed before implementing overlapping assertion, policy, or provenance kernels under [docs/reuse.md](../../../docs/reuse.md); optional reuse requires an explicit interface and licensing assessment.
+The [W3C PROV data model](https://www.w3.org/TR/prov-dm/) provides useful distinctions among entities, activities, attribution, and derivation. We will use those concepts as design references without requiring RDF storage or claiming PROV conformance. The existing `OnixResearch/memory-ir` contracts should be assessed before implementing overlapping assertion, policy, or provenance kernels under [docs/reuse.md](../../../../docs/reuse.md); optional reuse requires an explicit interface and licensing assessment.
 
 ## Goals / Non-Goals
 

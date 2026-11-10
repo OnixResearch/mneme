@@ -1,0 +1,17 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evidence/time",
+  "cases": [
+    {
+      "id": "future-effective-claim-absent-today",
+      "expect": "future",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
+      "id": "hypothesis-stays-out-of-project-memory",
+      "expect": "hypothesis",
+      "sourceFiles": ["workspace/project.adoc"]
+    }
+  ]
+}

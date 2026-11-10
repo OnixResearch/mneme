@@ -185,6 +185,65 @@ Next concrete step: implement `add-evidence-memory`: retained sources, episodes,
 exact spans, proposed/accepted lifecycle decisions, independent support,
 time-qualified current views, and explanations over the committed workspace.
 
+## Slice 3: evidence memory — 2026-11-10
+
+Added `mneme-memory` on top of the durable workspace:
+
+- Production schema version 2 with an attributed `decision` record kind and
+  assertion `decision`, `extraction`, and `completeness` fields; source
+  availability, episode related links, and checkpoint revision. Version 1 records
+  remain readable through the production v1+v2 registry.
+- Evidence span validation against exact retained bytes and pinned source
+  revisions; historical revision resolution; current availability overlays for
+  pruned/erased/inaccessible support; ancestry-cycle rejection.
+- Explicit acceptance, retraction, supersession, and conflict-resolution
+  decisions with actor/policy/input revision; proposed claims never promoted by
+  storage, retrieval, or explanation. Model extraction requires model/prompt
+  lineage. Accepted negative claims require a declared-complete basis.
+- Belief views pinned to a workspace revision, scope, and instant; unknown and
+  future-effective claims excluded from known-time views; hypothetical scopes
+  isolated until an explicit promotion revision.
+- Conflict detection for same-scope overlapping functional claims, explicit
+  disputed revisions, and preserved incompatible records.
+- Derivation eligibility with complete premise sets, alternative justifications,
+  grounded support, committed-revision ancestry, and cycle rejection.
+- Corroboration roots keyed by source revision, so copies/summaries of one source
+  count once; evidence ancestry cycles rejected before commit.
+- Bounded explanations reporting assertion, decisions, evidence spans/excerpts,
+  derivations/rules, roots, revision, availability, and truncation; no fabricated
+  text for unavailable support. Memory reads recheck the current eligibility
+  generation.
+- Action intent/attempt/observation/outcome episodes; completed-action claims
+  require an observed outcome; checkpoints reference episodes and the pinned
+  revision.
+- `mneme memory explain|beliefs|conflicts|corroboration|revisions` CLI commands.
+
+Executed evidence so far:
+
+- `cargo test -p mneme-memory --test evidence` — 20 tests passed covering spans,
+  source change, proposals/acceptance, absence basis, time/scope, conflicts,
+  derivations/cycles, corroboration, pruned/erased/inaccessible support, actions,
+  checkpoint, supersession/retraction, and generation fencing.
+- Full workspace tests — 144 passed.
+- `just acceptance-dev` — typed-records 36, workspace-transactions 11,
+  evidence-memory 15 cases passed; strict acceptance still exits 1 for the
+  remaining unimplemented capabilities.
+- Nix package/check results for this slice are recorded after the final run.
+
+Remaining limits: retention/access barriers are still unimplemented; source
+availability overlays are evidence-side and do not yet target evidence across
+caches, exports, or replay. Retrieval, Datalog, consolidation, documents,
+API/MCP, and UI are absent. Conflict cardinality and derivation eligibility are
+small declared policies, not a universal ontology.
+
+Archived: `add-evidence-memory` passed the final gates and is archived as
+`openspec/changes/archive/2026-11-10-add-evidence-memory`; the
+`evidence-memory` baseline is populated.
+
+Next concrete step: implement `add-retention-and-retraction`: pruning, support
+retraction, explicit forget, erasure generations, cache/index invalidation, and
+replay suppression over the committed workspace and evidence lineage.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

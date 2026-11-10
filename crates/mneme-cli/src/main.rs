@@ -20,6 +20,7 @@ use mneme_core::{
 };
 use mneme_eval::{Report, RequiredCapabilities};
 
+mod memory_cmd;
 mod workspace_cmd;
 
 #[derive(Parser)]
@@ -35,6 +36,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Evidence and belief inspection.
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCmd,
+    },
     /// Durable workspace coordination.
     Workspace {
         #[command(subcommand)]
@@ -55,6 +61,43 @@ enum Command {
         #[command(subcommand)]
         command: EvalCommand,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum MemoryCmd {
+    /// Explain one current assertion with bounded evidence.
+    Explain {
+        root: PathBuf,
+        assertion: String,
+        #[arg(long, default_value_t = 64)]
+        max_nodes: usize,
+        #[arg(long, default_value_t = 4096)]
+        max_excerpt_bytes: usize,
+    },
+    /// Current accepted beliefs under an explicit scope and time.
+    Beliefs {
+        root: PathBuf,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long)]
+        include_hypothetical: bool,
+        #[arg(long)]
+        include_disputed: bool,
+    },
+    /// Detected conflicts in a belief view.
+    Conflicts {
+        root: PathBuf,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        at: String,
+    },
+    /// Root-source corroboration for an assertion.
+    Corroboration { root: PathBuf, assertion: String },
+    /// Retained revisions of one record.
+    Revisions { root: PathBuf, record: String },
 }
 
 #[derive(Subcommand)]
@@ -150,6 +193,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode, CliError> {
     match cli.command {
+        Command::Memory { command } => memory_cmd::run(command),
         Command::Workspace { command } => workspace_cmd::run(command),
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),
@@ -211,7 +255,7 @@ fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
                     Batch::Single(single) => vec![single],
                     Batch::Many(many) => many,
                 };
-                match validate_batch(&values, &SchemaRegistry::v1(), None) {
+                match validate_batch(&values, &SchemaRegistry::production(), None) {
                     Ok(validated) => {
                         for envelope in &validated.records {
                             println!("{}", describe(envelope));
@@ -239,7 +283,7 @@ fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
             };
             let mut records = Vec::new();
             for value in values {
-                let envelope = validate_record_value(&value, &SchemaRegistry::v1(), None)
+                let envelope = validate_record_value(&value, &SchemaRegistry::production(), None)
                     .map_err(CliError::Diagnostics)?;
                 records.push(digest_json(&envelope));
             }

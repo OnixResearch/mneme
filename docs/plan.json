@@ -28,7 +28,8 @@
         "add-preserves-record-model",
         "add-canonical-workspace"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-10-add-evidence-memory"
     },
     {
       "id": "add-retention-and-retraction",
