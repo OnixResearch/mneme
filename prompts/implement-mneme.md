@@ -91,8 +91,12 @@ task list alone is not completion. Leave the next step ready for the next loop.
 
 ## First implementation iterations
 
-The repository currently supplies specifications, planning checks, a development
-shell, and loop infrastructure. It does not yet contain a Rust application.
+The repository now supplies specifications, planning checks, a development shell,
+loop infrastructure, the typed-record core, the SQLite/immutable-blob workspace
+coordinator, the evaluation scaffold, and a real Nix application package with
+Rust checks. Treat items 1–5 below as established infrastructure to verify and
+extend, not as work to recreate; resume the next dependency-ready change from
+docs/plan.json and docs/implementation-progress.md.
 
 1. Enter `nix develop`, run `just setup` and `just check`, and record the baseline.
    Set docs/plan.json state to `active` before completing product tasks. Set the
