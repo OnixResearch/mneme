@@ -1,0 +1,20 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/recovery",
+  "cases": [
+    {
+      "id": "crash-before-commit-keeps-prior-revision",
+      "expect": "crash-before-commit",
+      "recordFiles": ["typed-records/records/entity.json"]
+    },
+    {
+      "id": "crash-after-commit-resumes-publication",
+      "expect": "crash-after-commit",
+      "recordFiles": ["typed-records/records/entity.json"],
+      "publications": [
+        { "path": "recovered.adoc", "text": "recovered after restart" }
+      ]
+    }
+  ]
+}

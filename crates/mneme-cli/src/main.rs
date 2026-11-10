@@ -20,6 +20,8 @@ use mneme_core::{
 };
 use mneme_eval::{Report, RequiredCapabilities};
 
+mod workspace_cmd;
+
 #[derive(Parser)]
 #[command(
     name = "mneme",
@@ -33,6 +35,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Durable workspace coordination.
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCmd,
+    },
     /// Lossless Preserves transport operations.
     Transport {
         #[command(subcommand)]
@@ -48,6 +55,28 @@ enum Command {
         #[command(subcommand)]
         command: EvalCommand,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WorkspaceCmd {
+    /// Create a fresh workspace with a genesis revision.
+    Init { root: PathBuf },
+    /// Print current revision, sequence, generation, and counts.
+    Status { root: PathBuf },
+    /// Print the current committed records.
+    Snapshot { root: PathBuf },
+    /// Commit a versioned workspace command document.
+    Commit {
+        root: PathBuf,
+        /// Workspace command JSON document.
+        command: String,
+    },
+    /// Run startup recovery and report its observations.
+    Recover { root: PathBuf },
+    /// Publish pending working-file intents.
+    Publish { root: PathBuf },
+    /// Advance the eligibility/erasure generation.
+    Barrier { root: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -121,6 +150,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode, CliError> {
     match cli.command {
+        Command::Workspace { command } => workspace_cmd::run(command),
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
@@ -331,7 +361,7 @@ fn write_report(path: &Path, report: &Report) -> Result<(), CliError> {
         .map_err(|error| CliError::Message(format!("cannot write {}: {error}", path.display())))
 }
 
-fn read_input(path: Option<&str>) -> Result<String, CliError> {
+pub(crate) fn read_input(path: Option<&str>) -> Result<String, CliError> {
     match path {
         None | Some("-") => {
             let mut text = String::new();
@@ -385,7 +415,7 @@ fn now_rfc3339() -> Option<String> {
     Some(Timestamp::from_nanos(nanos).to_rfc3339())
 }
 
-enum CliError {
+pub(crate) enum CliError {
     Message(String),
     Diagnostics(Vec<Diagnostic>),
 }
@@ -401,7 +431,7 @@ impl fmt::Display for CliError {
     }
 }
 
-fn diagnostic_error(diagnostic: Diagnostic) -> CliError {
+pub(crate) fn diagnostic_error(diagnostic: Diagnostic) -> CliError {
     CliError::Diagnostics(vec![diagnostic])
 }
 

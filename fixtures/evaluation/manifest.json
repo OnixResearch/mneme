@@ -37,6 +37,36 @@
       "suite": "typed-records/time",
       "path": "typed-records/time.json",
       "description": "Unknown, open, and invalid valid-time states."
+    },
+    {
+      "id": "workspace-commit",
+      "suite": "workspace/commit",
+      "path": "workspace/commit.json",
+      "description": "Complete batch commits, source binding, publication, and stale-base refusal."
+    },
+    {
+      "id": "workspace-idempotency",
+      "suite": "workspace/idempotency",
+      "path": "workspace/idempotency.json",
+      "description": "Scoped idempotent retry and changed-payload conflicts."
+    },
+    {
+      "id": "workspace-recovery",
+      "suite": "workspace/recovery",
+      "path": "workspace/recovery.json",
+      "description": "Pre-commit orphan cleanup and post-commit publication recovery."
+    },
+    {
+      "id": "workspace-publication",
+      "suite": "workspace/publication",
+      "path": "workspace/publication.json",
+      "description": "External-edit divergence and path-escape refusal."
+    },
+    {
+      "id": "workspace-barriers",
+      "suite": "workspace/barriers",
+      "path": "workspace/barriers.json",
+      "description": "Eligibility generation checks for pinned reads and publication."
     }
   ]
 }

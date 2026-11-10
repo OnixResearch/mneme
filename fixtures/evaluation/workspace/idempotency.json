@@ -1,0 +1,18 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/idempotency",
+  "cases": [
+    {
+      "id": "identical-retry-returns-the-original-revision",
+      "expect": "retry-returns-original",
+      "recordFiles": ["typed-records/records/entity.json"]
+    },
+    {
+      "id": "same-key-changed-payload-is-rejected",
+      "expect": "changed-payload-conflicts",
+      "recordFiles": ["typed-records/records/entity.json"],
+      "errorCode": "idempotency-conflict"
+    }
+  ]
+}

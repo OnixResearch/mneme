@@ -1,0 +1,24 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/publication",
+  "cases": [
+    {
+      "id": "external-edit-during-publication-diverges",
+      "expect": "external-edit-diverges",
+      "recordFiles": ["typed-records/records/entity.json"],
+      "publications": [
+        { "path": "notes.adoc", "text": "version one" }
+      ]
+    },
+    {
+      "id": "publication-path-escape-is-refused",
+      "expect": "path-escapes",
+      "recordFiles": ["typed-records/records/entity.json"],
+      "publications": [
+        { "path": "../escape.adoc", "text": "nope" }
+      ],
+      "errorCode": "path-escapes"
+    }
+  ]
+}

@@ -29,7 +29,7 @@ The Rust core will need document import, validation, source-location, dependency
 ## Dependencies
 
 - [Typed records](../archive/2026-11-10-add-preserves-record-model/proposal.md) supplies stable IDs, versioned references, and schema validation.
-- [Workspace transactions](../add-canonical-workspace/proposal.md) supplies revision manifests, source blobs, compare-and-swap commits, and crash recovery.
+- [Workspace transactions](../archive/2026-11-10-add-canonical-workspace/proposal.md) supplies revision manifests, source blobs, compare-and-swap commits, and crash recovery.
 
 These are the runtime prerequisites; [the dependency plan](../../../docs/plan.json) is authoritative.
 

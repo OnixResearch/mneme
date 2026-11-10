@@ -2,9 +2,10 @@
 
 ## Current state
 
-This repository contains specifications plus the phase-0 Rust runtime: the
-versioned `typed-records` contract (archived baseline) and the evaluation
-harness scaffold. The workspace, evidence, retention, retrieval, reasoning,
+This repository contains specifications plus the implemented Rust runtime so far:
+the versioned `typed-records` contract, the SQLite/immutable-blob
+`workspace-transactions` coordinator (both archived baselines), and the
+evaluation-harness scaffold. Evidence, retention, retrieval, reasoning,
 document, API, MCP, and UI capabilities remain intended behavior; active OpenSpec
 changes are not evidence that those features, performance targets, or formal
 properties already hold. The repository also supplies the pinned Nix development

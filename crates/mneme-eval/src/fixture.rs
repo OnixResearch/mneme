@@ -129,6 +129,10 @@ pub struct Case {
     #[serde(default)]
     pub record_file: Option<String>,
     #[serde(default)]
+    pub source_files: Option<Vec<String>>,
+    #[serde(default)]
+    pub publications: Option<Vec<Json>>,
+    #[serde(default)]
     pub mode: Option<String>,
     #[serde(default)]
     pub extension: Option<String>,

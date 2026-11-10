@@ -17,7 +17,8 @@
       "dependencies": [
         "add-preserves-record-model"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-10-add-canonical-workspace"
     },
     {
       "id": "add-evidence-memory",

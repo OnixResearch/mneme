@@ -1,10 +1,10 @@
 # Implementation decisions
 
-Status: phase 0 of the twelve-change plan. The typed-record contract is
-implemented, verified, and archived; the evaluation harness scaffold is
-implemented. Every other capability remains open. This file records decisions
-and their rationale, not evidence that a capability is complete. Executable
-results live in
+Status: phase 1 of the twelve-change plan. The typed-record contract and the
+canonical workspace coordinator are implemented, verified, and archived; the
+evaluation harness scaffold is implemented. Every other capability remains open.
+This file records decisions and their rationale, not evidence that a capability
+is complete. Executable results live in
 [implementation-coverage.md](implementation-coverage.md) and the recurring
 [progress log](implementation-progress.md).
 
@@ -153,6 +153,120 @@ fail before any domain mutation.
   identity suites validate raw values so envelope diagnostics keep their batch
   index.
 
+## Canonical workspace decisions
+
+### Reuse assessment
+
+No memory-ir store or content-identity source is available in this workspace and
+no compatibility pilot has run. `memory-ir-store-core` describes transition,
+replay, rollback and recovery decisions; `content-identity-core` describes
+content framing. Their documented interfaces remain candidate adapters, not
+adopted dependencies. `mneme-store` therefore implements its own SQLite ledger,
+manifest, blob and publication protocol with no copied source and no
+compatibility claim. A later adapter must pin the upstream revision, run its
+checks, and translate results through Mneme's validation and barrier rules rather
+than duplicating or overriding them.
+
+### Storage layout and authority
+
+- One workspace directory contains `ledger.sqlite3`, immutable
+  `blobs/sha256/<first-two-hex>/<hex>` files, `staging/`, and `working/`.
+- SQLite is the transaction ledger and manifest authority. Content bytes never
+  live in SQLite rows: record envelopes, source bytes, import candidates, and
+  desired publication payloads are content-addressed blobs. The ledger stores
+  their digest metadata, length, and which revision requires them.
+- A committed revision row names the workspace revision, parent, sequence,
+  recorded time, actor, scope, command identity, request digest, eligibility
+  generation, canonical manifest bytes, and manifest digest.
+- A manifest is `<workspace-manifest revision parent records blobs>` with
+  manifest-record entries `<manifest-record record-id revision-id kind>` and a
+  set of digest records. It includes every current record envelope digest, every
+  retained source-byte digest currently required, and publication payloads
+  introduced by that revision. Canonical manifest bytes are stored and verified;
+  the digest uses the `payload` boundary.
+- `revision_records` is the current record set for each revision, so a historical
+  snapshot is one complete manifest rather than a mixture of live files and
+  newer records.
+
+### Commit protocol
+
+1. Validate command basics, actor/key shape, record scopes, duplicate publication
+   paths, and record scopes against the command scope.
+2. Resolve an existing scoped idempotency key first. An identical normalized
+   request returns its recorded revision and current publication outcomes; a
+   different digest is an idempotency conflict.
+3. Check the base revision against the current revision. A stale base fails
+   before any record or file mutation.
+4. Assign recorded time from the coordinator clock. Every record in a commit
+   shares the next workspace sequence as its revision order; caller-supplied
+   recorded values in drafts are not trusted.
+5. Validate the complete batch with `mneme-core` against the current snapshot
+   index, reject reused record revision identities, enforce source binding
+   consistency, and match declared source lengths/media types.
+6. Stage every immutable blob: write and flush a staging file, verify its
+   SHA-256, rename into the blob tree, and flush the directory.
+7. Verify every blob the new manifest requires. Missing or corrupt blobs fail the
+   commit before visibility.
+8. In one immediate SQLite transaction, recheck base revision and eligibility
+   generation, recheck idempotency, insert revisions, records, blob metadata,
+   manifest membership, publication intents, and the durable command outcome,
+   then advance the current revision. A partial manifest is never visible.
+9. Return commitment separately from publication. Publish new working-file
+   intents afterward; publication failures are recorded, not reported as
+   commitment failures. Injected fault points simulate a stop after staging,
+   before the transaction, after the transaction, and before/after file
+   replacement.
+
+### Idempotency and concurrency
+
+- Idempotency keys are primary-keyed by `(actor, scope, key)`. The normalized
+  request digest covers base revision, actor, scope, draft record identities and
+  payloads, source blob digests, publication path/expected/desired identities,
+  and import candidate path/digest. Recorded time is excluded because the
+  coordinator assigns it.
+- One mutable `Workspace` handle is the serialized writer; commits use SQLite
+  `BEGIN IMMEDIATE`, a five-second busy timeout, and compare-and-swap on the
+  current revision. Multiple processes would resolve through SQLite locking and
+  the CAS, but the documented product scope is one local coordinator.
+
+### Publication and divergence
+
+- A publication intent records target path relative to `working/`, expected
+  previous raw digest, desired blob digest, revision, and generation.
+- Publication reads the actual file. If it already equals the desired bytes the
+  intent is marked published. If the expected previous digest does not match, it
+  is marked diverged and the user bytes are preserved. A missing file when a
+  previous digest was expected is also divergence.
+- Replacement writes a temporary file in the same directory, flushes it, renames
+  it over the target, and flushes the directory. Paths must be relative, contain
+  only normal components, and canonicalize inside `working/`; symlinked parents
+  or targets that escape the workspace are refused.
+- Recovery removes staging temporaries, blob files without ledger rows, and
+  `working/.mneme-tmp-*` files; verifies the current snapshot; and resumes
+  pending intents. An intent is suppressed when it belongs to a non-current
+  revision or its eligibility generation no longer matches.
+
+### Barriers, projections, and source bindings
+
+- The ledger holds a monotonic `eligibility_generation`. A pinned snapshot
+  carries the generation read under it; `snapshot_at`, `recheck`, publication,
+  and commit recheck that generation. A newer barrier therefore suppresses an
+  affected historical read, pending publication, or background commit. This is
+  only the fencing hook: retention owns which evidence a barrier targets.
+- A projection registration names its revision/sequence, schema version, rule
+  version, index version, authorized scope string, and generation. Resolution is
+  explicit: compatible, behind, scope mismatch, barrier advanced, or missing.
+  Reading records never requires a projection.
+- Source-revision records bind a `path-hint` to an entity reference. A commit
+  rejects two bindings for one path, an implicit entity reassignment of a source
+  record, and an import candidate whose bytes do not match the current file, the
+  new record's retained digest/length, or its entity binding. Candidate bytes are
+  supplied by the importing adapter; AsciiDoc marker extraction and preview
+  remain the document capability's work.
+- External-edit import preserves the candidate bytes as committed source
+  content and never mutates the working file itself. A stale or malformed
+  candidate leaves the last-known-good snapshot authoritative.
+
 ## Current mismatches and limits
 
 - Payload schemas are deliberately minimal. Evidence ancestry cycles, conflict
@@ -164,8 +278,19 @@ fail before any domain mutation.
   is registered in the index; the workspace history adapter must populate it.
 - The human Preserves text writer is diagnostic-only. There is no text parser, so
   `examples/memory.pr` remains illustrative and is not a supported schema.
-- The Nix application package currently contains the CLI only. The desktop UI,
-  MCP service and storage adapters are not implemented, and no claim is made that
+- The store is a local filesystem/SQLite prototype. It claims no atomicity across
+  the filesystem and SQLite beyond the tested staging/rename/commit order, no
+  backup or replica recovery, and no multi-process coordinator beyond SQLite
+  locking plus the base-revision CAS. `Workspace::open` does not auto-recover;
+  recovery is an explicit operation whose report is the evidence.
+- Eligibility generations are fencing metadata only. Retention and access policy
+  decide what a barrier erases or hides; no erasure barrier implementation exists
+  yet.
+- Projection registration records revision/scope/generation envelopes but does
+  not build lexical, vector, or Datalog indexes. Resolution returns explicit
+  compatibility outcomes, and canonical record reads work with no projection.
+- The Nix application package now contains the CLI with the SQLite-backed store.
+  The desktop UI and MCP service are not implemented, and no claim is made that
   the UI foundation compiles under this toolchain until the UI phase adds it.
 - No backup, replica or external-store erasure claim is made; those behaviours
   are not implemented.

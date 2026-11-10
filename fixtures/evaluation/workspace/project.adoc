@@ -1,0 +1,6 @@
+= Cedar Notes
+
+[[storage-decision]]
+== Storage decision
+
+The Cedar prototype uses SQLite for its local revision manifest.

@@ -80,15 +80,91 @@ with evaluation suites in `crates/mneme-eval` and CLI paths in
 | Scenario: invalid temporal interval is rejected | `ValidTime::validate` | evaluation `inverted-valid-time-is-rejected`, `inverted-validity-is-field-addressed` | passed |
 | Scope does not grant access | `scope` documentation and type boundary; no read API exists yet | No authorization read path exists to exercise; the observable check activates with the recall/API capability. Recorded as an open obligation, not a pass. | not yet exercisable |
 
+## Workspace transactions (`add-canonical-workspace`)
+
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-canonical-workspace`; the implemented
+baseline is [`openspec/specs/workspace-transactions/spec.md`](../openspec/specs/workspace-transactions/spec.md).
+Implemented in `crates/mneme-store` (SQLite ledger, manifest, content-addressed
+blobs, coordinator, publication, recovery, projection registry) with workspace
+suites in `crates/mneme-eval` and `mneme workspace` CLI commands.
+
+### Requirement: Complete immutable committed revisions
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| A revision identifies record revisions, source bindings, payload hashes, becomes visible only when required blobs exist, and reads resolve from one pinned revision | `workspace::Manifest`, `Workspace::commit`, `Workspace::load_snapshot` | `tests/workspace.rs::commit_advances_one_revision_and_reads_a_complete_snapshot`, `missing_or_corrupt_record_blob_is_an_explicit_integrity_failure`, `historical_snapshot_is_pinned_while_a_new_revision_commits`; evaluation `workspace/commit` | passed |
+| Scenario: reader remains consistent during a commit | `snapshot_at` loads one manifest and verifies its blobs | `historical_snapshot_is_pinned_while_a_new_revision_commits`; evaluation `projection-boundaries-are-explicit` | passed |
+
+### Requirement: Serialized conditional mutation
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Every mutation carries actor/scope/base; the coordinator serializes and validates the batch before compare-and-swap; stale or invalid commands commit nothing | `Workspace::commit` (`&mut self`, `BEGIN IMMEDIATE`), `StoreError::StaleBase` | `stale_base_cannot_replace_the_winner`, `invalid_commands_are_refused_without_mutation`; evaluation `stale-base-is-rejected-without-mutation` | passed |
+| Scenario: two edits share the same base | base compare-and-swap inside the ledger transaction | `stale_base_cannot_replace_the_winner` | passed |
+
+### Requirement: Scoped idempotent mutation retries
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Keys are bound to actor, scope, and normalized content; identical retries return the recorded outcome after restart; changed content conflicts | `commands` table, `CommitCommand::request_digest`, `Workspace::outcome_for_stored` | `idempotent_retry_returns_the_original_revision_and_conflicts_on_changed_content`, `lost_commit_response_retries_to_the_same_revision_after_restart`; evaluation `workspace/idempotency` | passed |
+| Scenario: response is lost after commitment | commit row and intents are durable before response | `lost_commit_response_retries_to_the_same_revision_after_restart`; evaluation `identical-retry-returns-the-original-revision` | passed |
+| Scenario: key reused with changed content | request digest comparison | `idempotent_retry_returns_the_original_revision_and_conflicts_on_changed_content`; evaluation `same-key-changed-payload-is-rejected` | passed |
+
+### Requirement: Recoverable source-file publication
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Blobs are durably staged; commitment and publication are separate observable states; recovery distinguishes pre-commit staging from post-commit intents | `blob::stage`, publication intent table, `Workspace::publish_pending`, `Workspace::recover` | `fault_before_commit_leaves_the_previous_revision_and_recovery_cleans_orphans`, `fault_after_commit_leaves_a_pending_publication_for_recovery`, `fault_before_file_replace_leaves_the_intent_pending_and_no_file`, `fault_after_file_replace_recovers_without_rewriting`; evaluation `workspace/recovery` | passed |
+| Scenario: crash before manifest commitment | no revision visible; staging cleaned | fault-before-commit test; evaluation `crash-before-commit-keeps-prior-revision` | passed |
+| Scenario: crash after commitment before file publication | committed revision queryable; recovery publishes | fault-after-commit test; evaluation `crash-after-commit-resumes-publication` | passed |
+
+### Requirement: External edits cannot be silently overwritten
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Publication verifies the expected previous file digest; divergence preserves bytes and committed payload; invalid import candidates leave the prior snapshot | `blob::publish_working_file`, `publish_intent`, `CommitCommand.import_candidates` | `external_edit_during_pending_publication_is_preserved_and_reported`, `external_import_candidate_must_match_existing_bytes_and_bindings`, `malformed_import_candidate_is_refused_and_keeps_the_prior_snapshot`; evaluation `workspace/publication` | passed |
+| Scenario: user edits while publication is pending | expected digest mismatch → `Diverged` | external-edit test; evaluation `external-edit-during-publication-diverges` | passed |
+| Scenario: external import candidate is invalid | candidate must match current bytes, record digest/length, and entity binding | `malformed_import_candidate_is_refused_and_keeps_the_prior_snapshot`, `external_import_candidate_must_match_existing_bytes_and_bindings` | passed |
+
+### Requirement: Structured metadata has one authority
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Entity metadata is authoritative in records; conflicting source bindings fail; metadata-only edits do not rewrite source bytes | `validate_bindings`, `validate_snapshot_bindings`, record-only commits | `conflicting_source_binding_is_rejected_before_commit`, `metadata_only_update_preserves_exact_source_bytes` | passed |
+| Scenario: source binding conflicts with an existing binding | binding map over `path-hint` → entity | `conflicting_source_binding_is_rejected_before_commit` | passed |
+| Scenario: property edit preserves prose | metadata replacement with no publication, then external edit check | `metadata_only_update_preserves_exact_source_bytes` (comments, include, noncanonical spacing, external edit, source blob digest) | passed |
+
+### Requirement: Versioned rebuildable projection boundaries
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Projections declare revision, schema/rule/index versions, scope, and generation; consumers reject incompatible projections; canonical reads need no index | `ProjectionRegistration`, `ProjectionResolution` | `projections_are_revision_scope_and_generation_fenced`; evaluation `projection-boundaries-are-explicit` | passed |
+| Scenario: available index is behind the requested revision | explicit `Behind` resolution | projection test; evaluation `projection-boundaries-are-explicit` | passed |
+
+### Requirement: Current eligibility applies to pinned snapshots
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Reads and background writes recheck the current eligibility generation; a newer barrier suppresses stale output | `eligibility_generation`, `snapshot_at`, `recheck`, publication generation check, commit recheck | `barrier_advance_suppresses_publication_and_pinned_reads`, `commit_rechecks_the_generation_before_committing`; evaluation `workspace/barriers` | passed |
+| Scenario: forget barrier arrives during a historical read | pinned generation mismatch → `BarrierAdvanced` | `barrier_advance_suppresses_publication_and_pinned_reads`; evaluation `pinned-read-rejected-after-barrier` | passed |
+
+### Requirement: Corrupt retained payloads fail explicitly
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Missing or hash-invalid required blobs cause an explicit integrity failure, never empty content | `blob::read`, `Workspace::load_snapshot`, `Workspace::recover` | `missing_or_corrupt_record_blob_is_an_explicit_integrity_failure`, `corrupt_blob_content_is_an_explicit_integrity_failure` | passed |
+| Scenario: a committed source blob is corrupted | integrity failure before success | corrupt-blob test | passed |
+
 ## Memory evaluation scaffold (`add-memory-evaluation`)
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Versioned fixture/report schemas; passed, failed, skipped, and unimplemented are distinct; absent adapters are not passes | `mneme-eval::{fixture, report}`, `run` | `crates/mneme-eval/tests/harness.rs` (missing runner, failed/skipped cases, missing fixtures) | passed for the scaffold |
 | Existing cores assessed before duplication | [implementation decisions](implementation-decisions.md#reuse-assessment) | Written assessment; no memory-ir source access or compatibility claim | passed for this capability's assessment task |
-| Additional versioned backend-adapter descriptor | Not yet implemented | Required by the workspace adapter phase; acceptance reports `evaluation/harness` unimplemented | not implemented |
+| Additional versioned backend-adapter descriptor | Not yet implemented | Evaluation task 1.2 remains open; acceptance reports `evaluation/harness` unimplemented | not implemented |
 | Independently authored synthetic histories with expected evidence and unknown/unscored labels | Partially: fixture support records carry exact IDs, scopes, time and provenance; expected-evidence labels and unscored labels are not implemented | Future evidence/retrieval suites | not implemented |
-| Extraction/retrieval/reading separation, baselines, lifecycle adversaries, task outcomes, budgets, external benchmark provenance | Not implemented | Required suites in `acceptance/required-capabilities.json` report unimplemented | not implemented |
+| Extraction/retrieval/reading separation, baselines, lifecycle adversaries, task outcomes, budgets, external benchmark provenance | Not implemented; the workspace suites now provide real transaction/recovery evidence | Remaining evaluation suites report unimplemented | not implemented |
 
 ## Capabilities not yet implemented
 
@@ -96,11 +172,11 @@ The remaining capabilities are not mapped scenario by scenario because no
 implementation or executable acceptance evidence exists for them. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
-fail. This explicitly does not claim partial coverage by count.
+fail. This explicitly does not claim partial coverage by count. The workspace
+capability is implemented and will leave this table when its change is archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-canonical-workspace | workspace-transactions | `workspace/commit`, `workspace/idempotency`, `workspace/recovery`, `workspace/publication`, `workspace/barriers` | unimplemented |
 | add-evidence-memory | evidence-memory | `evidence/sources`, `evidence/lifecycle`, `evidence/time`, `evidence/support`, `evidence/explanation` | unimplemented |
 | add-retention-and-retraction | memory-retention | `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay` | unimplemented |
 | add-datalog-views | datalog-views | `datalog/rules`, `datalog/completeness`, `datalog/limits` | unimplemented |
@@ -118,8 +194,8 @@ fail. This explicitly does not claim partial coverage by count.
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 94 tests across core unit, core scenarios, evaluation unit/harness, CLI unit/subprocess |
-| `just acceptance-dev` | typed-records: passed (36 cases across six suites); all other capabilities: unimplemented; report written to `target/acceptance/report.json`; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: typed-records suites passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed; built `mneme-0.1.0` with the release binary. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false` because this host's Nix `min-free` is 100 GiB, which otherwise deadlocks auto-GC before any build starts. The configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 94-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |
+| `cargo test --workspace --all-targets --all-features` | passed: 123 tests across core unit, core scenarios, store unit/integration, evaluation unit/harness, CLI unit/subprocess |
+| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); remaining capabilities: unimplemented; report written to `target/acceptance/report.json`; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: both implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
+| `nix build --no-link .#default` | passed; built `mneme-0.1.0` with the CLI, SQLite-backed store, and release binary. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false` because this host's Nix `min-free` is 100 GiB, which otherwise deadlocks auto-GC before any build starts. The configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 123-test workspace run inside the Nix build, including all 23 store integration tests). Same auto-GC overrides and remote-builder note as above. |

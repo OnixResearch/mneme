@@ -1,0 +1,20 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/barriers",
+  "cases": [
+    {
+      "id": "barrier-suppresses-pending-publication",
+      "expect": "barrier-suppresses-publication",
+      "recordFiles": ["typed-records/records/entity.json"],
+      "publications": [
+        { "path": "suppressed.adoc", "text": "must not be written" }
+      ]
+    },
+    {
+      "id": "pinned-read-rejected-after-barrier",
+      "expect": "pinned-read-rejected",
+      "recordFiles": ["typed-records/records/entity.json"]
+    }
+  ]
+}

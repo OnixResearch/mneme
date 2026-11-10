@@ -113,7 +113,77 @@ proposals, and archived artifacts were repaired.
 Next concrete step: implement `add-canonical-workspace` — SQLite manifest/ledger
 transactions with one serialized writer, immutable staged blobs, base-revision
 compare-and-swap, scoped idempotency, and recoverable working-file publication
-with fault injection at each boundary.
+with fault injection at each boundary. **Completed in slice 2 below.**
+
+## Slice 2: canonical workspace transactions — 2026-11-10
+
+Implemented the durable coordinator in `crates/mneme-store`:
+
+- SQLite ledger with one immediate transaction per commit, immutable
+  content-addressed blobs under `blobs/sha256/…`, staging, and `working/`.
+- Canonical `<workspace-manifest revision parent records blobs>` manifests
+  identifying every current record revision, retained source digest, and
+  publication payload. Manifest bytes and digests are stored and verified.
+- Base-revision compare-and-swap, one serialized `&mut Workspace` writer, scoped
+  `(actor, scope, key)` idempotency with normalized request digests and durable
+  outcomes across restart.
+- Coordinator-assigned recorded time and revision order; caller-supplied draft
+  times are ignored.
+- Source binding enforcement (`path-hint` → entity), source digest/length/media
+  checks, external import candidates that must match current file bytes and a new
+  source revision, and explicit binding-conflict refusal.
+- Durable blob staging with flush/verify/rename; publication intents separated
+  from commitment; expected-previous digest checks, atomic replace, divergence
+  preservation, and path containment.
+- Startup recovery for staging temporaries, orphan blob files, working
+  temporaries, snapshot verification, and pending publication; fault points at
+  after-staging, before-commit, after-commit, before-file-replace, and
+  after-file-replace.
+- Eligibility generation fences for pinned reads, background commits, and
+  publication; projection registration/resolution with explicit compatible,
+  behind, scope-mismatch, barrier-advanced, and missing outcomes.
+- `mneme workspace init|status|snapshot|commit|recover|publish|barrier` CLI
+  commands with a versioned `mneme.workspace-command` document format.
+- New workspace evaluation suites: commit, idempotency, recovery, publication,
+  barriers (11 cases), all passing in the harness.
+
+Executed evidence so far:
+
+- `cargo test -p mneme-store --test workspace` — 23 tests passed (commit,
+  snapshot consistency, CAS, idempotency/restart, faults at all five boundaries,
+  divergence, candidate/binding refusal, integrity, projections, barriers).
+- `cargo test -p mneme-cli --test cli workspace_cli` — end-to-end init/commit/
+  snapshot/retry/status/barrier through the installed binary passed.
+- `just acceptance-dev` — typed-records 36 cases and workspace-transactions 11
+  cases passed; remaining capabilities unimplemented.
+
+Full gates for this slice:
+
+- `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets
+  --all-features -- -D warnings` — passed.
+- Locked workspace tests and doctests — 123 tests passed (including 23 store
+  integration tests).
+- `just acceptance-dev` — typed-records 36 cases and workspace-transactions 11
+  cases passed; remaining capabilities unimplemented.
+- `just acceptance` — exit 1 with both implemented capabilities passing and the
+  remaining required suites unimplemented.
+- `nix build --no-link .#default` — passed with the SQLite-backed binary.
+- `nix flake check --no-write-lock-file` — passed (documentation, loop-control,
+  rust-format, rust-checks including the 123-test run).
+
+Remaining limits for this slice: no evidence/retention semantics, no real
+projection builders, and barrier generations are fencing hooks rather than an
+erasure policy. Local filesystem/SQLite recovery is tested only in the host and
+remote-builder sandboxes; no backup/replica guarantee is claimed.
+
+`add-canonical-workspace` was archived with the pinned OpenSpec CLI after strict
+validation, leaving `openspec/specs/workspace-transactions/`. All references in
+README, roadmap, architecture, active proposals, and archived artifacts were
+repaired.
+
+Next concrete step: implement `add-evidence-memory`: retained sources, episodes,
+exact spans, proposed/accepted lifecycle decisions, independent support,
+time-qualified current views, and explanations over the committed workspace.
 
 ## Evidence and handoff
 

@@ -27,6 +27,6 @@ Every future editor, CLI, MCP command, extractor, planner, and migration submits
 
 ## Dependencies
 
-- Requires [typed records](../archive/2026-11-10-add-preserves-record-model/proposal.md).
-- Coordinates with [document authoring](../add-asciidoc-documents/proposal.md), [retention](../add-retention-and-retraction/proposal.md), and all query/index consumers.
-- Shared architecture: [architecture](../../../docs/architecture.md).
+- Requires [typed records](../../archive/2026-11-10-add-preserves-record-model/proposal.md).
+- Coordinates with [document authoring](../../add-asciidoc-documents/proposal.md), [retention](../../add-retention-and-retraction/proposal.md), and all query/index consumers.
+- Shared architecture: [architecture](../../../../docs/architecture.md).

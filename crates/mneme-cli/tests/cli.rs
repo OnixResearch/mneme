@@ -165,3 +165,107 @@ fn eval_lists_the_registered_suites() {
         assert!(suites.contains(suite), "missing {suite} in {suites}");
     }
 }
+
+fn workspace_command(base: &str, key: &str) -> serde_json::Value {
+    let records: Vec<serde_json::Value> = mneme_core::fixtures::fixture_batch()
+        .iter()
+        .map(|record| mneme_core::encode_value(&record.to_value()))
+        .collect();
+    let source = mneme_core::base64::encode(mneme_core::fixtures::SOURCE_TEXT.as_bytes());
+    serde_json::json!({
+        "format": "mneme.workspace-command",
+        "version": 1,
+        "baseRevision": base,
+        "actor": "cli-author",
+        "scope": { "class": "project", "local": "cedar" },
+        "idempotencyKey": key,
+        "records": records,
+        "sourceBlobs": [
+            { "bytes": source, "mediaType": "text/asciidoc" }
+        ],
+        "publications": [
+            {
+                "path": "project.adoc",
+                "expectedPrevious": null,
+                "bytes": source
+            }
+        ],
+        "importCandidates": []
+    })
+}
+
+#[test]
+fn workspace_cli_commits_reads_and_retries_idempotently() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let genesis = initialized["revision"]
+        .as_str()
+        .expect("revision")
+        .to_owned();
+    assert_eq!(initialized["sequence"], 0);
+    assert_eq!(initialized["recordCount"], 0);
+
+    let command_path = temp.path().join("command.json");
+    let command = workspace_command(&genesis, "cli-commit");
+    std::fs::write(
+        &command_path,
+        serde_json::to_string_pretty(&command).expect("command JSON"),
+    )
+    .expect("write command");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        command_path.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    let outcome: serde_json::Value =
+        serde_json::from_str(&stdout(&committed)).expect("commit JSON");
+    assert_eq!(outcome["sequence"], 1);
+    assert_eq!(outcome["publications"][0]["state"], "published");
+    assert_eq!(
+        std::fs::read(root.join("working/project.adoc")).expect("published file"),
+        mneme_core::fixtures::SOURCE_TEXT.as_bytes()
+    );
+
+    let snapshot = run(&["workspace", "snapshot", root_text]);
+    assert!(snapshot.status.success(), "{}", stderr(&snapshot));
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&stdout(&snapshot)).expect("snapshot JSON");
+    assert_eq!(snapshot["sequence"], 1);
+    let records = snapshot["records"].as_array().expect("records");
+    assert_eq!(records.len(), 5);
+    let assertion = records
+        .iter()
+        .find(|record| record["kind"] == "assertion")
+        .expect("assertion");
+    assert_eq!(assertion["lifecycle"], "proposed");
+
+    // Repeating the identical command returns the original revision.
+    let retried = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        command_path.to_str().expect("utf8"),
+    ]);
+    assert!(retried.status.success(), "{}", stderr(&retried));
+    let retried: serde_json::Value = serde_json::from_str(&stdout(&retried)).expect("retry JSON");
+    assert_eq!(retried["revision"], outcome["revision"]);
+    assert_eq!(retried["sequence"], 1);
+
+    let status = run(&["workspace", "status", root_text]);
+    assert!(status.status.success());
+    let status: serde_json::Value = serde_json::from_str(&stdout(&status)).expect("status JSON");
+    assert_eq!(status["sequence"], 1);
+    assert_eq!(status["recordCount"], 5);
+
+    let barriered = run(&["workspace", "barrier", root_text]);
+    assert!(barriered.status.success());
+    let barriered: serde_json::Value =
+        serde_json::from_str(&stdout(&barriered)).expect("barrier JSON");
+    assert_eq!(barriered["eligibilityGeneration"], 2);
+}

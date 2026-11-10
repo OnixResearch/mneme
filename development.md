@@ -1,10 +1,11 @@
 # Development with Nix
 
-Mneme's product implementation is Rust. The repository contains the phase-0
-Cargo workspace (`mneme-core`, `mneme-eval`, `mneme-cli`), a Nix application
-package for the `mneme` binary, Rust format/lint/test checks, and the evaluation
-harness. The [implementation prompt](prompts/implement-mneme.md) still requires
-the workspace, evidence, retrieval, API, MCP, and Rats/Iced UI capabilities.
+Mneme's product implementation is Rust. The repository contains the Cargo
+workspace (`mneme-core`, `mneme-store`, `mneme-eval`, `mneme-cli`), a SQLite and
+immutable-blob workspace coordinator, a Nix application package for the `mneme`
+binary, Rust format/lint/test checks, and the evaluation harness. The
+[implementation prompt](prompts/implement-mneme.md) still requires evidence,
+retention, retrieval, reasoning, API, MCP, and Rats/Iced UI capabilities.
 
 ## Enter the shell
 
@@ -78,6 +79,20 @@ formatting, and locked Clippy/workspace tests. The default package builds the
 real `mneme` binary. The full OpenSpec validation runs through `just check`
 after setup.
 
+The workspace coordinator is exercised through the CLI after initialization:
+
+```bash
+cargo run -p mneme-cli -- workspace init /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace status /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace commit /tmp/mneme-workspace command.json
+cargo run -p mneme-cli -- workspace snapshot /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace recover /tmp/mneme-workspace
+```
+
+`command.json` is a versioned `mneme.workspace-command` document; its records
+are tagged Preserves values and its source/publication bytes are strict Base64.
+See [implementation decisions](docs/implementation-decisions.md#canonical-workspace-decisions).
+
 Useful evaluation commands are:
 
 ```sh
@@ -93,9 +108,10 @@ nix develop --command rust-analyzer --version
 `packages.<system>.default` builds the Cargo workspace with the same pinned
 toolchain as the shell, using `pkgs.makeRustPlatform` and `buildRustPackage` with
 the committed Cargo lock. Dependency hashes come from the actual locked inputs;
-no placeholder hashes exist. When SQLite-backed storage and the Rats/Iced UI
-land, their build inputs and the installed-binary runtime wrapper must be added
-here with real evidence.
+no placeholder hashes exist. SQLite is compiled through the locked
+`libsqlite3-sys` bundled source, so no separate SQLite build input is required.
+When the Rats/Iced UI lands, its build inputs and the installed-binary runtime
+wrapper must be added here with real evidence.
 
 Required completion commands are recorded by `scripts/loop-state.mjs`; they
 include locked workspace tests, doctests, formatting, Clippy, `just acceptance`,

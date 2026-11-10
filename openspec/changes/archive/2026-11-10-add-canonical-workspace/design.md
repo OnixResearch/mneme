@@ -4,7 +4,7 @@ Mneme has no runtime yet. Its shared architecture selects SQLite for a transacti
 
 The coordinator must handle two different events: a validated application command committing a new snapshot, and an external editor changing a working file. The operating system and SQLite do not share an atomic commit boundary. The implementation must model publication and recovery explicitly.
 
-Before implementing a new store/transaction kernel, assess applicable `OnixResearch/memory-ir` contracts and existing content-identity components under [docs/reuse.md](../../../docs/reuse.md). Document interface and licensing boundaries without assuming compatibility or importing source. Mneme remains a distinct application/integration repository.
+Before implementing a new store/transaction kernel, assess applicable `OnixResearch/memory-ir` contracts and existing content-identity components under [docs/reuse.md](../../../../docs/reuse.md). Document interface and licensing boundaries without assuming compatibility or importing source. Mneme remains a distinct application/integration repository.
 
 ## Goals / Non-Goals
 

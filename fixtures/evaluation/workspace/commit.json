@@ -1,0 +1,33 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/commit",
+  "cases": [
+    {
+      "id": "commits-a-complete-batch-and-publishes",
+      "expect": "commits-batch",
+      "recordFiles": [
+        "typed-records/records/entity.json",
+        "workspace/source-revision.json",
+        "typed-records/records/assertion-proposed.json",
+        "typed-records/records/evidence.json"
+      ],
+      "sourceFiles": ["workspace/project.adoc"],
+      "publications": [
+        { "path": "project.adoc", "bytesFile": "workspace/project.adoc" }
+      ],
+      "lifecycle": { "index": 2, "value": "proposed" }
+    },
+    {
+      "id": "stale-base-is-rejected-without-mutation",
+      "expect": "stale-base",
+      "recordFiles": ["typed-records/records/entity.json"],
+      "errorCode": "stale-base"
+    },
+    {
+      "id": "projection-boundaries-are-explicit",
+      "expect": "projection-boundaries",
+      "recordFiles": ["typed-records/records/entity.json"]
+    }
+  ]
+}

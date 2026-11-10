@@ -31,5 +31,5 @@ The Rust core may later host an isolated optional adapter. The agent API gains c
 - [Agent memory API](../add-agent-memory-api/proposal.md): capability discovery, bounded query transport, proposal acceptance, and error semantics.
 - [Evidence memory](../add-evidence-memory/proposal.md): assertion status, premise identity, and conditional derivation records.
 - [Retention and retraction](../add-retention-and-retraction/proposal.md): current source eligibility and erasure barriers for optional projections.
-- [Canonical workspace](../add-canonical-workspace/proposal.md): acceptance through serialized revision-checked transactions.
+- [Canonical workspace](../archive/2026-11-10-add-canonical-workspace/proposal.md): acceptance through serialized revision-checked transactions.
 - [Shared architecture](../../../docs/architecture.md): optional engine evaluation and one-way logic boundaries.

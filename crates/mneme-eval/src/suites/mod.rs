@@ -12,6 +12,7 @@ use crate::fixture::{Case, FixtureFile, ResolvedFixture};
 use crate::report::SuiteOutcome;
 
 pub mod typed_records;
+pub mod workspace;
 
 /// A registered suite runner.
 pub type Runner = fn(&Path, &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError>;
@@ -24,6 +25,11 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("typed-records/schema", typed_records::schema),
     ("typed-records/time", typed_records::time),
     ("typed-records/transport", typed_records::transport),
+    ("workspace/barriers", workspace::barriers),
+    ("workspace/commit", workspace::commit),
+    ("workspace/idempotency", workspace::idempotency),
+    ("workspace/publication", workspace::publication),
+    ("workspace/recovery", workspace::recovery),
 ];
 
 /// Find a runner by suite id.
@@ -127,6 +133,12 @@ pub fn load_document_value(root: &Path, file: &str) -> Result<Value, String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     decode_document(&text).map_err(|diagnostic| render(&[diagnostic]))
+}
+
+/// Load raw bytes from a fixture support file.
+pub fn load_fixture_bytes(root: &Path, file: &str) -> Result<Vec<u8>, String> {
+    let path = checked_path(root, file)?;
+    std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
 /// Load one envelope from a support file.

@@ -2,9 +2,10 @@
 
 Status: partially implemented, 2026-11-10. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
-explains how the pieces fit together. The typed-record contract and evaluation
-harness scaffold exist in Rust; storage, evidence, retrieval, reasoning, the API,
-and the desktop UI remain proposed.
+explains how the pieces fit together. The typed-record contract, SQLite/blob
+workspace coordinator, and evaluation harness scaffold exist in Rust; evidence,
+retention, retrieval, reasoning, documents, the API, and the desktop UI remain
+proposed.
 
 ## Product boundary
 
@@ -143,7 +144,7 @@ and discards unreachable staging content according to cleanup policy. It does
 not select an arbitrary mixture of old records and new files. Backup and export
 capture a committed revision and the data required to interpret it.
 
-The [workspace proposal](../openspec/changes/add-canonical-workspace/proposal.md)
+The [workspace proposal](../openspec/changes/archive/2026-11-10-add-canonical-workspace/proposal.md)
 owns the observable contract. Storage adapters must be tested at every durability
 and publication interruption point before calling the implementation crash-safe.
 
