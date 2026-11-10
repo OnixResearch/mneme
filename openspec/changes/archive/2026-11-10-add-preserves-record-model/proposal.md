@@ -27,5 +27,5 @@ The future Rust domain model and every persistence or interface adapter must con
 ## Dependencies
 
 - No prerequisite capability.
-- Consumers: [canonical workspace](../add-canonical-workspace/proposal.md), [evidence memory](../add-evidence-memory/proposal.md), and [document authoring](../add-asciidoc-documents/proposal.md).
-- Shared architecture: [architecture](../../../docs/architecture.md).
+- Consumers: [canonical workspace](../../add-canonical-workspace/proposal.md), [evidence memory](../../add-evidence-memory/proposal.md), and [document authoring](../../add-asciidoc-documents/proposal.md).
+- Shared architecture: [architecture](../../../../docs/architecture.md).

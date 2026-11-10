@@ -7,7 +7,8 @@
       "capability": "typed-records",
       "phase": 0,
       "dependencies": [],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-10-add-preserves-record-model"
     },
     {
       "id": "add-canonical-workspace",

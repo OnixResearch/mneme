@@ -1,9 +1,10 @@
 # Implementation decisions
 
-Status: phase 0 of the twelve-change plan. The typed-record contract and the
-evaluation harness scaffold are implemented in Rust; every other capability
-remains open. This file records decisions and their rationale, not evidence that
-a capability is complete. Executable results live in
+Status: phase 0 of the twelve-change plan. The typed-record contract is
+implemented, verified, and archived; the evaluation harness scaffold is
+implemented. Every other capability remains open. This file records decisions
+and their rationale, not evidence that a capability is complete. Executable
+results live in
 [implementation-coverage.md](implementation-coverage.md) and the recurring
 [progress log](implementation-progress.md).
 

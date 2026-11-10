@@ -2,11 +2,13 @@
 
 ## Current state
 
-This is a specification repository for a new product. The initial runtime is not
-implemented. Active OpenSpec changes describe intended behavior; they are not
-evidence that features, performance targets, or formal properties already hold.
-The repository also supplies the pinned Nix development environment and the
-[implementation loop](docs/implementation-loop.md).
+This repository contains specifications plus the phase-0 Rust runtime: the
+versioned `typed-records` contract (archived baseline) and the evaluation
+harness scaffold. The workspace, evidence, retention, retrieval, reasoning,
+document, API, MCP, and UI capabilities remain intended behavior; active OpenSpec
+changes are not evidence that those features, performance targets, or formal
+properties already hold. The repository also supplies the pinned Nix development
+environment and the [implementation loop](docs/implementation-loop.md).
 
 ## Read first
 
@@ -20,8 +22,9 @@ The repository also supplies the pinned Nix development environment and the
 
 Use the OpenSpec workflow requested for this repository. This does not migrate
 other OnixResearch projects away from their own Cairn or OpenSpec workflows.
-All planned behavior currently lives under `openspec/changes/`. Archive a change
-and populate `openspec/specs/` only after its implementation and relevant
+Planned behavior lives under `openspec/changes/`; archived behavior lives under
+`openspec/changes/archive/` with its baseline in `openspec/specs/`. Archive a
+change and populate the baseline only after its implementation and relevant
 verification exist. Keep unrelated changes separate.
 
 Use the pinned Nix shell and OpenSpec version from package-lock.json:

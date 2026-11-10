@@ -1,6 +1,6 @@
 # 1. Domain schema
 
-- [x] 1.1 Assess existing memory-ir contracts and relevant schema/content-identity cores under [docs/reuse.md](../../../docs/reuse.md); verify the assessment records compatible concepts, semantic gaps, licensing boundaries, and an explicit reuse-or-separate decision without assuming compatibility.
+- [x] 1.1 Assess existing memory-ir contracts and relevant schema/content-identity cores under [docs/reuse.md](../../../../docs/reuse.md); verify the assessment records compatible concepts, semantic gaps, licensing boundaries, and an explicit reuse-or-separate decision without assuming compatibility.
 - [x] 1.2 Define version 1 record envelopes and core record-kind declarations; verify valid fixtures parse and unknown versions/kinds produce field-addressed errors.
 - [x] 1.3 Implement opaque record/revision IDs and explicit references; verify rename/equal-content cases retain distinct identities and invalid local reference kinds are rejected.
 - [x] 1.4 Define scope and valid/recorded-time primitives; verify unknown, open-ended, future-effective, and invalid interval fixtures remain distinguishable.

@@ -8,6 +8,9 @@ acceptance fails. This file is not a completion claim.
 
 ## Typed records (`add-preserves-record-model`)
 
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-preserves-record-model`; the
+implemented baseline is [`openspec/specs/typed-records/spec.md`](../openspec/specs/typed-records/spec.md).
 Implemented in `crates/mneme-core` (envelope, schema, value, binary,
 tagged_json, ids, time, scope, reference, digest, adapter, editing, migration)
 with evaluation suites in `crates/mneme-eval` and CLI paths in

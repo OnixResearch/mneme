@@ -1,8 +1,10 @@
 # Architecture
 
-Status: proposed design, 2026-11-10. Normative behavior lives in the
-[OpenSpec changes](../README.md#openspec-changes); this document explains how the
-pieces fit together. No runtime component described here exists in Mneme yet.
+Status: partially implemented, 2026-11-10. Normative behavior lives in the
+[OpenSpec changes and baselines](../README.md#openspec-changes); this document
+explains how the pieces fit together. The typed-record contract and evaluation
+harness scaffold exist in Rust; storage, evidence, retrieval, reasoning, the API,
+and the desktop UI remain proposed.
 
 ## Product boundary
 

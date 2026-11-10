@@ -1,15 +1,16 @@
 # Roadmap and dependency plan
 
-All changes are proposals. Phase numbers describe implementation order, not dates,
-effort estimates or completed milestones. Capabilities can be delivered in small
-slices while their broader change remains open. The machine-readable dependency
+`typed-records` is implemented and archived; every other change remains a
+proposal. Phase numbers describe implementation order, not dates, effort
+estimates or completed milestones. Capabilities can be delivered in small slices
+while their broader change remains open. The machine-readable dependency
 inventory is [plan.json](plan.json).
 
 ## Change dependencies
 
 | Change | Capability | Required changes | Phase |
 | --- | --- | --- | --- |
-| [add-preserves-record-model](../openspec/changes/add-preserves-record-model/proposal.md) | `typed-records` | None | 0 |
+| [add-preserves-record-model](../openspec/changes/archive/2026-11-10-add-preserves-record-model/proposal.md) | `typed-records` | None | 0 |
 | [add-memory-evaluation](../openspec/changes/add-memory-evaluation/proposal.md) | `memory-evaluation` | Scaffold first; suites activate with each implementation | 0 onward |
 | [add-canonical-workspace](../openspec/changes/add-canonical-workspace/proposal.md) | `workspace-transactions` | `add-preserves-record-model` | 1 |
 | [add-evidence-memory](../openspec/changes/add-evidence-memory/proposal.md) | `evidence-memory` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |

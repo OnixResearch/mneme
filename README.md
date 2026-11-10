@@ -10,9 +10,10 @@ with each claim linked to its sources, time, scope, and revision.
 **Status: phase 0 implementation under way.** The versioned typed-record
 contract and the staged evaluation-harness scaffold are implemented in Rust:
 a `mneme` CLI can validate and digest record batches, convert between tagged
-JSON and canonical Preserves binary, and run the evaluation suites. Eleven of
-the twelve OpenSpec changes remain unimplemented; `just acceptance` fails
-honestly while their required suites are absent. See the
+JSON and canonical Preserves binary, and run the evaluation suites. The
+`typed-records` change is implemented and archived; the evaluation change has
+its scaffold, and the other ten changes remain unimplemented. `just acceptance`
+fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
 slice.
@@ -59,12 +60,12 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The `typed-records` capability's tasks are
-checked with executable evidence; the others remain open.
+and an implementation task list. The `typed-records` change is archived with a
+populated baseline and executable evidence; the others remain open.
 
 | Change | Capability |
 | --- | --- |
-| [add-preserves-record-model](openspec/changes/add-preserves-record-model/proposal.md) | Typed records, identity, schema evolution, JSON transport |
+| [add-preserves-record-model](openspec/changes/archive/2026-11-10-add-preserves-record-model/proposal.md) | Typed records, identity, schema evolution, JSON transport |
 | [add-canonical-workspace](openspec/changes/add-canonical-workspace/proposal.md) | Committed snapshots, write coordination, recovery |
 | [add-evidence-memory](openspec/changes/add-evidence-memory/proposal.md) | Sources, assertions, support, time, scope |
 | [add-retention-and-retraction](openspec/changes/add-retention-and-retraction/proposal.md) | Retraction, forgetting, erasure, replay suppression |
@@ -77,10 +78,10 @@ checked with executable evidence; the others remain open.
 | [add-workspace-ui](openspec/changes/add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
 | [add-memory-evaluation](openspec/changes/add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
-These capabilities remain active under `openspec/changes/`. The
-[baseline spec directory](openspec/specs/README.md) is intentionally unpopulated:
-archiving a change before implementation would misrepresent the project's state,
-and the first implemented capability has not been archived yet.
+The implemented capability's baseline is in
+[`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md); its
+proposal lives under `openspec/changes/archive/`. The other capabilities remain
+active under `openspec/changes/` and are not treated as shipped.
 
 ## Develop with Nix
 

@@ -39,7 +39,10 @@ and the user-selected Rats UI foundation in docs/rats-integration.md.
 ## Slice 1: typed records and evaluation scaffold — 2026-11-10
 
 Branch `impl/rust-mneme` (created from `main`). Plan state is `active`;
-`add-preserves-record-model` and `add-memory-evaluation` are `in_progress`.
+`add-preserves-record-model` is `implemented` and archived as
+`openspec/changes/archive/2026-11-10-add-preserves-record-model` with its
+baseline under `openspec/specs/typed-records/`; `add-memory-evaluation` remains
+`in_progress` as a scaffold.
 
 Delivered real Rust behavior:
 
@@ -103,12 +106,14 @@ Remaining limits and risks:
   sandbox build; record local sandbox behaviour when the disk-pressure issue is
   resolved. The dev shell itself was used locally for all Cargo commands.
 
+The typed-record change was archived with the pinned OpenSpec CLI after strict
+validation. Baseline links and all references in README, roadmap, active
+proposals, and archived artifacts were repaired.
+
 Next concrete step: implement `add-canonical-workspace` — SQLite manifest/ledger
 transactions with one serialized writer, immutable staged blobs, base-revision
 compare-and-swap, scoped idempotency, and recoverable working-file publication
-with fault injection at each boundary. Archive `add-preserves-record-model` with
-the pinned OpenSpec CLI after the first workspace slice confirms the record
-contract is stable in use.
+with fault injection at each boundary.
 
 ## Evidence and handoff
 
