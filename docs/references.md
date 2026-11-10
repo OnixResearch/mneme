@@ -71,6 +71,13 @@ chosen dependencies and verify their actual contracts.
   [Humanist](https://github.com/mat-mgm/humanist): source review and exact reviewed
   commits are recorded in [reuse](reuse.md).
 
+## Selected native UI
+
+- [Rats pinned source](https://github.com/brittonr/rats/tree/6be26efd727611b10232fb6657653ea2b15ff651):
+  the user-selected Ratcore and native Iced component foundation. See the
+  [integration assessment](rats-integration.md) for exact sources, dependency
+  family, downstream state ownership, native libraries, and evidence limits.
+
 ## Evidence, time and external memory
 
 - [W3C PROV data model](https://www.w3.org/TR/prov-dm/): entities, activities and

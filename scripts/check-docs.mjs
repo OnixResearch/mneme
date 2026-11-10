@@ -18,7 +18,8 @@ const exists = async (file) => {
 async function walk(dir) {
   const result = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (['.git', 'node_modules', '.runtime', '.local'].includes(entry.name)) continue;
+    if (['.git', 'node_modules', '.runtime', '.local', '.mneme-loop', 'target', '.direnv', 'coverage', 'result'].includes(entry.name)
+      || entry.name.startsWith('result-')) continue;
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) result.push(...await walk(file));
     else if (entry.isFile()) result.push(file);
@@ -96,7 +97,7 @@ for (const [file, markdown] of texts) {
 
 const plan = JSON.parse(await read('docs/plan.json'));
 if (plan.formatVersion !== 1) fail('docs/plan.json: unsupported formatVersion');
-if (!['proposal-only', 'active'].includes(plan.state)) fail('docs/plan.json: unsupported state');
+if (!['proposal-only', 'active', 'complete'].includes(plan.state)) fail('docs/plan.json: unsupported state');
 const changes = new Map();
 const capabilities = new Set();
 for (const change of plan.changes) {
@@ -106,6 +107,14 @@ for (const change of plan.changes) {
     fail(`Invalid change or capability name: ${change.id}`);
   }
   if (!Array.isArray(change.dependencies)) fail(`${change.id}: dependencies must be an array`);
+  const status = change.status === undefined ? 'planned' : change.status;
+  if (!['planned', 'in_progress', 'implemented'].includes(status)) fail(`${change.id}: unsupported status ${status}`);
+  if (plan.state === 'proposal-only' && status !== 'planned') {
+    fail(`${change.id}: proposal-only plan requires planned status`);
+  }
+  if (plan.state === 'complete' && status !== 'implemented') {
+    fail(`${change.id}: complete plan requires implemented status`);
+  }
   changes.set(change.id, change);
   capabilities.add(change.capability);
 }
@@ -129,17 +138,45 @@ for (const entry of await readdir(changeRoot, { withFileTypes: true })) {
     fail(`Unlisted active change: ${entry.name}`);
   }
 }
+const archiveRoot = path.join(changeRoot, 'archive');
+const archiveEntries = (await exists(archiveRoot))?.isDirectory()
+  ? await readdir(archiveRoot, { withFileTypes: true }) : [];
 
 let requirements = 0;
 let scenarios = 0;
 let tasks = 0;
 let completedTasks = 0;
 for (const change of changes.values()) {
-  const base = `openspec/changes/${change.id}`;
+  const status = change.status === undefined ? 'planned' : change.status;
+  const activePath = `openspec/changes/${change.id}`;
+  const matchingArchives = archiveEntries.filter((entry) => entry.isDirectory()
+    && /^\d{4}-\d{2}-\d{2}-/.test(entry.name) && entry.name.slice(11) === change.id);
+  let base = activePath;
+  if (status === 'implemented') {
+    const archivePrefix = 'openspec/changes/archive/';
+    if (typeof change.archivePath !== 'string'
+      || !change.archivePath.startsWith(archivePrefix)
+      || !/^\d{4}-\d{2}-\d{2}-[a-z][a-z0-9-]*$/.test(change.archivePath.slice(archivePrefix.length))
+      || change.archivePath.slice(archivePrefix.length + 11) !== change.id) {
+      fail(`${change.id}: implemented change requires archivePath openspec/changes/archive/YYYY-MM-DD-${change.id}`);
+      continue;
+    }
+    base = change.archivePath;
+    if (await exists(path.join(root, activePath))) fail(`${change.id}: implemented change still has an active directory`);
+    if (matchingArchives.length > 1) fail(`${change.id}: multiple archive directories claim this change`);
+  } else if (Object.hasOwn(change, 'archivePath')) {
+    fail(`${change.id}: only implemented changes may have archivePath`);
+  }
+  if (status !== 'implemented' && matchingArchives.length) {
+    fail(`${change.id}: active change already has an archive directory`);
+  }
   const expected = ['.openspec.yaml', 'proposal.md', 'design.md', 'tasks.md', `specs/${change.capability}/spec.md`];
   let complete = true;
   for (const artifact of expected) {
-    if (!await exists(path.join(root, base, artifact))) { fail(`${base}: missing ${artifact}`); complete = false; }
+    if (!(await exists(path.join(root, base, artifact)))?.isFile()) {
+      fail(`${base}: missing ${artifact}`);
+      complete = false;
+    }
   }
   if (!complete) continue;
   const [metadata, proposal, taskText, spec] = await Promise.all([
@@ -162,6 +199,24 @@ for (const change of changes.values()) {
     taskIds.add(match[2]);
     tasks++;
     if (match[1] !== ' ') completedTasks++;
+    else if (status === 'implemented') fail(`${base}: implemented change has unfinished task ${match[2]}`);
+  }
+  if (status === 'implemented') {
+    const baselinePath = `openspec/specs/${change.capability}/spec.md`;
+    if (!(await exists(path.join(root, baselinePath)))?.isFile()) {
+      fail(`${change.id}: implemented change has no baseline ${baselinePath}`);
+    } else {
+      const baseline = await read(baselinePath);
+      if (!/^### Requirement:/m.test(baseline) || !/^#### Scenario:/m.test(baseline)) {
+        fail(`${baselinePath}: implemented baseline must contain requirements and scenarios`);
+      }
+      const baselineRequirements = new Set([...baseline.matchAll(/^### Requirement:\s*(.+)$/gm)].map((match) => match[1]));
+      for (const match of spec.matchAll(/^### Requirement:\s*(.+)$/gm)) {
+        if (!baselineRequirements.has(match[1])) {
+          fail(`${baselinePath}: missing archived requirement ${match[1]}`);
+        }
+      }
+    }
   }
   requirements += [...spec.matchAll(/^### Requirement:/gm)].length;
   scenarios += [...spec.matchAll(/^#### Scenario:/gm)].length;

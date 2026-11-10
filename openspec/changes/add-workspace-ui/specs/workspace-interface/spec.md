@@ -42,6 +42,22 @@ Every UI mutation SHALL use the shared validated API with a stable idempotency k
 - **WHEN** the UI reconnects and retries that intent
 - **THEN** it uses the same idempotency key and displays the existing commit outcome without creating another revision for the same mutation.
 
+### Requirement: UI intents revalidate canonical authority
+
+The interface SHALL derive component state from authorized application snapshots and translate typed UI intents through the canonical command owner. Component IDs MUST NOT be treated as canonical entity IDs solely because backing values match. Current revision, scope, capabilities and erasure/access generations MUST be revalidated before a mutation or effect.
+
+#### Scenario: Act on a stale component projection
+
+- **GIVEN** a component selection came from an older revision before a scope or erasure generation change
+- **WHEN** that selection produces an edit intent
+- **THEN** the application revalidates current authority and rejects an ineligible intent without a canonical mutation or host effect.
+
+#### Scenario: Equal values belong to different identity domains
+
+- **GIVEN** a component key and an unrelated entity ID have the same serialized value
+- **WHEN** an interaction is translated into a command
+- **THEN** the application uses the explicit snapshot binding rather than treating the equal value as authorization to act on that entity.
+
 ### Requirement: Views respect revision and current access policy
 
 Views SHALL identify their data revision, scope, schema/rule/index versions, and current authorization/erasure generation. Related panels MUST use one revision or explicitly mark differences. Historical views and cached content MUST remain subject to current access and suppression gates before redisplay.

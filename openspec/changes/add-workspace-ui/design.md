@@ -4,7 +4,9 @@
 
 The workspace contains authored prose, typed records, evidence, and derived views with different editing rules. A person's changes must use the same validation and commit path as an agent's changes. Query results describe a pinned data revision, while current authorization and erasure policy continue to restrict what can be displayed.
 
-The initial shell is a single local workspace window backed by the Rust core. UI toolkit selection is deferred until the first editor/preview slice establishes embedding requirements. A toolkit must support isolated sanitized preview, accessible controls, and direct access to the common API without adding a default network service.
+The initial shell is a single local workspace window backed by the Rust core. The user selected **brittonr/rats**: use Ratcore and the native `iced-widgets` library at the revision in the [Rats integration contract](../../../docs/rats-integration.md). A JavaScript/TypeScript frontend and a terminal-only replacement are outside this desktop requirement. Mneme supplies isolated safe preview, keyboard/label/focus behavior, and direct access to the common API without a default network service.
+
+Rats is a component foundation, not the canonical application state owner. Mneme supplies fresh authorized snapshots to a frontend adapter; Ratcore/widgets return typed intents; Mneme reattaches current canonical IDs, revision, scope and capabilities before command validation. Equal backing strings do not merge identity domains. Do not shadow-persist or authorize canonical state in Rats. Use the same pinned Iced source/revision family as `iced-widgets` and verify a real consumer build. AsciiDoc document/view/history behavior is application-owned because Rats has not published that shared API.
 
 ## Goals / Non-Goals
 
@@ -82,7 +84,8 @@ Core interactions are keyboard operable with meaningful focus order and labels. 
 - Tables and graphs may be expensive. Enforce core limits and expose partial coverage instead of relying on browser rendering limits.
 - Long-lived drafts can conflict with external edits. Preserve the draft and require explicit reconciliation rather than claiming automatic lossless merge.
 - A displayed historical source may become unavailable after erasure. The UI must invalidate it promptly without retaining a bypassing local copy.
-- A deferred toolkit decision can delay polish; the API and accessibility fixture requirements constrain the selection before large UI investment.
+- Rats native widgets are preview libraries tied to a pinned Iced fork. Keep dependency families aligned and verify Mneme consumer behavior. The inspected Iced release has no native accessibility API; keyboard/label/focus tests do not establish OS screen-reader support.
+- Linux runtime libraries loaded dynamically need an installed Nix wrapper, not only build inputs. Upstream X11/Wayland smoke evidence does not validate Mneme or grant untested platform support.
 
 ## Migration Plan
 

@@ -2,7 +2,7 @@
 
 No runtime implementation exists. The canonical workspace is a committed manifest plus retained content and typed record revisions. The Datalog adapter consumes that state; it does not make its own database authoritative. Queries must distinguish an assertion's recorded status from the truth of its subject and must preserve the conditions under which an inference follows.
 
-The first runtime slice needs exact positive queries and explainable joins. Recursive reachability, aggregation, negation, and more efficient maintenance can follow as their contracts are verified. Cozo and Lion are evaluation candidates, not settled dependencies. Cozo's official [documentation](https://docs.cozodb.org/en/latest/) and [repository](https://github.com/cozodb/cozo), plus the source-grounded [Lion assessment](../../../docs/lion-evaluation.md), are implementation references; the application contract below determines eligibility.
+The first runtime slice needs exact positive queries and explainable joins. Recursive reachability, aggregation, negation, and more efficient maintenance can follow as their contracts are verified. Cozo is a Rust engine candidate and Lion is a semantics reference for a possible native profile; no engine dependency is settled. Cozo's official [documentation](https://docs.cozodb.org/en/latest/) and [repository](https://github.com/cozodb/cozo), plus the source-grounded [Lion assessment](../../../docs/lion-evaluation.md), are implementation references; the application contract below determines eligibility.
 
 # Goals / Non-Goals
 
@@ -85,9 +85,9 @@ On assertion retraction, recomputation determines whether alternative eligible s
 
 The projection reads canonical records and its own allowed Datalog dependencies. It cannot call Prolog, use transient Prolog solutions as input facts, or write conclusions directly into canonical records. Optional Prolog consumers receive immutable selected results. An explicitly accepted proposal can enter a later canonical revision through the ordinary command API; that action is not an automatic recursive feedback channel or an implicit rule registration.
 
-## 9. Evaluate Lion through the same restricted adapter profile
+## 9. Apply Lion findings to a Rust adapter profile
 
-Lion's JSON program representation is a candidate for agent-generated and visually inspected rules. Its current runtime would require an isolated JavaScript worker/process behind the Rust API. Load only an authorized pinned projection, validate a restricted rule profile, map supported Preserves values explicitly, and enforce host-level execution/output limits. Ordinary Lion expressions and injected host functions must not bypass the command boundary.
+Lion's JSON program representation is a reference for agent-generated and visually inspected rules. The product must be implemented in Rust; do not add its JavaScript evaluator as a sidecar. Evaluate Rust-compatible engines or a small native profile using the same conformance fixtures. Load only an authorized pinned projection, validate a restricted rule profile, map supported Preserves values explicitly, and enforce host-level execution/output limits. A native syntax inspired by Lion must distinguish data from programs and must not expose ambient host effects.
 
 The pilot must distinguish one returned `why` proof from all independent supports, and semi-naive computation within a full rebuild from maintenance across mutations. Include the observed computed-body recursion case, completeness-gated negation, retraction with surviving support, and current erasure barriers. Select or exclude the candidate from measured conformance; a documentation guarantee or successful sample query is insufficient. Fold Map may inform a later rule-authoring surface, while its program node identities do not become memory entity IDs.
 

@@ -52,9 +52,10 @@ historical reads and replay before cleanup reports physical completion.
 
 ## Phase 2: the first useful memory slice
 
-Add a bounded Datalog adapter and lexical/structured recall. Compare Cozo and Lion
-in a small adapter pilot before selecting an engine; use the observed cases in
-the [Lion assessment](lion-evaluation.md). Rebuilding from a full committed
+Add a bounded Rust Datalog adapter and lexical/structured recall. Compare a
+Rust-compatible engine such as Cozo with a small native profile if useful; use
+the observed cases in the [Lion assessment](lion-evaluation.md) as conformance
+fixtures. Lion's JavaScript runtime is outside the Rust product boundary. Rebuilding from a full committed
 snapshot is acceptable initially. Use the core API through a thin CLI to exercise
 the entire slice; the complete agent transport change is phase 3.
 
@@ -74,7 +75,8 @@ including partial/timeout behavior. No embeddings or Prolog are required.
 ## Phase 3: agent and human interfaces
 
 Complete the versioned CLI/MCP command contract and add the source editor,
-properties, tables, graph and explanation UI. All interfaces use the same command
+properties, tables, graph and explanation UI using the selected Rats native
+Iced components. All interfaces use the same command
 validation, query envelopes, retention barriers and conflict behavior.
 
 **Exit evidence:** the same operation sequence through CLI, MCP and UI yields the
@@ -106,8 +108,9 @@ uncontrolled live feedback loop.
 
 ## Deferred decisions
 
-Desktop toolkit, exact storage layout, hashing/domain framing, schema language
-tooling, logic engine, tokenizer, embedding model and packaging are implementation
+The desktop foundation is fixed to [Rats Ratcore and Iced](rats-integration.md).
+Exact storage layout, hashing/domain framing, schema language tooling, logic
+engine, tokenizer, embedding model and packaging are implementation
 decisions to resolve with small compatibility experiments. The public behavior
 requirements should survive swapping those adapters. Network sync, CRDT editing,
 multi-user service hosting and a lossless rich block editor need new proposals.

@@ -4,7 +4,8 @@ Reviewed 2026-11-10. Source snapshot:
 [`65ae02dd5bb0101dc3cfc191cd37e62fc0d0f3ab`](https://github.com/andrueandersoncs/lion/tree/65ae02dd5bb0101dc3cfc191cd37e62fc0d0f3ab).
 Diagnostic probes used `@lionlang/core@0.3.0`, `effect@4.1.2`, and Node.js
 `24.22.1`. These are observations of upstream Lion, not verification of a Mneme
-adapter. Lion is a candidate alongside Cozo; no dependency is selected here.
+adapter. The subsequent Rust implementation requirement makes Lion a semantics
+and editor reference; its JavaScript runtime is not selected as a dependency.
 
 ## Proposed role
 
@@ -14,12 +15,13 @@ are promising inputs for agent-generated queries and visual rule editing.
 The logic implementation evaluates bottom-up using semi-naive computation.
 See the [logic guide][guide] and [engine source][database].
 
-Evaluate Lion behind the existing [Datalog adapter contract](../openspec/changes/add-datalog-views/specs/datalog-views/spec.md).
+Evaluate a Rust-compatible engine or native rule profile against the existing
+[Datalog adapter contract](../openspec/changes/add-datalog-views/specs/datalog-views/spec.md),
+using Lion's documented semantics and observed cases below as reference inputs.
 Preserves remains the proposed canonical record format, AsciiDoc owns authored
 prose, and the Rust workspace core owns revisions, evidence, scope and retention.
-A JavaScript worker/process can load a deliberately restricted projection of one
-eligible committed snapshot. Lion's `fact` and `retract` operations affect that
-projection; canonical mutations still use Mneme's validated command coordinator.
+The earlier JavaScript worker/process proposal is superseded by the Rust product
+requirement. Canonical mutations always use Mneme's validated coordinator.
 
 ## Observed boundaries
 
@@ -108,8 +110,9 @@ surface substitutes for Mneme's own bounded adapter contract.
 4. Track source/rule identities and independent supports through retraction and
    explicit forget, including cached and in-flight results.
 5. Enforce time, memory, work and output limits; regress computed-value recursion.
-6. Compare Lion and Cozo under the same fixtures and record the selected profile,
-   limitations and licensing/dependency boundaries before adoption.
+6. Compare Rust-compatible candidates under the same fixtures, including a native
+   Lion-inspired profile if justified, and record the selected profile, limitations
+   and licensing/dependency boundaries before adoption.
 
 [guide]: https://github.com/andrueandersoncs/lion/blob/65ae02dd5bb0101dc3cfc191cd37e62fc0d0f3ab/README.md#logic
 [database]: https://github.com/andrueandersoncs/lion/blob/65ae02dd5bb0101dc3cfc191cd37e62fc0d0f3ab/packages/core/src/logic/database.ts

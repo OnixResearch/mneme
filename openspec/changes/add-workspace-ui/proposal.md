@@ -6,6 +6,7 @@ People need to inspect, edit, and challenge the same knowledge that agents use. 
 
 ## What Changes
 
+- Use the selected brittonr/rats Ratcore and native Iced components for the Rust desktop shell.
 - Add a local source editor and sanitized preview with separate draft and committed states.
 - Add typed entity property forms, bounded table and graph views, and evidence/explanation panels.
 - Route writes through the shared validated API with recoverable drafts, idempotency keys, and visible conflicts.

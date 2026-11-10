@@ -4,7 +4,7 @@
 
 - [ ] 1.1 Define context, coverage, freshness, limits, and result types; verify serialization fixtures distinguish a complete empty relation from an incomplete or truncated result.
 - [ ] 1.2 Assess memory-ir query/policy/image reuse and licensing boundaries before overlapping policy implementation; verify a written mapping covers revision/epoch and completeness semantics without assuming imports or compatibility.
-- [ ] 1.3 Evaluate Cozo and Lion against snapshot loading, cancellation, bounded recursion, provenance, and deletion fixtures; include Lion's computed-body recursion case, one-proof explanations and typed-value mapping, then record the selected profile and excluded features without assuming engine termination.
+- [ ] 1.3 Evaluate Rust-compatible Datalog candidates such as Cozo against snapshot loading, cancellation, bounded recursion, provenance, and deletion fixtures; use Lion's computed-body recursion, one-proof explanation and typed-value cases as reference fixtures, then record the selected Rust profile and excluded features without assuming engine termination or adding a JavaScript runtime.
 
 ## 2. Build coherent scoped projections
 

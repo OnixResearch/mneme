@@ -5,6 +5,8 @@
 This is a specification repository for a new product. The initial runtime is not
 implemented. Active OpenSpec changes describe intended behavior; they are not
 evidence that features, performance targets, or formal properties already hold.
+The repository also supplies the pinned Nix development environment and the
+[implementation loop](docs/implementation-loop.md).
 
 ## Read first
 
@@ -22,11 +24,12 @@ All planned behavior currently lives under `openspec/changes/`. Archive a change
 and populate `openspec/specs/` only after its implementation and relevant
 verification exist. Keep unrelated changes separate.
 
-Use the pinned OpenSpec version from package-lock.json:
+Use the pinned Nix shell and OpenSpec version from package-lock.json:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm run check
+nix develop
+just setup
+just check
 ```
 
 `npm run check` validates planning documents. It does not build an application,
@@ -46,6 +49,24 @@ execute memory benchmarks, or prove any runtime invariant.
 - AsciiDoc is source-first; do not claim general lossless AST round trips.
 - Evaluate reuse of existing OnixResearch pure cores before duplicating their policies.
 
+## Implementation language and build
+
+Implement the product in Rust: domain core, storage, retrieval, logic adapters,
+CLI, MCP service, and desktop UI. Use the user-selected
+[brittonr/rats integration](docs/rats-integration.md): Ratcore and native
+`iced-widgets`, pinned to the reviewed source revision. Existing Node
+files are development tooling for specifications and loop control, not a product
+runtime. Native dependencies such as SQLite are allowed. Do not introduce a
+JavaScript/TypeScript frontend, Node service, or Lion JavaScript sidecar. Lion
+remains a language/semantics/editor reference; evaluate Rust-compatible engines
+or a small native Rust rule profile against the same contract.
+
+Use the toolchain in rust-toolchain.toml through flake.nix. Commit Cargo.lock when
+the real Cargo workspace is created. Build the application with the same pinned
+toolchain in Nix; add packages.<system>.default and meaningful application checks
+as part of the first implemented slice. A docs check or an empty skeleton is not
+an application build. Do not silently replace Nix with host-installed tools.
+
 ## Implementation guidance
 
 Prefer a deterministic functional core with an imperative storage/tool shell.
@@ -53,6 +74,13 @@ Prototype one vertical slice before introducing both reasoning runtimes, distrib
 synchronization, or a visual block editor. Record exact source versions, commands and
 results for validation. Keep private fixtures, credentials and real conversations out
 of the repository. Examples must remain synthetic.
+
+For loop work, read [the full prompt](prompts/implement-mneme.md) and durable
+[progress](docs/implementation-progress.md) each iteration. Follow the lifecycle
+fields in [the loop guide](docs/implementation-loop.md#openspec-lifecycle).
+Never mark tasks complete solely from a proposed design or weaken acceptance
+checks to produce a completion signal. Use the verification controller to record
+completion; report a blocker distinctly if required work cannot proceed.
 
 Do not copy upstream application code into this repository without checking the
 actual source and its license boundaries. Reference material is not an implementation

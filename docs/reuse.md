@@ -103,16 +103,27 @@ should be characterized from a single root license file.
 
 ## Lion
 
-[Lion](https://github.com/andrueandersoncs/lion) is another candidate for the
-Datalog adapter and structured rule/query authoring. Its Fold Map editor is a
+[Lion](https://github.com/andrueandersoncs/lion) is a reference for Datalog
+semantics and structured rule/query authoring. Its Fold Map editor is a
 reference for a source-preserving program workbench. The
 [candidate assessment](lion-evaluation.md) records the inspected source revision,
 published package probes, provenance and recursion limits, and a bounded pilot.
 
-Lion's JavaScript runtime would sit behind the same application contract as other
-engine candidates. Mneme would own canonical records, source identity, evidence,
-scope and retention; Lion's program graph would be a separate rule-authoring
-surface. No Lion dependency, fork or adapter implementation is included here.
+The Rust implementation requirement excludes a Lion JavaScript runtime sidecar.
+A native Rust rule profile may reuse ideas and test cases after source and license
+review; a Rust engine can also satisfy the same application contract. Mneme owns
+canonical records, source identity, evidence, scope and retention. Lion's program
+graph is a separate rule-authoring reference, not the memory entity graph.
+No Lion dependency, fork or adapter implementation is included here.
+
+## Rats UI foundation
+
+The user selected [brittonr/rats](https://github.com/brittonr/rats) for the UI.
+Use Ratcore and the native `iced-widgets` library from the pinned source in the
+[Rats integration contract](rats-integration.md). Mneme owns canonical state,
+IDs, revisions, scope, drafts and effects; Rats projects supplied snapshots and
+returns typed intents for Mneme to revalidate. Do not create a second canonical
+store or assume the showcase implements the document workspace.
 
 ## Reuse principles
 

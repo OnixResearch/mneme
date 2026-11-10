@@ -17,6 +17,21 @@ Multiple local clients may submit commands; they do not independently write the
 canonical state. Remote serving, collaborative merge protocols, cloud sync and
 multi-tenant production authentication require later proposals.
 
+## Implementation language
+
+The product is implemented in Rust, including the deterministic core, storage and
+logic adapters, CLI, local MCP service, and desktop UI. Use the user-selected
+[brittonr/rats](rats-integration.md) Ratcore and native Iced widget libraries.
+Native libraries such as SQLite may be dependencies; application policy
+and interfaces remain Rust-owned. Node/OpenSpec scripts are development tooling
+only. The Nix flake and exact Rust toolchain define the build environment.
+
+Lion is a reference for structured rule syntax, semantics, and rule-authoring UI.
+Its JavaScript runtime is not an application dependency under this decision.
+Evaluate a Rust engine or a bounded native Rust implementation against the
+Datalog contract, retaining the Lion conformance cases as useful regression
+fixtures. This language decision supersedes earlier JavaScript adapter proposals.
+
 ## Components and authority
 
 ```mermaid
@@ -189,8 +204,8 @@ Ranking must not turn repeated copies of one source into stronger corroboration.
 
 Datalog supplies relational views and deterministic consequences relative to its
 inputs and rules. The first implementation may fully rebuild a bounded snapshot;
-incremental maintenance is a later optimization with equivalence tests. Cozo and
-Lion are evaluation candidates. The [Lion assessment](lion-evaluation.md) records
+incremental maintenance is a later optimization with equivalence tests. Cozo is
+a Rust engine candidate; Lion informs a possible native rule profile. The [Lion assessment](lion-evaluation.md) records
 its structured rule language, first-proof explanations, runtime boundary and a
 reproduced gap in its recursive-value restriction. Every candidate still needs
 time/resource bounds and the same scope, completeness and provenance conformance

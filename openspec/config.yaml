@@ -4,8 +4,14 @@ context: |
   external agent memory. This repository currently contains proposals and design
   documents only; no runtime features or benchmark results are implemented.
   Read README.md, docs/architecture.md, docs/roadmap.md, and AGENTS.md.
-  Planned core: Rust, Preserves typed records, source-first AsciiDoc, a transactional
-  workspace manifest, Datalog projections, optional bounded Prolog reasoning.
+  Product language: Rust for core, storage, logic adapters, CLI, MCP, and native UI.
+  UI foundation: brittonr/rats Ratcore and native iced-widgets; read
+  docs/rats-integration.md for the exact revision and authority contract.
+  Node is development tooling only; do not add a JavaScript product runtime.
+  Planned core: Preserves typed records, source-first AsciiDoc, a transactional
+  workspace manifest, Rust Datalog projections, optional bounded Prolog reasoning.
+  Lion is a semantics/editor reference; its JavaScript runtime is not a dependency.
+  Use flake.nix and rust-toolchain.toml for the pinned development/build toolchain.
   Every datum has one authority. Source snapshots, evidence, valid time, recorded
   time, scope, rule versions, and deletion barriers remain explicit.
   Query results carry scope/revision/completeness. Unknown is not false.
