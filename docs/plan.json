@@ -1,0 +1,18 @@
+{
+  "formatVersion": 1,
+  "state": "proposal-only",
+  "changes": [
+    { "id": "add-preserves-record-model", "capability": "typed-records", "phase": 0, "dependencies": [] },
+    { "id": "add-canonical-workspace", "capability": "workspace-transactions", "phase": 1, "dependencies": ["add-preserves-record-model"] },
+    { "id": "add-evidence-memory", "capability": "evidence-memory", "phase": 1, "dependencies": ["add-preserves-record-model", "add-canonical-workspace"] },
+    { "id": "add-retention-and-retraction", "capability": "memory-retention", "phase": 1, "dependencies": ["add-canonical-workspace", "add-evidence-memory"] },
+    { "id": "add-datalog-views", "capability": "datalog-views", "phase": 2, "dependencies": ["add-canonical-workspace", "add-evidence-memory"] },
+    { "id": "add-hybrid-recall", "capability": "memory-retrieval", "phase": 2, "dependencies": ["add-evidence-memory", "add-datalog-views"] },
+    { "id": "add-memory-consolidation", "capability": "memory-consolidation", "phase": 4, "dependencies": ["add-evidence-memory", "add-hybrid-recall", "add-retention-and-retraction"] },
+    { "id": "add-prolog-reasoning", "capability": "prolog-reasoning", "phase": 5, "dependencies": ["add-datalog-views", "add-agent-memory-api"] },
+    { "id": "add-asciidoc-documents", "capability": "document-authoring", "phase": 1, "dependencies": ["add-preserves-record-model", "add-canonical-workspace"] },
+    { "id": "add-agent-memory-api", "capability": "agent-memory-api", "phase": 3, "dependencies": ["add-evidence-memory", "add-hybrid-recall", "add-retention-and-retraction"] },
+    { "id": "add-workspace-ui", "capability": "workspace-interface", "phase": 3, "dependencies": ["add-asciidoc-documents", "add-datalog-views", "add-hybrid-recall"] },
+    { "id": "add-memory-evaluation", "capability": "memory-evaluation", "phase": 0, "dependencies": [] }
+  ]
+}

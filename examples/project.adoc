@@ -1,0 +1,15 @@
+= Cedar Notes
+:entity-id: example_entity_cedar
+
+This is a synthetic workspace document for the Mneme design.
+
+[[storage-decision]]
+== Storage decision
+
+The Cedar prototype uses SQLite for its local revision manifest.
+Large source snapshots are stored separately as immutable blobs.
+
+[[open-question]]
+== Open question
+
+Which document parser preserves the supported source subset most reliably?

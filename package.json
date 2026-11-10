@@ -1,0 +1,19 @@
+{
+  "name": "@onixresearch/mneme",
+  "version": "0.0.0",
+  "private": true,
+  "description": "OpenSpec design for a shared knowledge workspace and evidence-backed agent memory",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "spec:list": "node scripts/openspec.mjs list --json",
+    "spec:status": "node scripts/openspec.mjs status --all",
+    "spec:validate": "node scripts/openspec.mjs validate --all --strict --no-interactive",
+    "check:docs": "node scripts/check-docs.mjs",
+    "check": "npm run spec:validate && npm run check:docs"
+  },
+  "devDependencies": {
+    "@fission-ai/openspec": "1.17.0"
+  }
+}

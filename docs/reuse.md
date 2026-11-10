@@ -1,0 +1,127 @@
+# Reuse assessment
+
+Status: candidate boundaries, not adopted dependencies. Reviewed 2026-11-10.
+Mneme is a new application/integration repository. It should reuse compatible
+OnixResearch policy and identity cores where they fit, while owning source
+documents, workspace coordination, indexes and interfaces.
+
+## Existing OnixResearch memory cores
+
+The existing private [memory-ir](https://github.com/OnixResearch/memory-ir)
+repository describes a source extraction of typed memory cores and shells. Its
+contracts, query and store entry points explicitly keep encoding, hashing,
+persistence, clocks, indexes and protected effects in caller-owned shells:
+
+- [Contracts entry point](https://github.com/OnixResearch/memory-ir/blob/main/rust/memory-ir-contracts-core/src/lib.rs)
+- [Query entry point](https://github.com/OnixResearch/memory-ir/blob/main/rust/memory-ir-query-core/src/lib.rs)
+- [Store entry point](https://github.com/OnixResearch/memory-ir/blob/main/rust/memory-ir-store-core/src/lib.rs)
+- [Repository roles and provenance](https://github.com/OnixResearch/memory-ir/blob/main/README.md)
+- [Core contribution and verification contract](https://github.com/OnixResearch/memory-ir/blob/main/AGENTS.md)
+
+Those boundaries are promising for Mneme's deterministic core and imperative
+shell. Reading exports and repository documentation does not establish that their
+complete semantics match the new requirements. No compatibility pilot or core
+test run has been performed as part of this specification scaffold.
+
+| Existing component | Candidate use | Mneme work still required |
+| --- | --- | --- |
+| `memory-ir-contracts-core` | Artifact envelopes, epistemic states and temporal contracts | Preserves schema, source spans, document bindings, transport mapping |
+| `memory-ir-planner-core` | Dependency invalidation planning | Map document/rule/index dependencies and independent evidence supports |
+| `memory-ir-policy-core` | Conflict and reopening policy | Define human/agent promotion and dispute behavior in the workspace |
+| `memory-ir-store-core` | Transition, replay, rollback and recovery decisions | SQLite transactions, blob publication, crash recovery effects and receipts |
+| `memory-ir-query-core` | Epoch-bound query, paging, recall and accelerator checks | Datalog/search adapters, current access/erasure barriers, context assembly |
+| `memory-ir-image-core` | Task-memory linker and derived views | User-visible checkpoints and resumable agent context |
+| `memory-ir-core` | Relevant admission, retention, coordination and summary policies | Select narrow compatible modules instead of importing unrelated campaign behavior |
+| `memory-ir-derived-state-eval` | Synthetic fixture/witness and maintenance evaluation patterns | Mneme-specific source, workspace, UI/API and task-completion suites |
+
+This table summarizes repository-stated roles and proposed reuse, not a claim
+that a crate already satisfies a Mneme scenario. The source is private, has
+source/provenance and licensing boundaries, and is not described as release
+approved. Existing verification receipts remain bound to their original source
+and tooling; an adapter or changed source needs its own evidence.
+
+## Identity and schema cores
+
+[schema-identity-core](https://github.com/OnixResearch/schema-identity-core)
+describes explicit schema lineage, stable member identities, aliases and
+compatibility decisions. Its documented consumer boundary leaves decoding,
+authorization, persistence, time, migration execution and semantic interpretation
+to the application. It references
+[content-identity-core](https://github.com/OnixResearch/content-identity-core)
+for content identity framing.
+
+Evaluate these before inventing a new identity protocol. The compatibility study
+must distinguish stable entity identity, source-content identity, schema identity
+and workspace revision. A matching digest does not establish access permission,
+semantic equivalence or successful migration. See the
+[schema core README](https://github.com/OnixResearch/schema-identity-core/blob/main/README.md).
+
+## Compatibility pilot
+
+Before implementing overlapping policy:
+
+1. Pin the candidate source revision and inspect its exported types, tests,
+   dependency closure and applicable source terms.
+2. Map a small synthetic episode, assertion, source revision and independent
+   derivation into the candidate contracts without losing scope, time or status.
+3. Exercise stale revisions, incomplete enumeration, conflict, expiry, retraction,
+   explicit forget and recovery. Include disagreement cases, not only happy paths.
+4. Record whether to reuse directly, use a narrow adapter, propose a shared-core
+   extension, or implement an application-specific policy. State unsupported
+   semantics explicitly.
+5. Run the selected core's own required checks and the Mneme conformance fixtures
+   at the exact selected revision. A successful build alone is not compatibility.
+
+This is an implementation task, not a reason to delay the requested new
+repository or its specifications. The current scaffold copies no upstream source.
+
+## Flowstone and Humanist
+
+Both projects inform the design, but they solve different portions of the
+workspace. A new integration boundary is preferable to assuming either is the
+complete agent-memory substrate.
+
+| Project | Useful reference | Observed limitations relevant to Mneme |
+| --- | --- | --- |
+| [Flowstone](https://github.com/lawless-m/Flowstone/tree/e9ee1ca6d83b8b9aa21fbbffd9b0270ffb2783c3) | Rust/Cozo note and link queries, YAML graph extraction, browser editing | Paths act as identity; watcher rebuilds do not establish transactional incremental maintenance; packaging includes a sibling Cozo fork |
+| [Humanist](https://github.com/mat-mgm/humanist/tree/2b4422f472a7e181d0825a459dd1f52241eb2969) | Stable entities, traits, attachments, Tauri/React UI and Prolog-backed relationships | Embedded Scryer has its own engine semantics; observed synchronization/derived-edge model does not establish complete support tracking or bounded query execution |
+
+Flowstone source reviewed includes
+[database setup](https://github.com/lawless-m/Flowstone/blob/e9ee1ca6d83b8b9aa21fbbffd9b0270ffb2783c3/flowstone-core/src/db.rs)
+and the
+[watcher](https://github.com/lawless-m/Flowstone/blob/e9ee1ca6d83b8b9aa21fbbffd9b0270ffb2783c3/src/watcher.rs).
+Humanist source reviewed includes
+[models](https://github.com/mat-mgm/humanist/blob/2b4422f472a7e181d0825a459dd1f52241eb2969/core_engine/src/models.rs),
+[engine](https://github.com/mat-mgm/humanist/blob/2b4422f472a7e181d0825a459dd1f52241eb2969/prolog_engine/src/lib.rs)
+and
+[synchronizer](https://github.com/mat-mgm/humanist/blob/2b4422f472a7e181d0825a459dd1f52241eb2969/prolog_engine/src/synchronizer.rs).
+
+These are source observations at the listed revisions, not runtime certification.
+Mneme has not forked either codebase. If adapters or source reuse are later chosen,
+record the exact component boundaries and licenses; neither project's whole stack
+should be characterized from a single root license file.
+
+## Lion
+
+[Lion](https://github.com/andrueandersoncs/lion) is another candidate for the
+Datalog adapter and structured rule/query authoring. Its Fold Map editor is a
+reference for a source-preserving program workbench. The
+[candidate assessment](lion-evaluation.md) records the inspected source revision,
+published package probes, provenance and recursion limits, and a bounded pilot.
+
+Lion's JavaScript runtime would sit behind the same application contract as other
+engine candidates. Mneme would own canonical records, source identity, evidence,
+scope and retention; Lion's program graph would be a separate rule-authoring
+surface. No Lion dependency, fork or adapter implementation is included here.
+
+## Reuse principles
+
+Keep the domain core deterministic and pass time, identity, authority and other
+external facts explicitly. Keep filesystem, database, process and model calls in
+adapters. An approved plan is not proof that an effect occurred. Expose observed
+outcomes separately from proposals and expected effects.
+
+Prefer one owner for each policy. If a reusable core owns eligibility or conflict
+resolution, Mneme's adapters should translate and enforce that result rather than
+quietly implementing a second competing policy. Preserve a conformance boundary
+so replacing an engine does not change the user-visible memory contract.

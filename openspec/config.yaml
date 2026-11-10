@@ -1,0 +1,26 @@
+schema: spec-driven
+context: |
+  Mneme is a new OnixResearch project for a local knowledge workspace and durable
+  external agent memory. This repository currently contains proposals and design
+  documents only; no runtime features or benchmark results are implemented.
+  Read README.md, docs/architecture.md, docs/roadmap.md, and AGENTS.md.
+  Planned core: Rust, Preserves typed records, source-first AsciiDoc, a transactional
+  workspace manifest, Datalog projections, optional bounded Prolog reasoning.
+  Every datum has one authority. Source snapshots, evidence, valid time, recorded
+  time, scope, rule versions, and deletion barriers remain explicit.
+  Query results carry scope/revision/completeness. Unknown is not false.
+  Use existing OnixResearch cores only after a concrete compatibility pilot.
+rules:
+  proposal:
+    - State dependencies using the exact change IDs in docs/roadmap.md.
+    - Separate planned capabilities from implemented behavior.
+  specs:
+    - Write externally observable behavior with SHALL and concrete WHEN/THEN scenarios.
+    - Include failure, stale revision, scope, and recovery cases where relevant.
+    - Keep each requirement description within 500 characters.
+  design:
+    - Explain authority, update/rebuild behavior, and alternatives.
+    - Put library choices in design, not normative behavior requirements.
+  tasks:
+    - Keep implementation tasks unchecked until implementation and verification exist.
+    - Give each task a concrete verification method.

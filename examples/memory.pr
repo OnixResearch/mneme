@@ -1,0 +1,29 @@
+[
+  <example-schema 0>
+  <entity "example_entity_cedar" project {
+    "name": "Cedar Notes"
+    "scope": "example_scope_cedar"
+  }>
+  <source-revision "example_source_rev_1" {
+    "entity": "example_entity_cedar"
+    "path": "project.adoc"
+    "scope": "example_scope_cedar"
+    "status": hypothetical-import
+  }>
+  <assertion "example_assertion_1" {
+    "subject": "example_entity_cedar"
+    "predicate": local-manifest-store
+    "value": "SQLite"
+    "epistemic-status": proposed
+    "valid-time": unknown
+    "recorded-at": "2026-11-10T00:00:00Z"
+    "scope": "example_scope_cedar"
+  }>
+  <evidence "example_evidence_1" {
+    "assertion": "example_assertion_1"
+    "source-revision": "example_source_rev_1"
+    "source-anchor": "storage-decision"
+    "relation": supports
+    "origin": authored-statement
+  }>
+]
