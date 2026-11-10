@@ -1,0 +1,42 @@
+{
+  "format": "mneme.evaluation-fixtures",
+  "version": 1,
+  "fixtures": [
+    {
+      "id": "typed-records-transport",
+      "suite": "typed-records/transport",
+      "path": "typed-records/transport.json",
+      "description": "Lossless tagged JSON, canonical binary roundtrips, and explicit rejections."
+    },
+    {
+      "id": "typed-records-schema",
+      "suite": "typed-records/schema",
+      "path": "typed-records/schema.json",
+      "description": "Versioned envelopes, required fields, references, and lifecycle preservation."
+    },
+    {
+      "id": "typed-records-canonical",
+      "suite": "typed-records/canonical",
+      "path": "typed-records/canonical.json",
+      "description": "Canonical bytes and full-record versus payload content identity."
+    },
+    {
+      "id": "typed-records-identity",
+      "suite": "typed-records/identity",
+      "path": "typed-records/identity.json",
+      "description": "Stable identities across equal content and renames."
+    },
+    {
+      "id": "typed-records-evolution",
+      "suite": "typed-records/evolution",
+      "path": "typed-records/evolution.json",
+      "description": "Retained extensions, editor refusals, and migration lineage."
+    },
+    {
+      "id": "typed-records-time",
+      "suite": "typed-records/time",
+      "path": "typed-records/time.json",
+      "description": "Unknown, open, and invalid valid-time states."
+    }
+  ]
+}

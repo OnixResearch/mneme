@@ -1,9 +1,14 @@
 schema: spec-driven
 context: |
   Mneme is a new OnixResearch project for a local knowledge workspace and durable
-  external agent memory. This repository currently contains proposals and design
-  documents only; no runtime features or benchmark results are implemented.
+  external agent memory. Phase 0 is implemented in Rust: the versioned Preserves
+  record contract and the staged evaluation-harness scaffold. The workspace,
+  evidence, retention, retrieval, reasoning, documents, API, MCP, UI, and full
+  evaluation capabilities remain active and unimplemented; strict acceptance
+  fails while their required suites are absent. There are no benchmark results.
   Read README.md, docs/architecture.md, docs/roadmap.md, and AGENTS.md.
+  Read docs/implementation-decisions.md and docs/implementation-coverage.md
+  before changing implemented behavior.
   Product language: Rust for core, storage, logic adapters, CLI, MCP, and native UI.
   UI foundation: brittonr/rats Ratcore and native iced-widgets; read
   docs/rats-integration.md for the exact revision and authority contract.

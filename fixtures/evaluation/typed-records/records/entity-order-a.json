@@ -1,0 +1,32 @@
+{
+  "format": "mneme.preserves-tagged-json",
+  "version": 1,
+  "value": {
+    "t": "record",
+    "label": { "t": "symbol", "v": "mneme-record" },
+    "fields": [
+      { "t": "int", "v": "1" },
+      { "t": "symbol", "v": "entity" },
+      { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "01010101010101010101010101010101" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a" }] },
+      { "t": "symbol", "v": "none" },
+      { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "project" }, { "t": "string", "v": "cedar" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
+        { "t": "record", "label": { "t": "symbol", "v": "instant" }, "fields": [{ "t": "int", "v": "1" }] },
+        { "t": "int", "v": "1" }
+      ] },
+      { "t": "dictionary", "entries": [
+        { "t": "entry", "key": { "t": "symbol", "v": "entity-type" }, "value": { "t": "symbol", "v": "project" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "label" }, "value": { "t": "string", "v": "Cedar Notes" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "properties" }, "value": { "t": "dictionary", "entries": [
+          { "t": "entry", "key": { "t": "symbol", "v": "alpha" }, "value": { "t": "int", "v": "1" } },
+          { "t": "entry", "key": { "t": "symbol", "v": "beta" }, "value": { "t": "int", "v": "2" } },
+          { "t": "entry", "key": { "t": "symbol", "v": "tags" }, "value": { "t": "set", "items": [
+            { "t": "int", "v": "2" },
+            { "t": "int", "v": "1" }
+          ] } }
+        ] } }
+      ] }
+    ]
+  }
+}

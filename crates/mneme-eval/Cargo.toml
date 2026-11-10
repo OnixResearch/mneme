@@ -1,0 +1,14 @@
+[package]
+name = "mneme-eval"
+description = "Staged memory-evaluation harness: fixtures, suites, and truthful reports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mneme-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

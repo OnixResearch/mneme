@@ -1,0 +1,419 @@
+//! Mneme command-line interface.
+//!
+//! The CLI is an imperative shell around the deterministic core: it reads and
+//! writes files and stdin/stdout, but every record it validates, digests, or
+//! transports goes through the same versioned contracts that later storage,
+//! MCP, and UI adapters use. Diagnostics go to stderr; machine data goes to
+//! stdout.
+
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use clap::{Parser, Subcommand};
+use mneme_core::{
+    Diagnostic, RecordEnvelope, SchemaRegistry, Timestamp, Value, decode_canonical,
+    decode_document, encode, encode_document, render_diagnostics, validate_batch,
+    validate_record_value,
+};
+use mneme_eval::{Report, RequiredCapabilities};
+
+#[derive(Parser)]
+#[command(
+    name = "mneme",
+    version,
+    about = "Local knowledge workspace and durable external memory"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Lossless Preserves transport operations.
+    Transport {
+        #[command(subcommand)]
+        command: TransportCommand,
+    },
+    /// Typed record schema operations.
+    Record {
+        #[command(subcommand)]
+        command: RecordCommand,
+    },
+    /// Memory evaluation harness.
+    Eval {
+        #[command(subcommand)]
+        command: EvalCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum TransportCommand {
+    /// Decode a tagged JSON document and print canonical binary hex.
+    Encode {
+        /// Tagged JSON document file; `-` or omitted reads stdin.
+        input: Option<String>,
+    },
+    /// Decode canonical binary hex and print its tagged JSON document.
+    Decode {
+        /// Hexadecimal canonical bytes.
+        #[arg(long)]
+        hex: Option<String>,
+        /// File containing hexadecimal canonical bytes.
+        input: Option<String>,
+    },
+    /// Check that a tagged JSON document's canonical encoding roundtrips.
+    Check { input: Option<String> },
+}
+
+#[derive(Subcommand)]
+enum RecordCommand {
+    /// Validate a tagged document containing a sequence of record envelopes.
+    Validate {
+        /// One or more tagged documents; `-` reads stdin.
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+    /// Print identity and content digests for records in a tagged document.
+    Digest {
+        /// Tagged document containing one envelope or a sequence of envelopes.
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum EvalCommand {
+    /// Run every configured suite and write a report.
+    Run {
+        /// Fixture root containing manifest.json.
+        #[arg(long, default_value = "fixtures/evaluation")]
+        fixtures: PathBuf,
+        /// Required-capability manifest.
+        #[arg(long, default_value = "acceptance/required-capabilities.json")]
+        required: PathBuf,
+        /// Destination for the machine-readable report.
+        #[arg(long, default_value = "target/acceptance/report.json")]
+        report: PathBuf,
+        /// Report gaps but exit successfully (development runs only).
+        #[arg(long)]
+        allow_incomplete: bool,
+        /// Pin the report timestamp (for reproducible fixtures).
+        #[arg(long)]
+        generated_at: Option<String>,
+    },
+    /// List registered evaluation suites.
+    List,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode, CliError> {
+    match cli.command {
+        Command::Transport { command } => transport(command),
+        Command::Record { command } => record(command),
+        Command::Eval { command } => eval(command),
+    }
+}
+
+fn transport(command: TransportCommand) -> Result<ExitCode, CliError> {
+    match command {
+        TransportCommand::Encode { input } => {
+            let text = read_input(input.as_deref())?;
+            let value = decode_document(&text).map_err(diagnostic_error)?;
+            let bytes = encode(&value);
+            println!("{}", hex_encode(&bytes));
+            Ok(ExitCode::SUCCESS)
+        }
+        TransportCommand::Decode { hex, input } => {
+            let encoded = match (hex, input) {
+                (Some(hex), _) => hex,
+                (None, Some(path)) => read_input(Some(&path))?,
+                (None, None) => read_input(None)?,
+            };
+            let bytes = hex_decode(encoded.trim())?;
+            let value = decode_canonical(&bytes)
+                .map_err(|diagnostic| CliError::Diagnostics(vec![diagnostic]))?;
+            let document = encode_document(&value);
+            let rendered = serde_json::to_string_pretty(&document)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            println!("{rendered}");
+            Ok(ExitCode::SUCCESS)
+        }
+        TransportCommand::Check { input } => {
+            let text = read_input(input.as_deref())?;
+            let value = decode_document(&text).map_err(diagnostic_error)?;
+            let bytes = encode(&value);
+            let decoded = decode_canonical(&bytes)
+                .map_err(|diagnostic| CliError::Diagnostics(vec![diagnostic]))?;
+            if decoded != value {
+                return Err(CliError::Message(
+                    "canonical encoding is not value-preserving".to_owned(),
+                ));
+            }
+            println!("canonical ({} bytes) ok", bytes.len());
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
+    match command {
+        RecordCommand::Validate { files } => {
+            let mut failed = false;
+            for file in &files {
+                let text = read_input(Some(file))?;
+                let document = decode_document(&text).map_err(diagnostic_error)?;
+                let value = singles_or_batch(document)
+                    .map_err(|message| CliError::Message(format!("{file}: {message}")))?;
+                let values = match value {
+                    Batch::Single(single) => vec![single],
+                    Batch::Many(many) => many,
+                };
+                match validate_batch(&values, &SchemaRegistry::v1(), None) {
+                    Ok(validated) => {
+                        for envelope in &validated.records {
+                            println!("{}", describe(envelope));
+                        }
+                    }
+                    Err(diagnostics) => {
+                        failed = true;
+                        eprintln!("{file}: validation failed");
+                        eprintln!("{}", render_diagnostics(&diagnostics));
+                    }
+                }
+            }
+            if failed {
+                Ok(ExitCode::from(2))
+            } else {
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        RecordCommand::Digest { file } => {
+            let text = read_input(Some(&file))?;
+            let document = decode_document(&text).map_err(diagnostic_error)?;
+            let values = match singles_or_batch(document).map_err(CliError::Message)? {
+                Batch::Single(single) => vec![single],
+                Batch::Many(many) => many,
+            };
+            let mut records = Vec::new();
+            for value in values {
+                let envelope = validate_record_value(&value, &SchemaRegistry::v1(), None)
+                    .map_err(CliError::Diagnostics)?;
+                records.push(digest_json(&envelope));
+            }
+            let document = serde_json::json!({ "records": records });
+            let rendered = serde_json::to_string_pretty(&document)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            println!("{rendered}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn eval(command: EvalCommand) -> Result<ExitCode, CliError> {
+    match command {
+        EvalCommand::List => {
+            for (suite, _) in mneme_eval::suites::REGISTERED {
+                println!("{suite}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        EvalCommand::Run {
+            fixtures,
+            required,
+            report,
+            allow_incomplete,
+            generated_at,
+        } => {
+            let required: RequiredCapabilities = mneme_eval::load_required(&required)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            let generated_at = match generated_at {
+                Some(value) => Some(value),
+                None => now_rfc3339(),
+            };
+            let outcome = mneme_eval::run(&fixtures, &required, generated_at)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            write_report(&report, &outcome)?;
+            print!("{}", outcome.render_human());
+            println!("report: {}", report.display());
+            if outcome.is_satisfied() || allow_incomplete {
+                Ok(ExitCode::SUCCESS)
+            } else {
+                Ok(ExitCode::FAILURE)
+            }
+        }
+    }
+}
+
+/// A decoded record document is either one envelope or a sequence of them.
+enum Batch {
+    Single(Value),
+    Many(Vec<Value>),
+}
+
+fn singles_or_batch(value: Value) -> Result<Batch, String> {
+    match value {
+        Value::Sequence(items) => {
+            if items.is_empty() {
+                return Err("record document contains an empty sequence".to_owned());
+            }
+            Ok(Batch::Many(items))
+        }
+        other if other.as_record().is_some() => Ok(Batch::Single(other)),
+        other => Err(format!(
+            "record document must contain an envelope or a sequence of envelopes, found {}",
+            other.kind_name()
+        )),
+    }
+}
+
+fn describe(envelope: &RecordEnvelope) -> String {
+    let lifecycle = envelope
+        .assertion_lifecycle()
+        .map(|lifecycle| format!(" lifecycle={}", lifecycle.symbol()))
+        .unwrap_or_default();
+    format!(
+        "valid {} {}@{} schema={} scope={}{}",
+        envelope.kind.symbol(),
+        envelope.record_id,
+        envelope.revision_id,
+        envelope.schema_version,
+        envelope.scope,
+        lifecycle
+    )
+}
+
+fn digest_json(envelope: &RecordEnvelope) -> serde_json::Value {
+    let full = envelope.full_digest();
+    let payload = envelope.payload_digest();
+    serde_json::json!({
+        "recordId": envelope.record_id.to_hex(),
+        "revisionId": envelope.revision_id.to_hex(),
+        "kind": envelope.kind.symbol(),
+        "schemaVersion": envelope.schema_version,
+        "lifecycle": envelope.assertion_lifecycle().map(|lifecycle| lifecycle.symbol()),
+        "fullDigest": {
+            "algorithm": full.algorithm().symbol(),
+            "profile": full.profile().symbol(),
+            "boundary": full.boundary().symbol(),
+            "hex": full.to_hex(),
+        },
+        "payloadDigest": {
+            "algorithm": payload.algorithm().symbol(),
+            "profile": payload.profile().symbol(),
+            "boundary": payload.boundary().symbol(),
+            "hex": payload.to_hex(),
+        },
+    })
+}
+
+fn write_report(path: &Path, report: &Report) -> Result<(), CliError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            CliError::Message(format!("cannot create {}: {error}", parent.display()))
+        })?;
+    }
+    let rendered = serde_json::to_string_pretty(report)
+        .map_err(|error| CliError::Message(error.to_string()))?;
+    std::fs::write(path, format!("{rendered}\n"))
+        .map_err(|error| CliError::Message(format!("cannot write {}: {error}", path.display())))
+}
+
+fn read_input(path: Option<&str>) -> Result<String, CliError> {
+    match path {
+        None | Some("-") => {
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|error| CliError::Message(format!("cannot read stdin: {error}")))?;
+            Ok(text)
+        }
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|error| CliError::Message(format!("cannot read {path}: {error}"))),
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push_str(&format!("{byte:02x}"));
+    }
+    output
+}
+
+fn hex_decode(text: &str) -> Result<Vec<u8>, CliError> {
+    if !text.len().is_multiple_of(2) {
+        return Err(CliError::Message(
+            "hexadecimal input must contain an even number of digits".to_owned(),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for chunk in text.as_bytes().as_chunks::<2>().0 {
+        let high = hex_nibble(chunk[0])?;
+        let low = hex_nibble(chunk[1])?;
+        bytes.push((high << 4) | low);
+    }
+    Ok(bytes)
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, CliError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(CliError::Message(
+            "hexadecimal input contains a non-hexadecimal character".to_owned(),
+        )),
+    }
+}
+
+fn now_rfc3339() -> Option<String> {
+    let duration = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let nanos = i64::try_from(duration.as_nanos()).ok()?;
+    Some(Timestamp::from_nanos(nanos).to_rfc3339())
+}
+
+enum CliError {
+    Message(String),
+    Diagnostics(Vec<Diagnostic>),
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CliError::Message(message) => formatter.write_str(message),
+            CliError::Diagnostics(diagnostics) => {
+                formatter.write_str(&render_diagnostics(diagnostics))
+            }
+        }
+    }
+}
+
+fn diagnostic_error(diagnostic: Diagnostic) -> CliError {
+    CliError::Diagnostics(vec![diagnostic])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_roundtrips() {
+        let bytes = [0_u8, 1, 15, 16, 255];
+        assert_eq!(hex_decode(&hex_encode(&bytes)).ok(), Some(bytes.to_vec()));
+        assert!(hex_decode("abc").is_err());
+        assert!(hex_decode("zz").is_err());
+    }
+}

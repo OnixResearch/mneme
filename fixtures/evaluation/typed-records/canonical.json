@@ -1,0 +1,43 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "typed-records/canonical",
+  "cases": [
+    {
+      "id": "dictionary-entry-order-does-not-change-bytes",
+      "expect": "same-canonical-bytes",
+      "left": {
+        "t": "dictionary",
+        "entries": [
+          { "t": "entry", "key": { "t": "symbol", "v": "a" }, "value": { "t": "int", "v": "1" } },
+          { "t": "entry", "key": { "t": "symbol", "v": "b" }, "value": { "t": "int", "v": "2" } }
+        ]
+      },
+      "right": {
+        "t": "dictionary",
+        "entries": [
+          { "t": "entry", "key": { "t": "symbol", "v": "b" }, "value": { "t": "int", "v": "2" } },
+          { "t": "entry", "key": { "t": "symbol", "v": "a" }, "value": { "t": "int", "v": "1" } }
+        ]
+      }
+    },
+    {
+      "id": "symbols-and-strings-have-distinct-bytes",
+      "expect": "different-canonical-bytes",
+      "left": { "t": "symbol", "v": "same" },
+      "right": { "t": "string", "v": "same" }
+    },
+    {
+      "id": "collection-order-does-not-change-full-digest",
+      "expect": "same-full-digest",
+      "leftFile": "typed-records/records/entity-order-a.json",
+      "rightFile": "typed-records/records/entity-order-b.json"
+    },
+    {
+      "id": "equal-payloads-do-not-merge-identities",
+      "expect": "different-full-digest",
+      "leftFile": "typed-records/records/entity.json",
+      "rightFile": "typed-records/records/entity-other-id.json"
+    }
+  ]
+}

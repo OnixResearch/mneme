@@ -1,0 +1,245 @@
+//! Suite registry and shared fixture helpers.
+
+use std::path::{Component, Path, PathBuf};
+
+use mneme_core::{
+    Diagnostic, Path as FieldPath, RecordEnvelope, Value, decode_document, decode_value,
+};
+use serde_json::Value as Json;
+
+use crate::HarnessError;
+use crate::fixture::{Case, FixtureFile, ResolvedFixture};
+use crate::report::SuiteOutcome;
+
+pub mod typed_records;
+
+/// A registered suite runner.
+pub type Runner = fn(&Path, &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError>;
+
+/// Registered suites in stable order.
+pub const REGISTERED: &[(&str, Runner)] = &[
+    ("typed-records/canonical", typed_records::canonical),
+    ("typed-records/evolution", typed_records::evolution),
+    ("typed-records/identity", typed_records::identity),
+    ("typed-records/schema", typed_records::schema),
+    ("typed-records/time", typed_records::time),
+    ("typed-records/transport", typed_records::transport),
+];
+
+/// Find a runner by suite id.
+pub fn runner_for(suite: &str) -> Option<Runner> {
+    REGISTERED
+        .iter()
+        .find(|(id, _)| *id == suite)
+        .map(|(_, runner)| *runner)
+}
+
+/// Load and validate one fixture file.
+pub fn load_cases(path: &Path, suite: &str) -> Result<Vec<Case>, HarnessError> {
+    let text = std::fs::read_to_string(path).map_err(|error| HarnessError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    let file: FixtureFile = serde_json::from_str(&text).map_err(|error| HarnessError::Json {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    file.validate(suite)
+        .map_err(|message| HarnessError::Fixture {
+            path: path.to_path_buf(),
+            message,
+        })?;
+    Ok(file.cases)
+}
+
+/// Decode one tagged JSON value from a fixture.
+pub fn decode_tagged(json: &Json) -> Result<Value, String> {
+    decode_value(json, &FieldPath::root()).map_err(|diagnostic| render(&[diagnostic]))
+}
+
+/// Decode one tagged envelope from a fixture.
+pub fn decode_envelope(json: &Json) -> Result<RecordEnvelope, String> {
+    let value = decode_tagged(json)?;
+    RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
+}
+
+/// Decode a fixture array of envelopes.
+pub fn decode_envelopes(json: &[Json]) -> Result<Vec<RecordEnvelope>, String> {
+    json.iter().map(decode_envelope).collect()
+}
+
+/// Render diagnostics for a failure detail.
+pub fn render(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Whether any diagnostic matches the declared error code and path.
+pub fn matches_expected(diagnostics: &[Diagnostic], case: &Case) -> bool {
+    diagnostics.iter().any(|diagnostic| {
+        case.error_code
+            .as_ref()
+            .is_none_or(|code| diagnostic.code.as_str() == code)
+            && case
+                .error_path
+                .as_ref()
+                .is_none_or(|path| &diagnostic.path.to_string() == path)
+    })
+}
+
+/// Wrap a case result, honoring an explicit skip.
+pub fn finish(case: &Case, result: Result<(), String>) -> crate::report::CaseOutcome {
+    if let Some(reason) = &case.skip {
+        return crate::report::CaseOutcome::skipped(&case.id, reason);
+    }
+    match result {
+        Ok(()) => crate::report::CaseOutcome::passed(&case.id),
+        Err(detail) => crate::report::CaseOutcome::failed(&case.id, detail),
+    }
+}
+
+/// Require a JSON member, reporting an invalid fixture.
+pub fn required<'a>(value: Option<&'a Json>, name: &str, case: &Case) -> Result<&'a Json, String> {
+    value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
+}
+
+fn checked_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(file);
+    if file.is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(format!(
+            "fixture file reference {file:?} must be a relative path inside the fixture root"
+        ));
+    }
+    Ok(root.join(relative))
+}
+
+/// Load a tagged transport document from a fixture support file.
+pub fn load_document_value(root: &Path, file: &str) -> Result<Value, String> {
+    let path = checked_path(root, file)?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    decode_document(&text).map_err(|diagnostic| render(&[diagnostic]))
+}
+
+/// Load one envelope from a support file.
+pub fn load_envelope(root: &Path, file: &str) -> Result<RecordEnvelope, String> {
+    let value = load_document_value(root, file)?;
+    RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
+}
+
+/// Load a sequence of envelopes from a support file.
+pub fn load_envelopes(root: &Path, file: &str) -> Result<Vec<RecordEnvelope>, String> {
+    let value = load_document_value(root, file)?;
+    match value.as_sequence() {
+        Some(items) => items
+            .iter()
+            .map(|item| {
+                RecordEnvelope::from_value(item).map_err(|diagnostics| render(&diagnostics))
+            })
+            .collect(),
+        None => Ok(vec![
+            RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))?,
+        ]),
+    }
+}
+
+/// Resolve an inline value or a referenced support file.
+pub fn resolve_value(
+    root: &Path,
+    inline: Option<&Json>,
+    file: Option<&String>,
+    name: &str,
+) -> Result<Value, String> {
+    match (inline, file) {
+        (Some(json), _) => decode_tagged(json),
+        (None, Some(file)) => load_document_value(root, file),
+        (None, None) => Err(format!("case is missing {name} or {name}File")),
+    }
+}
+
+/// Resolve an inline envelope or a referenced support file.
+pub fn resolve_envelope(
+    root: &Path,
+    inline: Option<&Json>,
+    file: Option<&String>,
+    name: &str,
+) -> Result<RecordEnvelope, String> {
+    match (inline, file) {
+        (Some(json), _) => decode_envelope(json),
+        (None, Some(file)) => load_envelope(root, file),
+        (None, None) => Err(format!("case is missing {name} or {name}File")),
+    }
+}
+
+/// Resolve an inline envelope array or a referenced support file.
+pub fn resolve_envelopes(
+    root: &Path,
+    inline: Option<&Vec<Json>>,
+    file: Option<&String>,
+    files: Option<&Vec<String>>,
+    name: &str,
+) -> Result<Vec<RecordEnvelope>, String> {
+    match (inline, file, files) {
+        (Some(values), _, _) => decode_envelopes(values),
+        (None, Some(file), _) => load_envelopes(root, file),
+        (None, None, Some(files)) => {
+            let mut envelopes = Vec::new();
+            for file in files {
+                envelopes.extend(load_envelopes(root, file)?);
+            }
+            if envelopes.is_empty() {
+                return Err(format!("{name}Files must name at least one record file"));
+            }
+            Ok(envelopes)
+        }
+        (None, None, None) => Err(format!(
+            "case is missing {name}, {name}File, or {name}Files"
+        )),
+    }
+}
+
+fn load_values(root: &Path, file: &str) -> Result<Vec<Value>, String> {
+    let value = load_document_value(root, file)?;
+    match value.as_sequence() {
+        Some(items) => Ok(items.to_vec()),
+        None => Ok(vec![value]),
+    }
+}
+
+/// Resolve inline values or support files without decoding envelopes first.
+///
+/// This is the path used by schema and identity suites so envelope-level
+/// diagnostics carry their batch position.
+pub fn resolve_values(
+    root: &Path,
+    inline: Option<&Vec<Json>>,
+    file: Option<&String>,
+    files: Option<&Vec<String>>,
+    name: &str,
+) -> Result<Vec<Value>, String> {
+    match (inline, file, files) {
+        (Some(values), _, _) => values.iter().map(decode_tagged).collect(),
+        (None, Some(file), _) => load_values(root, file),
+        (None, None, Some(files)) => {
+            let mut values = Vec::new();
+            for file in files {
+                values.extend(load_values(root, file)?);
+            }
+            if values.is_empty() {
+                return Err(format!("{name}Files must name at least one record file"));
+            }
+            Ok(values)
+        }
+        (None, None, None) => Err(format!(
+            "case is missing {name}, {name}File, or {name}Files"
+        )),
+    }
+}

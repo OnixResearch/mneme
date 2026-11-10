@@ -1,0 +1,247 @@
+//! Reproducible staged memory evaluation.
+//!
+//! The harness loads versioned fixture manifests, runs every registered suite,
+//! and produces a report that distinguishes passed, failed, skipped, and
+//! unimplemented behavior. A required suite without a runner or without fixture
+//! files is unimplemented, never passing. The report is the evidence source for
+//! `just acceptance`; the acceptance recipe decides whether completion is
+//! required or whether a development run may proceed with honest gaps.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+pub mod fixture;
+pub mod report;
+pub mod suites;
+
+pub use fixture::{
+    Case, FixtureEntry, FixtureFile, FixtureManifest, RequiredCapabilities, RequiredCapability,
+    ResolvedFixture,
+};
+pub use report::{
+    CapabilityOutcome, CaseOutcome, REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome,
+    Totals,
+};
+
+use fixture::FIXTURE_SCHEMA_VERSION;
+
+/// A harness infrastructure failure. Case failures are report data, not errors.
+#[derive(Debug)]
+pub enum HarnessError {
+    Io { path: PathBuf, message: String },
+    Json { path: PathBuf, message: String },
+    Fixture { path: PathBuf, message: String },
+}
+
+impl fmt::Display for HarnessError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HarnessError::Io { path, message } => {
+                write!(formatter, "{}: {message}", path.display())
+            }
+            HarnessError::Json { path, message } => {
+                write!(formatter, "{}: invalid JSON: {message}", path.display())
+            }
+            HarnessError::Fixture { path, message } => {
+                write!(formatter, "{}: invalid fixture: {message}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for HarnessError {}
+
+/// Load the required-capability manifest.
+pub fn load_required(path: &Path) -> Result<RequiredCapabilities, HarnessError> {
+    let text = std::fs::read_to_string(path).map_err(|error| HarnessError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    let required: RequiredCapabilities =
+        serde_json::from_str(&text).map_err(|error| HarnessError::Json {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })?;
+    required
+        .validate()
+        .map_err(|message| HarnessError::Fixture {
+            path: path.to_path_buf(),
+            message,
+        })?;
+    Ok(required)
+}
+
+/// Load the fixture manifest from a fixtures root.
+pub fn load_manifest(root: &Path) -> Result<FixtureManifest, HarnessError> {
+    let path = root.join("manifest.json");
+    let text = std::fs::read_to_string(&path).map_err(|error| HarnessError::Io {
+        path: path.clone(),
+        message: error.to_string(),
+    })?;
+    let manifest: FixtureManifest =
+        serde_json::from_str(&text).map_err(|error| HarnessError::Json {
+            path: path.clone(),
+            message: error.to_string(),
+        })?;
+    manifest
+        .validate()
+        .map_err(|message| HarnessError::Fixture { path, message })?;
+    Ok(manifest)
+}
+
+/// Run every required suite and produce a report.
+pub fn run(
+    fixtures_root: &Path,
+    required: &RequiredCapabilities,
+    generated_at: Option<String>,
+) -> Result<Report, HarnessError> {
+    let manifest = load_manifest(fixtures_root)?;
+    let mut by_suite: BTreeMap<String, Vec<ResolvedFixture>> = BTreeMap::new();
+    for entry in &manifest.fixtures {
+        by_suite
+            .entry(entry.suite.clone())
+            .or_default()
+            .push(ResolvedFixture {
+                entry: entry.clone(),
+                path: fixtures_root.join(&entry.path),
+            });
+    }
+
+    let mut suite_ids: BTreeSet<String> = BTreeSet::new();
+    for capability in &required.capabilities {
+        for suite in &capability.suites {
+            suite_ids.insert(suite.clone());
+        }
+    }
+    // Also run fixtures that are registered in the manifest but not required:
+    // authored evidence should never become invisible just because a manifest
+    // entry is stale.
+    for entry in &manifest.fixtures {
+        suite_ids.insert(entry.suite.clone());
+    }
+
+    let mut suites = Vec::new();
+    for suite_id in suite_ids {
+        let capability = required
+            .capabilities
+            .iter()
+            .find(|capability| capability.suites.contains(&suite_id))
+            .map(|capability| capability.capability.clone())
+            .unwrap_or_else(|| "unassigned".to_owned());
+        let outcome = match (suites::runner_for(&suite_id), by_suite.get(&suite_id)) {
+            (Some(runner), Some(entries)) => runner(fixtures_root, entries)?,
+            (Some(_), None) => SuiteOutcome::unimplemented(
+                suite_id.clone(),
+                capability,
+                "required suite has no registered fixture files",
+            ),
+            (None, _) => SuiteOutcome::unimplemented(
+                suite_id.clone(),
+                capability,
+                "no implemented runner for this required suite",
+            ),
+        };
+        suites.push(outcome);
+    }
+
+    let mut totals = Totals::default();
+    for suite in &suites {
+        for case in &suite.cases {
+            totals.add(case.status);
+        }
+    }
+
+    let mut reasons = Vec::new();
+    let mut capabilities = Vec::new();
+    for requirement in &required.capabilities {
+        let mut status = Status::Passed;
+        let mut details = Vec::new();
+        for suite_id in &requirement.suites {
+            let Some(suite) = suites.iter().find(|suite| &suite.id == suite_id) else {
+                status = Status::Unimplemented;
+                details.push(format!("suite {suite_id} has no outcome"));
+                continue;
+            };
+            status = merge_status(status, suite.status);
+            if suite.status != Status::Passed {
+                details.push(format!("suite {suite_id} is {}", suite.status));
+            }
+        }
+        if status != Status::Passed {
+            reasons.push(format!(
+                "{}: {} ({})",
+                requirement.capability,
+                status,
+                details.join("; ")
+            ));
+        }
+        capabilities.push(CapabilityOutcome {
+            capability: requirement.capability.clone(),
+            change: requirement.change.clone(),
+            status,
+            suites: requirement.suites.clone(),
+            detail: if details.is_empty() {
+                None
+            } else {
+                Some(details.join("; "))
+            },
+        });
+    }
+
+    for suite in &suites {
+        let required_suite = required
+            .capabilities
+            .iter()
+            .any(|capability| capability.suites.contains(&suite.id));
+        if !required_suite && suite.status == Status::Failed {
+            reasons.push(format!("unassigned suite {} failed", suite.id));
+        }
+    }
+
+    Ok(Report {
+        format: REPORT_FORMAT.to_owned(),
+        version: REPORT_VERSION,
+        fixture_schema_version: FIXTURE_SCHEMA_VERSION,
+        generated_at,
+        capabilities,
+        suites,
+        totals,
+        satisfied: reasons.is_empty(),
+        reasons,
+    })
+}
+
+fn merge_status(current: Status, next: Status) -> Status {
+    match (current, next) {
+        (Status::Failed, _) | (_, Status::Failed) => Status::Failed,
+        (Status::Unimplemented, _) | (_, Status::Unimplemented) => Status::Unimplemented,
+        (Status::Skipped, _) | (_, Status::Skipped) => Status::Skipped,
+        _ => Status::Passed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_status_keeps_the_strongest_failure() {
+        assert_eq!(merge_status(Status::Passed, Status::Passed), Status::Passed);
+        assert_eq!(
+            merge_status(Status::Passed, Status::Skipped),
+            Status::Skipped
+        );
+        assert_eq!(
+            merge_status(Status::Skipped, Status::Unimplemented),
+            Status::Unimplemented
+        );
+        assert_eq!(
+            merge_status(Status::Unimplemented, Status::Failed),
+            Status::Failed
+        );
+    }
+}

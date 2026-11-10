@@ -1,0 +1,42 @@
+{
+  "format": "mneme.preserves-tagged-json",
+  "version": 1,
+  "value": {
+    "t": "record",
+    "label": { "t": "symbol", "v": "mneme-record" },
+    "fields": [
+      { "t": "int", "v": "1" },
+      { "t": "symbol", "v": "assertion" },
+      { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "04040404040404040404040404040404" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d" }] },
+      { "t": "symbol", "v": "none" },
+      { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "project" }, { "t": "string", "v": "cedar" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
+        { "t": "record", "label": { "t": "symbol", "v": "instant" }, "fields": [{ "t": "int", "v": "3" }] },
+        { "t": "int", "v": "3" }
+      ] },
+      { "t": "dictionary", "entries": [
+        { "t": "entry", "key": { "t": "symbol", "v": "subject" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "01010101010101010101010101010101" }] },
+            { "t": "symbol", "v": "entity" }
+          ] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "predicate" }, "value": { "t": "symbol", "v": "storage-engine" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "value" }, "value": { "t": "string", "v": "SQLite" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "stance" }, "value": { "t": "symbol", "v": "affirm" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "lifecycle" }, "value": { "t": "symbol", "v": "proposed" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "origin" }, "value": { "t": "symbol", "v": "authored-statement" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "asserted-by" }, "value": { "t": "string", "v": "synthetic author" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "valid-time" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "valid-time" }, "fields": [{ "t": "symbol", "v": "unknown" }] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "evidence" }, "value": {
+          "t": "set", "items": [
+            { "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+              { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "05050505050505050505050505050505" }] },
+              { "t": "symbol", "v": "evidence" }
+            ] }
+          ] } }
+      ] }
+    ]
+  }
+}

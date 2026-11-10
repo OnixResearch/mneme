@@ -1,0 +1,33 @@
+{
+  "format": "mneme.preserves-tagged-json",
+  "version": 1,
+  "value": {
+    "t": "record",
+    "label": { "t": "symbol", "v": "mneme-record" },
+    "fields": [
+      { "t": "int", "v": "1" },
+      { "t": "symbol", "v": "document" },
+      { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "07070707070707070707070707070707" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": "11111111111111111111111111111111" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": "10101010101010101010101010101010" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "project" }, { "t": "string", "v": "cedar" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
+        { "t": "record", "label": { "t": "symbol", "v": "instant" }, "fields": [{ "t": "int", "v": "6" }] },
+        { "t": "int", "v": "6" }
+      ] },
+      { "t": "dictionary", "entries": [
+        { "t": "entry", "key": { "t": "symbol", "v": "title" }, "value": { "t": "string", "v": "Cedar Notes (renamed)" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "entity" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "01010101010101010101010101010101" }] },
+            { "t": "symbol", "v": "entity" }
+          ] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "source-revision" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "02020202020202020202020202020202" }] },
+            { "t": "symbol", "v": "source-revision" }
+          ] } }
+      ] }
+    ]
+  }
+}

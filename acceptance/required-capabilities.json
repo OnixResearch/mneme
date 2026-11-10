@@ -1,0 +1,125 @@
+{
+  "format": "mneme.required-capabilities",
+  "version": 1,
+  "capabilities": [
+    {
+      "capability": "typed-records",
+      "change": "add-preserves-record-model",
+      "suites": [
+        "typed-records/transport",
+        "typed-records/schema",
+        "typed-records/canonical",
+        "typed-records/identity",
+        "typed-records/time",
+        "typed-records/evolution"
+      ]
+    },
+    {
+      "capability": "workspace-transactions",
+      "change": "add-canonical-workspace",
+      "suites": [
+        "workspace/commit",
+        "workspace/idempotency",
+        "workspace/recovery",
+        "workspace/publication",
+        "workspace/barriers"
+      ]
+    },
+    {
+      "capability": "evidence-memory",
+      "change": "add-evidence-memory",
+      "suites": [
+        "evidence/sources",
+        "evidence/lifecycle",
+        "evidence/time",
+        "evidence/support",
+        "evidence/explanation"
+      ]
+    },
+    {
+      "capability": "memory-retention",
+      "change": "add-retention-and-retraction",
+      "suites": [
+        "retention/pruning",
+        "retention/retraction",
+        "retention/forget",
+        "retention/replay"
+      ]
+    },
+    {
+      "capability": "datalog-views",
+      "change": "add-datalog-views",
+      "suites": [
+        "datalog/rules",
+        "datalog/completeness",
+        "datalog/limits"
+      ]
+    },
+    {
+      "capability": "memory-retrieval",
+      "change": "add-hybrid-recall",
+      "suites": [
+        "recall/lexical",
+        "recall/fusion",
+        "recall/budget",
+        "recall/scope"
+      ]
+    },
+    {
+      "capability": "memory-consolidation",
+      "change": "add-memory-consolidation",
+      "suites": [
+        "consolidation/summary",
+        "consolidation/promotion",
+        "consolidation/invalidation"
+      ]
+    },
+    {
+      "capability": "prolog-reasoning",
+      "change": "add-prolog-reasoning",
+      "suites": [
+        "prolog/bounds",
+        "prolog/cancellation",
+        "prolog/proposals"
+      ]
+    },
+    {
+      "capability": "document-authoring",
+      "change": "add-asciidoc-documents",
+      "suites": [
+        "documents/import",
+        "documents/anchors",
+        "documents/preview",
+        "documents/conflicts"
+      ]
+    },
+    {
+      "capability": "agent-memory-api",
+      "change": "add-agent-memory-api",
+      "suites": [
+        "api/cli",
+        "api/mcp",
+        "api/errors"
+      ]
+    },
+    {
+      "capability": "workspace-interface",
+      "change": "add-workspace-ui",
+      "suites": [
+        "ui/snapshot",
+        "ui/edit",
+        "ui/evidence",
+        "ui/render"
+      ]
+    },
+    {
+      "capability": "memory-evaluation",
+      "change": "add-memory-evaluation",
+      "suites": [
+        "evaluation/harness",
+        "evaluation/baselines",
+        "evaluation/reporting"
+      ]
+    }
+  ]
+}

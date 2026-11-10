@@ -26,7 +26,9 @@ the old one. Explicit forgetting suppresses the source and dependent semantic
 copies, including historical reads; deleting a search-index entry alone is
 insufficient.
 
-The record spellings here are illustrative. The implementation task for
-`typed-records` must freeze its schema and add parser/schema/round-trip fixtures.
-The current documentation check verifies links and design structure; it does not
-claim semantic validation of these Preserves examples.
+The record spellings here are illustrative and remain unsupported by any parser.
+The implemented `typed-records` schema is version 1 and is documented, with its
+tagged JSON spelling, in
+[implementation decisions](../docs/implementation-decisions.md#typed-record-profile-decisions).
+Round-trip and rejection fixtures live under `fixtures/evaluation/`. This
+Preserves-text example is not loaded by the evaluation harness.

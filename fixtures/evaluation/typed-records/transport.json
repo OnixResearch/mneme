@@ -1,0 +1,120 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "typed-records/transport",
+  "cases": [
+    {
+      "id": "symbol-survives-json",
+      "expect": "roundtrip",
+      "value": { "t": "symbol", "v": "equal-text" }
+    },
+    {
+      "id": "string-survives-json",
+      "expect": "roundtrip",
+      "value": { "t": "string", "v": "equal-text" }
+    },
+    {
+      "id": "large-integer-survives-json",
+      "expect": "roundtrip",
+      "value": { "t": "int", "v": "1234567890123456789012345678901234567890" }
+    },
+    {
+      "id": "exact-double-nan-payload-survives-json",
+      "expect": "roundtrip",
+      "value": { "t": "double", "bits": "7ff8000000000001" }
+    },
+    {
+      "id": "negative-zero-survives-json",
+      "expect": "roundtrip",
+      "value": { "t": "double", "bits": "8000000000000000" }
+    },
+    {
+      "id": "bytes-survive-json",
+      "expect": "roundtrip",
+      "value": { "t": "bytes", "v": "AAEC/v8=" }
+    },
+    {
+      "id": "record-tag-survives-json",
+      "expect": "roundtrip",
+      "value": {
+        "t": "record",
+        "label": { "t": "symbol", "v": "capture" },
+        "fields": [{ "t": "sequence", "items": [] }]
+      }
+    },
+    {
+      "id": "set-survives-json",
+      "expect": "roundtrip",
+      "value": {
+        "t": "set",
+        "items": [{ "t": "int", "v": "1" }, { "t": "int", "v": "2" }]
+      }
+    },
+    {
+      "id": "non-string-dictionary-keys-survive-json",
+      "expect": "roundtrip",
+      "value": {
+        "t": "dictionary",
+        "entries": [
+          {
+            "t": "entry",
+            "key": { "t": "int", "v": "1" },
+            "value": { "t": "string", "v": "integer key" }
+          },
+          {
+            "t": "entry",
+            "key": { "t": "bytes", "v": "CQ==" },
+            "value": { "t": "symbol", "v": "byte key" }
+          }
+        ]
+      }
+    },
+    {
+      "id": "unknown-valid-time-survives-json",
+      "expect": "roundtrip",
+      "value": {
+        "t": "record",
+        "label": { "t": "symbol", "v": "valid-time" },
+        "fields": [{ "t": "symbol", "v": "unknown" }]
+      }
+    },
+    {
+      "id": "document-envelope-roundtrips",
+      "expect": "document-roundtrip",
+      "document": {
+        "format": "mneme.preserves-tagged-json",
+        "version": 1,
+        "value": { "t": "sequence", "items": [] }
+      }
+    },
+    {
+      "id": "leading-zero-integer-is-rejected",
+      "expect": "reject",
+      "value": { "t": "int", "v": "01" },
+      "errorCode": "invalid-integer-text"
+    },
+    {
+      "id": "noncanonical-base64-is-rejected",
+      "expect": "reject",
+      "value": { "t": "bytes", "v": "Zg=" },
+      "errorCode": "invalid-base64"
+    },
+    {
+      "id": "unknown-tag-is-rejected",
+      "expect": "reject",
+      "value": { "t": "mystery", "v": "x" },
+      "errorCode": "unsupported-value-kind"
+    },
+    {
+      "id": "unversioned-document-is-rejected",
+      "expect": "document-reject",
+      "document": {
+        "format": "mneme.preserves-tagged-json",
+        "version": 2,
+        "value": { "t": "bool", "v": true }
+      },
+      "errorCode": "invalid-tagged-json",
+      "errorPath": "$[\"version\"]"
+    }
+  ]
+}

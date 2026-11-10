@@ -1,13 +1,13 @@
 {
   "formatVersion": 1,
-  "state": "proposal-only",
+  "state": "active",
   "changes": [
     {
       "id": "add-preserves-record-model",
       "capability": "typed-records",
       "phase": 0,
       "dependencies": [],
-      "status": "planned"
+      "status": "in_progress"
     },
     {
       "id": "add-canonical-workspace",
@@ -116,7 +116,7 @@
       "capability": "memory-evaluation",
       "phase": 0,
       "dependencies": [],
-      "status": "planned"
+      "status": "in_progress"
     }
   ]
 }

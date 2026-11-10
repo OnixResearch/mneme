@@ -1,0 +1,54 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "typed-records/schema",
+  "cases": [
+    {
+      "id": "complete-batch-keeps-assertion-proposed",
+      "expect": "valid",
+      "recordFiles": [
+        "typed-records/records/entity.json",
+        "typed-records/records/source-revision.json",
+        "typed-records/records/assertion-proposed.json",
+        "typed-records/records/evidence.json"
+      ],
+      "lifecycle": { "index": 2, "value": "proposed" }
+    },
+    {
+      "id": "unsupported-schema-version-is-field-addressed",
+      "expect": "invalid",
+      "recordFiles": ["typed-records/records/entity-schema-version-2.json"],
+      "errorCode": "unsupported-schema-version",
+      "errorPath": "$[0].schema-version"
+    },
+    {
+      "id": "unknown-record-kind-is-field-addressed",
+      "expect": "invalid",
+      "recordFiles": ["typed-records/records/entity-unknown-kind.json"],
+      "errorCode": "unknown-record-kind",
+      "errorPath": "$[0].kind"
+    },
+    {
+      "id": "inverted-valid-time-is-rejected",
+      "expect": "invalid",
+      "recordFiles": ["typed-records/records/assertion-inverted-validity.json"],
+      "errorCode": "invalid-interval",
+      "errorPath": "$[0].payload.valid-time"
+    },
+    {
+      "id": "reference-kind-mismatch-is-rejected",
+      "expect": "invalid",
+      "recordFiles": [
+        "typed-records/records/entity.json",
+        "typed-records/records/assertion-reference-kind-mismatch.json"
+      ],
+      "errorCode": "reference-kind-mismatch"
+    },
+    {
+      "id": "unresolved-local-reference-is-rejected",
+      "expect": "invalid",
+      "recordFiles": ["typed-records/records/relation.json"],
+      "errorCode": "unresolved-reference"
+    }
+  ]
+}

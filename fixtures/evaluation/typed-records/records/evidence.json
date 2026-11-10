@@ -1,0 +1,37 @@
+{
+  "format": "mneme.preserves-tagged-json",
+  "version": 1,
+  "value": {
+    "t": "record",
+    "label": { "t": "symbol", "v": "mneme-record" },
+    "fields": [
+      { "t": "int", "v": "1" },
+      { "t": "symbol", "v": "evidence" },
+      { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "05050505050505050505050505050505" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e" }] },
+      { "t": "symbol", "v": "none" },
+      { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "project" }, { "t": "string", "v": "cedar" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
+        { "t": "record", "label": { "t": "symbol", "v": "instant" }, "fields": [{ "t": "int", "v": "4" }] },
+        { "t": "int", "v": "4" }
+      ] },
+      { "t": "dictionary", "entries": [
+        { "t": "entry", "key": { "t": "symbol", "v": "assertion" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "04040404040404040404040404040404" }] },
+            { "t": "symbol", "v": "assertion" }
+          ] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "source" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "02020202020202020202020202020202" }] },
+            { "t": "symbol", "v": "source-revision" }
+          ] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "span" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "span" }, "fields": [{ "t": "int", "v": "0" }, { "t": "int", "v": "4" }] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "relation" }, "value": { "t": "symbol", "v": "supports" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "origin" }, "value": { "t": "symbol", "v": "authored-statement" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "ancestry" }, "value": { "t": "set", "items": [] } }
+      ] }
+    ]
+  }
+}

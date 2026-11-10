@@ -1,10 +1,10 @@
 # Development with Nix
 
-Mneme's product implementation is Rust. The repository currently contains its
-specifications and development/loop infrastructure; there is no Cargo application
-or application package yet. The [implementation prompt](prompts/implement-mneme.md)
-requires adding real Rust behavior and Nix packaging in the first implementation
-milestones.
+Mneme's product implementation is Rust. The repository contains the phase-0
+Cargo workspace (`mneme-core`, `mneme-eval`, `mneme-cli`), a Nix application
+package for the `mneme` binary, Rust format/lint/test checks, and the evaluation
+harness. The [implementation prompt](prompts/implement-mneme.md) still requires
+the workspace, evidence, retrieval, API, MCP, and Rats/Iced UI capabilities.
 
 ## Enter the shell
 
@@ -14,6 +14,7 @@ Use a Nix installation with `nix-command` and `flakes` enabled:
 nix develop
 just setup
 just check
+just rust-test
 ```
 
 If those Nix features are not enabled in your configuration, the equivalent entry
@@ -26,7 +27,10 @@ nix --extra-experimental-features 'nix-command flakes' develop
 The shell does not install tools globally or run npm automatically. `just setup`
 installs the pinned OpenSpec development dependencies with lifecycle scripts
 disabled. `just check` validates the specifications, links, plan lifecycle, and
-loop-control tooling. Those checks do not claim a running application exists.
+loop-control tooling and runs Rust formatting and Clippy. `just rust-test` runs
+the locked workspace tests and doctests. `just acceptance-dev` runs the
+evaluation harness and prints unimplemented capabilities; `just acceptance` is
+the strict behavioral gate.
 
 For direnv users, `.envrc` contains `use flake`; run `direnv allow` once after
 reviewing the file. OMP remains your existing user-managed installation. Launch
@@ -41,7 +45,7 @@ it inside the development shell so its build commands inherit the pinned tools.
 | Rust compiler and Cargo | Rust 1.99.1 in rust-toolchain.toml |
 | rustfmt, Clippy, rust-analyzer, Rust sources | Components from the same Rust toolchain |
 | OpenSpec | Version 1.17.0 and npm integrity records in package-lock.json |
-| Project dependencies | Cargo.lock once the application workspace exists |
+| Project dependencies | `Cargo.lock`; Nix checks vendor the locked crates |
 
 The shell also supplies Node 22 for development tooling, Git, jq, ripgrep, fd,
 just, nixfmt, pkg-config, OpenSSL, and SQLite. The Linux shell additionally supplies the
@@ -58,16 +62,21 @@ The Intel Darwin target is limited by the selected Nixpkgs support window.
 
 ```sh
 just setup                      # npm ci for planning tools
-just check                      # specification, documentation, tooling tests
+just check                      # planning checks, Rust format and Clippy
+just rust-test                  # locked workspace tests and doctests
+just acceptance                 # strict behavioral/acceptance gate
+just acceptance-dev             # acceptance report with explicit gaps
 just specs                      # active OpenSpec changes
 just status                     # artifact status
-nix fmt -- flake.nix             # format the Nix flake
+nix build .#default             # the mneme CLI application
+nix fmt -- flake.nix            # format the Nix flake
 nix flake check --no-write-lock-file
 ```
 
-At this stage the Nix checks cover structural documentation and the loop
-controller. The full OpenSpec validation runs through `just check` after setup.
-There is intentionally no default application package or dummy executable.
+The Nix checks cover structural documentation, the loop controller, Rust
+formatting, and locked Clippy/workspace tests. The default package builds the
+real `mneme` binary. The full OpenSpec validation runs through `just check`
+after setup.
 
 Useful evaluation commands are:
 
@@ -81,24 +90,26 @@ nix develop --command rust-analyzer --version
 
 ## Build contract for implementation
 
-The implementation loop must add a real Cargo workspace and a
-`packages.<system>.default` that builds the application using the same toolchain
-as the shell. A typical starting point is
-`pkgs.makeRustPlatform { cargo = rustToolchain; rustc = rustToolchain; }` with
-`buildRustPackage` and the committed Cargo lock. A pinned Crane input is also
-acceptable when it earns its additional complexity. Resolve dependency hashes
-from the actual locked inputs, never placeholder hashes.
+`packages.<system>.default` builds the Cargo workspace with the same pinned
+toolchain as the shell, using `pkgs.makeRustPlatform` and `buildRustPackage` with
+the committed Cargo lock. Dependency hashes come from the actual locked inputs;
+no placeholder hashes exist. When SQLite-backed storage and the Rats/Iced UI
+land, their build inputs and the installed-binary runtime wrapper must be added
+here with real evidence.
 
 Required completion commands are recorded by `scripts/loop-state.mjs`; they
 include locked workspace tests, doctests, formatting, Clippy, `just acceptance`,
 `nix build --no-link .#default`, and `nix flake check --no-write-lock-file`.
 The future `just acceptance` recipe must exercise production CLI/MCP/UI behavior,
-recovery, scope and erasure, and evaluation reports. It is deliberately absent
-until implemented, so the planning scaffold cannot satisfy the application gate.
+recovery, scope and erasure, and evaluation reports. The recipe exists now and
+runs the real `mneme` evaluation harness; it fails while required capabilities
+remain unimplemented, so the planning scaffold cannot satisfy the application
+gate.
 
-Extend Nix checks with actual Rust build/test/lint checks when code is added.
-Preserve the existing documentation and loop-control checks. Keep generated
-build outputs in ignored directories; never ignore source files to hide failures.
+Nix checks include Rust formatting and locked Clippy/workspace tests. Preserve
+the existing documentation and loop-control checks, and extend the Rust checks
+with new suites as capabilities are added. Keep generated build outputs in
+ignored directories; never ignore source files to hide failures.
 
 ## Update dependencies deliberately
 

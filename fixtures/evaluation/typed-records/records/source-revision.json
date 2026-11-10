@@ -1,0 +1,41 @@
+{
+  "format": "mneme.preserves-tagged-json",
+  "version": 1,
+  "value": {
+    "t": "record",
+    "label": { "t": "symbol", "v": "mneme-record" },
+    "fields": [
+      { "t": "int", "v": "1" },
+      { "t": "symbol", "v": "source-revision" },
+      { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "02020202020202020202020202020202" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "revision-id" }, "fields": [{ "t": "string", "v": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b" }] },
+      { "t": "symbol", "v": "none" },
+      { "t": "record", "label": { "t": "symbol", "v": "scope" }, "fields": [{ "t": "symbol", "v": "project" }, { "t": "string", "v": "cedar" }] },
+      { "t": "record", "label": { "t": "symbol", "v": "recorded-time" }, "fields": [
+        { "t": "record", "label": { "t": "symbol", "v": "instant" }, "fields": [{ "t": "int", "v": "2" }] },
+        { "t": "int", "v": "2" }
+      ] },
+      { "t": "dictionary", "entries": [
+        { "t": "entry", "key": { "t": "symbol", "v": "content" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "source-content" }, "fields": [
+            { "t": "symbol", "v": "retained" },
+            { "t": "record", "label": { "t": "symbol", "v": "digest" }, "fields": [
+              { "t": "symbol", "v": "sha256" },
+              { "t": "symbol", "v": "raw-bytes-v1" },
+              { "t": "symbol", "v": "source-bytes" },
+              { "t": "bytes", "v": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
+            ] },
+            { "t": "int", "v": "20" },
+            { "t": "symbol", "v": "text/asciidoc" }
+          ] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "acquisition" }, "value": { "t": "symbol", "v": "authored" } },
+        { "t": "entry", "key": { "t": "symbol", "v": "entity" }, "value": {
+          "t": "record", "label": { "t": "symbol", "v": "local-ref" }, "fields": [
+            { "t": "record", "label": { "t": "symbol", "v": "record-id" }, "fields": [{ "t": "string", "v": "01010101010101010101010101010101" }] },
+            { "t": "symbol", "v": "entity" }
+          ] } },
+        { "t": "entry", "key": { "t": "symbol", "v": "path-hint" }, "value": { "t": "string", "v": "project.adoc" } }
+      ] }
+    ]
+  }
+}

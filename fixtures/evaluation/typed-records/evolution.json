@@ -1,0 +1,46 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "typed-records/evolution",
+  "cases": [
+    {
+      "id": "retained-extension-is-preserved",
+      "expect": "extension-retained",
+      "recordFile": "typed-records/records/entity-extension.json",
+      "extension": "future-extension"
+    },
+    {
+      "id": "older-editor-refuses-to-drop-extension",
+      "expect": "editor-refuses",
+      "recordFile": "typed-records/records/entity-extension.json",
+      "extension": "future-extension",
+      "supported": ["entity-type", "label", "properties"],
+      "errorCode": "unsupported-extension",
+      "errorPath": "$.payload[\"future-extension\"]"
+    },
+    {
+      "id": "migration-records-lineage-and-preserves-lifecycle",
+      "expect": "migration-succeeds",
+      "recordFile": "typed-records/records/assertion-proposed.json",
+      "targetRevision": "14141414141414141414141414141414"
+    },
+    {
+      "id": "migration-missing-target-field-commits-nothing",
+      "expect": "migration-fails",
+      "recordFile": "typed-records/records/assertion-proposed.json",
+      "targetVersion": 2,
+      "targetRevision": "22222222222222222222222222222222",
+      "errorCode": "missing-field",
+      "errorPath": "$.payload.extraction"
+    },
+    {
+      "id": "migration-to-unregistered-version-is-refused",
+      "expect": "migration-fails",
+      "recordFile": "typed-records/records/assertion-proposed.json",
+      "targetVersion": 3,
+      "targetRevision": "33333333333333333333333333333333",
+      "errorCode": "unsupported-schema-version",
+      "errorPath": "$.schema-version"
+    }
+  ]
+}

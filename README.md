@@ -7,14 +7,18 @@ knowledge, evidence, relational views, and bounded reasoning in one local
 workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
-**Status: specification and development setup.** This repository contains twelve
-OpenSpec change proposals, a pinned Rust/Nix development shell, an OMP
-implementation loop, architecture decisions, synthetic examples, and planning
-checks. There is no application binary, implemented memory service, or benchmark
-result yet. All product implementation tasks remain open.
+**Status: phase 0 implementation under way.** The versioned typed-record
+contract and the staged evaluation-harness scaffold are implemented in Rust:
+a `mneme` CLI can validate and digest record batches, convert between tagged
+JSON and canonical Preserves binary, and run the evaluation suites. Eleven of
+the twelve OpenSpec changes remain unimplemented; `just acceptance` fails
+honestly while their required suites are absent. See the
+[coverage map](docs/implementation-coverage.md) for the exact verified
+obligations and [progress log](docs/implementation-progress.md) for the current
+slice.
 
-The product will be implemented in **Rust**, including the desktop UI, CLI, MCP
-service, storage, and reasoning adapters. The UI uses
+The product is implemented in **Rust**, including the desktop UI, CLI, MCP
+service, storage, and reasoning adapters. The UI will use
 [brittonr/rats](https://github.com/brittonr/rats), with Ratcore and its native Iced
 widgets. Node is development tooling only.
 
@@ -55,7 +59,8 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an unchecked implementation task list.
+and an implementation task list. The `typed-records` capability's tasks are
+checked with executable evidence; the others remain open.
 
 | Change | Capability |
 | --- | --- |
@@ -72,9 +77,10 @@ and an unchecked implementation task list.
 | [add-workspace-ui](openspec/changes/add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
 | [add-memory-evaluation](openspec/changes/add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
-These are proposed capabilities under `openspec/changes/`. The
+These capabilities remain active under `openspec/changes/`. The
 [baseline spec directory](openspec/specs/README.md) is intentionally unpopulated:
-archiving a change before implementation would misrepresent the project's state.
+archiving a change before implementation would misrepresent the project's state,
+and the first implemented capability has not been archived yet.
 
 ## Develop with Nix
 
@@ -87,13 +93,34 @@ for OpenSpec **1.17.0**, SQLite, OpenSSL, pkg-config, Git, and just.
 nix develop
 just setup
 just check
+just rust-test
+just acceptance-dev
 just specs
 ```
 
+`just check` keeps the planning checks and adds Rust formatting and Clippy.
+`just rust-test` runs the locked workspace tests and doctests. `just
+acceptance-dev` runs the evaluation harness and reports passing, failing,
+skipped and unimplemented capabilities without claiming completion; strict
+`just acceptance` exits non-zero until every required suite exists.
+
+The phase-0 `mneme` binary can be exercised directly:
+
+```bash
+cargo run -p mneme-cli -- transport check fixtures/evaluation/typed-records/records/entity.json
+cargo run -p mneme-cli -- record validate fixtures/evaluation/typed-records/records/entity.json
+cargo run -p mneme-cli -- record digest fixtures/evaluation/typed-records/records/assertion-proposed.json
+cargo run -p mneme-cli -- eval run --allow-incomplete
+```
+
+These commands implement typed-record transport, validation and content
+identity only. Record/recall/explain/revise/resume/forget, storage, MCP and the
+desktop UI arrive with later capabilities.
+
 Optional direnv integration is supplied by `.envrc`; enable it with `direnv allow`
 if you use direnv. See the [development guide](development.md) for checks,
-platform coverage, and the distinction between today's planning checks and the
-application package the loop must build.
+platform coverage, the application package, and the difference between planning
+checks and behavioral acceptance.
 
 ## Run the implementation loop
 

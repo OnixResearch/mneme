@@ -1,0 +1,40 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "typed-records/time",
+  "cases": [
+    {
+      "id": "unknown-validity-is-not-the-epoch",
+      "expect": "unknown-validity-retained",
+      "value": {
+        "t": "record",
+        "label": { "t": "symbol", "v": "valid-time" },
+        "fields": [{ "t": "symbol", "v": "unknown" }]
+      }
+    },
+    {
+      "id": "unknown-and-always-valid-remain-distinct",
+      "expect": "distinct-validity",
+      "left": {
+        "t": "record",
+        "label": { "t": "symbol", "v": "valid-time" },
+        "fields": [{ "t": "symbol", "v": "unknown" }]
+      },
+      "right": {
+        "t": "record",
+        "label": { "t": "symbol", "v": "valid-time" },
+        "fields": [
+          { "t": "symbol", "v": "open" },
+          { "t": "symbol", "v": "open" }
+        ]
+      }
+    },
+    {
+      "id": "inverted-validity-is-field-addressed",
+      "expect": "invalid",
+      "valueFile": "typed-records/records/assertion-inverted-validity.json",
+      "errorCode": "invalid-interval",
+      "errorPath": "$[0].payload.valid-time"
+    }
+  ]
+}

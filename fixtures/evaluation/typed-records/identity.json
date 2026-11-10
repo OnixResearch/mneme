@@ -1,0 +1,31 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "typed-records/identity",
+  "cases": [
+    {
+      "id": "equal-content-records-remain-distinct",
+      "expect": "distinct-identities",
+      "leftFile": "typed-records/records/entity.json",
+      "rightFile": "typed-records/records/entity-other-id.json"
+    },
+    {
+      "id": "rename-preserves-identity-and-incoming-references",
+      "expect": "preserves-identity",
+      "beforeFiles": [
+        "typed-records/records/entity.json",
+        "typed-records/records/source-revision.json",
+        "typed-records/records/document-v1.json",
+        "typed-records/records/relation.json"
+      ],
+      "afterFiles": ["typed-records/records/document-v2.json"],
+      "record": "07070707070707070707070707070707"
+    },
+    {
+      "id": "missing-local-target-is-rejected",
+      "expect": "invalid",
+      "recordFiles": ["typed-records/records/relation.json"],
+      "errorCode": "unresolved-reference"
+    }
+  ]
+}
