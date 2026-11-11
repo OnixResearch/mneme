@@ -2174,6 +2174,10 @@ Executed evidence:
   assertion probe produced new findings and exited 1, then was removed.
 - `nix build --no-link .#checks.x86_64-linux.octet-all` passed with the
   committed baseline; the strict `octet` check remains clean.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed fingerprint, including both `octet` and `octet-all`, `nix build`,
+  and `nix flake check` (remote builder `leviathan`). Status recorded
+  `complete`.
 
 Remaining limits: 3216 accepted lint occurrences still exist; they can only be
 removed by real source edits, family by family. The baseline must be regenerated
