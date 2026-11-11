@@ -1982,6 +1982,10 @@ Executed evidence:
 - Xvfb visual review at 1400×920 in dark and light themes: header/cards,
   active note row, rendered preview, note settings, submitted search results,
   links panel, and the full-width Memory workbench.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed fingerprint: specifications, formatting, Clippy, 361 workspace
+  tests, doctests, strict acceptance (189 cases), `nix build`, and
+  `nix flake check` (remote builder `leviathan`). Status recorded `complete`.
 
 Remaining limitations: no icon font or image assets are added, so glyph
 markers are text; monospace falls back to the renderer's default family; the
