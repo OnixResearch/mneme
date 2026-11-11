@@ -1580,6 +1580,35 @@ bounded query, cancellation, finite-term, isolation, and provenance fixtures, or
 record a concrete deferral if neither candidate is available/deployable.
 
 
+## Prolog engine conformance: 2026-11-11
+
+Implemented task 1.2:
+- added `scripts/prolog-engine-conformance.mjs` with identical bounded-query,
+  cancellation, cyclic-term, and clause-provenance probes;
+- built and ran Scryer Prolog 0.10.0 and SWI-Prolog 10.0.2 from the pinned
+  nixpkgs cache;
+- both returned `a b c` for bounded positive enumeration and were terminated by
+  the host deadline on nontermination; both can construct cyclic terms and expose
+  clause bodies but not a complete inference certificate;
+- selected Scryer 0.10.0 for a minimal uncertified positive profile only, with
+  host process isolation, finite-term codec, rule/goal allowlists, no
+  negation/effects, and no supported-assertion acceptance until proof
+  instrumentation exists;
+- recorded the decision and remaining obligations in
+  `docs/prolog-evaluation.md`. Prolog remains disabled.
+
+Executed evidence:
+
+- `node scripts/prolog-engine-conformance.mjs ...` — scryer and swi both passed
+  the bounded query, were SIGTERMed on timeout, reported cyclic terms, and
+  exposed clause bodies.
+- `npm run check` — passed.
+- No Rust code changed; required Prolog suites remain unimplemented.
+
+Next concrete action: implement task 1.3, disabled/enabled capability metadata
+and engine-neutral request/result/proposal types.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

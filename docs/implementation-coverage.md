@@ -891,3 +891,9 @@ the unimplemented `ui/*` acceptance suites.
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
 | 1.1 | Prolog-specific memory-ir reuse/license assessment maps immutable context, restriction/effects, completeness, negative reasoning, evidence/proposals, and the no-cross-engine-callback boundary; no engine selection or source import is assumed | [reuse assessment](reuse.md#prolog-reasoning-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |
+
+## Prolog reasoning (`add-prolog-reasoning`, tasks 1.1–1.2)
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 1.2 | Scryer 0.10.0 and SWI 10.0.2 conformance probes for bounded positive queries, cancellation, cyclic terms, and clause provenance; Scryer selected only for a minimal uncertified positive profile with host isolation, finite-term codec, allowlists, and no negation/effects | `scripts/prolog-engine-conformance.mjs`; [engine evaluation](prolog-evaluation.md) | passed |

@@ -1,0 +1,53 @@
+# Prolog engine evaluation
+
+Status: 2026-11-11. This records an engine-choice decision, not a Prolog
+implementation or benchmark result. Prolog remains disabled.
+
+## Candidates
+
+Built from the repository's pinned nixpkgs:
+
+```sh
+nix build --no-link nixpkgs#scryer-prolog   # 0.10.0
+nix build --no-link nixpkgs#swi-prolog      # 10.0.2
+node scripts/prolog-engine-conformance.mjs \
+  /nix/store/...-scryer-prolog-0.10.0/bin/scryer-prolog \
+  /nix/store/...-swi-prolog-10.0.2/bin/swipl
+```
+
+The conformance script runs the same four probes against each engine with a
+host-enforced process timeout and no persistent state.
+
+| Probe | Scryer 0.10.0 | SWI 10.0.2 | Contract implication |
+| --- | --- | --- | --- |
+| Bounded positive query (`member/2`) | `a b c`, exit 0 | `a b c`, exit 0 | Both support finite positive enumeration. |
+| Nontermination (`repeat, fail`) | SIGTERM at host deadline | SIGTERM at host deadline | Both are containable only through a process boundary; reset is host-owned. |
+| Cyclic term (`X = f(X)`) | reports `cyclic` | reports `cyclic` | The host codec must reject cyclic/rational terms; engine output alone is not finite. |
+| Provenance (`clause/2`) | `a-true`, `b-true` | `a-true`, `b-true` | Clause bodies are visible, but neither provides a complete inference/assumption certificate. |
+| Effect surface | General-purpose engine | General-purpose engine | Host allowlists, not the engine, must exclude file/process/network/dynamic effects. |
+| Deployment | 10.1 MiB unpacked | 34.5 MiB plus runtime deps | Both are deployable from the pinned cache; Scryer has the smaller initial surface. |
+
+## Decision
+
+Select **Scryer Prolog 0.10.0** for the first optional profile:
+
+- positive, allowlisted goals and rules only;
+- finite typed terms with a host codec that rejects cyclic, oversized, and
+  unsupported values;
+- host-owned process isolation, wall-clock/output/solution limits, and reset;
+- requests use one pinned revision/scope/barrier context and preloaded Datalog
+  inputs; no Datalog/Prolog callbacks;
+- no negation, aggregation, dynamic mutation, meta-call, or effectful builtins;
+- engine results remain **uncertified hypotheses** until host-side proof
+  instrumentation is implemented. They cannot enter the supported-assertion
+  acceptance path.
+
+SWI 10.0.2 remains a comparison candidate but is not selected for the initial
+profile: its larger built-in surface and optional tabling features require
+separate conformance proof, which this evaluation did not establish.
+
+Neither engine supplies the complete premise certificate required for supported
+solutions, and both can construct cyclic terms. Those are explicit adapter
+obligations, not properties granted by the engine. The feature remains disabled
+until the engine-neutral types, allowlists, worker isolation, and proof/fallback
+fixtures are implemented.
