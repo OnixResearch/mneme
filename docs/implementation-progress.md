@@ -1508,6 +1508,31 @@ Next concrete action: implement task 3.3, routing procedural proposals to
 separate validators without executing instructions, rules, or suggested tools.
 
 
+## Consolidation procedural validation boundary: 2026-11-11
+
+Implemented task 3.3:
+- procedural proposals are refused by normal assertion acceptance;
+- added a typed `ProcedureValidator` boundary and `validate_procedure` gate that
+  requires the declared validator, supported procedure kind, approval, data-only
+  instruction handling, and no execution claim;
+- added a separate `accept_procedure` command that validates content without
+  executing it and records acceptance only after approval;
+- tests verify worker privileges and procedural content are unchanged, rejected
+  validators cannot accept, and validators claiming execution are refused.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 31 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 295 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 4.1, exercising supported, unsupported,
+disputed, superseded, partial-run, and stale-acceptance fixtures and reporting
+extraction validity, evidence preservation, and downstream task usefulness.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
