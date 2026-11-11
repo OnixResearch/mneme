@@ -872,9 +872,10 @@ the unimplemented `ui/*` acceptance suites.
 | `nix flake check --no-build --no-write-lock-file` | passed |
 | Full `nix build` / `nix flake check` | blocked: shared pool ~500 MiB available; daemon `No space left on device` |
 
-## Memory consolidation (task 1.1)
+## Memory consolidation (tasks 1.1–2.1)
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
 | 1.1 | Consolidation-specific memory-ir reuse/license assessment maps epoch/authority context, bounded completeness, summary admission, and proposal semantics to Mneme-owned implementation boundaries | [reuse assessment](reuse.md#consolidation-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |
 | 1.2 | Job/batch coverage, exact input units, typed proposals, support review, disposition, accepted-assertion references, and acceptance preconditions; fixtures distinguish observations, model-proposed claims, accepted assertions, and procedural suggestions | `mneme-consolidation::{fixture, ConsolidationFixture, ...}`; 5 crate tests covering class separation, unsupported acceptance refusal, complete coverage, accepted lifecycle, and partial coverage | passed |
+| 2.1 | Pinned authorized recall-batch construction retains scope, requested/served revisions, eligibility generation, mode coverage, omissions, truncation, and unpinned candidates; absence/cleanup proposals are refused unless complete declared coverage permits them | `InputBatch::from_recall`, `allows_absence_or_cleanup`, `validate_proposal_against_batch`; `ranked_recall_batch_retains_limitations_and_blocks_cleanup`, `cleanup_requires_complete_coverage` | passed |

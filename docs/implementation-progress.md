@@ -1326,16 +1326,6 @@ Next concrete action: implement task 2.1, authorized pinned input batches and
 retained recall limitations, so top-k omissions and incomplete ranges cannot
 generate absence or cleanup proposals.
 
-## Evidence and handoff
-
-Append the implemented capability, relevant files, commands and actual results,
-remaining limitations, and next actionable task after each meaningful slice.
-Keep application completion distinct from planning-tool and loop-control checks.
-
-Use `node scripts/loop-state.mjs verify` to produce final verification evidence.
-Use the controller's `block` command only for an evidenced external blocker,
-including the concrete next action needed to resume. A blocker is not completion.
-This progress log is mutable and does not itself establish completion.
 
 ## Evaluation archive and consolidation reuse assessment: 2026-11-11
 
@@ -1365,3 +1355,44 @@ Next concrete action: implement consolidation task 1.2, defining job, batch
 coverage, proposal, disposition, and acceptance-precondition types plus fixtures
 that distinguish observations, model-proposed claims, accepted assertions, and
 procedural suggestions.
+
+## Consolidation batch authority and recall limits: 2026-11-11
+
+Implemented task 2.1:
+- `InputBatch::from_recall` builds a pinned batch from an authorized recall
+  response, retaining scope, requested/served revisions, eligibility generation,
+  mode coverage/reasons, omissions, truncation, unpinned candidates, and the
+  data-only boundary;
+- ranked recall is always represented as partial coverage, never as a complete
+  source extent;
+- `allows_absence_or_cleanup` requires complete declared coverage, exhaustive
+  non-truncated results, no omissions, no unpinned candidates, and complete mode
+  coverage;
+- `validate_proposal_against_batch` rejects absence and cleanup operations from
+  incomplete coverage, while ordinary proposals can still use individually
+  validated units;
+- added tests for ranked-recall limitations, blocked cleanup, and cleanup
+  requiring complete coverage.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 7 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 271 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.2, the deterministic first generator and
+optional extractor boundary, with mechanical source identity/span/lineage checks
+and separately recorded semantic-support review.
+
+## Evidence and handoff
+
+Append the implemented capability, relevant files, commands and actual results,
+remaining limitations, and next actionable task after each meaningful slice.
+Keep application completion distinct from planning-tool and loop-control checks.
+
+Use `node scripts/loop-state.mjs verify` to produce final verification evidence.
+Use the controller's `block` command only for an evidenced external blocker,
+including the concrete next action needed to resume. A blocker is not completion.
+This progress log is mutable and does not itself establish completion.
