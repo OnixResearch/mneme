@@ -1407,6 +1407,30 @@ Next concrete action: implement task 2.3, support ancestry deduplication,
 contradiction handling, and separate valid/recorded times.
 
 
+## Consolidation ancestry, contradiction, and time: 2026-11-11
+
+Implemented task 2.3:
+- premises carry explicit ancestry roots and authority; repeated summaries of
+  one source deduplicate to one independent support;
+- proposals carry recorded time separately from assertion valid time;
+- dispute proposals remain pending and do not rewrite an accepted assertion;
+- supersession records prior authority and basis; later ingestion alone is
+  refused for an authored fact, while an explicit correction remains available;
+- added tests for shared-ancestry deduplication, later-ingestion refusal,
+  pending disputes preserving accepted state, and separate valid/recorded time.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 14 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 278 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.4, job limits, cancellation, durable
+progress, retry identity, and interruption coverage/duplication checks.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

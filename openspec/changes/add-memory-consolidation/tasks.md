@@ -9,7 +9,7 @@
 
 - [x] 2.1 Implement authorized pinned input batches and retained recall limitations; verify top-k omissions and incomplete ranges cannot generate absence or cleanup proposals.
 - [x] 2.2 Implement a deterministic first generator and optional extractor boundary; verify source identity/span/lineage mechanically, record semantic-support review separately, and demonstrate that a syntactically valid citation cannot certify an unsupported detail.
-- [ ] 2.3 Implement support ancestry deduplication, contradiction handling, and separate valid/recorded times; verify copied summaries do not increase corroboration and later ingestion alone does not supersede an authored fact.
+- [x] 2.3 Implement support ancestry deduplication, contradiction handling, and separate valid/recorded times; verify copied summaries do not increase corroboration and later ingestion alone does not supersede an authored fact.
 - [ ] 2.4 Implement job limits, cancellation, durable progress, and retry identity; inject interruption between input units to verify no coverage gap or duplicate proposal/acceptance appears.
 
 ## 3. Validate acceptance and preserve boundaries
