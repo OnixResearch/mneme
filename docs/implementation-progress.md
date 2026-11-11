@@ -1053,6 +1053,33 @@ Tasks 2.2–3.4 remain open; `evaluation/*` acceptance suites are still
 unimplemented. Next concrete action: implement task 2.2, stale-writer,
 idempotent-retry, and fault-injected publication/recovery cases.
 
+## Workspace recovery adversaries: 2026-11-11
+
+Implemented task 2.2 by extending the existing workspace suites. Stale-base
+commit checks retain the prior snapshot; idempotent retry returns the original
+revision/sequence without advancing the ledger; changed-payload reuse conflicts.
+Fault boundaries `AfterBlobStaging` and `AfterCommit` cover pre-commit cleanup
+and post-commit publication recovery. Publication divergence preserves an
+external edit and the committed payload.
+
+Added `missing-required-blob-is-not-visible`: after a successful commit, the
+required source blob is removed from disk. Snapshot loading then fails with an
+integrity error rather than exposing a revision with missing required content.
+
+Executed evidence:
+
+- Acceptance development run: workspace/commit 3, idempotency 2, recovery 3,
+  publication 2, barriers 2 passed; totals 122 passed, 0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Tasks 2.3–3.4 remain open; `evaluation/*` acceptance suites are still
+unimplemented. Next concrete action: implement task 2.3, document/evidence
+cases for exact spans, included-source ancestry, generated metadata, safe
+preview, and non-independent copied evidence.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

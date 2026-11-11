@@ -15,6 +15,15 @@
       "publications": [
         { "path": "recovered.adoc", "text": "recovered after restart" }
       ]
+    },
+    {
+      "id": "missing-required-blob-is-not-visible",
+      "expect": "missing-required-blob",
+      "recordFiles": [
+        "typed-records/records/entity.json",
+        "workspace/source-revision.json"
+      ],
+      "sourceFiles": ["workspace/project.adoc"]
     }
   ]
 }

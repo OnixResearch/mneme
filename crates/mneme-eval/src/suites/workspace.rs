@@ -533,6 +533,28 @@ fn run_recovery(root: &Path, case: &Case) -> Result<(), String> {
             }
             Ok(())
         }
+        "missing-required-blob" => {
+            let (temp, mut workspace) = fresh(Box::new(NoFaults))?;
+            let base = workspace.current_revision().map_err(store_text)?;
+            let blobs = source_blobs(root, case)?;
+            let digest = blobs
+                .first()
+                .ok_or_else(|| "missing-required-blob fixture has no source blob".to_owned())?
+                .digest();
+            workspace
+                .commit(command(
+                    base,
+                    "missing-blob",
+                    drafts(root, case)?,
+                    blobs,
+                    Vec::new(),
+                ))
+                .map_err(store_text)?;
+            std::fs::remove_file(blob::blob_path(temp.path(), digest))
+                .map_err(|error| error.to_string())?;
+            let result = workspace.snapshot();
+            expect_error(result, "integrity")
+        }
         other => Err(format!("unknown workspace/recovery expectation {other:?}")),
     }
 }

@@ -591,8 +591,9 @@ shapes and boundaries.
 | 1.2 | Versioned fixture/report envelopes plus backend-adapter and run-manifest schemas; explicit non-pass availability mapping; round-trip/validation tests | `run_manifest::tests::absent_or_unlicensed_backend_is_never_a_pass`; `run_manifest::tests::run_manifest_roundtrips_and_rejects_bad_bounds`; existing harness honesty tests | passed |
 | 1.3 | Independently authored synthetic histories with exact source bytes, stable event IDs, recorded/valid time bounds, scopes, expected spans/quotes, and explicit unknown/unscored labels; deterministic normalization and rejection tests | `histories_load_deterministically_with_exact_bytes_and_labels`; `history::tests::*` | passed |
 | 2.1 | Schema and tagged-transport conformance across core fixtures and CLI `transport check`; valid round trips and deterministic malformed/incompatible rejections | existing `typed-records/schema` and `typed-records/transport` suites; `api/cli` cases `transport-check-roundtrip`, `transport-check-malformed-is-rejected` | passed |
+| 2.2 | Stale-writer rejection, idempotent retry/one logical commit, fault-injected pre/post-commit recovery, publication divergence, and a committed revision with a removed required blob remaining invisible | workspace suites `commit`, `idempotency`, `recovery`, `publication`, `barriers`; recovery case `missing-required-blob-is-not-visible` | passed |
 
-Tasks 2.2–3.4 remain open. The `evaluation/*` acceptance suites are
+Tasks 2.3–3.4 remain open. The `evaluation/*` acceptance suites are
 still unimplemented; this partial schema/history/interface work does not make
 the capability complete.
 
@@ -774,6 +775,16 @@ the unimplemented `ui/*` acceptance suites.
 | Command | Observed result |
 | --- | --- |
 | `cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report /tmp/transport-acceptance.json --allow-incomplete` | `typed-records/schema` 6, `typed-records/transport` 15, `api/cli` 4 cases passed; totals 121 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `nix flake check --no-write-lock-file` | passed |
+| `nix build --no-link .#default` | passed |
+
+## Verification log (2026-11-11 workspace recovery adversaries)
+
+| Command | Observed result |
+| --- | --- |
+| Acceptance development run | workspace/commit 3, idempotency 2, recovery 3, publication 2, barriers 2 passed; totals 122 passed, 0 failed |
 | `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
 | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
 | `nix flake check --no-write-lock-file` | passed |
