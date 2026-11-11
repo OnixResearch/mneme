@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 pub mod fixture;
 pub mod report;
+pub mod run_manifest;
 pub mod suites;
 
 pub use fixture::{
@@ -25,6 +26,10 @@ pub use fixture::{
 pub use report::{
     CapabilityOutcome, CaseOutcome, REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome,
     Totals,
+};
+pub use run_manifest::{
+    BackendAdapterDescriptor, BackendAvailability, RUN_MANIFEST_FORMAT, RUN_SCHEMA_VERSION,
+    ReaderDescriptor, RunManifest,
 };
 
 use fixture::FIXTURE_SCHEMA_VERSION;

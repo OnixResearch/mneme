@@ -19,7 +19,8 @@ previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
 `memory-retrieval`, `agent-memory-api`, `document-authoring`, and
 `add-workspace-ui` changes are implemented and archived; the evaluation change
-has its scaffold, and consolidation and Prolog reasoning remain unimplemented.
+has versioned fixture/run-adapter schemas and a working correctness harness,
+while consolidation and Prolog reasoning remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -61,6 +62,7 @@ for the update protocol and reasoning boundary.
 - [Lion candidate evaluation and observed limits](docs/lion-evaluation.md)
 - [Required Rats UI integration and source pin](docs/rats-integration.md)
 - [Primary references and source review](docs/references.md)
+- [Evaluation fixture, adapter, run, and report schemas](docs/evaluation-schema.md)
 - [Synthetic document and memory example](examples/README.md)
 - [Contributor and agent guidance](AGENTS.md)
 

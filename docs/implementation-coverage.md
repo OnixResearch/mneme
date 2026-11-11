@@ -575,24 +575,42 @@ screen-reader support remains unsupported by the pinned Iced release. The
 archived `ui/*` suites pass; strict acceptance remains incomplete only for
 consolidation, Prolog, and evaluation.
 
-## Capabilities not yet implemented
+## Memory evaluation (`add-memory-evaluation`, partial)
 
-The remaining fully unimplemented capabilities are not mapped scenario by
-scenario because no implementation or executable acceptance evidence exists for
-them. Their required
+Task 1.2 defines versioned backend-adapter and run-manifest contracts in
+`mneme-eval::run_manifest`, alongside the existing fixture and report
+envelopes. The contracts validate format/versions, adapter and reader
+identities, source revisions, license, bounds, fixture-manifest digest, split,
+seed, and time limit. `BackendAvailability::non_pass_status` maps an unavailable
+adapter to `skipped` and an unlicensed adapter to `unimplemented`; availability
+alone is never a pass. The [schema note](evaluation-schema.md) records JSON
+shapes and boundaries.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 1.2 | Versioned fixture/report envelopes plus backend-adapter and run-manifest schemas; explicit non-pass availability mapping; round-trip/validation tests | `run_manifest::tests::absent_or_unlicensed_backend_is_never_a_pass`; `run_manifest::tests::run_manifest_roundtrips_and_rejects_bad_bounds`; existing harness honesty tests | passed |
+
+Tasks 1.3 and 2.1–3.4 remain open. The `evaluation/*` acceptance suites are
+still unimplemented; this partial schema work does not make the capability
+complete.
+
+## Incomplete capabilities
+
+The capabilities below still lack complete executable acceptance evidence; the
+memory-evaluation capability has only the partial schema work above. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring, and
-workspace-interface capabilities are archived; the remaining fully
-unimplemented active capabilities are listed below.
+workspace-interface capabilities are archived; the remaining active
+capabilities are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
-| add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | scaffold only |
+| add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | partial schema/harness; required suites unimplemented |
 
 ## Verification log (2026-11-11)
 
@@ -727,3 +745,14 @@ the unimplemented `ui/*` acceptance suites.
 | `nix flake check --no-write-lock-file` | passed after staging the archive and acceptance fixtures |
 | `nix build --no-link .#default` | passed: native package with the UI acceptance harness |
 | strict acceptance | 119 cases pass; exit 1 only because consolidation, Prolog, and evaluation capabilities remain unimplemented |
+
+## Verification log (2026-11-11 evaluation schemas)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-eval` | passed: schema unit tests plus 4 harness honesty tests |
+| `cargo fmt --all -- --check` | passed |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `npm run check` | passed |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
+| `nix build --no-link .#default` | passed: native package with evaluation schemas |

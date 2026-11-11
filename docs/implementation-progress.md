@@ -975,6 +975,35 @@ Remaining repository work is outside this change: consolidation, bounded
 Prolog, and the evaluation activation/baselines/reporting suites. The plan
 remains `active` until those capabilities are complete.
 
+## Memory evaluation contracts: 2026-11-11
+
+Implemented task 1.2 of `add-memory-evaluation`. Added
+`mneme-eval::run_manifest` with versioned `mneme.backend-adapter` and
+`mneme.run-manifest` contracts. Validation covers format/version, adapter and
+reader identity/source revisions, license, positive bounds, fixture-manifest
+digest, split, and time limit. Backend availability is explicit: `unavailable`
+maps to `skipped`, `unlicensed` maps to `unimplemented`, and `available` alone is
+not a passing result.
+
+The existing fixture and report envelopes remain versioned, and the harness
+honesty tests still prove missing runners/fixtures/yields are unimplemented or
+failed, never passing. Added `docs/evaluation-schema.md` with JSON shapes and
+boundaries. Task 1.3 and tasks 2.1–3.4 remain open; the `evaluation/*`
+acceptance suites are still unimplemented.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-eval` — schema unit tests and 4 harness honesty
+  tests passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 260 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Next concrete action: implement task 1.3, independently authored synthetic
+histories with stable IDs, exact bytes, time bounds, scopes, expected evidence,
+and explicit unknown/unscored labels.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
