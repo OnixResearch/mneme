@@ -4,61 +4,37 @@
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-
-use mneme_core::{
-    Lifecycle, Origin, RecordId, Reference, RevisionId, ScopeClass, ScopeId, SourceSpan, Timestamp,
-    ValidTime, Value,
-};
-use mneme_datalog::{
-    Atom, BuildRequest, CoverageStatus, DatalogError, DatalogService, ExecutionStatus, Limits,
-    Literal, Query, Rule, RuleBundle, Term,
-};
-use mneme_memory::{
-    DecisionKind, Stance, build_assertion_revision, build_decision, build_evidence,
-    build_proposed_assertion, build_source,
-};
-use mneme_retention::{OperationKind, Retention, RetentionRequest, Selector};
-use mneme_store::{
-    CommitCommand, FixedClock, NoFaults, RecordDraft, StoreError, Workspace, WorkspaceConfig,
-};
-use tempfile::TempDir;
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-
-fn scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
+fn scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn other_scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "birch").expect("scope")
+fn other_scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
 }
 
-fn rid(byte: u8) -> RecordId {
-    RecordId::from_bytes([byte; 16])
+fn rid(byte: u8) -> mneme_core::RecordId {
+    mneme_core::RecordId::from_bytes([byte; 16])
 }
 
-fn rev(byte: u8) -> RevisionId {
-    RevisionId::from_bytes([byte; 16])
+fn rev(byte: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([byte; 16])
 }
 
 struct Harness {
-    _temp: TempDir,
-    workspace: Workspace,
+    _temp: tempfile::TempDir,
+    workspace: mneme_store::Workspace,
 }
 
 impl Harness {
     fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let workspace = Workspace::create(
+        let workspace = mneme_store::Workspace::create(
             temp.path(),
-            WorkspaceConfig {
-                clock: Box::new(FixedClock::new(Timestamp::from_nanos(1_000))),
-                faults: Box::new(NoFaults),
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::FixedClock::new(
+                    mneme_core::Timestamp::from_nanos(1_000),
+                )),
+                faults: Box::new(mneme_store::NoFaults),
             },
         )
         .map_err(store_text)?;
@@ -71,7 +47,7 @@ impl Harness {
     fn commit(
         &mut self,
         key: &str,
-        records: Vec<RecordDraft>,
+        records: Vec<mneme_store::RecordDraft>,
         blobs: Vec<mneme_store::SourceBlobDraft>,
     ) -> Result<(), String> {
         let scope = records
@@ -79,7 +55,7 @@ impl Harness {
             .map(|record| record.scope.clone())
             .unwrap_or_else(scope);
         self.workspace
-            .commit(CommitCommand {
+            .commit(mneme_store::CommitCommand {
                 base: self.workspace.current_revision().map_err(store_text)?,
                 actor: "evaluation-runner".to_owned(),
                 scope,
@@ -97,13 +73,13 @@ impl Harness {
     fn add_entity(
         &mut self,
         key: &str,
-        id: RecordId,
-        scope: &ScopeId,
+        id: mneme_core::RecordId,
+        scope: &mneme_core::ScopeId,
         label: &str,
     ) -> Result<(), String> {
         self.commit(
             key,
-            vec![RecordDraft {
+            vec![mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Entity,
                 record_id: id,
@@ -119,14 +95,14 @@ impl Harness {
     fn add_relation(
         &mut self,
         key: &str,
-        id: RecordId,
-        scope: &ScopeId,
-        from: RecordId,
-        to: RecordId,
+        id: mneme_core::RecordId,
+        scope: &mneme_core::ScopeId,
+        from: mneme_core::RecordId,
+        to: mneme_core::RecordId,
     ) -> Result<(), String> {
         self.commit(
             key,
-            vec![RecordDraft {
+            vec![mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Relation,
                 record_id: id,
@@ -141,14 +117,14 @@ impl Harness {
 
     fn build(
         &mut self,
-        bundle: RuleBundle,
-        incomplete: BTreeSet<String>,
-        limits: Limits,
+        bundle: mneme_datalog::RuleBundle,
+        incomplete: std::collections::BTreeSet<String>,
+        limits: mneme_datalog::Limits,
     ) -> Result<mneme_datalog::DatalogBuild, String> {
         let revision = self.workspace.current_revision().map_err(store_text)?;
-        let mut service = DatalogService::new(&mut self.workspace);
+        let mut service = mneme_datalog::DatalogService::new(&mut self.workspace);
         service
-            .build(BuildRequest {
+            .build(mneme_datalog::BuildRequest {
                 actor: "evaluation-runner".to_owned(),
                 scope: scope(),
                 revision,
@@ -164,7 +140,7 @@ impl Harness {
     fn query(
         &mut self,
         build: &mneme_datalog::DatalogBuild,
-        query: Query,
+        query: mneme_datalog::Query,
     ) -> Result<mneme_datalog::QueryResult, String> {
         self.query_raw(build, query).map_err(datalog_text)
     }
@@ -172,9 +148,9 @@ impl Harness {
     fn query_raw(
         &mut self,
         build: &mneme_datalog::DatalogBuild,
-        query: Query,
-    ) -> Result<mneme_datalog::QueryResult, DatalogError> {
-        let mut service = DatalogService::new(&mut self.workspace);
+        query: mneme_datalog::Query,
+    ) -> Result<mneme_datalog::QueryResult, mneme_datalog::DatalogError> {
+        let mut service = mneme_datalog::DatalogService::new(&mut self.workspace);
         service.query_build(build, query)
     }
 }
@@ -183,82 +159,90 @@ fn entity_payload(label: &str) -> mneme_core::Payload {
     mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("entity-type"),
-            Value::symbol("project"),
+            mneme_core::Value::symbol("project"),
         ),
         (
             mneme_core::Symbol::from("label"),
-            Value::string(label.to_owned()),
+            mneme_core::Value::string(label.to_owned()),
         ),
         (
             mneme_core::Symbol::from("properties"),
-            Value::dictionary([]),
+            mneme_core::Value::dictionary([]),
         ),
     ])
 }
 
-fn relation_payload(from: RecordId, to: RecordId) -> mneme_core::Payload {
+fn relation_payload(from: mneme_core::RecordId, to: mneme_core::RecordId) -> mneme_core::Payload {
     mneme_core::Payload::new([
         (
             mneme_core::Symbol::from("relation-type"),
-            Value::symbol("depends"),
+            mneme_core::Value::symbol("depends"),
         ),
         (
             mneme_core::Symbol::from("from"),
-            Reference::local(from, mneme_core::RecordKind::Entity).to_value(),
+            mneme_core::Reference::local(from, mneme_core::RecordKind::Entity).to_value(),
         ),
         (
             mneme_core::Symbol::from("to"),
-            Reference::local(to, mneme_core::RecordKind::Entity).to_value(),
+            mneme_core::Reference::local(to, mneme_core::RecordKind::Entity).to_value(),
         ),
         (
             mneme_core::Symbol::from("properties"),
-            Value::dictionary([]),
+            mneme_core::Value::dictionary([]),
         ),
     ])
 }
 
-fn atom(predicate: &str, terms: Vec<Term>) -> Atom {
-    Atom::new(predicate, terms)
+fn atom(predicate: &str, terms: Vec<mneme_datalog::Term>) -> mneme_datalog::Atom {
+    mneme_datalog::Atom::new(predicate, terms)
 }
 
-fn var(name: &str) -> Term {
-    Term::var(name)
+fn var(name: &str) -> mneme_datalog::Term {
+    mneme_datalog::Term::var(name)
 }
 
-fn constant(value: Value) -> Term {
-    Term::constant(value)
+fn constant(value: mneme_core::Value) -> mneme_datalog::Term {
+    mneme_datalog::Term::constant(value)
 }
 
-fn bundle(rules: Vec<Rule>, complete: &[&str]) -> RuleBundle {
-    RuleBundle::new(
+fn bundle(rules: Vec<mneme_datalog::Rule>, complete: &[&str]) -> mneme_datalog::RuleBundle {
+    mneme_datalog::RuleBundle::new(
         "base",
         "1",
         3,
-        BTreeMap::from([("entity".to_owned(), 3), ("relation".to_owned(), 3)]),
+        std::collections::BTreeMap::from([("entity".to_owned(), 3), ("relation".to_owned(), 3)]),
         complete.iter().map(|name| (*name).to_owned()).collect(),
         rules,
     )
 }
 
-fn path_bundle() -> RuleBundle {
+fn path_bundle() -> mneme_datalog::RuleBundle {
     bundle(
         vec![
-            Rule::new(
+            mneme_datalog::Rule::new(
                 "edge",
                 atom("path", vec![var("x"), var("y")]),
-                vec![Literal::Positive(atom(
+                vec![mneme_datalog::Literal::Positive(atom(
                     "relation",
-                    vec![constant(Value::symbol("depends")), var("x"), var("y")],
+                    vec![
+                        constant(mneme_core::Value::symbol("depends")),
+                        var("x"),
+                        var("y"),
+                    ],
                 ))],
             ),
-            Rule::new(
+            mneme_datalog::Rule::new(
                 "reach",
                 atom("path", vec![var("x"), var("y")]),
                 vec![
-                    Literal::Positive(atom("path", vec![var("x"), var("z")])),
-                    Literal::Positive(atom(
+                    mneme_datalog::Literal::Positive(atom("path", vec![var("x"), var("z")])),
+                    mneme_datalog::Literal::Positive(atom(
                         "relation",
-                        vec![constant(Value::symbol("depends")), var("z"), var("y")],
+                        vec![
+                            constant(mneme_core::Value::symbol("depends")),
+                            var("z"),
+                            var("y"),
+                        ],
                     )),
                 ],
             ),
@@ -279,7 +263,7 @@ fn add_graph(harness: &mut Harness) -> Result<(), String> {
 fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
     harness.add_entity("assertion-entity", rid(0x10), &scope(), "A")?;
     let source_bytes = b"= Source A\n\nExact source A.\n";
-    let (source_record, source_blob) = build_source(
+    let (source_record, source_blob) = mneme_memory::build_source(
         rid(0x20),
         rev(0x21),
         &scope(),
@@ -290,8 +274,8 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
     )
     .map_err(memory_text)?;
     harness.commit("sources", vec![source_record], vec![source_blob])?;
-    let span = SourceSpan::new(0, 10).expect("span");
-    let evidence = build_evidence(
+    let span = mneme_core::SourceSpan::new(0, 10).expect("span");
+    let evidence = mneme_memory::build_evidence(
         rid(0x30),
         rev(0x31),
         &scope(),
@@ -301,21 +285,22 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
         Some(span),
         Some("a"),
         mneme_memory::SupportRelation::Supports,
-        Origin::AuthoredStatement,
+        mneme_core::Origin::AuthoredStatement,
         &[],
     );
-    let evidence_ref = Reference::local(evidence.record_id, mneme_core::RecordKind::Evidence);
-    let assertion = build_proposed_assertion(
+    let evidence_ref =
+        mneme_core::Reference::local(evidence.record_id, mneme_core::RecordKind::Evidence);
+    let assertion = mneme_memory::build_proposed_assertion(
         rid(0x40),
         rev(0x41),
         &scope(),
         rid(0x10),
         "claim",
-        Value::string("retained"),
-        Stance::Affirm,
-        Origin::AuthoredStatement,
+        mneme_core::Value::string("retained"),
+        mneme_memory::Stance::Affirm,
+        mneme_core::Origin::AuthoredStatement,
         "author",
-        ValidTime::always(),
+        mneme_core::ValidTime::always(),
         &[evidence_ref],
         None,
         None,
@@ -328,11 +313,11 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
         .into_iter()
         .last()
         .expect("assertion revision");
-    let decision = build_decision(
+    let decision = mneme_memory::build_decision(
         rid(0x50),
         rev(0x51),
         &scope(),
-        DecisionKind::Acceptance,
+        mneme_memory::DecisionKind::Acceptance,
         rid(0x40),
         "author",
         "datalog-policy/v1",
@@ -342,31 +327,31 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
         &[],
         &[],
     );
-    let accepted = build_assertion_revision(
+    let accepted = mneme_memory::build_assertion_revision(
         &current,
         rev(0x42),
-        Lifecycle::Accepted,
-        Reference::local(rid(0x50), mneme_core::RecordKind::Decision),
+        mneme_core::Lifecycle::Accepted,
+        mneme_core::Reference::local(rid(0x50), mneme_core::RecordKind::Decision),
         None,
     );
     harness.commit("accept", vec![decision, accepted], Vec::new())
 }
 
-fn claim_bundle() -> RuleBundle {
-    RuleBundle::new(
+fn claim_bundle() -> mneme_datalog::RuleBundle {
+    mneme_datalog::RuleBundle::new(
         "base",
         "1",
         3,
-        BTreeMap::from([("assertion".to_owned(), 4)]),
-        BTreeSet::from(["assertion".to_owned()]),
-        vec![Rule::new(
+        std::collections::BTreeMap::from([("assertion".to_owned(), 4)]),
+        std::collections::BTreeSet::from(["assertion".to_owned()]),
+        vec![mneme_datalog::Rule::new(
             "claim",
             atom("claim", vec![var("subject"), var("value")]),
-            vec![Literal::Positive(atom(
+            vec![mneme_datalog::Literal::Positive(atom(
                 "assertion",
                 vec![
                     var("subject"),
-                    constant(Value::symbol("claim")),
+                    constant(mneme_core::Value::symbol("claim")),
                     var("value"),
                     var("id"),
                 ],
@@ -375,18 +360,24 @@ fn claim_bundle() -> RuleBundle {
     )
 }
 
-fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "positive-recursive-and-scoped" => {
             let mut harness = Harness::new()?;
             add_graph(&mut harness)?;
             harness.add_entity("entity-d", rid(0x13), &other_scope(), "D")?;
             harness.add_relation("edge-cd", rid(0x22), &other_scope(), rid(0x12), rid(0x13))?;
-            let build = harness.build(path_bundle(), BTreeSet::new(), Limits::default())?;
-            if build.status != ExecutionStatus::Complete || build.context.scope != scope() {
+            let build = harness.build(
+                path_bundle(),
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits::default(),
+            )?;
+            if build.status != mneme_datalog::ExecutionStatus::Complete
+                || build.context.scope != scope()
+            {
                 return Err("build did not complete in the authorized scope".to_owned());
             }
-            let result = harness.query(&build, Query::all("path", 100))?;
+            let result = harness.query(&build, mneme_datalog::Query::all("path", 100))?;
             if result.rows.len() != 3 || !result.exhaustive {
                 return Err(format!("unexpected path rows: {}", result.rows.len()));
             }
@@ -410,12 +401,16 @@ fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
             Ok(())
         }
         "generative-head-rejected" => {
-            let generated = Rule::new(
+            let generated = mneme_datalog::Rule::new(
                 "grow",
                 atom("grow", vec![var("next")]),
-                vec![Literal::Positive(atom(
+                vec![mneme_datalog::Literal::Positive(atom(
                     "relation",
-                    vec![constant(Value::symbol("depends")), var("x"), var("y")],
+                    vec![
+                        constant(mneme_core::Value::symbol("depends")),
+                        var("x"),
+                        var("y"),
+                    ],
                 ))],
             );
             let diagnostics = bundle(vec![generated], &[])
@@ -430,15 +425,15 @@ fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
             Ok(())
         }
         "computed-body-recursion-refused" => {
-            let generated = Rule::new(
+            let generated = mneme_datalog::Rule::new(
                 "grow",
                 atom("grow", vec![var("next")]),
                 vec![
-                    Literal::Positive(atom("grow", vec![var("current")])),
-                    Literal::Compare {
+                    mneme_datalog::Literal::Positive(atom("grow", vec![var("current")])),
+                    mneme_datalog::Literal::Compare {
                         op: mneme_datalog::CompareOp::Lt,
                         left: var("current"),
-                        right: constant(Value::string("aaaaa")),
+                        right: constant(mneme_core::Value::string("aaaaa")),
                     },
                 ],
             );
@@ -459,30 +454,37 @@ fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
             let projection_name = format!("datalog:base:{}", scope());
             let revision = harness.workspace.current_revision().map_err(store_text)?;
             let invalid = bundle(
-                vec![Rule::new(
+                vec![mneme_datalog::Rule::new(
                     "unsafe",
                     atom("out", vec![var("unbound")]),
-                    vec![Literal::Positive(atom(
+                    vec![mneme_datalog::Literal::Positive(atom(
                         "relation",
-                        vec![constant(Value::symbol("depends")), var("x"), var("y")],
+                        vec![
+                            constant(mneme_core::Value::symbol("depends")),
+                            var("x"),
+                            var("y"),
+                        ],
                     ))],
                 )],
                 &[],
             );
             let invalid_result = {
-                let mut service = DatalogService::new(&mut harness.workspace);
-                service.build(BuildRequest {
+                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+                service.build(mneme_datalog::BuildRequest {
                     actor: "evaluation-runner".to_owned(),
                     scope: scope(),
                     revision,
                     bundle: invalid,
-                    limits: Limits::default(),
+                    limits: mneme_datalog::Limits::default(),
                     publish: true,
-                    incomplete_extents: BTreeSet::new(),
+                    incomplete_extents: std::collections::BTreeSet::new(),
                     cancellation: None,
                 })
             };
-            if !matches!(invalid_result, Err(DatalogError::InvalidBundle(_))) {
+            if !matches!(
+                invalid_result,
+                Err(mneme_datalog::DatalogError::InvalidBundle(_))
+            ) {
                 return Err("invalid bundle did not fail before publication".to_owned());
             }
             if harness
@@ -494,16 +496,16 @@ fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
                 return Err("invalid build published a projection".to_owned());
             }
             let build = {
-                let mut service = DatalogService::new(&mut harness.workspace);
+                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
                 let build = service
-                    .build(BuildRequest {
+                    .build(mneme_datalog::BuildRequest {
                         actor: "evaluation-runner".to_owned(),
                         scope: scope(),
                         revision,
                         bundle: path_bundle(),
-                        limits: Limits::default(),
+                        limits: mneme_datalog::Limits::default(),
                         publish: false,
-                        incomplete_extents: BTreeSet::new(),
+                        incomplete_extents: std::collections::BTreeSet::new(),
                         cancellation: None,
                     })
                     .map_err(datalog_text)?;
@@ -523,12 +525,12 @@ fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
                 .advance_eligibility_barrier()
                 .map_err(store_text)?;
             let stale = {
-                let mut service = DatalogService::new(&mut harness.workspace);
+                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
                 service.publish_build(&build)
             };
             if !matches!(
                 stale,
-                Err(DatalogError::Store(
+                Err(mneme_datalog::DatalogError::Store(
                     mneme_store::StoreError::BarrierAdvanced { .. }
                 ))
             ) {
@@ -548,27 +550,38 @@ fn run_rules(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "negative-requires-complete-extent" => {
             let mut harness = Harness::new()?;
             add_graph(&mut harness)?;
-            let negation_rule = Rule::new(
+            let negation_rule = mneme_datalog::Rule::new(
                 "isolated",
                 atom("isolated", vec![var("x")]),
                 vec![
-                    Literal::Positive(atom("entity", vec![var("x"), var("t"), var("l")])),
-                    Literal::Negative(atom(
+                    mneme_datalog::Literal::Positive(atom(
+                        "entity",
+                        vec![var("x"), var("t"), var("l")],
+                    )),
+                    mneme_datalog::Literal::Negative(atom(
                         "relation",
-                        vec![constant(Value::symbol("depends")), var("x"), var("x")],
+                        vec![
+                            constant(mneme_core::Value::symbol("depends")),
+                            var("x"),
+                            var("x"),
+                        ],
                     )),
                 ],
             );
             let rules = bundle(vec![negation_rule], &["relation"]);
-            let build = harness.build(rules.clone(), BTreeSet::new(), Limits::default())?;
+            let build = harness.build(
+                rules.clone(),
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits::default(),
+            )?;
             let complete = harness.query(
                 &build,
-                Query {
+                mneme_datalog::Query {
                     predicate: "isolated".to_owned(),
                     constants: vec![Some(rid(0x99).to_value())],
                     limit: 10,
@@ -581,12 +594,12 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
             }
             let incomplete = harness.build(
                 rules,
-                BTreeSet::from(["relation".to_owned()]),
-                Limits::default(),
+                std::collections::BTreeSet::from(["relation".to_owned()]),
+                mneme_datalog::Limits::default(),
             )?;
             let result = harness.query(
                 &incomplete,
-                Query {
+                mneme_datalog::Query {
                     predicate: "isolated".to_owned(),
                     constants: vec![Some(rid(0x99).to_value())],
                     limit: 10,
@@ -598,7 +611,8 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
                 return Err("incomplete extent established absence".to_owned());
             }
             if !result.coverage.iter().any(|coverage| {
-                coverage.predicate == "isolated" && coverage.status == CoverageStatus::Incomplete
+                coverage.predicate == "isolated"
+                    && coverage.status == mneme_datalog::CoverageStatus::Incomplete
             }) {
                 return Err("incomplete coverage was not reported".to_owned());
             }
@@ -607,12 +621,19 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
         "forget-invalidates-projection" => {
             let mut harness = Harness::new()?;
             add_assertion_support(&mut harness)?;
-            let old = harness.build(claim_bundle(), BTreeSet::new(), Limits::default())?;
+            let old = harness.build(
+                claim_bundle(),
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits::default(),
+            )?;
             let before = harness.query(
                 &old,
-                Query {
+                mneme_datalog::Query {
                     predicate: "claim".to_owned(),
-                    constants: vec![Some(rid(0x10).to_value()), Some(Value::string("retained"))],
+                    constants: vec![
+                        Some(rid(0x10).to_value()),
+                        Some(mneme_core::Value::string("retained")),
+                    ],
                     limit: 10,
                     allow_stale: false,
                     cancellation: None,
@@ -621,13 +642,13 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
             if before.rows.len() != 1 {
                 return Err("accepted claim was not projected".to_owned());
             }
-            let request = RetentionRequest {
+            let request = mneme_retention::RetentionRequest {
                 actor: "evaluation-runner".to_owned(),
                 scope: scope(),
                 base_revision: harness.workspace.current_revision().map_err(store_text)?,
                 idempotency_key: "forget-source-a".to_owned(),
-                operation: OperationKind::Forget,
-                selector: Selector::Source(rid(0x20)),
+                operation: mneme_retention::OperationKind::Forget,
+                selector: mneme_retention::Selector::Source(rid(0x20)),
                 effective: None,
                 policy: mneme_retention::RetentionPolicy {
                     version: mneme_retention::POLICY_VERSION.to_owned(),
@@ -636,27 +657,31 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
                     retain_withdrawn_evidence_metadata: true,
                 },
             };
-            Retention::new(&mut harness.workspace)
+            mneme_retention::Retention::new(&mut harness.workspace)
                 .execute(request)
                 .map_err(retention_text)?;
-            let rebuilt = harness.build(claim_bundle(), BTreeSet::new(), Limits::default())?;
-            let after = harness.query(&rebuilt, Query::all("claim", 10))?;
+            let rebuilt = harness.build(
+                claim_bundle(),
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits::default(),
+            )?;
+            let after = harness.query(&rebuilt, mneme_datalog::Query::all("claim", 10))?;
             if !after.rows.is_empty() {
                 return Err("forgotten source still produced projection rows".to_owned());
             }
             let publish = {
-                let mut service = DatalogService::new(&mut harness.workspace);
+                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
                 service.publish_build(&old)
             };
             if !matches!(
                 publish,
-                Err(DatalogError::Store(
+                Err(mneme_datalog::DatalogError::Store(
                     mneme_store::StoreError::BarrierAdvanced { .. }
                 ))
             ) {
                 return Err("forgotten source build was published".to_owned());
             }
-            let stale = harness.query_raw(&old, Query::all("claim", 10));
+            let stale = harness.query_raw(&old, mneme_datalog::Query::all("claim", 10));
             if !matches!(
                 stale,
                 Err(mneme_datalog::DatalogError::Store(
@@ -670,11 +695,14 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
         "serialization-distinguishes-empty-incomplete-truncated" => {
             let mut harness = Harness::new()?;
             add_graph(&mut harness)?;
-            let complete_build =
-                harness.build(path_bundle(), BTreeSet::new(), Limits::default())?;
+            let complete_build = harness.build(
+                path_bundle(),
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits::default(),
+            )?;
             let empty = harness.query(
                 &complete_build,
-                Query {
+                mneme_datalog::Query {
                     predicate: "path".to_owned(),
                     constants: vec![Some(rid(0x99).to_value()), Some(rid(0x98).to_value())],
                     limit: 10,
@@ -685,28 +713,36 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
             if !empty.absence_established {
                 return Err("complete empty result did not establish absence".to_owned());
             }
-            let truncated = harness.query(&complete_build, Query::all("path", 1))?;
+            let truncated = harness.query(&complete_build, mneme_datalog::Query::all("path", 1))?;
             if !truncated.truncated || truncated.exhaustive {
                 return Err("row-limited result was not marked truncated".to_owned());
             }
-            let negation_rule = Rule::new(
+            let negation_rule = mneme_datalog::Rule::new(
                 "isolated",
                 atom("isolated", vec![var("x")]),
                 vec![
-                    Literal::Positive(atom("entity", vec![var("x"), var("t"), var("l")])),
-                    Literal::Negative(atom(
+                    mneme_datalog::Literal::Positive(atom(
+                        "entity",
+                        vec![var("x"), var("t"), var("l")],
+                    )),
+                    mneme_datalog::Literal::Negative(atom(
                         "relation",
-                        vec![constant(Value::symbol("depends")), var("x"), var("x")],
+                        vec![
+                            constant(mneme_core::Value::symbol("depends")),
+                            var("x"),
+                            var("x"),
+                        ],
                     )),
                 ],
             );
             let rules = bundle(vec![negation_rule], &["relation"]);
             let incomplete = harness.build(
                 rules,
-                BTreeSet::from(["relation".to_owned()]),
-                Limits::default(),
+                std::collections::BTreeSet::from(["relation".to_owned()]),
+                mneme_datalog::Limits::default(),
             )?;
-            let incomplete = harness.query(&incomplete, Query::all("isolated", 10))?;
+            let incomplete =
+                harness.query(&incomplete, mneme_datalog::Query::all("isolated", 10))?;
             if incomplete.exhaustive || incomplete.absence_established {
                 return Err("incomplete result claimed exhaustiveness or absence".to_owned());
             }
@@ -726,20 +762,20 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "timeout-and-row-cap-no-absence" => {
             let mut harness = Harness::new()?;
             add_graph(&mut harness)?;
             let timed = harness.build(
                 path_bundle(),
-                BTreeSet::new(),
-                Limits {
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits {
                     max_work: 0,
-                    ..Limits::default()
+                    ..mneme_datalog::Limits::default()
                 },
             )?;
-            if timed.status != ExecutionStatus::Timeout {
+            if timed.status != mneme_datalog::ExecutionStatus::Timeout {
                 return Err(format!("expected timeout build, got {:?}", timed.status));
             }
             if timed.limits.max_work != 0 || timed.work == 0 {
@@ -750,7 +786,7 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
             }
             let absent = harness.query(
                 &timed,
-                Query {
+                mneme_datalog::Query {
                     predicate: "path".to_owned(),
                     constants: vec![Some(rid(0x99).to_value()), Some(rid(0x98).to_value())],
                     limit: 10,
@@ -764,8 +800,12 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
             if absent.work != timed.work {
                 return Err("timed-out query reported different work than its build".to_owned());
             }
-            let build = harness.build(path_bundle(), BTreeSet::new(), Limits::default())?;
-            let capped = harness.query(&build, Query::all("path", 1))?;
+            let build = harness.build(
+                path_bundle(),
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits::default(),
+            )?;
+            let capped = harness.query(&build, mneme_datalog::Query::all("path", 1))?;
             if capped.rows.len() != 1
                 || !capped.truncated
                 || capped.exhaustive
@@ -784,28 +824,30 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
             let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let revision = harness.workspace.current_revision().map_err(store_text)?;
             let build = {
-                let mut service = DatalogService::new(&mut harness.workspace);
+                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
                 service
-                    .build(BuildRequest {
+                    .build(mneme_datalog::BuildRequest {
                         actor: "evaluation-runner".to_owned(),
                         scope: scope(),
                         revision,
                         bundle: path_bundle(),
-                        limits: Limits::default(),
+                        limits: mneme_datalog::Limits::default(),
                         publish: false,
-                        incomplete_extents: BTreeSet::new(),
+                        incomplete_extents: std::collections::BTreeSet::new(),
                         cancellation: Some(cancellation),
                     })
                     .map_err(datalog_text)?
             };
-            if build.status != ExecutionStatus::Cancelled || build.work > build.limits.max_work {
+            if build.status != mneme_datalog::ExecutionStatus::Cancelled
+                || build.work > build.limits.max_work
+            {
                 return Err(format!(
                     "cancelled build was not bounded: status {:?}, work {}",
                     build.status, build.work
                 ));
             }
-            let result = harness.query(&build, Query::all("path", 10))?;
-            if result.status != ExecutionStatus::Cancelled
+            let result = harness.query(&build, mneme_datalog::Query::all("path", 10))?;
+            if result.status != mneme_datalog::ExecutionStatus::Cancelled
                 || !result.rows.is_empty()
                 || result.exhaustive
                 || result.absence_established
@@ -820,24 +862,25 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
             add_graph(&mut harness)?;
             let build = harness.build(
                 path_bundle(),
-                BTreeSet::new(),
-                Limits {
+                std::collections::BTreeSet::new(),
+                mneme_datalog::Limits {
                     max_recursion_depth: 0,
-                    ..Limits::default()
+                    ..mneme_datalog::Limits::default()
                 },
             )?;
-            if build.status != ExecutionStatus::Partial {
+            if build.status != mneme_datalog::ExecutionStatus::Partial {
                 return Err(format!(
                     "expected partial depth exhaustion, got {:?}",
                     build.status
                 ));
             }
-            let result = harness.query(&build, Query::all("path", 10))?;
+            let result = harness.query(&build, mneme_datalog::Query::all("path", 10))?;
             if result.exhaustive || result.absence_established {
                 return Err("depth exhaustion claimed completeness or absence".to_owned());
             }
             if !result.coverage.iter().any(|coverage| {
-                coverage.predicate == "path" && coverage.status == CoverageStatus::Incomplete
+                coverage.predicate == "path"
+                    && coverage.status == mneme_datalog::CoverageStatus::Incomplete
             }) {
                 return Err("depth exhaustion did not mark path coverage incomplete".to_owned());
             }
@@ -847,11 +890,11 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn store_text(error: StoreError) -> String {
+fn store_text(error: mneme_store::StoreError) -> String {
     error.to_string()
 }
 
-fn datalog_text(error: DatalogError) -> String {
+fn datalog_text(error: mneme_datalog::DatalogError) -> String {
     error.to_string()
 }
 
@@ -864,31 +907,36 @@ fn retention_text(error: mneme_retention::RetentionError) -> String {
 }
 
 fn load_and_run(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&Path, &Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run(root, &case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(suite, capability, outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases(
+        suite, capability, outcomes,
+    ))
 }
 
 /// Rule safety, recursion, scope, and support suite.
-pub fn rules(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn rules(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "datalog/rules", "datalog-views", run_rules)
 }
 
 /// Complete-extent and deletion barrier suite.
 pub fn completeness(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
-) -> Result<SuiteOutcome, HarnessError> {
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -899,7 +947,10 @@ pub fn completeness(
 }
 
 /// Timeout, cancellation, and row-bound suite.
-pub fn limits(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn limits(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

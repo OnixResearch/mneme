@@ -446,7 +446,7 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
                 Batch::Single(single) => vec![single],
                 Batch::Many(many) => many,
             };
-            let mut records = Vec::new();
+            let mut records = Vec::with_capacity(values.len());
             for value in values {
                 let envelope = mneme_core::validate_record_value(
                     &value,

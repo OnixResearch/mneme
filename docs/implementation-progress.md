@@ -2191,7 +2191,7 @@ Archived:
 ## Octet debt burn-down: 2026-11-11
 
 Started the real rewrite pass against the all-lint baseline. Accepted findings
-fell from **3216 occurrences / 2768 identities** to **1221 / 1114** without
+fell from **3216 occurrences / 2768 identities** to **906 / 853** without
 disabling a lint.
 
 Rewrites and narrow boundary fixes:
@@ -2216,8 +2216,8 @@ Rewrites and narrow boundary fixes:
 - `platform_dependent_cast`: base64 and span conversions use `usize::from` or
   checked `try_from`.
 
-Remaining accepted debt (1114 identities): `non_trait_imports` 603,
-`path_segment_repetition` 144, `unbounded_collection_growth` 141,
+Remaining accepted debt (853 identities): `non_trait_imports` 297,
+`path_segment_repetition` 144, `unbounded_collection_growth` 132,
 `function_length` 131, `explicit_defaults` 87, `excessive_file_length` 74,
 `too_many_parameters` 24, `no_recursion` 14, `nested_conditionals` 3.
 
@@ -2240,6 +2240,12 @@ Third pass: `WorkspaceConfig`, `RetentionPolicy`, `DocumentPolicy`, and
 `RenderConfig` call sites now construct explicit values instead of calling
 `Default` (171 -> 87 explicit-default findings), and the resulting unused
 imports were removed.
+
+Fourth pass: a second reference-based import sweep qualified another 234
+non-trait imports in domain, prolog, consolidation, and eval files
+(603 -> 297); files whose macro tokens or already-qualified paths made the
+sweep unsafe were reverted. Nine collection-growth findings were cleared with
+input-length reservations in the API, consolidation generator/job, and CLI.
 
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,

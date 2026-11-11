@@ -122,7 +122,7 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
             let record = parse_record(&record)?;
             let memory = Memory::new(&mut workspace);
             let revisions = memory.revisions(record).map_err(memory_error)?;
-            let mut entries = Vec::new();
+            let mut entries = Vec::with_capacity(revisions.len());
             for envelope in revisions {
                 let entry = match AssertionView::parse(envelope.clone()) {
                     Ok(assertion) => json!({

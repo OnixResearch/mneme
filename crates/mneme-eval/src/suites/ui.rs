@@ -6,55 +6,37 @@
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
-
-use mneme_core::{
-    RecordId, Reference, RevisionId, ScopeClass, ScopeId, SourceSpan, Symbol, Timestamp, ValidTime,
-    Value,
-};
-use mneme_desktop::model::{ClaimInspector, Selection, UiError, WorkspaceController};
-use mneme_doc::{Documents, ImportRequest};
-use mneme_memory::{
-    Memory, MemoryBatch, Origin, Stance, SupportRelation, build_evidence, build_proposed_assertion,
-};
-use mneme_retention::{OperationKind, Retention, RetentionRequest, Selector};
-use mneme_store::{CommitCommand, FixedClock, NoFaults, Workspace, WorkspaceConfig, blob};
-use tempfile::TempDir;
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-
-fn scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
+fn scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn other_scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "birch").expect("scope")
+fn other_scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
 }
 
-fn rev(byte: u8) -> RevisionId {
-    RevisionId::from_bytes([byte; 16])
+fn rev(byte: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([byte; 16])
 }
 
 struct Harness {
-    _temp: TempDir,
-    root: PathBuf,
-    document: RecordId,
-    source: RecordId,
-    source_revision: RevisionId,
+    _temp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    document: mneme_core::RecordId,
+    source: mneme_core::RecordId,
+    source_revision: mneme_core::RevisionId,
 }
 
 impl Harness {
     fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let root = temp.path().to_path_buf();
-        let mut workspace = Workspace::create(
+        let mut workspace = mneme_store::Workspace::create(
             &root,
-            WorkspaceConfig {
-                clock: Box::new(FixedClock::new(Timestamp::from_nanos(1_000))),
-                faults: Box::new(NoFaults),
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::FixedClock::new(
+                    mneme_core::Timestamp::from_nanos(1_000),
+                )),
+                faults: Box::new(mneme_store::NoFaults),
             },
         )
         .map_err(|error| error.to_string())?;
@@ -62,7 +44,7 @@ impl Harness {
             .current_revision()
             .map_err(|error| error.to_string())?;
         workspace
-            .commit(CommitCommand {
+            .commit(mneme_store::CommitCommand {
                 base,
                 actor: "ui-eval".to_owned(),
                 scope: scope(),
@@ -77,10 +59,10 @@ impl Harness {
                     payload: {
                         let mut payload = mneme_core::fixtures::entity().payload;
                         payload.insert(
-                            Symbol::from("properties"),
-                            Value::symbol_dictionary([(
-                                Symbol::from("owner"),
-                                Value::string("alice"),
+                            mneme_core::Symbol::from("properties"),
+                            mneme_core::Value::symbol_dictionary([(
+                                mneme_core::Symbol::from("owner"),
+                                mneme_core::Value::string("alice"),
                             )]),
                         );
                         payload
@@ -96,13 +78,13 @@ impl Harness {
             "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
             mneme_core::fixtures::entity_id().to_hex()
         );
-        blob::publish_working_file(&root, "docs/notes.adoc", source_text.as_bytes())
+        mneme_store::blob::publish_working_file(&root, "docs/notes.adoc", source_text.as_bytes())
             .map_err(|error| error.to_string())?;
         let base = workspace
             .current_revision()
             .map_err(|error| error.to_string())?;
-        let imported = Documents::new(&mut workspace)
-            .import_working_file(ImportRequest {
+        let imported = mneme_doc::Documents::new(&mut workspace)
+            .import_working_file(mneme_doc::ImportRequest {
                 actor: "ui-eval".to_owned(),
                 scope: scope(),
                 base_revision: base,
@@ -126,12 +108,12 @@ impl Harness {
                 },
             })
             .map_err(|error| error.to_string())?;
-        let source = Documents::new(&mut workspace)
+        let source = mneme_doc::Documents::new(&mut workspace)
             .document(imported.document_id)
             .map_err(|error| error.to_string())?
             .source
             .source;
-        let source_revision = Documents::new(&mut workspace)
+        let source_revision = mneme_doc::Documents::new(&mut workspace)
             .document(imported.document_id)
             .map_err(|error| error.to_string())?
             .source
@@ -145,13 +127,18 @@ impl Harness {
         })
     }
 
-    fn controller(&self) -> Result<WorkspaceController, String> {
-        WorkspaceController::open(&self.root, "ui-eval", scope(), self.document)
-            .map_err(|error| error.to_string())
+    fn controller(&self) -> Result<mneme_desktop::model::WorkspaceController, String> {
+        mneme_desktop::model::WorkspaceController::open(
+            &self.root,
+            "ui-eval",
+            scope(),
+            self.document,
+        )
+        .map_err(|error| error.to_string())
     }
 
-    fn add_claim(&self) -> Result<RecordId, String> {
-        let mut workspace = Workspace::open(
+    fn add_claim(&self) -> Result<mneme_core::RecordId, String> {
+        let mut workspace = mneme_store::Workspace::open(
             &self.root,
             mneme_store::WorkspaceConfig::new(
                 Box::new(mneme_store::SystemClock),
@@ -159,29 +146,32 @@ impl Harness {
             ),
         )
         .map_err(|error| error.to_string())?;
-        let source = Documents::new(&mut workspace)
+        let source = mneme_doc::Documents::new(&mut workspace)
             .document(self.document)
             .map_err(|error| error.to_string())?
             .source;
-        let assertion = RecordId::from_bytes([0x41; 16]);
-        let evidence = RecordId::from_bytes([0x42; 16]);
-        let span = SourceSpan::new(0, 6).map_err(|error| error.to_string())?;
-        let assertion_draft = build_proposed_assertion(
+        let assertion = mneme_core::RecordId::from_bytes([0x41; 16]);
+        let evidence = mneme_core::RecordId::from_bytes([0x42; 16]);
+        let span = mneme_core::SourceSpan::new(0, 6).map_err(|error| error.to_string())?;
+        let assertion_draft = mneme_memory::build_proposed_assertion(
             assertion,
             rev(0x41),
             &scope(),
             mneme_core::fixtures::entity_id(),
             "storage-engine",
-            Value::string("SQLite"),
-            Stance::Affirm,
-            Origin::AuthoredStatement,
+            mneme_core::Value::string("SQLite"),
+            mneme_memory::Stance::Affirm,
+            mneme_memory::Origin::AuthoredStatement,
             "ui-eval",
-            ValidTime::since(Timestamp::from_nanos(10)),
-            &[Reference::local(evidence, mneme_core::RecordKind::Evidence)],
+            mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(10)),
+            &[mneme_core::Reference::local(
+                evidence,
+                mneme_core::RecordKind::Evidence,
+            )],
             None,
             None,
         );
-        let evidence_draft = build_evidence(
+        let evidence_draft = mneme_memory::build_evidence(
             evidence,
             rev(0x42),
             &scope(),
@@ -190,12 +180,12 @@ impl Harness {
             source.revision,
             Some(span),
             None,
-            SupportRelation::Supports,
-            Origin::AuthoredStatement,
+            mneme_memory::SupportRelation::Supports,
+            mneme_memory::Origin::AuthoredStatement,
             &[],
         );
-        Memory::new(&mut workspace)
-            .commit(MemoryBatch {
+        mneme_memory::Memory::new(&mut workspace)
+            .commit(mneme_memory::MemoryBatch {
                 actor: "ui-eval".to_owned(),
                 scope: scope(),
                 idempotency_key: "claim".to_owned(),
@@ -208,7 +198,7 @@ impl Harness {
     }
 
     fn add_entity(&self) -> Result<(), String> {
-        let mut workspace = Workspace::open(
+        let mut workspace = mneme_store::Workspace::open(
             &self.root,
             mneme_store::WorkspaceConfig::new(
                 Box::new(mneme_store::SystemClock),
@@ -220,7 +210,7 @@ impl Harness {
             .current_revision()
             .map_err(|error| error.to_string())?;
         workspace
-            .commit(CommitCommand {
+            .commit(mneme_store::CommitCommand {
                 base,
                 actor: "ui-eval".to_owned(),
                 scope: scope(),
@@ -228,7 +218,7 @@ impl Harness {
                 records: vec![mneme_store::RecordDraft {
                     schema_version: 1,
                     kind: mneme_core::RecordKind::Entity,
-                    record_id: RecordId::from_bytes([0x51; 16]),
+                    record_id: mneme_core::RecordId::from_bytes([0x51; 16]),
                     revision_id: rev(0x51),
                     predecessor: None,
                     scope: scope(),
@@ -244,7 +234,7 @@ impl Harness {
     }
 }
 
-fn run(root: &Path, case: &Case) -> Result<(), String> {
+fn run(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let _ = root;
     match case.expect.as_str() {
         "snapshot-metadata-and-projection" => {
@@ -271,7 +261,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
         }
         "cross-scope-read-denied" => {
             let harness = Harness::new()?;
-            let Err(error) = WorkspaceController::open(
+            let Err(error) = mneme_desktop::model::WorkspaceController::open(
                 &harness.root,
                 "ui-eval",
                 other_scope(),
@@ -279,7 +269,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             ) else {
                 return Err("cross-scope controller open unexpectedly succeeded".to_owned());
             };
-            if !matches!(error, UiError::Denied) {
+            if !matches!(error, mneme_desktop::model::UiError::Denied) {
                 return Err("cross-scope read returned a non-denial error".to_owned());
             }
             Ok(())
@@ -327,7 +317,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
                 .entities
                 .first()
                 .ok_or_else(|| "no entity row".to_owned())?;
-            let selection = Selection {
+            let selection = mneme_desktop::model::Selection {
                 projection: entity.projection.clone(),
                 canonical: entity.canonical,
                 revision: projection.revision,
@@ -335,7 +325,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             };
             let before = controller.state().source.clone();
             controller
-                .edit_property(&selection, "owner", Value::string("bob"))
+                .edit_property(&selection, "owner", mneme_core::Value::string("bob"))
                 .map_err(|error| error.to_string())?;
             if controller.state().source != before {
                 return Err("property edit changed document source".to_owned());
@@ -349,7 +339,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let inspector = controller
                 .claim_inspector(assertion)
                 .map_err(|error| error.to_string())?;
-            let ClaimInspector::Available {
+            let mneme_desktop::model::ClaimInspector::Available {
                 explanation,
                 evidence,
                 ancestry_roots,
@@ -376,7 +366,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let harness = Harness::new()?;
             let assertion = harness.add_claim()?;
             let controller = harness.controller()?;
-            let mut workspace = Workspace::open(
+            let mut workspace = mneme_store::Workspace::open(
                 &harness.root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -387,14 +377,14 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let base = workspace
                 .current_revision()
                 .map_err(|error| error.to_string())?;
-            Retention::new(&mut workspace)
-                .execute(RetentionRequest {
+            mneme_retention::Retention::new(&mut workspace)
+                .execute(mneme_retention::RetentionRequest {
                     actor: "ui-eval".to_owned(),
                     scope: scope(),
                     base_revision: base,
                     idempotency_key: "prune".to_owned(),
-                    operation: OperationKind::SourcePruning,
-                    selector: Selector::Source(harness.source),
+                    operation: mneme_retention::OperationKind::SourcePruning,
+                    selector: mneme_retention::Selector::Source(harness.source),
                     effective: None,
                     policy: mneme_retention::RetentionPolicy {
                         version: mneme_retention::POLICY_VERSION.to_owned(),
@@ -404,7 +394,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
                     },
                 })
                 .map_err(|error| error.to_string())?;
-            let ClaimInspector::Available { evidence, .. } = controller
+            let mneme_desktop::model::ClaimInspector::Available { evidence, .. } = controller
                 .claim_inspector(assertion)
                 .map_err(|error| error.to_string())?
             else {
@@ -422,7 +412,7 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let harness = Harness::new()?;
             let assertion = harness.add_claim()?;
             let controller = harness.controller()?;
-            let mut workspace = Workspace::open(
+            let mut workspace = mneme_store::Workspace::open(
                 &harness.root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -433,14 +423,14 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let base = workspace
                 .current_revision()
                 .map_err(|error| error.to_string())?;
-            Retention::new(&mut workspace)
-                .execute(RetentionRequest {
+            mneme_retention::Retention::new(&mut workspace)
+                .execute(mneme_retention::RetentionRequest {
                     actor: "ui-eval".to_owned(),
                     scope: scope(),
                     base_revision: base,
                     idempotency_key: "forget".to_owned(),
-                    operation: OperationKind::Forget,
-                    selector: Selector::Source(harness.source),
+                    operation: mneme_retention::OperationKind::Forget,
+                    selector: mneme_retention::Selector::Source(harness.source),
                     effective: None,
                     policy: mneme_retention::RetentionPolicy {
                         version: mneme_retention::POLICY_VERSION.to_owned(),
@@ -453,7 +443,10 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let inspector = controller
                 .claim_inspector(assertion)
                 .map_err(|error| error.to_string())?;
-            if !matches!(inspector, ClaimInspector::Unavailable { .. }) {
+            if !matches!(
+                inspector,
+                mneme_desktop::model::ClaimInspector::Unavailable { .. }
+            ) {
                 return Err("forgotten claim was displayed as available".to_owned());
             }
             Ok(())
@@ -470,59 +463,75 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
 }
 
 fn load_and_run(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
-    runner: fn(&Path, &Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    runner: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(root, fixtures, suite, "workspace-interface", runner)
 }
 
 fn load_and_run_as(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
     capability: &str,
-    runner: fn(&Path, &Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    runner: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, suite)? {
-            outcomes.push(finish(&case, runner(root, &case)));
+        for case in crate::suites::load_cases(&fixture.path, suite)? {
+            outcomes.push(crate::suites::finish(&case, runner(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(suite, capability, outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases(
+        suite, capability, outcomes,
+    ))
 }
 
-pub fn snapshot(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn snapshot(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/snapshot", run)
 }
 
-pub fn edit(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn edit(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/edit", run)
 }
 
-pub fn evidence(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn evidence(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/evidence", run)
 }
 
-pub fn render(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn render(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/render", run)
 }
 
 /// The notes-vault shell model over real workspaces and committed sources.
-pub fn notes(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn notes(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(root, fixtures, "ui/notes", "notes-vault", |_, case| {
         run_notes(case)
     })
 }
 
-fn run_notes(case: &Case) -> Result<(), String> {
-    use mneme_desktop::notes::{LinkProblem, Vault};
-    use mneme_desktop::preview::{self, Block, ListKind, Span};
+fn run_notes(case: &crate::fixture::Case) -> Result<(), String> {
+    use mneme_desktop::preview;
 
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    Workspace::create(
+    mneme_store::Workspace::create(
         temp.path(),
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
@@ -530,8 +539,8 @@ fn run_notes(case: &Case) -> Result<(), String> {
         ),
     )
     .map_err(|error| error.to_string())?;
-    let vault = Vault::open(temp.path(), "ui-eval", scope());
-    let other = Vault::open(temp.path(), "ui-eval", other_scope());
+    let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", scope());
+    let other = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", other_scope());
     match case.id.as_str() {
         "vault-lists-created-notes" => {
             vault
@@ -596,7 +605,8 @@ fn run_notes(case: &Case) -> Result<(), String> {
                 .iter()
                 .find(|link| link.target == "Unknown note")
                 .ok_or_else(|| "missing unknown link".to_owned())?;
-            if unresolved.resolved.is_some() || unresolved.problem != Some(LinkProblem::Unresolved)
+            if unresolved.resolved.is_some()
+                || unresolved.problem != Some(mneme_desktop::notes::LinkProblem::Unresolved)
             {
                 return Err("unresolved link was claimed".to_owned());
             }
@@ -638,19 +648,25 @@ fn run_notes(case: &Case) -> Result<(), String> {
             let blocks = preview::parse(
                 "= Title\n\nIntro\n\n== Section\n\n* one\n. two\n\n----\ncode\n----\n\nNOTE: read\n",
             );
-            if !matches!(&blocks[0], Block::Heading { level: 1, .. }) {
+            if !matches!(
+                &blocks[0],
+                mneme_desktop::preview::Block::Heading { level: 1, .. }
+            ) {
                 return Err("missing document heading".to_owned());
             }
-            if !matches!(&blocks[1], Block::Paragraph(_)) {
+            if !matches!(&blocks[1], mneme_desktop::preview::Block::Paragraph(_)) {
                 return Err("missing paragraph".to_owned());
             }
-            if !matches!(&blocks[2], Block::Heading { level: 2, .. }) {
+            if !matches!(
+                &blocks[2],
+                mneme_desktop::preview::Block::Heading { level: 2, .. }
+            ) {
                 return Err("missing section heading".to_owned());
             }
             if !matches!(
                 &blocks[3],
-                Block::List {
-                    kind: ListKind::Bullets,
+                mneme_desktop::preview::Block::List {
+                    kind: mneme_desktop::preview::ListKind::Bullets,
                     ..
                 }
             ) {
@@ -658,43 +674,42 @@ fn run_notes(case: &Case) -> Result<(), String> {
             }
             if !matches!(
                 &blocks[4],
-                Block::List {
-                    kind: ListKind::Ordered,
+                mneme_desktop::preview::Block::List {
+                    kind: mneme_desktop::preview::ListKind::Ordered,
                     ..
                 }
             ) {
                 return Err("missing ordered list".to_owned());
             }
-            if !matches!(&blocks[5], Block::Code { lines, .. } if lines == &["code".to_owned()]) {
+            if !matches!(&blocks[5], mneme_desktop::preview::Block::Code { lines, .. } if lines == &["code".to_owned()])
+            {
                 return Err("missing code block".to_owned());
             }
-            if !matches!(&blocks[6], Block::Admonition { .. }) {
+            if !matches!(&blocks[6], mneme_desktop::preview::Block::Admonition { .. }) {
                 return Err("missing admonition".to_owned());
             }
             Ok(())
         }
         "preview-inline-spans" => {
             let spans = preview::parse_inline("a *bold* _soft_ `code` [[Note]]");
-            if !spans
-                .iter()
-                .any(|span| matches!(span, Span::Strong(text) if text == "bold"))
-            {
+            if !spans.iter().any(
+                |span| matches!(span, mneme_desktop::preview::Span::Strong(text) if text == "bold"),
+            ) {
                 return Err("missing strong span".to_owned());
             }
             if !spans
                 .iter()
-                .any(|span| matches!(span, Span::Emphasis(text) if text == "soft"))
+                .any(|span| matches!(span, mneme_desktop::preview::Span::Emphasis(text) if text == "soft"))
             {
                 return Err("missing emphasis span".to_owned());
             }
-            if !spans
-                .iter()
-                .any(|span| matches!(span, Span::Code(text) if text == "code"))
-            {
+            if !spans.iter().any(
+                |span| matches!(span, mneme_desktop::preview::Span::Code(text) if text == "code"),
+            ) {
                 return Err("missing code span".to_owned());
             }
             if !spans.iter().any(
-                |span| matches!(span, Span::Link { target, wiki: true, .. } if target == "Note"),
+                |span| matches!(span, mneme_desktop::preview::Span::Link { target, wiki: true, .. } if target == "Note"),
             ) {
                 return Err("missing wiki link span".to_owned());
             }
@@ -721,9 +736,9 @@ fn run_notes(case: &Case) -> Result<(), String> {
 
 /// The note-management vault model over real workspaces and commits.
 pub fn note_management(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
-) -> Result<SuiteOutcome, HarnessError> {
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(
         root,
         fixtures,
@@ -733,11 +748,9 @@ pub fn note_management(
     )
 }
 
-fn run_note_management(case: &Case) -> Result<(), String> {
-    use mneme_desktop::notes::{MatchKind, SEARCH_RESULT_LIMIT, Vault, is_archived_path};
-
+fn run_note_management(case: &crate::fixture::Case) -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    Workspace::create(
+    mneme_store::Workspace::create(
         temp.path(),
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
@@ -745,8 +758,8 @@ fn run_note_management(case: &Case) -> Result<(), String> {
         ),
     )
     .map_err(|error| error.to_string())?;
-    let vault = Vault::open(temp.path(), "ui-eval", scope());
-    let other = Vault::open(temp.path(), "ui-eval", other_scope());
+    let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", scope());
+    let other = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", other_scope());
     let save = |document, source: &str| -> Result<(), String> {
         let mut controller = vault
             .open_note(document)
@@ -814,7 +827,9 @@ fn run_note_management(case: &Case) -> Result<(), String> {
             let archived = vault
                 .archive_note(alpha)
                 .map_err(|error| error.to_string())?;
-            if archived.path != "archive/alpha.adoc" || !is_archived_path(&archived.path) {
+            if archived.path != "archive/alpha.adoc"
+                || !mneme_desktop::notes::is_archived_path(&archived.path)
+            {
                 return Err("archive path is not under the archive prefix".to_owned());
             }
             let restored = vault
@@ -857,25 +872,28 @@ fn run_note_management(case: &Case) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
             save(alpha, "= Alpha\n\nthe quick brown fox\n")?;
             let title = vault
-                .search_notes("alpha", SEARCH_RESULT_LIMIT)
+                .search_notes("alpha", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
                 .map_err(|error| error.to_string())?;
-            if title.hits.first().map(|hit| hit.kind) != Some(MatchKind::Title) {
+            if title.hits.first().map(|hit| hit.kind)
+                != Some(mneme_desktop::notes::MatchKind::Title)
+            {
                 return Err("title search did not rank a title hit".to_owned());
             }
             let path = vault
-                .search_notes("alpha.adoc", SEARCH_RESULT_LIMIT)
+                .search_notes("alpha.adoc", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
                 .map_err(|error| error.to_string())?;
-            if path.hits.first().map(|hit| hit.kind) != Some(MatchKind::Path) {
+            if path.hits.first().map(|hit| hit.kind) != Some(mneme_desktop::notes::MatchKind::Path)
+            {
                 return Err("path search did not report a path hit".to_owned());
             }
             let source = vault
-                .search_notes("quick brown", SEARCH_RESULT_LIMIT)
+                .search_notes("quick brown", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
                 .map_err(|error| error.to_string())?;
             let hit = source
                 .hits
                 .first()
                 .ok_or_else(|| "source search returned no hit".to_owned())?;
-            if hit.kind != MatchKind::Source
+            if hit.kind != mneme_desktop::notes::MatchKind::Source
                 || !hit
                     .snippet
                     .as_deref()
@@ -900,9 +918,9 @@ fn run_note_management(case: &Case) -> Result<(), String> {
             }
             let mut huge = format!("= Huge\n\n{}\nquick\n", "x".repeat(600 * 1024));
             huge.truncate(600 * 1024);
-            blob::publish_working_file(temp.path(), "huge.adoc", huge.as_bytes())
+            mneme_store::blob::publish_working_file(temp.path(), "huge.adoc", huge.as_bytes())
                 .map_err(|error| error.to_string())?;
-            let base = Workspace::open(
+            let base = mneme_store::Workspace::open(
                 temp.path(),
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -912,7 +930,7 @@ fn run_note_management(case: &Case) -> Result<(), String> {
             .map_err(|error| error.to_string())?
             .current_revision()
             .map_err(|error| error.to_string())?;
-            let mut workspace = Workspace::open(
+            let mut workspace = mneme_store::Workspace::open(
                 temp.path(),
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -920,8 +938,8 @@ fn run_note_management(case: &Case) -> Result<(), String> {
                 ),
             )
             .map_err(|error| error.to_string())?;
-            Documents::new(&mut workspace)
-                .import_working_file(ImportRequest {
+            mneme_doc::Documents::new(&mut workspace)
+                .import_working_file(mneme_doc::ImportRequest {
                     actor: "ui-eval".to_owned(),
                     scope: scope(),
                     base_revision: base,
@@ -946,7 +964,7 @@ fn run_note_management(case: &Case) -> Result<(), String> {
                 })
                 .map_err(|error| error.to_string())?;
             let bounded = vault
-                .search_notes("quick", SEARCH_RESULT_LIMIT)
+                .search_notes("quick", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
                 .map_err(|error| error.to_string())?;
             if bounded.skipped.is_empty() || bounded.exhaustive {
                 return Err("oversized source was not reported as skipped".to_owned());
@@ -969,7 +987,7 @@ fn run_note_management(case: &Case) -> Result<(), String> {
                 controller.save_draft().map_err(|error| error.to_string())?;
             }
             let search = vault
-                .search_notes("shared phrase", SEARCH_RESULT_LIMIT)
+                .search_notes("shared phrase", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
                 .map_err(|error| error.to_string())?;
             if search.hits.len() != 1 || search.hits[0].note.document != cedar {
                 return Err("search returned an out-of-scope note".to_owned());
@@ -981,7 +999,10 @@ fn run_note_management(case: &Case) -> Result<(), String> {
 }
 
 /// The desktop visual system tokens and themed rendering.
-pub fn visual(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn visual(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(
         root,
         fixtures,
@@ -991,7 +1012,7 @@ pub fn visual(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome,
     )
 }
 
-fn run_visual(case: &Case) -> Result<(), String> {
+fn run_visual(case: &crate::fixture::Case) -> Result<(), String> {
     match case.id.as_str() {
         "theme-tokens" => mneme_desktop::design::token_self_check(),
         "themed-render" => {
@@ -1007,7 +1028,10 @@ fn run_visual(case: &Case) -> Result<(), String> {
 }
 
 /// Desktop launcher workspace bootstrap and path resolution.
-pub fn launcher(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn launcher(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(
         root,
         fixtures,
@@ -1017,28 +1041,30 @@ pub fn launcher(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcom
     )
 }
 
-fn run_launcher(case: &Case) -> Result<(), String> {
-    use mneme_desktop::notes::{Vault, workspace_path_for};
-    use std::path::PathBuf;
+fn run_launcher(case: &crate::fixture::Case) -> Result<(), String> {
     match case.id.as_str() {
         "workspace-path-order" => {
-            let explicit = workspace_path_for(
-                Some(PathBuf::from("/explicit")),
-                Some(PathBuf::from("/xdg")),
-                Some(PathBuf::from("/home/user")),
+            let explicit = mneme_desktop::notes::workspace_path_for(
+                Some(std::path::PathBuf::from("/explicit")),
+                Some(std::path::PathBuf::from("/xdg")),
+                Some(std::path::PathBuf::from("/home/user")),
             );
             if explicit.as_path() != std::path::Path::new("/explicit") {
                 return Err("explicit workspace did not win".to_owned());
             }
-            let xdg = workspace_path_for(
+            let xdg = mneme_desktop::notes::workspace_path_for(
                 None,
-                Some(PathBuf::from("/xdg")),
-                Some(PathBuf::from("/home/user")),
+                Some(std::path::PathBuf::from("/xdg")),
+                Some(std::path::PathBuf::from("/home/user")),
             );
             if xdg.as_path() != std::path::Path::new("/xdg/mneme") {
                 return Err("XDG workspace was not used".to_owned());
             }
-            let home = workspace_path_for(None, None, Some(PathBuf::from("/home/user")));
+            let home = mneme_desktop::notes::workspace_path_for(
+                None,
+                None,
+                Some(std::path::PathBuf::from("/home/user")),
+            );
             if home.as_path() != std::path::Path::new("/home/user/.local/share/mneme") {
                 return Err("home fallback workspace was not used".to_owned());
             }
@@ -1047,8 +1073,8 @@ fn run_launcher(case: &Case) -> Result<(), String> {
         "ensure-creates-workspace" => {
             let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
             let root = temp.path().join("vault");
-            let vault =
-                Vault::ensure(&root, "ui-eval", scope()).map_err(|error| error.to_string())?;
+            let vault = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope())
+                .map_err(|error| error.to_string())?;
             vault
                 .create_note("First note")
                 .map_err(|error| error.to_string())?;
@@ -1066,7 +1092,7 @@ fn run_launcher(case: &Case) -> Result<(), String> {
             std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
             std::fs::write(root.join("unrelated.txt"), b"keep")
                 .map_err(|error| error.to_string())?;
-            if Vault::ensure(&root, "ui-eval", scope()).is_ok() {
+            if mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()).is_ok() {
                 return Err("non-empty directory was initialized".to_owned());
             }
             if std::fs::read(root.join("unrelated.txt")).map_err(|error| error.to_string())?

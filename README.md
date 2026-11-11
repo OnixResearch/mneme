@@ -168,7 +168,7 @@ Octet is pinned by revision in `flake.lock` and provides two required
 - `octet` runs the consumer deny profile in `dylint.toml` and must stay clean.
 - `octet-all` registers all 72 lints (`dylint-all.toml`) and compares against
   the committed `octet-baseline.json`. New findings fail; the current baseline
-  accepts 1114 stable identities (1221 occurrences). That baseline is explicit
+  accepts 853 stable identities (906 occurrences). That baseline is explicit
   debt, not a clean result.
 
 Octet is AGPL-3.0-or-later tooling used only as an external lint runner; its
