@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use mneme_core::{
-    ContentDigest, Lifecycle, RecordId, RecordedTime, Reference, RevisionId, ScopeId, Value,
-    WorkspaceRevisionId, text,
+    ContentDigest, Lifecycle, RecordId, RecordedTime, Reference, RevisionId, ScopeId, ValidTime,
+    Value, WorkspaceRevisionId, text,
 };
 use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_memory::{
@@ -406,6 +406,57 @@ impl ClaimInspector {
             }
             ClaimInspector::Unavailable { .. } => None,
         }
+    }
+}
+
+/// A discoverable checkpoint record in the authorized scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointSummary {
+    pub checkpoint: RecordId,
+    pub goal: String,
+    pub state: String,
+}
+
+/// One checkpoint episode, categorized for a read-only resume context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointEpisode {
+    pub record: RecordId,
+    pub episode_type: String,
+    pub actor: String,
+    pub occurred: ValidTime,
+    pub recorded: RecordedTime,
+    pub summary: String,
+    pub source: Option<RecordId>,
+    pub related: Vec<RecordId>,
+    pub verified: bool,
+}
+
+/// Read-only checkpoint context. It records what was planned, attempted,
+/// observed, and verified; it never executes or resumes an external action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckpointInspection {
+    pub metadata: ViewMetadata,
+    pub checkpoint: RecordId,
+    pub goal: String,
+    pub state: String,
+    pub note: Option<String>,
+    pub checkpoint_revision: WorkspaceRevisionId,
+    pub current_revision: WorkspaceRevisionId,
+    pub revision_changed: bool,
+    pub planned: Vec<CheckpointEpisode>,
+    pub attempts: Vec<CheckpointEpisode>,
+    pub observations: Vec<CheckpointEpisode>,
+    pub outcomes: Vec<CheckpointEpisode>,
+    pub other: Vec<CheckpointEpisode>,
+    pub verified_outcomes: Vec<RecordId>,
+    pub unresolved_attempts: Vec<RecordId>,
+}
+
+impl CheckpointInspection {
+    /// Resume is deliberately read-only. This flag names the uncertainty for
+    /// the UI; it is not an instruction to execute the next step.
+    pub fn has_unresolved_attempts(&self) -> bool {
+        !self.unresolved_attempts.is_empty()
     }
 }
 
@@ -1361,6 +1412,143 @@ impl WorkspaceController {
             generation: outcome.eligibility_generation,
             status: self.state.status.clone(),
             publication: "not-applicable".to_owned(),
+        })
+    }
+
+    /// List checkpoint records available in the current authorized snapshot.
+    pub fn checkpoints(&self) -> Result<Vec<CheckpointSummary>, UiError> {
+        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let snapshot = workspace.snapshot()?;
+        let mut checkpoints = snapshot
+            .records
+            .iter()
+            .filter(|record| {
+                record.scope == self.scope && record.kind == mneme_core::RecordKind::Checkpoint
+            })
+            .map(|record| CheckpointSummary {
+                checkpoint: record.record_id,
+                goal: record
+                    .payload
+                    .get("goal")
+                    .and_then(Value::as_string)
+                    .unwrap_or("<unnamed task>")
+                    .to_owned(),
+                state: record
+                    .payload
+                    .get("state")
+                    .and_then(Value::as_symbol)
+                    .map_or("unknown", |symbol| symbol.as_str())
+                    .to_owned(),
+            })
+            .collect::<Vec<_>>();
+        checkpoints.sort_by_key(|checkpoint| checkpoint.checkpoint.to_hex());
+        Ok(checkpoints)
+    }
+
+    /// Build a read-only checkpoint/resume context. This method never executes
+    /// a planned or attempted external action.
+    pub fn checkpoint_inspector(
+        &self,
+        checkpoint: RecordId,
+    ) -> Result<CheckpointInspection, UiError> {
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
+        let memory = Memory::new(&mut workspace);
+        let view = memory.view()?;
+        let record = view.record(checkpoint)?;
+        if record.kind != mneme_core::RecordKind::Checkpoint {
+            return Err(UiError::Denied);
+        }
+        if record.scope != self.scope {
+            return Err(UiError::Denied);
+        }
+        let (checkpoint_revision, episode_ids, verified_ids) =
+            view.checkpoint_revision(checkpoint)?;
+        let goal = record
+            .payload
+            .get("goal")
+            .and_then(Value::as_string)
+            .unwrap_or("<unnamed task>")
+            .to_owned();
+        let state = record
+            .payload
+            .get("state")
+            .and_then(Value::as_symbol)
+            .map_or("unknown", |symbol| symbol.as_str())
+            .to_owned();
+        let note = record
+            .payload
+            .get("note")
+            .and_then(Value::as_string)
+            .map(str::to_owned);
+        let verified_ids = verified_ids.into_iter().collect::<BTreeSet<_>>();
+        let mut planned = Vec::new();
+        let mut attempts = Vec::new();
+        let mut observations = Vec::new();
+        let mut outcomes = Vec::new();
+        let mut other = Vec::new();
+        let mut unresolved_attempts = Vec::new();
+        for episode_id in episode_ids {
+            let episode = view.episode(episode_id)?;
+            if episode.record.scope != self.scope {
+                return Err(UiError::Denied);
+            }
+            if let Some(source) = episode.source
+                && let Ok(source_record) = view.record(source)
+                && source_record.scope != self.scope
+            {
+                return Err(UiError::Denied);
+            }
+            for related in &episode.related {
+                if let Ok(related_record) = view.record(*related)
+                    && related_record.scope != self.scope
+                {
+                    return Err(UiError::Denied);
+                }
+            }
+            let verified = verified_ids.contains(&episode_id);
+            let entry = CheckpointEpisode {
+                record: episode_id,
+                episode_type: episode.episode_type.name().to_owned(),
+                actor: episode.actor,
+                occurred: episode.occurred,
+                recorded: episode.record.recorded,
+                summary: episode.summary,
+                source: episode.source,
+                related: episode.related.into_iter().collect(),
+                verified,
+            };
+            match episode.episode_type {
+                mneme_memory::EpisodeType::Intent => planned.push(entry),
+                mneme_memory::EpisodeType::Attempt => {
+                    if !verified {
+                        unresolved_attempts.push(episode_id);
+                    }
+                    attempts.push(entry);
+                }
+                mneme_memory::EpisodeType::Observation => observations.push(entry),
+                mneme_memory::EpisodeType::Outcome => outcomes.push(entry),
+                _ => other.push(entry),
+            }
+        }
+        unresolved_attempts.sort_by_key(|id| id.to_hex());
+        let current_revision = view.revision();
+        Ok(CheckpointInspection {
+            metadata,
+            checkpoint,
+            goal,
+            state,
+            note,
+            checkpoint_revision,
+            current_revision,
+            revision_changed: checkpoint_revision != current_revision,
+            planned,
+            attempts,
+            observations,
+            outcomes,
+            other,
+            verified_outcomes: verified_ids.into_iter().collect(),
+            unresolved_attempts,
         })
     }
 

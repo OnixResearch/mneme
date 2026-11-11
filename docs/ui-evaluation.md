@@ -276,6 +276,30 @@ with the current `proposal.inspect` API; separate `Proposal` candidate records
 are not surfaced as a distinct UI workflow. Accept/reject requires a rationale
 field but allows an empty rationale with a default audit rationale.
 
+## Checkpoint and resume context (task 3.2)
+
+The workspace lists checkpoint records in the authorized scope and opens a
+read-only `CheckpointInspection` on selection. The view shows goal, checkpoint
+state, note, checkpoint revision, current revision, and whether the revision
+changed since the checkpoint. Episodes are separated into planned/intent,
+attempted, observed, outcomes, and other, with each entry's actor, occurred
+time, recorded time/order, summary, source/related IDs, and verified flag.
+
+Verified outcome IDs are shown separately. Attempts without a verified outcome
+are listed as uncertain; the UI explicitly states that resume displays the
+uncertainty but does not rerun the action. Opening a checkpoint performs no
+commit, action, or external effect and the controller has no resume-execute
+path.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 3.2 | Read-only checkpoint list/context; planned/attempted/observed/outcome/verified separation; revision-change warning; unresolved attempt warning; no execution on open | `checkpoint_resume_separates_states_and_never_executes_an_attempt`; `checkpoint_panel_renders_uncertain_attempts_without_execution` | passed |
+
+Known checkpoint limits: there is intentionally no resume-execution control;
+the UI reports preconditions and unresolved attempts for a person or agent to
+verify separately. The checkpoint view does not automatically reconstruct an
+external tool's environment.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
@@ -283,7 +307,7 @@ field but allows an empty rationale with a default audit rationale.
 - Native Iced accessibility metadata is not available in this pinned fork; the
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
-- Checkpoint/resume, execution coverage, and complete
+- Execution coverage and complete
   public-screen effects are task 3. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are
   implemented and evidenced.

@@ -17,6 +17,6 @@
 ## 3. Agent work and interaction quality
 
 - [x] 3.1 Implement proposal inspection and explicit accept/reject commands; verify merely opening a proposal has no mutation effect and stale proposals produce actionable conflicts.
-- [ ] 3.2 Implement checkpoint/resume views separating planned, attempted, observed, and verified states; verify resuming an uncertain external action never executes it.
+- [x] 3.2 Implement checkpoint/resume views separating planned, attempted, observed, and verified states; verify resuming an uncertain external action never executes it.
 - [ ] 3.3 Implement execution/coverage feedback, cancellation, and stale-response suppression; verify timeouts and partial results remain visible and a late response cannot replace a newer query.
 - [ ] 3.4 Verify keyboard navigation, focus return from evidence, meaningful control labels, and non-color status cues across editor, properties, table, graph, and proposal flows.

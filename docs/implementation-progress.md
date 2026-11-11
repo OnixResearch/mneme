@@ -837,6 +837,41 @@ Next concrete action: implement task 3.2, checkpoint/resume views that separate
 planned, attempted, observed, and verified states and never execute an
 uncertain action on resume.
 
+## Workspace UI checkpoint/resume context: 2026-11-11
+
+Implemented task 3.2. `CheckpointSummary` lists authorized checkpoints and
+`CheckpointInspection` builds a read-only resume context with goal, state, note,
+checkpoint/current revision, revision-change status, and categorized episodes:
+planned/intent, attempted, observed, outcomes, other, and verified outcomes.
+Each episode carries actor, occurred time, recorded time/order, summary,
+source/related IDs, and verification status.
+
+Attempts without a verified outcome are listed as unresolved, and the UI
+explicitly states that resume only displays the uncertainty and never reruns the
+action. There is no resume-execute command in the controller. Scope checks
+cover the checkpoint, episodes, and available sources. Checkpoint selection is
+rebuilt without mutating canonical state, and revision/generation revalidation
+refreshes the context.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 21 model tests, one
+  headless library render test, and four panel render tests, including:
+  - `checkpoint_resume_separates_states_and_never_executes_an_attempt`
+  - `checkpoint_panel_renders_uncertain_attempts_without_execution`
+- `cargo test --locked --workspace --all-targets --all-features` — 254
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Limitations: checkpoint resumption is intentionally read-only and does not
+reconstruct an external tool's environment. `add-workspace-ui` remains
+`in_progress` for execution/coverage feedback, cancellation, stale-response
+suppression, and the accessibility pass.
+
+Next concrete action: implement task 3.3, execution/coverage feedback,
+cancellation, and stale-response suppression.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

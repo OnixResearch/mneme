@@ -546,7 +546,8 @@ transport, reuse, and operation limits.
 The change remains active; the local editing slice (tasks 1.1–1.5), shared
 revision/scope/erasure state (task 2.1), bounded entity table (task 2.2),
 bounded entity graph (task 2.3), claim/evidence inspection (task 2.4), and
-proposal decisions (task 3.1) are implemented. The
+proposal decisions (task 3.1) and checkpoint/resume context (task 3.2) are
+implemented. The
 [desktop UI evaluation](ui-evaluation.md) records the Rats
 foundation, Nix source pin, native smoke, draft storage, and limitations. The remaining task 3 behavior is not claimed here.
 
@@ -561,9 +562,10 @@ foundation, Nix source pin, native smoke, draft storage, and limitations. The re
 | Graphs are bounded provenance views | BFS entity graph with node/edge/depth bounds, stable IDs, relation provenance, node documents/assertions/evidence, truncation flags, non-existence disclaimer | `graph_bounds_nodes_and_depth_without_claiming_absent_edges`, `graph_panel_renders_nodes_edges_and_coverage` | partial: canonical relations only; Datalog-derived edges remain separate |
 | Evidence and claim status remain inspectable | claim lifecycle/stance/origin, valid vs recorded time, decisions, exact source revision/span, retained excerpts, unavailable source states, deduplicated ancestry, corroboration, derivations, scope checks, explicit forgotten state | `claim_inspector_reports_times_spans_and_deduplicated_ancestry`, `claim_inspector_distinguishes_source_pruning_and_explicit_forget`, `claim_inspector_shows_retraction_separately_from_missing_source`, `inspector_panel_renders_times_status_and_corroboration` | partial: claim-centric; no historical revision browser |
 | Proposals and task checkpoints are not completed work | read-only proposal view with proposed change, evidence/base revision/affected entity/validation; explicit deterministic accept or retract; stale inspection conflicts without mutation | `proposal_inspection_does_not_mutate_and_accept_is_explicit`, `proposal_reject_is_explicit_and_retains_the_retracted_claim`, `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation` | partial: checkpoint/resume remains task 3.2 |
+| Checkpoint and resume context | read-only checkpoint list with goal/state/revisions; planned, attempted, observed, outcome, other and verified separation; unresolved-attempt warning; no execution path | `checkpoint_resume_separates_states_and_never_executes_an_attempt`, `checkpoint_panel_renders_uncertain_attempts_without_execution` | partial: no external environment reconstruction |
 
-The native package builds with `nix build --no-link .#default`. Checkpoints,
-execution coverage, and complete accessibility behavior remain
+The native package builds with `nix build --no-link .#default`. Execution coverage
+and complete accessibility behavior remain
 unimplemented. The change is not
 archived, and strict acceptance still reports
 the `ui/*` suites unimplemented.
@@ -669,3 +671,14 @@ the unimplemented `ui/*` acceptance suites.
 | Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window with proposal/claim controls in the real application; stopped after capture |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
 | `nix build --no-link .#default` | passed: native `mneme-0.1.0` package with proposal decisions |
+
+## Verification log (2026-11-11 checkpoint/resume)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-desktop --all-targets` | passed: 21 model tests, one headless library render test, and four panel render tests |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 254 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window with checkpoint/resume context in the real application; stopped after capture |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
+| `nix build --no-link .#default` | passed: native `mneme-0.1.0` package with checkpoint/resume context |

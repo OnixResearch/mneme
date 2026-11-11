@@ -10,10 +10,10 @@ use iced::widget::{button, column, row, scrollable, text, text_editor, text_inpu
 use iced::{Element, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
 use mneme_desktop::model::{
-    ClaimInspector, GRAPH_DEFAULT_DEPTH, GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage,
-    GraphQuery, PropertyControl, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage,
-    TableQuery, TableSort, UiIntent, WorkspaceController, preview_label, property_text,
-    selection_label,
+    CheckpointInspection, CheckpointSummary, ClaimInspector, GRAPH_DEFAULT_DEPTH,
+    GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery, PropertyControl, Selection,
+    TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort, UiIntent,
+    WorkspaceController, preview_label, property_text, selection_label,
 };
 
 fn main() -> iced::Result {
@@ -80,6 +80,9 @@ struct State {
     claim_message: String,
     proposal_rationale: String,
     proposal_message: String,
+    checkpoints: Vec<CheckpointSummary>,
+    checkpoint: Option<CheckpointInspection>,
+    checkpoint_message: String,
     message: String,
     themes: usize,
 }
@@ -149,6 +152,9 @@ impl State {
             claim_message: String::new(),
             proposal_rationale: String::new(),
             proposal_message: String::new(),
+            checkpoints: Vec::new(),
+            checkpoint: None,
+            checkpoint_message: String::new(),
             message,
             themes,
         };
@@ -200,6 +206,7 @@ enum Message {
     GraphEdge(RecordId),
     InspectClaim(RecordId),
     InspectEvidence(RecordId),
+    InspectCheckpoint(RecordId),
     ProposalRationale(String),
     AcceptProposal,
     RejectProposal,
@@ -286,8 +293,53 @@ fn reload_graph(state: &mut State) {
 fn reload_panels(state: &mut State) {
     reload_table(state);
     reload_graph(state);
+    reload_checkpoints(state);
     state.claim_inspector = None;
     state.claim_message.clear();
+}
+
+fn reload_checkpoints(state: &mut State) {
+    let Some(controller) = state.controller.as_ref() else {
+        state.checkpoints.clear();
+        state.checkpoint = None;
+        return;
+    };
+    let summaries = match controller.checkpoints() {
+        Ok(summaries) => summaries,
+        Err(error) => {
+            state.checkpoints.clear();
+            state.checkpoint = None;
+            state.checkpoint_message = error.to_string();
+            return;
+        }
+    };
+    state.checkpoints = summaries;
+    let selected = state
+        .checkpoint
+        .as_ref()
+        .map(|inspection| inspection.checkpoint);
+    let Some(selected) = selected else {
+        return;
+    };
+    if !state
+        .checkpoints
+        .iter()
+        .any(|summary| summary.checkpoint == selected)
+    {
+        state.checkpoint = None;
+        state.checkpoint_message = "checkpoint is no longer available".to_owned();
+        return;
+    }
+    match controller.checkpoint_inspector(selected) {
+        Ok(inspection) => {
+            state.checkpoint = Some(inspection);
+            state.checkpoint_message.clear();
+        }
+        Err(error) => {
+            state.checkpoint = None;
+            state.checkpoint_message = error.to_string();
+        }
+    }
 }
 
 fn decide_proposal(state: &mut State, accept: bool) {
@@ -618,6 +670,23 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 None => state.claim_message = "no workspace is open".to_owned(),
             }
         }
+        Message::InspectCheckpoint(checkpoint) => {
+            let result = state
+                .controller
+                .as_ref()
+                .map(|controller| controller.checkpoint_inspector(checkpoint));
+            match result {
+                Some(Ok(inspection)) => {
+                    state.checkpoint = Some(inspection);
+                    state.checkpoint_message.clear();
+                }
+                Some(Err(error)) => {
+                    state.checkpoint = None;
+                    state.checkpoint_message = error.to_string();
+                }
+                None => state.checkpoint_message = "no workspace is open".to_owned(),
+            }
+        }
         Message::ProposalRationale(rationale) => state.proposal_rationale = rationale,
         Message::AcceptProposal => decide_proposal(state, true),
         Message::RejectProposal => decide_proposal(state, false),
@@ -727,6 +796,7 @@ fn view(state: &State) -> Element<'_, Message> {
             content = content.push(table_section(state));
             content = content.push(graph_section(state));
             content = content.push(inspector_section(state));
+            content = content.push(checkpoint_section(state));
         }
         let _ = UiIntent::SaveDraft;
     } else {
@@ -1176,6 +1246,116 @@ fn valid_time_label(valid: &ValidTime) -> String {
     }
 }
 
+fn checkpoint_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![
+        text("Checkpoint / resume context").size(18),
+        text("Opening a checkpoint is read-only; resume never executes an action."),
+    ]
+    .spacing(6);
+    if state.checkpoints.is_empty() {
+        section = section.push(text("No checkpoints in the current authorized scope."));
+    }
+    for summary in &state.checkpoints {
+        section = section.push(
+            button(text(format!(
+                "{} · {} · {}",
+                summary.goal, summary.state, summary.checkpoint
+            )))
+            .on_press(Message::InspectCheckpoint(summary.checkpoint)),
+        );
+    }
+    let Some(checkpoint) = state.checkpoint.as_ref() else {
+        if !state.checkpoint_message.is_empty() {
+            section = section.push(text(&state.checkpoint_message));
+        }
+        return section.into();
+    };
+    section = section.push(text(format!(
+        "Task {} · state {} · checkpoint revision {} · current revision {}",
+        checkpoint.goal,
+        checkpoint.state,
+        checkpoint.checkpoint_revision,
+        checkpoint.current_revision
+    )));
+    if checkpoint.revision_changed {
+        section = section.push(text(
+            "Revision changed since this checkpoint; preconditions require review.",
+        ));
+    }
+    if let Some(note) = &checkpoint.note {
+        section = section.push(text(format!("Note: {note}")));
+    }
+    if checkpoint.has_unresolved_attempts() {
+        section = section.push(text(format!(
+            "Uncertain attempts (no verified outcome): {}",
+            checkpoint
+                .unresolved_attempts
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+        section = section.push(text(
+            "Resume displays this uncertainty only; the uncertain action is not rerun.",
+        ));
+    }
+    for (label, episodes) in [
+        ("Planned / intent", &checkpoint.planned),
+        ("Attempted", &checkpoint.attempts),
+        ("Observed", &checkpoint.observations),
+        ("Outcomes", &checkpoint.outcomes),
+        ("Other episodes", &checkpoint.other),
+    ] {
+        section = section.push(text(label));
+        if episodes.is_empty() {
+            section = section.push(text("none in this checkpoint"));
+        }
+        for episode in episodes {
+            section = section.push(text(format!(
+                "{} · {} · occurred {} · recorded {} order {} · {} · verified {}",
+                episode.record,
+                episode.episode_type,
+                valid_time_label(&episode.occurred),
+                episode.recorded.at(),
+                episode.recorded.revision_order(),
+                episode.summary,
+                episode.verified
+            )));
+            if let Some(source) = episode.source {
+                section = section.push(text(format!("source {source}")));
+            }
+            if !episode.related.is_empty() {
+                section = section.push(text(format!(
+                    "related {}",
+                    episode
+                        .related
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
+        }
+    }
+    section = section.push(text(format!(
+        "Verified outcomes: {}",
+        if checkpoint.verified_outcomes.is_empty() {
+            "none".to_owned()
+        } else {
+            checkpoint
+                .verified_outcomes
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    )));
+    if !state.checkpoint_message.is_empty() {
+        section = section.push(text(&state.checkpoint_message));
+    }
+    section.into()
+}
+
 fn property_row(property: &PropertyControl) -> Element<'static, Message> {
     let status = if property.editable {
         "editable"
@@ -1217,8 +1397,9 @@ mod tests {
     use iced_widgets::headless::HeadlessSurface;
     use mneme_core::{Symbol, Timestamp};
     use mneme_desktop::model::{
-        GraphCoverage, GraphEdge, GraphEdgeProvenance, GraphNode, OrderingCoverage, ProjectionId,
-        TableCell, TableCellMapping, TableColumn, TableColumnKind, TableRow, ViewMetadata,
+        CheckpointEpisode, CheckpointInspection, CheckpointSummary, GraphCoverage, GraphEdge,
+        GraphEdgeProvenance, GraphNode, OrderingCoverage, ProjectionId, TableCell,
+        TableCellMapping, TableColumn, TableColumnKind, TableRow, ViewMetadata,
     };
     use mneme_memory::{AssertionView, Corroboration, Explanation};
 
@@ -1299,6 +1480,9 @@ mod tests {
             claim_message: String::new(),
             proposal_rationale: String::new(),
             proposal_message: String::new(),
+            checkpoints: Vec::new(),
+            checkpoint: None,
+            checkpoint_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1396,6 +1580,9 @@ mod tests {
             claim_message: String::new(),
             proposal_rationale: String::new(),
             proposal_message: String::new(),
+            checkpoints: Vec::new(),
+            checkpoint: None,
+            checkpoint_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1458,6 +1645,9 @@ mod tests {
             claim_message: String::new(),
             proposal_rationale: String::new(),
             proposal_message: String::new(),
+            checkpoints: Vec::new(),
+            checkpoint: None,
+            checkpoint_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1466,6 +1656,85 @@ mod tests {
             surface.render::<()>(inspector_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 500);
+        assert!(capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(!capture.blake3().is_empty());
+    }
+
+    #[test]
+    fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
+        let scope = parse_scope("project:cedar").expect("scope");
+        let checkpoint = RecordId::from_bytes([0x70; 16]);
+        let attempt = RecordId::from_bytes([0x71; 16]);
+        let metadata = ViewMetadata {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            generation: 2,
+            scope: scope.clone(),
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "direct-workspace".to_owned(),
+        };
+        let inspection = CheckpointInspection {
+            metadata,
+            checkpoint,
+            goal: "resume external task".to_owned(),
+            state: "paused".to_owned(),
+            note: Some("read-only".to_owned()),
+            checkpoint_revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            current_revision: mneme_core::WorkspaceRevisionId::from_bytes([2; 16]),
+            revision_changed: true,
+            planned: Vec::new(),
+            attempts: vec![CheckpointEpisode {
+                record: attempt,
+                episode_type: "attempt".to_owned(),
+                actor: "ui-test".to_owned(),
+                occurred: ValidTime::since(Timestamp::from_nanos(20)),
+                recorded: mneme_core::RecordedTime::new(Timestamp::from_nanos(21), 21),
+                summary: "attempted external step".to_owned(),
+                source: None,
+                related: Vec::new(),
+                verified: false,
+            }],
+            observations: Vec::new(),
+            outcomes: Vec::new(),
+            other: Vec::new(),
+            verified_outcomes: Vec::new(),
+            unresolved_attempts: vec![attempt],
+        };
+        let state = State {
+            controller: None,
+            editor: text_editor::Content::new(),
+            property_name: String::new(),
+            property_value: String::new(),
+            table: None,
+            table_filter: String::new(),
+            table_sort: None,
+            table_offset: 0,
+            table_limit: 10,
+            table_selection: None,
+            table_value: String::new(),
+            table_message: String::new(),
+            graph: None,
+            graph_selection: None,
+            graph_message: String::new(),
+            claim_inspector: None,
+            claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
+            checkpoints: vec![CheckpointSummary {
+                checkpoint,
+                goal: "resume external task".to_owned(),
+                state: "paused".to_owned(),
+            }],
+            checkpoint: Some(inspection),
+            checkpoint_message: String::new(),
+            message: "ready".to_owned(),
+            themes: 0,
+        };
+        let mut surface = HeadlessSurface::new(900, 600, Color::WHITE).expect("headless surface");
+        let capture =
+            surface.render::<()>(checkpoint_section(&state).map(|_| ()), &iced::Theme::Light);
+        assert_eq!(capture.width(), 900);
+        assert_eq!(capture.height(), 600);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
     }

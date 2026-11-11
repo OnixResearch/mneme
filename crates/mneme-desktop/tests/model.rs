@@ -13,7 +13,8 @@ use mneme_desktop::model::{
 };
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_memory::{
-    Memory, MemoryBatch, Origin, Stance, SupportRelation, build_evidence, build_proposed_assertion,
+    Memory, MemoryBatch, Origin, Stance, SupportRelation, build_checkpoint, build_episode,
+    build_evidence, build_proposed_assertion,
 };
 use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
 use mneme_store::{
@@ -227,6 +228,103 @@ struct ClaimFixture {
     source: RecordId,
     source_revision: RevisionId,
     excerpt: String,
+}
+
+struct CheckpointFixture {
+    checkpoint: RecordId,
+    intent: RecordId,
+    attempt: RecordId,
+    observation: RecordId,
+    outcome: RecordId,
+}
+
+fn add_checkpoint(root: &Path) -> CheckpointFixture {
+    let mut workspace = Workspace::open(root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    let intent = RecordId::from_bytes([0x61; 16]);
+    let attempt = RecordId::from_bytes([0x62; 16]);
+    let observation = RecordId::from_bytes([0x63; 16]);
+    let outcome = RecordId::from_bytes([0x64; 16]);
+    let checkpoint = RecordId::from_bytes([0x65; 16]);
+    let records = vec![
+        build_episode(
+            intent,
+            rev(0x61),
+            &scope(),
+            "ui-test",
+            "intent",
+            ValidTime::since(Timestamp::from_nanos(20)),
+            "plan the external step",
+            None,
+            &[],
+        ),
+        build_episode(
+            attempt,
+            rev(0x62),
+            &scope(),
+            "ui-test",
+            "attempt",
+            ValidTime::since(Timestamp::from_nanos(21)),
+            "attempted the external step",
+            None,
+            &[],
+        ),
+        build_episode(
+            observation,
+            rev(0x63),
+            &scope(),
+            "ui-test",
+            "observation",
+            ValidTime::since(Timestamp::from_nanos(22)),
+            "observed an uncertain response",
+            None,
+            &[],
+        ),
+        build_episode(
+            outcome,
+            rev(0x64),
+            &scope(),
+            "ui-test",
+            "outcome",
+            ValidTime::since(Timestamp::from_nanos(23)),
+            "verified the audit log",
+            None,
+            &[],
+        ),
+        build_checkpoint(
+            checkpoint,
+            rev(0x65),
+            &scope(),
+            "resume the external task",
+            "paused",
+            &[
+                Reference::local(intent, mneme_core::RecordKind::Episode),
+                Reference::local(attempt, mneme_core::RecordKind::Episode),
+                Reference::local(observation, mneme_core::RecordKind::Episode),
+                Reference::local(outcome, mneme_core::RecordKind::Episode),
+            ],
+            &[Reference::local(outcome, mneme_core::RecordKind::Episode)],
+            base,
+            Some("read-only resume fixture"),
+        ),
+    ];
+    Memory::new(&mut workspace)
+        .commit(MemoryBatch {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "checkpoint-fixture".to_owned(),
+            records,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("checkpoint batch");
+    CheckpointFixture {
+        checkpoint,
+        intent,
+        attempt,
+        observation,
+        outcome,
+    }
 }
 
 fn add_claim(root: &Path, document: RecordId) -> ClaimFixture {
@@ -1163,4 +1261,42 @@ fn stale_proposal_inspection_returns_an_actionable_conflict_without_mutation() {
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Proposed
     );
+}
+
+#[test]
+fn checkpoint_resume_separates_states_and_never_executes_an_attempt() {
+    let harness = Harness::new();
+    let fixture = add_checkpoint(&harness.root);
+    let controller = harness.open();
+    let before = controller.state().revision;
+    let summaries = controller.checkpoints().expect("checkpoints");
+    assert!(summaries.iter().any(|summary| {
+        summary.checkpoint == fixture.checkpoint
+            && summary.goal == "resume the external task"
+            && summary.state == "paused"
+    }));
+    let inspection = controller
+        .checkpoint_inspector(fixture.checkpoint)
+        .expect("checkpoint inspection");
+    assert_eq!(inspection.planned.len(), 1);
+    assert_eq!(inspection.planned[0].record, fixture.intent);
+    assert_eq!(inspection.attempts.len(), 1);
+    assert_eq!(inspection.attempts[0].record, fixture.attempt);
+    assert_eq!(inspection.observations.len(), 1);
+    assert_eq!(inspection.observations[0].record, fixture.observation);
+    assert_eq!(inspection.outcomes.len(), 1);
+    assert_eq!(inspection.outcomes[0].record, fixture.outcome);
+    assert_eq!(inspection.verified_outcomes, vec![fixture.outcome]);
+    assert_eq!(inspection.unresolved_attempts, vec![fixture.attempt]);
+    assert!(inspection.has_unresolved_attempts());
+    assert!(inspection.revision_changed);
+    assert_eq!(controller.state().revision, before);
+
+    add_entity(&harness.root, 0x71, "External", "eve", 5);
+    let after = controller
+        .checkpoint_inspector(fixture.checkpoint)
+        .expect("checkpoint inspection after external change");
+    assert!(after.revision_changed);
+    assert_eq!(after.unresolved_attempts, vec![fixture.attempt]);
+    assert_eq!(controller.state().revision, before);
 }
