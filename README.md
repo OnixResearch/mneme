@@ -8,7 +8,8 @@ workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
 **Status: specification and development setup.** This repository contains twelve
-OpenSpec change proposals, a pinned Rust/Nix development shell, an OMP
+baseline OpenSpec change proposals, one optional interaction-net experiment,
+a pinned Rust/Nix development shell, an OMP
 implementation loop, architecture decisions, synthetic examples, and planning
 checks. There is no application binary, implemented memory service, or benchmark
 result yet. All product implementation tasks remain open.
@@ -48,14 +49,15 @@ for the update protocol and reasoning boundary.
 - [Existing OnixResearch cores and upstream reuse](docs/reuse.md)
 - [Lion candidate evaluation and observed limits](docs/lion-evaluation.md)
 - [Required Rats UI integration and source pin](docs/rats-integration.md)
+- [Optional interaction-net experiment and ownership](docs/inets.md)
 - [Primary references and source review](docs/references.md)
 - [Synthetic document and memory example](examples/README.md)
 - [Contributor and agent guidance](AGENTS.md)
 
 ## OpenSpec changes
 
-Each change includes a proposal, design, normative requirements and scenarios,
-and an unchecked implementation task list.
+Each of the twelve baseline changes includes a proposal, design, normative
+requirements and scenarios, and an unchecked implementation task list.
 
 | Change | Capability |
 | --- | --- |
@@ -75,6 +77,19 @@ and an unchecked implementation task list.
 These are proposed capabilities under `openspec/changes/`. The
 [baseline spec directory](openspec/specs/README.md) is intentionally unpopulated:
 archiving a change before implementation would misrepresent the project's state.
+
+## Optional experiments
+
+[add-optional-inet-compute](openspec/changes/add-optional-inet-compute/proposal.md)
+proposes one bounded pure-I64 computation backend over authorized snapshots.
+It reuses Noble's net contract and Compiler Lab's comparison work; the
+[experiment overview](docs/inets.md) records ownership, limits and decision
+criteria. No runtime or performance result is claimed.
+
+[experiments.json](docs/experiments.json) registers optional changes separately
+from the twelve required capabilities in [plan.json](docs/plan.json). They receive
+the same artifact and lifecycle checks, but do not expand the default OMP loop's
+completion scope. Baseline completion does not imply experimental qualification.
 
 ## Develop with Nix
 

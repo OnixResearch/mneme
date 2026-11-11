@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -23,7 +23,7 @@ async function fixture(t, { implemented = true } = {}) {
   };
   await mkdir(path.join(root, 'scripts'), { recursive: true });
   await mkdir(bin);
-  for (const file of ['loop-state.mjs', 'loop-stop.sh']) {
+  for (const file of ['loop-state.mjs', 'loop-stop.sh', 'experiments.mjs']) {
     await copyFile(path.join(project, 'scripts', file), path.join(root, 'scripts', file));
   }
   const state = {
@@ -216,4 +216,151 @@ test('dropping planned scope or leaving unchecked archived tasks cannot complete
   const unchecked = f.run(['verify']);
   expectExit(unchecked, 1);
   assert.match(unchecked.stderr, /no unchecked tasks/);
+});
+
+async function optionalFixture(f) {
+  const change = {
+    id: 'add-optional-example', capability: 'optional-example',
+    dependencies: [originalPlan.changes[0].id], status: 'planned',
+  };
+  const inventory = { formatVersion: 1, state: 'proposal-only', completionScope: 'optional', changes: [change] };
+  const base = `openspec/changes/${change.id}`;
+  const spec = '# Optional example\n\n### Requirement: Optional behavior\nThe experiment SHALL be optional.\n\n#### Scenario: Explicit selection\n- **WHEN** selected\n- **THEN** it is qualified separately\n';
+  const save = () => f.put('docs/experiments.json', JSON.stringify(inventory));
+  await f.put(`${base}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-11\n');
+  await f.put(`${base}/proposal.md`, `Capability \`${change.capability}\`; depends on ${change.dependencies.join(', ')}.\n`);
+  await f.put(`${base}/design.md`, '# Optional experiment\n');
+  await f.put(`${base}/tasks.md`, '# Tasks\n- [ ] 1.1 Implement optional behavior\n');
+  await f.put(`${base}/specs/${change.capability}/spec.md`, spec);
+  await save();
+  return { change, inventory, base, spec, save };
+}
+
+test('unfinished registered optional work leaves all twelve required capabilities and eight gates intact', async (t) => {
+  const f = await fixture(t);
+  await optionalFixture(f);
+  expectExit(f.run(['verify']), 0);
+  expectExit(f.run(['stop']), 0);
+  const verification = (await f.getState()).verification;
+  assert.equal(verification.capabilities.length, 12);
+  assert.deepEqual(verification.capabilities.map(({ id }) => id).sort(), originalPlan.changes.map(({ id }) => id).sort());
+  assert.equal(verification.gates.length, 8);
+  assert.deepEqual(verification.gates.map(({ id }) => id), [
+    'specifications', 'format', 'clippy', 'tests', 'doctests', 'acceptance', 'nix-package', 'nix-checks',
+  ]);
+});
+
+test('registered optional archives require their own complete lifecycle and artifacts', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  const archive = `openspec/changes/archive/2026-11-11-${optional.change.id}`;
+  await rename(path.join(f.root, optional.base), path.join(f.root, archive));
+  Object.assign(optional.change, { status: 'implemented', archivePath: archive });
+  optional.inventory.state = 'complete';
+  await optional.save();
+  expectExit(f.run(['verify']), 1);
+  await f.put(`${archive}/tasks.md`, '# Tasks\n- [x] 1.1 Implemented\n');
+  await f.put(`openspec/specs/${optional.change.capability}/spec.md`, optional.spec);
+  expectExit(f.run(['verify']), 0);
+  expectExit(f.run(['stop']), 0);
+  await f.put(`${archive}/tasks.md`, '# Tasks\n- [ ] 1.1 Not actually done\n');
+  expectExit(f.run(['verify']), 1);
+});
+
+test('a required capability cannot be moved into the optional inventory', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  const plan = JSON.parse(await readFile(path.join(f.root, 'docs/plan.json'), 'utf8'));
+  const required = plan.changes.pop();
+  optional.inventory.changes.push({
+    id: required.id, capability: required.capability, dependencies: required.dependencies,
+    status: 'planned',
+  });
+  await f.put('docs/plan.json', JSON.stringify(plan));
+  await optional.save();
+  const result = f.run(['verify']);
+  expectExit(result, 1);
+  assert.match(result.stderr, /Required scope missing/);
+  assert.match(result.stderr, /collides with reserved required scope/);
+  await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
+});
+
+test('unknown active and archive paths remain blockers alongside optional work', async (t) => {
+  const f = await fixture(t);
+  await optionalFixture(f);
+  await f.put('openspec/changes/add-unregistered/tasks.md', '- [ ] 1.1 Unknown\n');
+  const active = f.run(['verify']);
+  expectExit(active, 1);
+  assert.match(active.stderr, /Active change remains: add-unregistered/);
+  await rm(path.join(f.root, 'openspec/changes/add-unregistered'), { recursive: true });
+  await f.put('openspec/changes/archive/2026-11-11-add-unregistered/tasks.md', '- [x] 1.1 Unknown\n');
+  const archive = f.run(['verify']);
+  expectExit(archive, 1);
+  assert.match(archive.stderr, /Unlisted archive:/);
+  const unknownArchive = path.join(f.root, 'openspec/changes/archive/2026-11-11-add-unregistered');
+  await rm(unknownArchive, { recursive: true });
+  await symlink(path.join(f.root, `openspec/changes/archive/2026-11-10-${originalPlan.changes[0].id}`), unknownArchive, 'dir');
+  const linkedArchive = f.run(['verify']);
+  expectExit(linkedArchive, 1);
+  assert.match(linkedArchive.stderr, /Unlisted archive:/);
+});
+
+test('malformed optional inventory or artifacts cannot grant task exclusions', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  optional.inventory.completionScope = 'required';
+  await optional.save();
+  const scope = f.run(['verify']);
+  expectExit(scope, 1);
+  assert.match(scope.stderr, /completionScope must be optional/);
+  assert.match(scope.stderr, /Active change remains: add-optional-example/);
+  optional.inventory.completionScope = 'optional';
+  await optional.save();
+  await f.put(`${optional.base}/.openspec.yaml`, 'schema: bogus\n');
+  const metadata = f.run(['verify']);
+  expectExit(metadata, 1);
+  assert.match(metadata.stderr, /expected spec-driven schema/);
+  assert.match(metadata.stderr, /Unchecked tasks remain/);
+  await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
+});
+
+test('required scope cannot depend on an optional experiment', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  const plan = JSON.parse(await readFile(path.join(f.root, 'docs/plan.json'), 'utf8'));
+  plan.changes.at(-1).dependencies.push(optional.change.id);
+  await f.put('docs/plan.json', JSON.stringify(plan));
+  const result = f.run(['verify']);
+  expectExit(result, 1);
+  assert.match(result.stderr, /required change cannot depend on optional experiment/);
+});
+
+test('optional manifest and source edits invalidate previously successful evidence', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  expectExit(f.run(['verify']), 0);
+  const original = await readFile(path.join(f.root, 'docs/experiments.json'), 'utf8');
+  optional.inventory.state = 'active';
+  optional.change.status = 'in_progress';
+  await optional.save();
+  const stale = f.run(['stop']);
+  expectExit(stale, 1);
+  assert.match(stale.stdout, /completion evidence is stale because source changed/);
+  await f.put('docs/experiments.json', original);
+  expectExit(f.run(['stop']), 0);
+  await f.put(`${optional.base}/design.md`, '# Changed optional design\n');
+  expectExit(f.run(['stop']), 1);
+});
+
+test('optional registration cannot exclude the archive container or fingerprint-skipped names', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  for (const name of ['archive', 'target']) {
+    optional.inventory.changes = [{ ...optional.change, id: name }];
+    await optional.save();
+    const result = f.run(['verify']);
+    expectExit(result, 1);
+    assert.match(result.stderr, /reserved planning path name/);
+  }
+  await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
 });

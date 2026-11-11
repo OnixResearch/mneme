@@ -43,6 +43,13 @@ observable behavior; a genuine requested scope change comes from the user.
 Do not add unrelated cloud hosting, collaborative sync, CRDTs, billing, or model
 training. The deliverable is a useful local application and memory service.
 
+Use docs/plan.json for this default loop's twelve required capabilities.
+docs/experiments.json registers separately selected optional experiments; keep
+their artifacts valid without silently enrolling them in this loop or moving
+required work into that inventory. Completing the baseline does not claim an
+experiment is implemented or qualified. Explicitly selected experimental work
+must satisfy its own requirements and evidence.
+
 ## Durable loop procedure
 
 At the start of every iteration:
@@ -271,7 +278,8 @@ Completion requires all of the following:
 - Every completed OpenSpec change is archived using the pinned tool after
   verification. docs/plan.json records `status: implemented` and the exact
   `archivePath`; baseline specs are populated, links repaired, and plan state is
-  `complete`. No implementation task remains unchecked. Keep specification
+  `complete`. No required implementation task remains unchecked. Registered
+  optional experiments retain their independent lifecycle. Keep specification
   strict validation passing; do not archive design-only work.
 - `just acceptance` performs the real behavioral/UI/CLI/MCP/evaluation checks and
   fails when required coverage is missing. Documentation explains supported

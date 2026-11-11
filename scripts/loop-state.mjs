@@ -8,6 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { auditChangeArtifacts, directoryEntries, loadPlanning } from './experiments.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const statePath = 'docs/implementation-state.json';
@@ -155,10 +156,12 @@ async function completionAudit() {
   let plan;
   try { plan = JSON.parse(await read('docs/plan.json')); }
   catch (error) { return { errors: [`Cannot read docs/plan.json: ${error.message}`], capabilities: [] }; }
-  if (plan.formatVersion !== 1 || plan.state !== 'complete' || !Array.isArray(plan.changes)) {
+  if (plan?.formatVersion !== 1 || plan?.state !== 'complete' || !Array.isArray(plan?.changes)) {
     errors.push('docs/plan.json must have formatVersion 1, state complete and a changes array');
   }
-  const changes = Array.isArray(plan.changes) ? plan.changes : [];
+  const planning = await loadPlanning(root, plan, expectedCapabilities);
+  errors.push(...planning.errors);
+  const changes = [...planning.required.values()];
   const ids = changes.map((change) => change.id);
   if (new Set(ids).size !== ids.length) errors.push('Plan contains duplicate change IDs');
   const capabilities = [];
@@ -167,12 +170,21 @@ async function completionAudit() {
       errors.push(`Required scope missing: ${id} / ${capability}`);
     }
   }
-  let archiveEntries = [];
-  if (await exists('openspec/changes/archive')) archiveEntries = await readdir(path.join(root, 'openspec/changes/archive'));
+  const archiveDirectories = await directoryEntries(root, 'openspec/changes/archive');
+  const archiveEntries = archiveDirectories.map((entry) => entry.name);
+  const optionalPaths = new Set();
+  if (!planning.errors.length) {
+    for (const change of planning.optional.values()) {
+      const audit = await auditChangeArtifacts(root, change, archiveDirectories);
+      errors.push(...audit.errors);
+      if (!audit.errors.length && audit.base) optionalPaths.add(audit.base);
+    }
+  }
   for (const entry of archiveEntries) {
     const archive = `openspec/changes/archive/${entry}`;
-    if ((await lstat(path.join(root, archive))).isDirectory()
-      && !changes.some((change) => change.archivePath === archive)) {
+    const entryMetadata = await lstat(path.join(root, archive));
+    if ((entryMetadata.isDirectory() || entryMetadata.isSymbolicLink())
+      && !changes.some((change) => change.archivePath === archive) && !optionalPaths.has(archive)) {
       errors.push(`Unlisted archive: ${archive}`);
     }
   }
@@ -189,7 +201,7 @@ async function completionAudit() {
       continue;
     }
     if (await exists(`openspec/changes/${id}`)) errors.push(`${id}: active directory still exists`);
-    if (archiveEntries.filter((entry) => entry.endsWith(`-${id}`)).length !== 1) {
+    if (archiveEntries.filter((entry) => /^\d{4}-\d{2}-\d{2}-/.test(entry) && entry.slice(11) === id).length !== 1) {
       errors.push(`${id}: requires exactly one archive`);
     }
     for (const artifact of ['.openspec.yaml', 'proposal.md', 'design.md', 'tasks.md', `specs/${capability}/spec.md`]) {
@@ -214,12 +226,13 @@ async function completionAudit() {
   if (await exists('openspec/changes')) {
     const entries = await readdir(path.join(root, 'openspec/changes'), { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isDirectory() && entry.name !== 'archive') errors.push(`Active change remains: ${entry.name}`);
+      if ((entry.isDirectory() || entry.isSymbolicLink()) && entry.name !== 'archive'
+        && !optionalPaths.has(`openspec/changes/${entry.name}`)) errors.push(`Active change remains: ${entry.name}`);
     }
     async function checkRemainingTasks(directory) {
       for (const entry of await readdir(path.join(root, directory), { withFileTypes: true })) {
         const child = `${directory}/${entry.name}`;
-        if (entry.isDirectory()) await checkRemainingTasks(child);
+        if (entry.isDirectory() && !optionalPaths.has(child)) await checkRemainingTasks(child);
         else if (entry.name === 'tasks.md' && /^\s*[-*+] \[ \]\s+/m.test(await read(child))) {
           errors.push(`Unchecked tasks remain in ${child}`);
         }

@@ -116,6 +116,22 @@ canonical records, source identity, evidence, scope and retention. Lion's progra
 graph is a separate rule-authoring reference, not the memory entity graph.
 No Lion dependency, fork or adapter implementation is included here.
 
+## Optional interaction-net computation
+
+The [inet experiment](inets.md) consumes the proposed pure-I64 contract owned by
+[Noble #37](https://github.com/OnixResearch/noble-lang/issues/37) and the shared
+comparison infrastructure in [Compiler Lab #176](https://github.com/brittonr/compiler-lab/issues/176)
+and [#172](https://github.com/brittonr/compiler-lab/issues/172). The producer's
+executable serialization, rules, correspondence, bounded reduction and readback
+remain prerequisites. Current structural findings do not qualify a runtime.
+
+Mneme supplies snapshot admission, feature mapping, provenance, current retention
+barriers and application evaluation. [Lattice #14](https://github.com/OnixResearch/lattice/issues/14)
+tracks an optional worker profile using existing bounded operation packs.
+External Vine/IVM remains a separately qualified comparison. This proposal adds
+no second reducer, benchmark framework or campaign owner; consult the linked
+design and source pins before implementation.
+
 ## Rats UI foundation
 
 The user selected [brittonr/rats](https://github.com/brittonr/rats) for the UI.

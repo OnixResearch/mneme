@@ -5,6 +5,10 @@ The complete recurring prompt is
 OpenSpec capabilities through real Rust implementation, behavior checks, and
 archival. This setup does not itself implement those capabilities.
 
+The default work inventory is [plan.json](plan.json). Independently registered
+[optional experiments](experiments.json) are described in [inets.md](inets.md)
+and require separate selection; adding one does not expand baseline completion.
+
 ## Start
 
 From the repository root:
@@ -133,6 +137,18 @@ archives, missing baselines, duplicate archives, and incomplete terminal plans.
 
 Archival proves that the repository's workflow was followed; executable behavior
 and coverage evidence are still required by the completion controller and review.
+
+Optional experiments use the same lifecycle in a separate
+[experiments.json](experiments.json), with `formatVersion: 1`, explicit
+`completionScope: optional`, and their own `state`. Each entry declares `id`,
+`capability`, `dependencies` and `status`; `archivePath` is required only after
+implementation. They cannot take a baseline ID or capability, and required
+changes cannot depend on them. Both inventories and their artifacts must
+validate. Only registered, valid optional active/archive paths and their tasks
+are excluded from the baseline completion audit; unknown paths remain errors.
+An optional archive requires its own completed tasks and populated capability
+baseline. Optional source and inventory edits still invalidate completion
+evidence for the repository.
 
 ## Scope of completion
 

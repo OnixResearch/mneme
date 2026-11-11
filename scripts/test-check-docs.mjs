@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 
 const checker = await readFile(new URL('./check-docs.mjs', import.meta.url), 'utf8');
+const experimentsHelper = await readFile(new URL('./experiments.mjs', import.meta.url), 'utf8');
 const id = 'add-example';
 const capability = 'example';
 const activePath = `openspec/changes/${id}`;
@@ -27,6 +28,7 @@ async function fixture(t) {
   };
   const savePlan = () => write('docs/plan.json', JSON.stringify(plan));
   await write('scripts/check-docs.mjs', checker);
+  await write('scripts/experiments.mjs', experimentsHelper);
   await write(`${activePath}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-10\n');
   await write(`${activePath}/proposal.md`, '# Proposal\n\nCapability: `example`.\n');
   await write(`${activePath}/design.md`, '# Design\n\nPreserve exact source.\n');
@@ -186,4 +188,153 @@ test('generated build directories are excluded without ignoring source links', a
   succeeds(f.run());
   await f.write('docs/source.md', '[Source link](missing-file.md)\n');
   fails(f.run(), /docs\/source\.md: missing local link missing-file\.md/);
+});
+
+async function optionalFixture(f) {
+  const experiment = { id: 'add-optional-example', capability: 'optional-example', dependencies: [id], status: 'planned' };
+  const inventory = { formatVersion: 1, state: 'proposal-only', completionScope: 'optional', changes: [experiment] };
+  const base = `openspec/changes/${experiment.id}`;
+  const save = () => f.write('docs/experiments.json', JSON.stringify(inventory));
+  await f.write(`${base}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-11\n');
+  await f.write(`${base}/proposal.md`, `# Optional proposal\n\nCapability: \`${experiment.capability}\`. Depends on ${id}.\n`);
+  await f.write(`${base}/design.md`, '# Optional design\n');
+  await f.write(`${base}/tasks.md`, '# Optional tasks\n\n- [ ] 1.1 Try the experiment\n');
+  await f.write(`${base}/specs/${experiment.capability}/spec.md`, spec);
+  await save();
+  return { experiment, inventory, base, save };
+}
+
+test('a complete required plan accepts a registered unfinished optional experiment', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  await f.archive();
+  succeeds(f.run());
+  assert.match(f.run().output, /1 required changes, 1 optional changes/);
+  optional.inventory.state = 'active';
+  optional.experiment.status = 'in_progress';
+  await optional.save();
+  await f.write(`${optional.base}/tasks.md`, '# Tasks\n- [x] 1.1 Start experiment\n- [ ] 1.2 Finish experiment\n');
+  succeeds(f.run());
+});
+
+test('optional lifecycle state is independent of a proposal-only required plan', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  const archived = `openspec/changes/archive/2026-11-11-${optional.experiment.id}`;
+  await mkdir(path.dirname(path.join(f.root, archived)), { recursive: true });
+  await rename(path.join(f.root, optional.base), path.join(f.root, archived));
+  await f.write(`${archived}/tasks.md`, '# Tasks\n- [x] 1.1 Finish experiment\n');
+  await f.write(`openspec/specs/${optional.experiment.capability}/spec.md`, spec);
+  Object.assign(optional.experiment, { status: 'implemented', archivePath: archived });
+  optional.inventory.state = 'complete';
+  await optional.save();
+  succeeds(f.run());
+  await f.write(`${archived}/tasks.md`, '# Tasks\n- [ ] 1.1 Still unfinished\n');
+  fails(f.run(), /implemented change has unfinished task/);
+});
+
+test('optional artifacts receive the same metadata, task, spec and link checks', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  await f.write(`${optional.base}/.openspec.yaml`, 'schema: unknown\n');
+  fails(f.run(), /expected spec-driven schema/);
+  await f.write(`${optional.base}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-11\n');
+  await f.write(`${optional.base}/design.md`, '[Missing](missing.md)\n');
+  fails(f.run(), /missing local link missing.md/);
+  await f.write(`${optional.base}/design.md`, '# Design\n');
+  await f.write(`${optional.base}/tasks.md`, '# Tasks\n- [x] 1.1 Claimed progress\n');
+  fails(f.run(), /Proposal-only optional inventory contains 1 completed/);
+  await f.write(`${optional.base}/tasks.md`, '# Tasks\n- [ ] 1.1 Try it\n');
+  await f.write(`${optional.base}/specs/undeclared/spec.md`, spec);
+  fails(f.run(), /expected exactly one declared capability spec/);
+});
+
+test('optional inventory rejects malformed schema and lifecycle metadata', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  for (const invalid of [
+    null, [], {},
+    { ...optional.inventory, formatVersion: 2 },
+    { ...optional.inventory, completionScope: 'required' },
+    { ...optional.inventory, state: 'finished' },
+    { ...optional.inventory, changes: {} },
+    { ...optional.inventory, changes: [null] },
+    { ...optional.inventory, changes: [{ ...optional.experiment, status: null }] },
+    { ...optional.inventory, changes: [{ ...optional.experiment, status: undefined }] },
+    { ...optional.inventory, changes: [{ ...optional.experiment, dependencies: 'add-example' }] },
+    { ...optional.inventory, changes: [{ ...optional.experiment, dependencies: [null] }] },
+    { ...optional.inventory, changes: [{ ...optional.experiment, id: '../add-example' }] },
+    { ...optional.inventory, changes: [{ ...optional.experiment, completionScope: 'required' }] },
+    { ...optional.inventory, ignoreTasks: true },
+  ]) {
+    await f.write('docs/experiments.json', JSON.stringify(invalid));
+    assert.equal(f.run().status, 1, JSON.stringify(invalid));
+  }
+  await f.write('docs/experiments.json', '{broken');
+  fails(f.run(), /docs\/experiments.json:/);
+});
+
+test('optional registration cannot steal present or omitted required ownership', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  for (const change of [
+    { ...optional.experiment, id },
+    { ...optional.experiment, capability },
+    { ...optional.experiment, id: 'add-agent-memory-api' },
+    { ...optional.experiment, capability: 'agent-memory-api' },
+  ]) {
+    optional.inventory.changes = [change];
+    await optional.save();
+    fails(f.run(), /Duplicate change ID|Duplicate capability owner|collides with reserved required scope/);
+  }
+  optional.inventory.changes = [optional.experiment];
+  await optional.save();
+  f.plan.changes[0].completionScope = 'optional';
+  await f.savePlan();
+  fails(f.run(), /required scope cannot be downgraded/);
+});
+
+test('the union rejects required-to-optional dependencies, unknown dependencies and cycles', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  f.plan.changes[0].dependencies = [optional.experiment.id];
+  await f.savePlan();
+  fails(f.run(), /required change cannot depend on optional experiment/);
+  f.plan.changes[0].dependencies = [];
+  await f.savePlan();
+  optional.experiment.dependencies = ['add-missing'];
+  await optional.save();
+  fails(f.run(), /Unknown dependency/);
+  optional.experiment.dependencies = [optional.experiment.id];
+  await optional.save();
+  fails(f.run(), /Dependency cycle/);
+});
+
+test('optional registration does not permit unrelated active or archived directories', async (t) => {
+  const f = await fixture(t);
+  await optionalFixture(f);
+  await f.write('openspec/changes/add-unknown/tasks.md', '- [ ] 1.1 Unknown\n');
+  fails(f.run(), /Unlisted active change: add-unknown/);
+  await rm(path.join(f.root, 'openspec/changes/add-unknown'), { recursive: true });
+  await f.write('openspec/changes/archive/2026-11-11-add-unknown/tasks.md', '- [x] 1.1 Unknown\n');
+  fails(f.run(), /Unlisted archive:/);
+});
+
+test('optional names cannot select an archive container or an excluded source directory', async (t) => {
+  const f = await fixture(t);
+  const optional = await optionalFixture(f);
+  for (const name of ['archive', 'target', 'coverage', 'result', 'result-checks']) {
+    for (const field of ['id', 'capability']) {
+      optional.inventory.changes = [{ ...optional.experiment, [field]: name }];
+      await optional.save();
+      fails(f.run(), /reserved planning path name/);
+    }
+  }
+});
+
+test('nested orphan baselines cannot escape the registered capability inventory', async (t) => {
+  const f = await fixture(t);
+  await optionalFixture(f);
+  await f.write('openspec/specs/orphan/nested/spec.md', spec);
+  fails(f.run(), /Unexpected baseline spec path: openspec\/specs\/orphan\/nested\/spec.md/);
 });

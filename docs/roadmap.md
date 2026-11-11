@@ -3,7 +3,8 @@
 All changes are proposals. Phase numbers describe implementation order, not dates,
 effort estimates or completed milestones. Capabilities can be delivered in small
 slices while their broader change remains open. The machine-readable dependency
-inventory is [plan.json](plan.json).
+inventory for baseline work is [plan.json](plan.json). Optional experiments have
+an independent inventory in [experiments.json](experiments.json).
 
 ## Change dependencies
 
@@ -105,6 +106,23 @@ filesystem, network, mutation or authorization privileges.
 cancellation/resource bounds, explicit partial results, and proposals committed
 only after ordinary command validation. Datalog and Prolog cannot form an
 uncontrolled live feedback loop.
+
+## Optional experiments outside baseline completion
+
+[add-optional-inet-compute](../openspec/changes/add-optional-inet-compute/proposal.md)
+depends directly on `add-hybrid-recall`, `add-retention-and-retraction`,
+`add-agent-memory-api` and `add-memory-evaluation`. No baseline change depends on
+it. It starts with a pure two-I64-input/one-I64-output arithmetic fixture, then
+qualifies snapshot, provenance, resource and retention boundaries before a
+measured continue/stop decision. Noble's executable net/rule/readback contract
+is an external prerequisite, not a claimed implementation.
+
+See the [inet overview](inets.md) and
+[Mneme #5](https://github.com/OnixResearch/mneme/issues/5). The default OMP loop
+continues to implement all twelve baseline capabilities; this experiment needs
+separate selection and evidence. An unfinished registered experiment does not
+prevent baseline completion. [Mneme #6](https://github.com/OnixResearch/mneme/issues/6)
+defers versioned executable procedures until the pure profile is qualified.
 
 ## Deferred decisions
 
