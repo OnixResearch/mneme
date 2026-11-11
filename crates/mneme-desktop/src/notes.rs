@@ -682,7 +682,7 @@ impl Vault {
             None => Vec::new(),
         };
         let mut backlinks = Vec::new();
-        let mut skipped = Vec::new();
+        let mut skipped = Vec::with_capacity(in_scope.len());
         let mut scanned = 0;
         let mut is_truncated = false;
         for source in &in_scope {

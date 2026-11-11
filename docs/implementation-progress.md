@@ -2191,7 +2191,7 @@ Archived:
 ## Octet debt burn-down: 2026-11-11
 
 Started the real rewrite pass against the all-lint baseline. Accepted findings
-fell from **3216 occurrences / 2768 identities** to **906 / 853** without
+fell from **3216 occurrences / 2768 identities** to **785 / 763** without
 disabling a lint.
 
 Rewrites and narrow boundary fixes:
@@ -2216,10 +2216,10 @@ Rewrites and narrow boundary fixes:
 - `platform_dependent_cast`: base64 and span conversions use `usize::from` or
   checked `try_from`.
 
-Remaining accepted debt (853 identities): `non_trait_imports` 297,
-`path_segment_repetition` 144, `unbounded_collection_growth` 132,
-`function_length` 131, `explicit_defaults` 87, `excessive_file_length` 74,
-`too_many_parameters` 24, `no_recursion` 14, `nested_conditionals` 3.
+Remaining accepted debt (763 identities): `non_trait_imports` 297,
+`path_segment_repetition` 144, `function_length` 131,
+`unbounded_collection_growth` 101, `excessive_file_length` 74,
+`too_many_parameters` 24, `no_recursion` 14.
 
 Executed evidence:
 
@@ -2246,6 +2246,14 @@ non-trait imports in domain, prolog, consolidation, and eval files
 (603 -> 297); files whose macro tokens or already-qualified paths made the
 sweep unsafe were reverted. Nine collection-growth findings were cleared with
 input-length reservations in the API, consolidation generator/job, and CLI.
+
+Fifth pass: serde `Option` fields no longer carry redundant `default`
+attributes, `Vec`/`String` defaults use explicit constructor functions, and
+`Limits`, `Policy`, `RecallSession`, and `DataBoundary` call sites construct
+explicit values (87 -> 0 explicit-default findings). Another 31 collection
+growth findings were cleared with input-length reservations; the final three
+nested-conditional findings were removed by extracting link/xref renderers,
+metadata refresh, and the structured recall fallback.
 
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,

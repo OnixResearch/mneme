@@ -266,7 +266,7 @@ fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<Block>) {
         return;
     }
     let lines = std::mem::take(paragraph);
-    let mut spans = Vec::new();
+    let mut spans = Vec::with_capacity(lines.len());
     let mut buffer = String::new();
     for line in &lines {
         let is_hard_break = line.ends_with(" +");

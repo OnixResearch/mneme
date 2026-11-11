@@ -141,7 +141,7 @@ fn evaluate_extraction(
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     candidates: &[ExtractionCandidate],
 ) -> ExtractionEvaluation {
-    let mut invalid = Vec::new();
+    let mut invalid = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         if let Err(reason) = validate_citation(
             bytes,
@@ -270,7 +270,7 @@ fn evaluate_reading(
             }
             let is_answer_correct = answer.value.as_deref() == Some(value.as_str());
             let mut is_citations_valid = true;
-            let mut citation_failures = Vec::new();
+            let mut citation_failures = Vec::with_capacity(answer.citations.len());
             for citation in &answer.citations {
                 if let Err(reason) = validate_citation(
                     bytes,
@@ -342,7 +342,7 @@ fn oracle_context(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<EvidenceCitation>, String> {
-    let mut context = Vec::new();
+    let mut context = Vec::with_capacity(history.expected_claims.len());
     for claim in &history.expected_claims {
         if !matches!(claim.label, crate::history::ExpectedLabel::Known { .. }) {
             continue;

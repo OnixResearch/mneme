@@ -142,7 +142,7 @@ pub fn run(
         suite_ids.insert(entry.suite.clone());
     }
 
-    let mut suites = Vec::new();
+    let mut suites = Vec::with_capacity(suite_ids.len());
     for suite_id in suite_ids {
         let capability = required
             .capabilities
@@ -177,7 +177,7 @@ pub fn run(
     let mut capabilities = Vec::new();
     for requirement in &required.capabilities {
         let mut status = Status::Passed;
-        let mut details = Vec::new();
+        let mut details = Vec::with_capacity(requirement.suites.len());
         for suite_id in &requirement.suites {
             let Some(suite) = suites.iter().find(|suite| &suite.id == suite_id) else {
                 status = Status::Unimplemented;

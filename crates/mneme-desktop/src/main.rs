@@ -700,6 +700,33 @@ fn reload_panels(state: &mut State) {
     state.claim_message.clear();
 }
 
+fn refresh_after_metadata_change(
+    editor: &mut text_editor::Content,
+    message: &mut String,
+    controller: &mut WorkspaceController,
+) -> bool {
+    match controller.refresh() {
+        Ok(()) => {
+            *message = "refreshed after revision/erasure policy change".to_owned();
+            *editor = text_editor::Content::with_text(controller.draft_source());
+            true
+        }
+        Err(error) => {
+            *message = error.to_string();
+            if controller.state().unavailable.is_some() {
+                *editor = text_editor::Content::new();
+            }
+            false
+        }
+    }
+}
+
+fn reset_editor_if_unavailable(editor: &mut text_editor::Content, unavailable: bool) {
+    if unavailable {
+        *editor = text_editor::Content::new();
+    }
+}
+
 fn refresh_after_mutation(state: &mut State) {
     state.reload_notes();
     state.reload_links();
@@ -1082,9 +1109,10 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     Ok(None) => state.message = "save returned no outcome".to_owned(),
                     Err(error) => {
                         state.message = error.to_string();
-                        if controller.state().unavailable.is_some() {
-                            state.editor = text_editor::Content::new();
-                        }
+                        reset_editor_if_unavailable(
+                            &mut state.editor,
+                            controller.state().unavailable.is_some(),
+                        );
                     }
                 }
             }
@@ -1103,9 +1131,10 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                     Err(error) => {
                         state.message = error.to_string();
-                        if controller.state().unavailable.is_some() {
-                            state.editor = text_editor::Content::new();
-                        }
+                        reset_editor_if_unavailable(
+                            &mut state.editor,
+                            controller.state().unavailable.is_some(),
+                        );
                     }
                 }
             }
@@ -1123,21 +1152,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         if metadata.generation != state_generation
                             || metadata.revision != state_revision =>
                     {
-                        match controller.refresh() {
-                            Ok(()) => {
-                                state.message =
-                                    "refreshed after revision/erasure policy change".to_owned();
-                                state.editor =
-                                    text_editor::Content::with_text(controller.draft_source());
-                                is_reload = true;
-                            }
-                            Err(error) => {
-                                state.message = error.to_string();
-                                if controller.state().unavailable.is_some() {
-                                    state.editor = text_editor::Content::new();
-                                }
-                            }
-                        }
+                        is_reload = refresh_after_metadata_change(
+                            &mut state.editor,
+                            &mut state.message,
+                            controller,
+                        );
                     }
                     Ok(_) => {}
                     Err(error) => state.message = error.to_string(),
@@ -2726,7 +2745,7 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
                     "Proposal base revision {} · affected entity {}",
                     metadata.revision, assertion.subject
                 )));
-                let mut validation = Vec::new();
+                let mut validation = Vec::with_capacity(evidence.len());
                 if evidence.is_empty() {
                     validation.push("no supporting evidence records".to_owned());
                 }

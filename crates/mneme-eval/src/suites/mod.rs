@@ -283,7 +283,7 @@ pub fn resolve_envelopes(
         (Some(values), _, _) => decode_envelopes(values),
         (None, Some(file), _) => load_envelopes(root, file),
         (None, None, Some(files)) => {
-            let mut envelopes = Vec::new();
+            let mut envelopes = Vec::with_capacity(files.len());
             for file in files {
                 envelopes.extend(load_envelopes(root, file)?);
             }
@@ -321,7 +321,7 @@ pub fn resolve_values(
         (Some(values), _, _) => values.iter().map(decode_tagged).collect(),
         (None, Some(file), _) => load_values(root, file),
         (None, None, Some(files)) => {
-            let mut values = Vec::new();
+            let mut values = Vec::with_capacity(files.len());
             for file in files {
                 values.extend(load_values(root, file)?);
             }
