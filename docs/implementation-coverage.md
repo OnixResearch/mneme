@@ -593,8 +593,9 @@ shapes and boundaries.
 | 2.1 | Schema and tagged-transport conformance across core fixtures and CLI `transport check`; valid round trips and deterministic malformed/incompatible rejections | existing `typed-records/schema` and `typed-records/transport` suites; `api/cli` cases `transport-check-roundtrip`, `transport-check-malformed-is-rejected` | passed |
 | 2.2 | Stale-writer rejection, idempotent retry/one logical commit, fault-injected pre/post-commit recovery, publication divergence, and a committed revision with a removed required blob remaining invisible | workspace suites `commit`, `idempotency`, `recovery`, `publication`, `barriers`; recovery case `missing-required-blob-is-not-visible` | passed |
 | 2.3 | Exact source spans, repeated-include single provenance, pinned historical includes, labelled generated metadata, sanitized preview, copied-claim non-independence, and instruction text bounded as data | `evidence/sources` case `exact-span`; `documents/anchors` cases `explicit-anchor-exact-span`, `repeated-include-single-provenance`; `documents/preview` cases `sanitized-active-content`, `historical-include-uses-pinned-source`; `evidence/support` case `corroboration`; `recall/fusion` case `shared-ancestry-is-not-independent`; `recall/budget` case `instruction-text-remains-data` | passed |
+| 2.4 | Temporal correction with retained lineage, independent contradictions, same-name cross-scope isolation, source pruning without quote fabrication, independent-support retraction, explicit forget, historical views, warm-index invalidation, restart/rebuild, and persisted erasure-generation fencing | `evidence/lifecycle` case `temporal-correction-preserves-lineage`; `evidence/support` case `conflicts`; `recall/fusion` case `independent-contradiction-survives-copies`; `recall/scope` cases `same-name-other-scope-is-isolated`, `historical-superseded-unknown-time`, `forget-invalidates-warm-index`, `forget-survives-restart-and-rebuild`, `source-pruning-keeps-claim-without-quote`; `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay`, `retention/contracts` | passed |
 
-Tasks 2.4–3.4 remain open. The `evaluation/*` acceptance suites are
+Tasks 2.5–3.4 remain open. The `evaluation/*` acceptance suites are
 still unimplemented; this partial schema/history/interface work does not make
 the capability complete.
 
@@ -796,3 +797,14 @@ the unimplemented `ui/*` acceptance suites.
 | Command | Observed result |
 | --- | --- |
 | Acceptance development run | documents/* 7, evidence/* 15, recall/* 16 passed; totals 122 passed, 0 failed |
+
+## Verification log (2026-11-11 temporal, retention, and erasure coverage)
+
+| Command | Observed result |
+| --- | --- |
+| Acceptance development run | evidence/lifecycle 4, recall/scope 7, retention/* 9 passed; totals 125 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `npm run check` | passed |
+| `nix flake check --no-write-lock-file` | passed |
+| `nix build --no-link .#default` | passed |

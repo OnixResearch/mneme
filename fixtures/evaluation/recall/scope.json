@@ -4,8 +4,10 @@
   "suite": "recall/scope",
   "cases": [
     {"id": "excluded-scope-is-not-ranked", "expect": "excluded-scope-is-not-ranked"},
+    {"id": "same-name-other-scope-is-isolated", "expect": "same-name-other-scope-is-isolated"},
     {"id": "stale-revision-requires-explicit-permission", "expect": "stale-revision-requires-explicit-permission"},
     {"id": "forget-invalidates-warm-index", "expect": "forget-invalidates-warm-index"},
+    {"id": "forget-survives-restart-and-rebuild", "expect": "forget-survives-restart-and-rebuild"},
     {"id": "source-pruning-keeps-claim-without-quote", "expect": "source-pruning-keeps-claim-without-quote"},
     {"id": "historical-superseded-unknown-time", "expect": "historical-superseded-unknown-time"}
   ]

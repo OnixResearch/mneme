@@ -12,7 +12,7 @@ use std::path::Path;
 
 use mneme_core::{
     Lifecycle, Origin, RecordEnvelope, RecordId, Reference, RevisionId, ScopeClass, ScopeId,
-    SourceSpan, Timestamp, ValidTime, Value,
+    SourceSpan, Symbol, Timestamp, ValidTime, Value,
 };
 use mneme_memory::{
     BeliefView, DecisionKind, Memory, MemoryBatch, Policy, Stance, build_assertion_revision,
@@ -449,6 +449,104 @@ fn run_lifecycle(root: &Path, case: &Case) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             if beliefs.len() != 1 || beliefs[0].lifecycle != Lifecycle::Accepted {
                 return Err("explicit acceptance did not enter the belief view".to_owned());
+            }
+            Ok(())
+        }
+        "temporal-correction-preserves-lineage" => {
+            let assertion = harness.propose(
+                "proposal",
+                0x10,
+                0x20,
+                "storage-engine",
+                "SQLite",
+                ValidTime::always(),
+                None,
+                None,
+            )?;
+            harness.decide(
+                "accept",
+                assertion,
+                Lifecycle::Accepted,
+                0x30,
+                DecisionKind::Acceptance,
+                "accepted",
+                &[],
+            )?;
+            let accepted = latest(&harness.workspace, assertion)?;
+            let mut corrected = build_assertion_revision(
+                &accepted,
+                rev(0x23),
+                Lifecycle::Accepted,
+                Reference::local(rid(0x32), mneme_core::RecordKind::Decision),
+                None,
+            );
+            corrected
+                .payload
+                .insert(Symbol::from("value"), Value::string("LMDB"));
+            corrected.payload.insert(
+                Symbol::from("valid-time"),
+                ValidTime::between(
+                    Timestamp::parse("2020-01-01T00:00:00Z").expect("start"),
+                    Timestamp::parse("2021-01-01T00:00:00Z").expect("end"),
+                )
+                .expect("interval")
+                .to_value(),
+            );
+            let base = harness.workspace.current_revision().map_err(store_text)?;
+            let decision = build_decision(
+                rid(0x32),
+                rev(0x33),
+                &scope(),
+                DecisionKind::Acceptance,
+                assertion,
+                "policy actor",
+                "correction-policy/v1",
+                base,
+                "accepted",
+                "corrected after review",
+                &[],
+                &[],
+            );
+            harness.commit("correction", vec![decision, corrected], Vec::new())?;
+            let memory = Memory::new(&mut harness.workspace);
+            let revisions = memory.revisions(assertion).map_err(|e| e.to_string())?;
+            if revisions.len() != 3
+                || revisions[0].payload.get("value") != Some(&Value::string("SQLite"))
+                || revisions[0].payload.get("valid-time") != Some(&ValidTime::always().to_value())
+            {
+                return Err("correction rewrote prior assertion history".to_owned());
+            }
+            let corrected_beliefs = memory
+                .beliefs(&BeliefView {
+                    scope: scope(),
+                    at: Timestamp::parse("2020-06-01T00:00:00Z").expect("historical"),
+                    include_hypothetical: false,
+                    include_disputed: false,
+                })
+                .map_err(|e| e.to_string())?;
+            if corrected_beliefs.len() != 1 || corrected_beliefs[0].value != Value::string("LMDB") {
+                return Err("current view did not select the corrected value".to_owned());
+            }
+            if !memory
+                .beliefs(&BeliefView {
+                    scope: scope(),
+                    at: Timestamp::parse("2022-01-01T00:00:00Z").expect("after"),
+                    include_hypothetical: false,
+                    include_disputed: false,
+                })
+                .map_err(|e| e.to_string())?
+                .is_empty()
+            {
+                return Err("correction ignored its bounded validity".to_owned());
+            }
+            let explanation = memory
+                .explain(assertion, Policy::default())
+                .map_err(|e| e.to_string())?;
+            if explanation.decisions.len() < 2
+                || explanation.evidence[0].availability
+                    != mneme_memory::SourceAvailability::Retained
+            {
+                return Err("correction lost its decision lineage or evidence".to_owned());
             }
             Ok(())
         }

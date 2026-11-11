@@ -1102,10 +1102,46 @@ Executed evidence:
 - Full workspace, clippy, format, npm, and Nix checks were not rerun because this
   slice changed only task/coverage documentation after the acceptance run.
 
-Tasks 2.4–3.4 remain open; `evaluation/*` acceptance suites are still
-unimplemented. Next concrete action: implement task 2.4, temporal corrections,
-contradictions, same-name scope isolation, raw pruning, support retraction,
-explicit forget, and access/erasure-generation conformance.
+## Temporal, retention, and erasure coverage: 2026-11-11
+
+Implemented task 2.4 with two new acceptance cases and verification of the
+existing retention, evidence, and recall suites:
+
+- `evidence/lifecycle` `temporal-correction-preserves-lineage` corrects an
+  accepted value and valid interval through a new decision/revision, then
+  verifies the corrected value at its historical interval, absence outside the
+  interval, three retained revisions, an unmodified prior value/interval, and
+  retained decision/evidence lineage;
+- `recall/scope` `same-name-other-scope-is-isolated` creates a second Cedar
+  entity and SQLite source in another project scope, then verifies neither its
+  source nor entity enters authorized recall, including a query unique to that
+  source;
+- `recall/scope` `forget-survives-restart-and-rebuild` forgets a warmed source,
+  reopens the workspace, verifies the erasure generation did not reset, and
+  confirms both current and pre-forget historical revisions remain empty after
+  the index is rebuilt.
+
+Existing cases cover independent contradictions, source pruning without
+fabricated quotes, support retraction, explicit forget, historical unknown-time
+status, warm-index invalidation, replay suppression, and unauthorized-scope
+refusal.
+
+Executed evidence:
+
+- Acceptance development run: `evidence/lifecycle` 4, `recall/scope` 7,
+  `retention/contracts` 3, `retention/forget` 2, `retention/pruning` 1,
+  `retention/replay` 1, `retention/retraction` 2 passed; totals 125 passed,
+  0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Tasks 2.5–3.4 remain open; `evaluation/*` acceptance suites are still
+unimplemented. Next concrete action: implement task 2.5, bounded
+Datalog/retrieval conformance for complete relations, top-k subsets, timeouts,
+cancellation, partial results, absence claims, and resource envelopes.
 
 ## Evidence and handoff
 

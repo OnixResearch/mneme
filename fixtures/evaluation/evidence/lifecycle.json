@@ -14,6 +14,11 @@
       "sourceFiles": ["workspace/project.adoc"]
     },
     {
+      "id": "temporal-correction-preserves-lineage",
+      "expect": "temporal-correction-preserves-lineage",
+      "sourceFiles": ["workspace/project.adoc"]
+    },
+    {
       "id": "model-extraction-needs-lineage",
       "expect": "extraction-lineage",
       "sourceFiles": ["workspace/project.adoc"]

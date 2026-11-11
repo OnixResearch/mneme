@@ -708,6 +708,65 @@ fn run_scope(_root: &Path, case: &Case) -> Result<(), String> {
             }
             Ok(())
         }
+        "same-name-other-scope-is-isolated" => {
+            let mut harness = Harness::new()?;
+            let other_entity = rid(0xb0);
+            harness.commit(
+                other_scope(),
+                "same-name-entity",
+                vec![RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: other_entity,
+                    revision_id: rev(0xb1),
+                    predecessor: None,
+                    scope: other_scope(),
+                    payload: entity_payload("Cedar"),
+                }],
+                Vec::new(),
+            )?;
+            let (source, blob) = build_source(
+                rid(0xb2),
+                rev(0xb3),
+                &other_scope(),
+                b"Cedar uses SQLite in the other project.",
+                "text/plain",
+                Some(other_entity),
+                Some("docs/other-cedar.txt"),
+            )
+            .map_err(memory_text)?;
+            harness.commit(other_scope(), "same-name-source", vec![source], vec![blob])?;
+            let request = harness.request("SQLite")?;
+            let response = RecallService::new(&mut harness.workspace)
+                .recall(request)
+                .map_err(recall_text)?;
+            if response.candidates.is_empty()
+                || response.candidates.iter().any(|candidate| {
+                    candidate.source == Some(rid(0xb2)) || candidate.text.contains("other project")
+                })
+            {
+                return Err("same-name other-scope source entered candidates".to_owned());
+            }
+            let request = harness.request("other project")?;
+            let response = RecallService::new(&mut harness.workspace)
+                .recall(request)
+                .map_err(recall_text)?;
+            if response.candidates.iter().any(|candidate| {
+                candidate.source == Some(rid(0xb2))
+                    || candidate.entity == Some(rid(0xb0))
+                    || candidate.text.contains("other project")
+            }) {
+                return Err(format!(
+                    "other-scope-only text was ranked: {:?}",
+                    response
+                        .candidates
+                        .iter()
+                        .map(|candidate| (&candidate.text, candidate.source))
+                        .collect::<Vec<_>>()
+                ));
+            }
+            Ok(())
+        }
         "stale-revision-requires-explicit-permission" => {
             let mut harness = Harness::new()?;
             let old = harness.workspace.current_revision().map_err(store_text)?;
@@ -772,6 +831,75 @@ fn run_scope(_root: &Path, case: &Case) -> Result<(), String> {
                 .map_err(recall_text)?;
             if !response.candidates.is_empty() {
                 return Err("forgotten source returned from a warm index".to_owned());
+            }
+            Ok(())
+        }
+        "forget-survives-restart-and-rebuild" => {
+            let mut harness = Harness::new()?;
+            let warm = harness.request("SQLite")?;
+            let first = RecallService::new(&mut harness.workspace)
+                .recall(warm)
+                .map_err(recall_text)?;
+            if first.candidates.is_empty() {
+                return Err("pre-forget recall returned no candidates".to_owned());
+            }
+            let historical_revision = harness.workspace.current_revision().map_err(store_text)?;
+            let forget = RetentionRequest {
+                actor: "evaluation-runner".to_owned(),
+                scope: scope(),
+                base_revision: historical_revision,
+                idempotency_key: "restart-forget".to_owned(),
+                operation: OperationKind::Forget,
+                selector: Selector::Source(rid(0x20)),
+                effective: None,
+                policy: RetentionPolicy::default(),
+            };
+            Retention::new(&mut harness.workspace)
+                .execute(forget)
+                .map_err(retention_text)?;
+            let forgotten_generation = harness
+                .workspace
+                .eligibility_generation()
+                .map_err(store_text)?;
+            if forgotten_generation == 0 {
+                return Err("forget did not advance the eligibility generation".to_owned());
+            }
+            let root = harness._temp.path().to_path_buf();
+            harness.workspace = Workspace::open(
+                &root,
+                WorkspaceConfig {
+                    clock: Box::new(FixedClock::new(Timestamp::from_nanos(1_000))),
+                    faults: Box::new(NoFaults),
+                },
+            )
+            .map_err(store_text)?;
+            if harness
+                .workspace
+                .eligibility_generation()
+                .map_err(store_text)?
+                != forgotten_generation
+            {
+                return Err("restart reset the erasure generation".to_owned());
+            }
+            let current = harness.request("SQLite")?;
+            let current = RecallService::new(&mut harness.workspace)
+                .recall(current)
+                .map_err(recall_text)?;
+            if !current.candidates.is_empty()
+                || current.context.eligibility_generation != forgotten_generation
+            {
+                return Err("restart rebuilt an index over forgotten data".to_owned());
+            }
+            let mut historical = harness.request("SQLite")?;
+            historical.revision = historical_revision;
+            historical.allow_stale = true;
+            let historical = RecallService::new(&mut harness.workspace)
+                .recall(historical)
+                .map_err(recall_text)?;
+            if !historical.candidates.is_empty()
+                || historical.context.eligibility_generation != forgotten_generation
+            {
+                return Err("historical rebuild resurrected forgotten data".to_owned());
             }
             Ok(())
         }
