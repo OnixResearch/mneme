@@ -1382,9 +1382,30 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Next concrete action: implement task 2.2, the deterministic first generator and
-optional extractor boundary, with mechanical source identity/span/lineage checks
-and separately recorded semantic-support review.
+## Consolidation deterministic and extractor generation: 2026-11-11
+
+Implemented task 2.2:
+- added `DeterministicGenerator` for source-linked extractive summary proposals;
+- added an `Extractor` trait boundary for optional claim extraction;
+- mechanically validate reviewed batch membership, exact input identity, span
+  bounds, and quoted bytes before emitting proposals;
+- generated proposals start as explicit unsupported hypotheses with an
+  attributed pending review; `record_support_review` records a separate
+  semantic judgment and refuses changes after terminal disposition;
+- a syntactically valid citation can produce a proposal but cannot certify a
+  detail the reviewer rejects.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 10 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 274 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.3, support ancestry deduplication,
+contradiction handling, and separate valid/recorded times.
+
 
 ## Evidence and handoff
 
