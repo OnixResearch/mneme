@@ -1000,9 +1000,34 @@ Executed evidence:
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
   — passed.
 
-Next concrete action: implement task 1.3, independently authored synthetic
-histories with stable IDs, exact bytes, time bounds, scopes, expected evidence,
-and explicit unknown/unscored labels.
+## Synthetic evaluation histories: 2026-11-11
+
+Implemented task 1.3. Added the versioned `mneme.synthetic-history` schema and
+two independently authored fixtures: a Cedar project history with known,
+unknown, and unscored labels, and a same-shaped Birch-scope history. Events bind
+stable IDs to exact base64 bytes, recorded/valid time, media type, and a
+`sha256:` digest; expected claims bind stable IDs to inclusive event spans,
+optional exact quotes, and explicit labels.
+
+The loader rejects malformed formats/versions, duplicate IDs, inverted time or
+span bounds, out-of-range spans, quote/digest mismatches, invalid scopes, and
+empty unknown/unscored reasons. It normalizes events by
+`(recordedAtNs, id)` and claims by stable ID, so JSON array order cannot change
+a run. The fixture integration test loads both histories twice and verifies
+determinism, exact bytes/digests, scope separation, and label kinds.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-eval` — history unit/integration tests plus
+  schema and 4 harness honesty tests passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Tasks 2.1–3.4 remain open; the `evaluation/*` acceptance suites are still
+unimplemented. Next concrete action: implement task 2.1, schema and tagged
+transport conformance cases through the supported interfaces.
 
 ## Evidence and handoff
 

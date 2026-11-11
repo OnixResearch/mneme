@@ -589,9 +589,10 @@ shapes and boundaries.
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
 | 1.2 | Versioned fixture/report envelopes plus backend-adapter and run-manifest schemas; explicit non-pass availability mapping; round-trip/validation tests | `run_manifest::tests::absent_or_unlicensed_backend_is_never_a_pass`; `run_manifest::tests::run_manifest_roundtrips_and_rejects_bad_bounds`; existing harness honesty tests | passed |
+| 1.3 | Independently authored synthetic histories with exact source bytes, stable event IDs, recorded/valid time bounds, scopes, expected spans/quotes, and explicit unknown/unscored labels; deterministic normalization and rejection tests | `histories_load_deterministically_with_exact_bytes_and_labels`; `history::tests::*` | passed |
 
-Tasks 1.3 and 2.1–3.4 remain open. The `evaluation/*` acceptance suites are
-still unimplemented; this partial schema work does not make the capability
+Tasks 2.1–3.4 remain open. The `evaluation/*` acceptance suites are
+still unimplemented; this partial schema/history work does not make the capability
 complete.
 
 ## Incomplete capabilities
@@ -756,3 +757,13 @@ the unimplemented `ui/*` acceptance suites.
 | `npm run check` | passed |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
 | `nix build --no-link .#default` | passed: native package with evaluation schemas |
+
+## Verification log (2026-11-11 synthetic histories)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-eval` | passed: history schema/loading tests, schema tests, and 4 harness honesty tests |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `nix flake check --no-write-lock-file` | passed |
+| `nix build --no-link .#default` | passed |

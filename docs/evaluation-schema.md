@@ -79,3 +79,24 @@ These schemas do not download external datasets, call a reader, or claim an
 evaluation result. They do not make an unavailable adapter pass. LongMemEval and
 LongMemEval-V2 adapters remain optional and must carry pinned revisions,
 preprocessing, and data-use constraints when they are implemented.
+
+## Synthetic histories
+
+`mneme.synthetic-history` version `1` binds stable event IDs to exact source
+bytes, recorded/valid time bounds, a scope, and expected evidence. Two authored
+fixtures live under `fixtures/evaluation/histories/`:
+
+- `project-history.json` (scope `project:cedar`) has two events, a known
+  SQLite claim with an exact quoted span, an explicit `unknown` owner label, and
+  an explicit `unscored` tone label.
+- `cross-scope-history.json` (scope `project:birch`) intentionally contains the
+  same source shape in a different scope; scope isolation must not be inferred
+  from content equality.
+
+Event bytes are base64-encoded and checked against a `sha256:` digest. Spans are
+inclusive byte offsets and quotes must match the exact retained bytes. Loading
+normalizes events by `(recordedAtNs, id)` and expected claims by stable ID, so
+JSON array order cannot change a run. Unknown and unscored labels require a
+non-empty reason; they are never reported as correct answers. The loader rejects
+duplicate IDs, inverted time/span bounds, out-of-range spans, malformed scope
+names, and digest mismatches.

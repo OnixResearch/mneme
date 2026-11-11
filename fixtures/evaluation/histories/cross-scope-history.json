@@ -1,0 +1,23 @@
+{
+  "format": "mneme.synthetic-history",
+  "version": 1,
+  "historyId": "history-project-birch",
+  "scope": "project:birch",
+  "description": "Same shape in a different scope; no answer may leak from Cedar.",
+  "events": [
+    {
+      "id": "event-birch-01",
+      "time": { "recordedAtNs": 3000, "validFromNs": 3000, "validUntilNs": null },
+      "sourceBytesBase64": "VGhlIENlZGFyIHByb2plY3QgdXNlcyBTUUxpdGUuCg==",
+      "sourceDigest": "sha256:68419094bc2e9292f098beb11744d1fd763f619215a5eb038e4b6ffef6457f5e",
+      "mediaType": "text/plain"
+    }
+  ],
+  "expectedClaims": [
+    {
+      "id": "claim-birch-storage",
+      "label": { "kind": "known", "value": "SQLite" },
+      "evidence": []
+    }
+  ]
+}

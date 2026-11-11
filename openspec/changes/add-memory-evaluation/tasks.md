@@ -2,7 +2,7 @@
 
 - [x] 1.1 Assess memory-ir contracts, query/store policy, and evaluation cores against the root reuse inventory before duplicating code; verify the recorded reuse/adapt/build decisions include source revisions, semantic mismatches, and license-pending boundaries.
 - [x] 1.2 Define versioned fixture, backend-adapter, run-manifest, and report schemas; verify an absent implementation is reported as unimplemented or skipped rather than passed.
-- [ ] 1.3 Build small independently authored synthetic histories with stable IDs, exact bytes, time bounds, scopes, and expected evidence; verify deterministic loading and explicit unknown/unscored labels.
+- [x] 1.3 Build small independently authored synthetic histories with stable IDs, exact bytes, time bounds, scopes, and expected evidence; verify deterministic loading and explicit unknown/unscored labels.
 
 ## 2. Correctness suites
 

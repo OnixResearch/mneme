@@ -1,0 +1,42 @@
+{
+  "format": "mneme.synthetic-history",
+  "version": 1,
+  "historyId": "history-project-cedar",
+  "scope": "project:cedar",
+  "description": "Two authored project events with known, unknown, and unscored labels.",
+  "events": [
+    {
+      "id": "event-02",
+      "time": { "recordedAtNs": 2000, "validFromNs": 2000, "validUntilNs": null },
+      "sourceBytesBase64": "TGF0ZXIgdGhlIHRlYW0gY2hvc2UgV0FMIG1vZGUuCg==",
+      "sourceDigest": "sha256:64b8f395bf8d68addb242944807b3646a6e2e93f4767c755649d896754bb0dc4",
+      "mediaType": "text/plain"
+    },
+    {
+      "id": "event-01",
+      "time": { "recordedAtNs": 1000, "validFromNs": 1000, "validUntilNs": null },
+      "sourceBytesBase64": "VGhlIENlZGFyIHByb2plY3QgdXNlcyBTUUxpdGUuCg==",
+      "sourceDigest": "sha256:68419094bc2e9292f098beb11744d1fd763f619215a5eb038e4b6ffef6457f5e",
+      "mediaType": "text/plain"
+    }
+  ],
+  "expectedClaims": [
+    {
+      "id": "claim-storage",
+      "label": { "kind": "known", "value": "SQLite" },
+      "evidence": [
+        { "span": { "eventId": "event-01", "start": 23, "end": 28 }, "quote": "SQLite" }
+      ]
+    },
+    {
+      "id": "claim-unknown-owner",
+      "label": { "kind": "unknown", "reason": "no authored owner was provided" },
+      "evidence": []
+    },
+    {
+      "id": "claim-unscored-tone",
+      "label": { "kind": "unscored", "reason": "tone is outside deterministic correctness scoring" },
+      "evidence": []
+    }
+  ]
+}

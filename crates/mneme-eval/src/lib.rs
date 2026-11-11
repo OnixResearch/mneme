@@ -15,6 +15,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod fixture;
+pub mod history;
 pub mod report;
 pub mod run_manifest;
 pub mod suites;
@@ -22,6 +23,10 @@ pub mod suites;
 pub use fixture::{
     Case, FixtureEntry, FixtureFile, FixtureManifest, RequiredCapabilities, RequiredCapability,
     ResolvedFixture,
+};
+pub use history::{
+    ExpectedClaim, ExpectedEvidence, ExpectedLabel, HISTORY_FORMAT, HISTORY_SCHEMA_VERSION,
+    HistoryEvent, HistorySpan, HistoryTime, SyntheticHistory, load_history,
 };
 pub use report::{
     CapabilityOutcome, CaseOutcome, REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome,
