@@ -1743,6 +1743,31 @@ negation/aggregation until complete-input and completed-subgoal conditions are
 proven.
 
 
+## Prolog guarded negation boundary: 2026-11-11
+
+Implemented task 3.1:
+- explicitly disabled guarded negation and aggregation in the initial profile;
+- `CapabilityMetadata::validate` refuses advertising either feature, and
+  `ensure_request` returns `UnsupportedFeature`;
+- added `NegativeConditions`/`evaluate_negative_guard` so future negative
+  reasoning is established only for complete, ground, completed, unpruned,
+  within-limit subgoals;
+- timeout, incomplete relations, non-ground goals, pruned searches, and budget
+  exhaustion always return `Unknown`.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 22 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 317 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 3.2, mapping query/plan results through the
+ordinary proposal API with no automatic effects, stale-base, changed-precondition,
+erased-support, and repeated-acceptance checks.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

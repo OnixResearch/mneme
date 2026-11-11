@@ -102,3 +102,13 @@ pruned claim envelopes without a quote are disclosed through
 `unavailable_premises`. Missing instrumentation must use an explicit
 uncertified reason, and `validate_for_request` rechecks result context and
 assumption declarations.
+
+## Negative reasoning and aggregation
+
+The initial profile does not advertise `guarded-negation` or `aggregation`;
+metadata validation rejects either feature and requests for them return
+`UnsupportedFeature`. `evaluate_negative_guard` is the future contract: a
+negative conclusion is `Established` only when the input relation is complete,
+the subgoal search completed and was ground, no pruned source bytes were needed,
+and limits were not exhausted. Timeout, incomplete relations, non-ground goals,
+pruned searches, or budget exhaustion always yield `Unknown`.
