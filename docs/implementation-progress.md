@@ -2073,6 +2073,10 @@ Executed evidence:
   built on the configured remote builder.
 - `cargo fmt`, Clippy with warnings denied, and the full workspace tests remain
   green after the `ReferenceValidation` change.
+- Verification hardening: the Prolog worker tests now serialize script writes
+  and worker spawns behind a test-only mutex. A concurrent fork could inherit a
+  script write descriptor and make the next exec fail with `ETXTBSY`; 15
+  repeated suite runs are clean after the fix.
 
 Remaining limits: the gate covers `mneme-core` only; the disabled list is
 explicit rollout debt, not a clean bill for the workspace; Octet's toolchain is
