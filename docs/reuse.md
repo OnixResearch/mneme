@@ -178,3 +178,29 @@ AGPL dependency decision, and no source was copied or linked.
 Decision: independent implementation, using memory-ir only as a design
 cross-check for epoch/authority, bounded query, and proposal-versus-admission
 separation. No memory-ir source is imported, copied, or declared compatible.
+
+## Prolog reasoning reuse assessment (2026-11-11)
+
+Reviewed the local `OnixResearch/memory-ir` checkout at
+`5c1ee96c47aa574a4375af07ce91d59aa7d8b70c`, especially
+`rust/memory-ir-planner-core/src/lib.rs` and `planning.rs`,
+`rust/memory-ir-query-core/src/query/{model,planning}.rs`,
+`rust/memory-ir-policy-core/src/lib.rs`, and the proposal/admission types under
+`rust/memory-ir-core/src`. This is an obligations mapping, not a source import or
+compatibility claim. The repository is private `AGPL-3.0-only` with a pending
+third-party boundary; Mneme has no adopted AGPL dependency decision.
+
+| Prolog obligation | memory-ir observation | Mneme implementation boundary |
+| --- | --- | --- |
+| Immutable pinned context | Query requests bind an epoch, authority facts, filters, bounds, and explicit time; planner inputs are caller-supplied graph identities. | Resolve one workspace revision, scope, rule/schema version, eligibility generation, and selected Datalog build before constructing a disposable Prolog image. Mixed revisions are rejected. |
+| Restriction and effects | Planner is a pure dry-run invalidation closure; policy plans transitions without execution. Neither supplies a bounded Prolog engine, rule allowlist, finite-term codec, or worker reset. | Implement a new isolated profile with validated goals/rules, finite terms, no file/process/network/dynamic mutation, and no engine dependence from baseline memory. |
+| Completeness | Query `Bounds`/`Continuation` distinguish pages; `RecallProposal` may only narrow an authorized request. | Carry Prolog status, search exhaustiveness, coverage, consumed limits, and remaining-unknown results separately. A timeout or solution cap cannot prove absence. |
+| Negative reasoning | memory-ir query/planner types do not provide closed-world negation or a negative-result certificate. | Keep negation disabled unless complete declared inputs and completed subgoal search are demonstrated; otherwise fail explicitly. |
+| Evidence and proposals | Proposal drafts carry model/compiler/policy identities, parent epoch, inputs, and operations, but are not Prolog proof certificates or action plans. | Define Mneme-owned conditional proofs naming canonical premises, Datalog derivations, assumptions, rule versions, temporal context, revision/scope, and source availability. Plans/fact changes remain proposals through the normal command path. |
+| Cross-engine boundary | Planner/query cores are pure and caller-driven; no engine callback protocol is assumed. | Prolog consumes only preloaded immutable facts and selected Datalog results. No Datalog callback, automatic acceptance, or output reinsertion during search. |
+
+Decision: independent implementation after engine conformance; use memory-ir only
+as a design cross-check for epoch/authority, bounded completeness, dry-run
+planning, and proposal-versus-execution separation. No engine is selected, no
+source is imported or copied, and the capability remains disabled until a profile
+passes conformance.

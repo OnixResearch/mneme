@@ -84,7 +84,7 @@
         "add-datalog-views",
         "add-agent-memory-api"
       ],
-      "status": "planned"
+      "status": "in_progress"
     },
     {
       "id": "add-asciidoc-documents",

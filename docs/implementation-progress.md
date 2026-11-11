@@ -1558,6 +1558,28 @@ The consolidation change is archived as
 `openspec/specs/memory-consolidation/`.
 
 
+## Prolog reuse assessment: 2026-11-11
+
+Started `add-prolog-reasoning` with task 1.1. Reviewed the local memory-ir
+planner/query/policy/proposal contracts at
+`5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` and added a Prolog-specific mapping
+to `docs/reuse.md`: immutable context, restriction/effects, completeness,
+negative reasoning, evidence/proposals, and the no-cross-engine-callback
+boundary. The assessment records the AGPL/private licensing boundary and selects
+an independent implementation only after engine conformance; no engine is
+selected or imported.
+
+Executed evidence:
+
+- `npm run check` — passed.
+- No Rust code changed in this slice; Prolog remains disabled and its required
+  suites remain unimplemented.
+
+Next concrete action: implement task 1.2, comparing Scryer and SWI against
+bounded query, cancellation, finite-term, isolation, and provenance fixtures, or
+record a concrete deferral if neither candidate is available/deployable.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
