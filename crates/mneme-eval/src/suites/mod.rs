@@ -81,6 +81,7 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("ui/edit", ui::edit),
     ("ui/evidence", ui::evidence),
     ("ui/render", ui::render),
+    ("ui/notes", ui::notes),
 ];
 
 /// Find a runner by suite id.

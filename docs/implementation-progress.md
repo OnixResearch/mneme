@@ -1830,6 +1830,65 @@ completion controller passed the full gate set:
 The controller recorded `status: complete` in `docs/implementation-state.json`
 against the exact source fingerprint.
 
+## Notes vault shell: 2026-11-11
+
+Implemented `add-notes-vault` after reviewing the shipped workspace interface.
+The previous shell opened exactly one document named at startup, repeated its
+source as plain text, and stacked every memory panel on one scrolling page.
+The replacement is a notes application shell with the canonical behavior kept
+behind it.
+
+- `mneme-doc`: bounded `Documents::list_documents` and `list_sources` queries
+  return stable identity, revision, scope, title, path, entity, and retained
+  source from one current snapshot in deterministic order.
+- `mneme-desktop::notes`: scoped `Vault` inventory (500-note display bound),
+  note creation through a working file plus `import_working_file`, wiki-link
+  parsing with alias/heading forms, deterministic title/path resolution,
+  unresolved/ambiguous reporting, and backlinks from committed sources only
+  (500-note, 512 KiB-per-note scan bounds with explicit skip labels).
+- `mneme-desktop::preview`: documented AsciiDoc-subset parser for headings,
+  paragraphs, bullet/ordered lists, listing blocks, quote blocks, admonitions,
+  rules, inline strong/emphasis/monospace/links, and comment/attribute skipping.
+  AsciiDoc anchors (`[[id,text]]`) are not treated as wiki links.
+- Desktop shell: persistent notes sidebar (filter, draft markers, creation),
+  main source editor with live rendered preview and preview toggle, and a
+  Links/Properties/Memory context panel. Wiki links in the preview open the
+  resolved note. `--document` is now optional; without it the first scoped note
+  opens. Shortcuts add Ctrl+P filter, Ctrl+N new note, and Ctrl+E preview.
+
+Executed evidence:
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -D warnings` —
+  passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 332 tests
+  passed, including 8 new vault/link integration tests, preview-parser tests,
+  shell create/open/link/save-conflict tests, and a headless three-pane render.
+- `ui/notes` acceptance suite (7 cases) and strict acceptance — 180 cases,
+  `result: satisfied`, zero failures.
+- `npm run check` — passed (13 changes, 119 requirements, 178 scenarios).
+- Xvfb visual review of the compiled binary: sidebar listing, rendered preview,
+  backlinks (2), wiki-link click navigation from Ideas to Mneme kickoff, and the
+  Memory tab with the existing bounded panels.
+
+Remaining limitations: wiki links are presentation state, not canonical records;
+backlinks are recomputed per open note under the declared bounds rather than
+served from a persistent index; note rename/delete stays a document move or a
+retention operation; the preview is the documented subset, not general
+AsciiDoc; link targets are title/path based and do not follow AsciiDoc xrefs.
+
+Host constraint: `zroot` was at its ZFS slop limit (`zfree` 0 B) during this
+slice. Cargo gates ran with `CARGO_TARGET_DIR=/tmp/mneme-target`, and the CLI
+acceptance test now writes its machine report to the system temp directory
+instead of the source tree. Nix package and flake checks were not rerun; they
+require multi-gigabyte store headroom that this host did not have. This is an
+environment blocker, not passing Nix evidence.
+
+Archived:
+`openspec/changes/archive/2026-11-11-add-notes-vault` with the
+`notes-vault` baseline. `docs/plan.json` records the change as implemented and
+state complete.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

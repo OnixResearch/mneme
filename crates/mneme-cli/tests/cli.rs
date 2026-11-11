@@ -100,7 +100,7 @@ fn record_digest_reports_explicit_metadata_and_lifecycle() {
 
 #[test]
 fn eval_reports_typed_records_and_complete_plan() {
-    let report = repository().join("target/acceptance/cli-test-report.json");
+    let report = std::env::temp_dir().join("mneme-cli-test-report.json");
     let output = run(&[
         "eval",
         "run",

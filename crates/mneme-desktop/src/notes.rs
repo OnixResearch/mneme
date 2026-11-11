@@ -1,0 +1,630 @@
+//! Scoped vault navigation and derived note links.
+//!
+//! The vault lists committed documents, creates notes through the document
+//! coordinator, and derives wiki links and backlinks from committed sources.
+//! Nothing here is a second source of truth: link results are presentation
+//! state bound to one workspace revision and eligibility generation.
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use mneme_core::{RecordId, ScopeId};
+use mneme_doc::{DocumentSource, DocumentSummary, Documents};
+use mneme_store::{Workspace, WorkspaceConfig, blob};
+
+use crate::model::{DraftStore, UiError, ViewMetadata, WorkspaceController};
+
+/// Maximum number of notes listed in the sidebar.
+pub const VAULT_NOTE_LIMIT: usize = 500;
+/// Maximum number of notes scanned when deriving backlinks.
+pub const LINK_SCAN_LIMIT: usize = 500;
+/// Maximum retained source bytes read for one note during a link scan.
+pub const LINK_SOURCE_LIMIT: usize = 512 * 1024;
+/// Maximum title length accepted by note creation.
+pub const NOTE_TITLE_LIMIT: usize = 200;
+
+/// One note shown in the vault sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteSummary {
+    pub document: RecordId,
+    pub title: String,
+    pub path: String,
+    pub pending_draft: bool,
+}
+
+/// A bounded vault inventory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteListing {
+    pub notes: Vec<NoteSummary>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+/// One wiki link observed in a committed note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkProblem {
+    Unresolved,
+    Ambiguous,
+}
+
+/// One outgoing wiki link with its derived resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteLink {
+    pub label: String,
+    pub target: String,
+    pub resolved: Option<RecordId>,
+    pub problem: Option<LinkProblem>,
+}
+
+/// Derived link state for one note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteLinks {
+    pub metadata: ViewMetadata,
+    pub outgoing: Vec<NoteLink>,
+    pub backlinks: Vec<NoteSummary>,
+    /// Number of in-scope notes whose source was scanned.
+    pub scanned: usize,
+    /// Notes that could not be read or exceeded the byte bound.
+    pub skipped: Vec<String>,
+    /// Set when the scan-limit bound excluded notes.
+    pub truncated: bool,
+}
+
+/// A workspace-level notes controller.
+#[derive(Clone, Debug)]
+pub struct Vault {
+    root: PathBuf,
+    actor: String,
+    scope: ScopeId,
+}
+
+impl Vault {
+    /// Bind a vault to one workspace root and authorized scope.
+    pub fn open(root: impl AsRef<Path>, actor: impl Into<String>, scope: ScopeId) -> Self {
+        Vault {
+            root: root.as_ref().to_path_buf(),
+            actor: actor.into(),
+            scope,
+        }
+    }
+
+    /// The workspace root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The authorized scope.
+    pub fn scope(&self) -> &ScopeId {
+        &self.scope
+    }
+
+    /// List committed notes in the authorized scope.
+    pub fn notes(&self) -> Result<NoteListing, UiError> {
+        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())?;
+        let summaries = Documents::new(&mut workspace).list_documents()?;
+        self.listing(summaries)
+    }
+
+    fn listing(&self, summaries: Vec<DocumentSummary>) -> Result<NoteListing, UiError> {
+        let drafts = DraftStore::new(&self.root);
+        let mut total = 0;
+        let mut notes = Vec::new();
+        for summary in summaries {
+            if summary.scope != self.scope {
+                continue;
+            }
+            total += 1;
+            if notes.len() >= VAULT_NOTE_LIMIT {
+                continue;
+            }
+            let pending_draft = drafts
+                .load(summary.document_id)
+                .map(|draft| draft.is_some())
+                .unwrap_or(true);
+            notes.push(NoteSummary {
+                document: summary.document_id,
+                title: summary.title,
+                path: summary
+                    .path
+                    .unwrap_or_else(|| format!("<{}>", summary.document_id)),
+                pending_draft,
+            });
+        }
+        Ok(NoteListing {
+            truncated: total > notes.len(),
+            total,
+            notes,
+        })
+    }
+
+    /// Open one committed note with the shared document controller.
+    pub fn open_note(&self, document: RecordId) -> Result<WorkspaceController, UiError> {
+        WorkspaceController::open(&self.root, &self.actor, self.scope.clone(), document)
+    }
+
+    /// Create a new note and return its canonical document identity.
+    ///
+    /// The working file is the source of truth for the import. A pre-existing
+    /// working file is reused only when it is byte-identical to the initial
+    /// source, so an interrupted creation can be retried without overwriting
+    /// someone else's file.
+    pub fn create_note(&self, title: &str) -> Result<RecordId, UiError> {
+        let title = validate_title(title)?;
+        let path = format!("{}.adoc", slug(&title));
+        let initial = format!("= {title}\n\n");
+        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())?;
+        if Documents::new(&mut workspace)
+            .document_by_path(&path)?
+            .is_some()
+        {
+            return Err(UiError::Conflict(format!(
+                "a note already exists at {path}"
+            )));
+        }
+        let working = self.root.join("working").join(&path);
+        match std::fs::read(&working) {
+            Ok(bytes) if bytes == initial.as_bytes() => {}
+            Ok(_) => {
+                return Err(UiError::Conflict(format!(
+                    "a working file already exists at {path}"
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                blob::publish_working_file(&self.root, &path, initial.as_bytes())
+                    .map_err(|error| UiError::Io(error.to_string()))?;
+            }
+            Err(error) => return Err(UiError::Io(error.to_string())),
+        }
+        let base = workspace.current_revision()?;
+        let idempotency_key = format!("ui-create-{path}");
+        let result = Documents::new(&mut workspace).import_working_file(mneme_doc::ImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: base,
+            idempotency_key: idempotency_key.clone(),
+            document_id: None,
+            path: path.clone(),
+            title: Some(title),
+            policy: mneme_doc::DocumentPolicy::default(),
+            render_config: mneme_doc::RenderConfig::default(),
+        });
+        match result {
+            Ok(revision) => Ok(revision.document_id),
+            Err(error) => {
+                if workspace
+                    .command_outcome_by_key(&self.actor, &self.scope, &idempotency_key)?
+                    .is_some()
+                    && let Some(document) =
+                        Documents::new(&mut workspace).document_by_path(&path)?
+                {
+                    return Ok(document.record.record_id);
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Derive outgoing links and backlinks for one committed note.
+    pub fn links_for(&self, document: RecordId) -> Result<NoteLinks, UiError> {
+        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())?;
+        let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
+        let documents = Documents::new(&mut workspace);
+        let sources = documents.list_sources()?;
+        let in_scope: Vec<DocumentSource> = sources
+            .into_iter()
+            .filter(|source| source.scope == self.scope)
+            .collect();
+        let index = resolution_index(&in_scope);
+        let current = in_scope
+            .iter()
+            .find(|source| source.document_id == document)
+            .ok_or(UiError::Denied)?;
+        let outgoing = match current
+            .source
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        {
+            Some(text) => wiki_links(text)
+                .into_iter()
+                .map(|link| {
+                    let resolution = resolve(&index, &link.target);
+                    NoteLink {
+                        label: link.label,
+                        target: link.target,
+                        resolved: match resolution {
+                            Resolution::Resolved(id) => Some(id),
+                            _ => None,
+                        },
+                        problem: match resolution {
+                            Resolution::Resolved(_) => None,
+                            Resolution::Unresolved => Some(LinkProblem::Unresolved),
+                            Resolution::Ambiguous => Some(LinkProblem::Ambiguous),
+                        },
+                    }
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut backlinks = Vec::new();
+        let mut skipped = Vec::new();
+        let mut scanned = 0;
+        let mut truncated = false;
+        for source in &in_scope {
+            if source.document_id == document {
+                continue;
+            }
+            if scanned >= LINK_SCAN_LIMIT {
+                truncated = true;
+                break;
+            }
+            let Some(bytes) = source.source.as_deref() else {
+                skipped.push(format!("{}: source unavailable", source.title));
+                continue;
+            };
+            if bytes.len() > LINK_SOURCE_LIMIT {
+                skipped.push(format!("{}: exceeds link scan bound", source.title));
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                skipped.push(format!("{}: source is not UTF-8", source.title));
+                continue;
+            };
+            scanned += 1;
+            if wiki_links(text)
+                .iter()
+                .any(|link| matches!(resolve(&index, &link.target), Resolution::Resolved(id) if id == document))
+            {
+                backlinks.push(NoteSummary {
+                    document: source.document_id,
+                    title: source.title.clone(),
+                    path: source
+                        .path
+                        .clone()
+                        .unwrap_or_else(|| format!("<{}>", source.document_id)),
+                    pending_draft: false,
+                });
+            }
+        }
+        backlinks.sort_by(|left, right| {
+            normalize(&left.title)
+                .cmp(&normalize(&right.title))
+                .then_with(|| left.document.to_hex().cmp(&right.document.to_hex()))
+        });
+        Ok(NoteLinks {
+            metadata,
+            outgoing,
+            backlinks,
+            scanned,
+            skipped,
+            truncated,
+        })
+    }
+}
+
+/// One parsed wiki link before resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WikiLink {
+    pub label: String,
+    pub target: String,
+}
+
+/// Extract `[[target]]`, `[[target|alias]]`, and `[[target#heading]]` links.
+///
+/// AsciiDoc inline anchors use `[[id,text]]`; a comma without an alias pipe is
+/// treated as an anchor and skipped. Fenced listing blocks, comment blocks, and
+/// inline monospace spans are not link sources.
+pub fn wiki_links(source: &str) -> Vec<WikiLink> {
+    let mut links = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut in_code = false;
+    let mut in_comment = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("////") {
+            in_comment = !in_comment;
+            continue;
+        }
+        if in_comment {
+            continue;
+        }
+        if trimmed.len() >= 4 && trimmed.chars().all(|character| character == '-') {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        let stripped = strip_monospace(trimmed);
+        let characters: Vec<char> = stripped.chars().collect();
+        let mut index = 0;
+        while index + 1 < characters.len() {
+            if characters[index] == '[' && characters[index + 1] == '[' {
+                let end = characters
+                    .get(index + 2..)
+                    .and_then(|rest| {
+                        rest.windows(2)
+                            .position(|pair| pair[0] == ']' && pair[1] == ']')
+                    })
+                    .map(|offset| index + 2 + offset);
+                let Some(end) = end else {
+                    break;
+                };
+                let raw: String = characters[index + 2..end].iter().collect();
+                if let Some(link) = parse_wiki_target(&raw) {
+                    let key = format!("{}\u{0}{}", normalize(&link.target), link.label);
+                    if seen.insert(key) {
+                        links.push(link);
+                    }
+                }
+                index = end + 2;
+                continue;
+            }
+            index += 1;
+        }
+    }
+    links
+}
+
+fn strip_monospace(line: &str) -> String {
+    let mut output = String::with_capacity(line.len());
+    let mut in_code = false;
+    for character in line.chars() {
+        if character == '`' {
+            in_code = !in_code;
+            continue;
+        }
+        if !in_code {
+            output.push(character);
+        }
+    }
+    output
+}
+
+fn parse_wiki_target(raw: &str) -> Option<WikiLink> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\n') {
+        return None;
+    }
+    if raw.contains(',') && !raw.contains('|') {
+        return None;
+    }
+    let (target, label) = match raw.split_once('|') {
+        Some((target, label)) => (target.trim(), label.trim()),
+        None => (raw, raw),
+    };
+    let target = target.split('#').next().unwrap_or(target).trim();
+    if target.is_empty() {
+        return None;
+    }
+    let label = if raw.contains('|') && !label.is_empty() {
+        label
+    } else {
+        target
+    };
+    Some(WikiLink {
+        label: label.to_owned(),
+        target: target.to_owned(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resolution {
+    Resolved(RecordId),
+    Unresolved,
+    Ambiguous,
+}
+
+fn resolution_index(sources: &[DocumentSource]) -> BTreeMap<String, BTreeSet<RecordId>> {
+    let mut index: BTreeMap<String, BTreeSet<RecordId>> = BTreeMap::new();
+    for source in sources {
+        let mut keys = vec![normalize(&source.title)];
+        if let Some(path) = &source.path {
+            keys.push(normalize(path));
+            if let Some((stem, _)) = path.rsplit_once('.') {
+                keys.push(normalize(stem));
+            }
+        }
+        for key in keys {
+            if key.is_empty() {
+                continue;
+            }
+            index.entry(key).or_default().insert(source.document_id);
+        }
+    }
+    index
+}
+
+fn resolve(index: &BTreeMap<String, BTreeSet<RecordId>>, target: &str) -> Resolution {
+    match index.get(&normalize(target)) {
+        Some(ids) if ids.len() == 1 => match ids.iter().next() {
+            Some(id) => Resolution::Resolved(*id),
+            None => Resolution::Unresolved,
+        },
+        Some(_) => Resolution::Ambiguous,
+        None => Resolution::Unresolved,
+    }
+}
+
+fn normalize(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Normalize a link target or note title for comparison.
+pub fn normalize_link_target(text: &str) -> String {
+    normalize(text)
+}
+
+/// Resolve a link target against a note inventory by title, full path, or path
+/// stem. This is the navigation resolver for unsaved draft text; committed
+/// backlinks still use the committed-source scan.
+pub fn resolve_note(notes: &[NoteSummary], target: &str) -> Result<RecordId, LinkProblem> {
+    let normalized = normalize(target);
+    let matches: BTreeSet<RecordId> = notes
+        .iter()
+        .filter(|note| {
+            normalize(&note.title) == normalized
+                || normalize(&note.path) == normalized
+                || note
+                    .path
+                    .rsplit_once('.')
+                    .is_some_and(|(stem, _)| normalize(stem) == normalized)
+        })
+        .map(|note| note.document)
+        .collect();
+    match matches.len() {
+        1 => matches.into_iter().next().ok_or(LinkProblem::Unresolved),
+        0 => Err(LinkProblem::Unresolved),
+        _ => Err(LinkProblem::Ambiguous),
+    }
+}
+
+fn validate_title(title: &str) -> Result<String, UiError> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return Err(UiError::State("note title is required".to_owned()));
+    }
+    if title.chars().count() > NOTE_TITLE_LIMIT {
+        return Err(UiError::State(format!(
+            "note title exceeds {NOTE_TITLE_LIMIT} characters"
+        )));
+    }
+    if title.chars().any(char::is_control) {
+        return Err(UiError::State(
+            "note title cannot contain control characters".to_owned(),
+        ));
+    }
+    Ok(title)
+}
+
+/// Derive a stable, readable file slug from a title.
+pub fn slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for character in title.chars().flat_map(char::to_lowercase) {
+        if character.is_alphanumeric() {
+            slug.push(character);
+            dash = false;
+        } else if !dash && !slug.is_empty() {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "note".to_owned()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn wiki_links_skip_anchors_code_and_comments() {
+        let source = "\
+[[Target Note]]
+[[target note|alias]]
+[[Other#Heading]]
+[[anchor,Anchor label]]
+`[[Inline]]`
+----
+[[InListing]]
+----
+////
+[[InComment]]
+////
+[[Same]] and [[Same]]
+";
+        let links = wiki_links(source);
+        assert_eq!(
+            links,
+            vec![
+                WikiLink {
+                    label: "Target Note".to_owned(),
+                    target: "Target Note".to_owned()
+                },
+                WikiLink {
+                    label: "alias".to_owned(),
+                    target: "target note".to_owned()
+                },
+                WikiLink {
+                    label: "Other".to_owned(),
+                    target: "Other".to_owned()
+                },
+                WikiLink {
+                    label: "Same".to_owned(),
+                    target: "Same".to_owned()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn slugs_are_readable_and_stable() {
+        assert_eq!(slug("Mneme Kickoff"), "mneme-kickoff");
+        assert_eq!(slug("  A  B  "), "a-b");
+        assert_eq!(slug("???"), "note");
+        assert_eq!(slug("Über Café"), "über-café");
+    }
+
+    #[test]
+    fn titles_reject_empty_long_and_control_input() {
+        assert!(validate_title("  ").is_err());
+        assert!(validate_title(&"x".repeat(NOTE_TITLE_LIMIT + 1)).is_err());
+        assert!(validate_title("bad\u{7}title").is_err());
+        assert_eq!(
+            validate_title("  Good\tTitle ").expect("title"),
+            "Good Title"
+        );
+    }
+
+    #[test]
+    fn draft_resolution_matches_title_path_and_stem() {
+        let alpha = RecordId::from_bytes([1; 16]);
+        let beta = RecordId::from_bytes([2; 16]);
+        let notes = vec![
+            NoteSummary {
+                document: alpha,
+                title: "Alpha Note".to_owned(),
+                path: "alpha-note.adoc".to_owned(),
+                pending_draft: false,
+            },
+            NoteSummary {
+                document: beta,
+                title: "Beta".to_owned(),
+                path: "notes/beta.adoc".to_owned(),
+                pending_draft: false,
+            },
+        ];
+        assert_eq!(resolve_note(&notes, " alpha   note "), Ok(alpha));
+        assert_eq!(resolve_note(&notes, "ALPHA-NOTE"), Ok(alpha));
+        assert_eq!(resolve_note(&notes, "notes/beta"), Ok(beta));
+        assert_eq!(
+            resolve_note(&notes, "Missing"),
+            Err(LinkProblem::Unresolved)
+        );
+        let duplicate = NoteSummary {
+            document: RecordId::from_bytes([3; 16]),
+            title: "Alpha Note".to_owned(),
+            path: "elsewhere.adoc".to_owned(),
+            pending_draft: false,
+        };
+        let mut ambiguous = notes;
+        ambiguous.push(duplicate);
+        assert_eq!(
+            resolve_note(&ambiguous, "Alpha Note"),
+            Err(LinkProblem::Ambiguous)
+        );
+    }
+}

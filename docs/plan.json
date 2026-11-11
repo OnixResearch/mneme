@@ -129,6 +129,17 @@
       "dependencies": [],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-11-add-memory-evaluation"
+    },
+    {
+      "id": "add-notes-vault",
+      "capability": "notes-vault",
+      "phase": 6,
+      "dependencies": [
+        "add-workspace-ui",
+        "add-asciidoc-documents"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-11-add-notes-vault"
     }
   ]
 }

@@ -3,6 +3,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod model;
+pub mod notes;
+pub mod preview;
 
 /// Render a small real Iced/Rats widget tree without a display server.
 ///

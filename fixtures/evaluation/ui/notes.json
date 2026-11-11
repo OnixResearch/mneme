@@ -1,0 +1,14 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/notes",
+  "cases": [
+    { "id": "vault-lists-created-notes", "expect": "vault-lists-created-notes" },
+    { "id": "note-creation-refuses-collision", "expect": "note-creation-refuses-collision" },
+    { "id": "wiki-links-resolve", "expect": "wiki-links-resolve" },
+    { "id": "backlinks-are-committed-only", "expect": "backlinks-are-committed-only" },
+    { "id": "preview-parses-subset", "expect": "preview-parses-subset" },
+    { "id": "preview-inline-spans", "expect": "preview-inline-spans" },
+    { "id": "out-of-scope-note-denied", "expect": "out-of-scope-note-denied" }
+  ]
+}

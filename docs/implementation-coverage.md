@@ -573,10 +573,25 @@ foundation, Nix source pin, native smoke, draft storage, and limitations.
 | Execution status separate from result coverage | async lexical recall runner; explicit running/complete/partial/timeout/cancelled/failed status; served revision, exhaustive, absence, truncation, omissions, modes, top-k candidates; cancel token; superseded responses retained with own labels | `recall_session_suppresses_stale_responses_and_cancels_active_work`, `recall_panel_renders_timeout_and_coverage_separately` | passed with documented limits |
 | Core interactions are keyboard operable without color or pointer | stable focus IDs and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`, `return_to_result_clears_evidence_and_sets_focus_target`, panel render tests | passed with documented limits |
 
-The native package builds with `nix build --no-link .#default`. Native
-screen-reader support remains unsupported by the pinned Iced release. The
-archived `ui/*` suites pass; strict acceptance remains incomplete only for
-consolidation and Prolog.
+Native screen-reader support remains unsupported by the pinned Iced release.
+The archived `ui/*` suites pass.
+
+## Notes vault (`add-notes-vault`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-notes-vault`; the baseline is
+[`openspec/specs/notes-vault/spec.md`](../openspec/specs/notes-vault/spec.md).
+The [desktop UI evaluation](ui-evaluation.md) records the shell and rendering
+limits.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Scoped vault inventory | `Documents::list_documents` (stable identity/revision/scope/title/path/entity, deterministic order); `Vault::notes` scope filter, 500-note display bound, draft markers | `document_listing_is_deterministic_and_carries_scope`; `vault_lists_created_notes_deterministically_and_marks_drafts`, `vault_filters_by_scope`; `ui/notes` case `vault-lists-created-notes` | passed |
+| Note creation through the coordinator | validated title/slug; collision refusal; exact working file; `import_working_file` with deterministic key; idempotent recovery lookup | `note_creation_refuses_collisions_and_invalid_titles_without_committing`; `ui/notes` case `note-creation-refuses-collision`; `shell_creates_and_opens_a_note`, `shell_refuses_empty_and_duplicate_titles` | passed |
+| Derived wiki links and backlinks | `[[target]]`/alias/heading parser skipping anchors, listing blocks, comments, monospace; normalized title/path resolution; unresolved/ambiguous labels; committed-source backlinks under 500-note/512 KiB bounds | `wiki_links_skip_anchors_code_and_comments`; `links_and_backlinks_come_from_committed_sources_only`, `ambiguous_targets_are_reported_not_guessed`, `oversized_sources_are_skipped_and_labeled`; `ui/notes` cases `wiki-links-resolve`, `backlinks-are-committed-only` | passed |
+| Rendered AsciiDoc-subset preview | `mneme-desktop::preview` blocks/spans for headings, paragraphs, lists, code, quote, admonition, rule, inline emphasis/monospace/links; 512 KiB bound with explicit disable | `parses_headings_paragraphs_lists_and_code`, `parses_quotes_admonitions_and_rules`, `parses_inline_spans_and_wiki_links`, `comment_blocks_and_unsupported_macros_do_not_leak_content`; `ui/notes` cases `preview-parses-subset`, `preview-inline-spans` | passed |
+| Three-pane notes shell | persistent sidebar/editor/preview/context layout; note switching keeps vault; unavailable note clears dependent panes; `--document` optional | `notes_shell_renders_sidebar_editor_and_context`; `shell_creates_and_opens_a_note`; `save_conflict_keeps_the_draft_and_rendered_preview`; Xvfb visual review with link navigation | passed |
+| Vault interaction and failure states | Ctrl+P/Ctrl+N/Ctrl+E/Ctrl+S; draft conflict retention; unresolved/ambiguous/incomplete labels; scope denial keeps the previous authorized view | `preview_link_opens_the_resolved_note`, `save_conflict_keeps_the_draft_and_rendered_preview`, `out_of_scope_documents_are_denied`; `ui/notes` case `out-of-scope-note-denied` | passed with documented limits |
 
 ## Memory evaluation (`add-memory-evaluation`)
 
@@ -606,18 +621,17 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All twelve planned changes are archived.
+`openspec/specs/memory-evaluation/`. All thirteen planned changes are archived.
 
 ## Incomplete capabilities
 
-The capabilities below still lack complete executable acceptance evidence. Their required
-suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-and the harness reports each as `unimplemented`, which makes strict acceptance
-fail. This explicitly does not claim partial coverage by count. The
+No capability remains incomplete. Every capability listed in
+[`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
+has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
-workspace-interface, memory-evaluation, memory-consolidation, and prolog-reasoning
-capabilities are archived. No unimplemented capability remains.
+workspace-interface, notes-vault, memory-evaluation, memory-consolidation, and
+prolog-reasoning capabilities are archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

@@ -114,6 +114,13 @@
       ]
     },
     {
+      "capability": "notes-vault",
+      "change": "add-notes-vault",
+      "suites": [
+        "ui/notes"
+      ]
+    },
+    {
       "capability": "memory-evaluation",
       "change": "add-memory-evaluation",
       "suites": [

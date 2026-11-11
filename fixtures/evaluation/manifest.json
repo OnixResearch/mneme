@@ -27,6 +27,12 @@
       "description": "Headless Iced/Rats rendering smoke."
     },
     {
+      "id": "ui-notes",
+      "suite": "ui/notes",
+      "path": "ui/notes.json",
+      "description": "Notes vault listing, creation, rendered preview, and derived links."
+    },
+    {
       "id": "typed-records-transport",
       "suite": "typed-records/transport",
       "path": "typed-records/transport.json",

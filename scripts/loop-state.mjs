@@ -26,6 +26,7 @@ const expectedCapabilities = {
   'add-agent-memory-api': 'agent-memory-api',
   'add-workspace-ui': 'workspace-interface',
   'add-memory-evaluation': 'memory-evaluation',
+  'add-notes-vault': 'notes-vault',
 };
 
 const gates = [

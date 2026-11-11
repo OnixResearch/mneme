@@ -1,11 +1,10 @@
 # Desktop UI evaluation
 
-Status: 2026-11-11. `add-workspace-ui` is implemented, its `ui/*` acceptance
-suites pass, and it is archived as
-`openspec/changes/archive/2026-11-11-add-workspace-ui`. This document records
-the evaluated foundation, all implemented slices, and the remaining explicit
-limitations (notably the pinned Iced release's lack of a native accessibility
-tree).
+Status: 2026-11-11. `add-workspace-ui` and `add-notes-vault` are implemented,
+their `ui/*` and `ui/notes` acceptance suites pass, and both are archived. This
+document records the evaluated foundation, all implemented slices, and the
+remaining explicit limitations (notably the pinned Iced release's lack of a
+native accessibility tree).
 
 ## Foundation choice
 
@@ -14,7 +13,7 @@ from `brittonr/rats`, pinned to revision
 `6be26efd727611b10232fb6657653ea2b15ff651`. The application uses the Iced
 family already selected by those widgets rather than importing a second GUI
 runtime. `crates/mneme-desktop` depends on both libraries and contains a
-native Iced application; `cargo run -p mneme-desktop -- --document-id ...`
+native Iced application; `cargo run -p mneme-desktop -- --workspace ...`
 opens a real window. This is desktop evidence, not browser or mobile evidence.
 
 The integration follows `docs/rats-integration.md`:
@@ -368,6 +367,49 @@ The app does not claim OS screen-reader support.
 Known limits: OS screen-reader/accessibility-tree support remains unsupported by
 the pinned Iced release; keyboard operation is verified by shortcut mapping,
 state transitions, and rendering tests rather than a native accessibility API.
+
+## Notes vault shell (`add-notes-vault`)
+
+Archived 2026-11-11 as `openspec/changes/archive/2026-11-11-add-notes-vault`.
+The window is now a persistent three-pane notes shell instead of one scrolling
+inspection page:
+
+- **Sidebar:** scoped note list with active marker, draft marker, filter
+  (`Ctrl+P`), note count/truncation label, new-note field (`Ctrl+N`) and create
+  control. Notes are listed from `Documents::list_documents` in deterministic
+  title/path/identity order.
+- **Main pane:** path/revision breadcrumb, note title, save/refresh/preview
+  controls, exact source editor, and a rendered AsciiDoc-subset reading view
+  (`Ctrl+E` toggles it). The rendered view handles headings, paragraphs, lists,
+  listing and quote blocks, admonitions, rules, inline emphasis/monospace, and
+  links. Wiki links in the preview open the resolved committed note.
+- **Context panel:** Links (outgoing resolution and committed backlinks with
+  ambiguity/unresolved/scan-bound labels), Properties (typed properties,
+  property editing, binding), and Memory (the existing bounded table, graph,
+  claim/evidence inspector, checkpoint/resume, and recall panels).
+
+`--document` is optional; without it the first scoped note opens. Note creation
+writes an exact working file and commits through `import_working_file`; the UI
+still performs no direct database or blob write. Backlinks are derived from
+committed sources only, with a 500-note and 512 KiB-per-note scan bound and
+explicit skip labels. Unresolved and ambiguous links are reported, never
+guessed.
+
+Executed evidence:
+
+- `ui/notes` acceptance suite (7 cases) in strict acceptance: 180 total cases,
+  `result: satisfied`.
+- 8 vault/link integration tests, preview-parser tests, shell create/open/link/
+  save-conflict tests, and a 1200×800 headless render of the shell.
+- Xvfb review of the compiled binary at 1400×950: sidebar listing, rendered
+  preview, 2 derived backlinks, preview wiki-link click navigating from Ideas to
+  Mneme kickoff, and the Memory tab rendering the existing panels.
+
+Known limits: wiki links and backlinks are presentation state rather than
+canonical records; backlinks are recomputed per open note instead of a durable
+index; the preview is the documented subset, not general AsciiDoc or a lossless
+round trip; AsciiDoc `xref:` and `include::` navigation are not wired to the
+link panel; note rename/delete remains a document move or retention operation.
 
 ## Known limitations and next work
 

@@ -6,18 +6,27 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use iced::widget::{button, column, operation, row, scrollable, text, text_editor, text_input};
-use iced::{Element, Task};
+use iced::widget::{
+    button, column, container, operation, rich_text, row, scrollable, space, text, text_editor,
+    text_input,
+};
+use iced::{Element, Font, Length, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
 use mneme_desktop::model::{
     CheckpointInspection, CheckpointSummary, ClaimInspector, GRAPH_DEFAULT_DEPTH,
     GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery, PropertyControl, RecallRunner,
     RecallSession, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort,
-    UiError, UiIntent, WorkspaceController, preview_label, property_text, selection_label,
+    UiError, UiIntent, WorkspaceController, property_text, selection_label,
 };
+use mneme_desktop::notes::{
+    LinkProblem, NoteLink, NoteLinks, NoteSummary, Vault, normalize_link_target, resolve_note,
+};
+use mneme_desktop::preview::{self, AdmonitionKind, Block, ListKind, PREVIEW_SOURCE_LIMIT, Span};
 use mneme_recall::RecallResponse;
 
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
+const FOCUS_NOTE_FILTER: &str = "mneme.focus.note-filter";
+const FOCUS_NEW_NOTE: &str = "mneme.focus.new-note";
 const FOCUS_PROPERTY_NAME: &str = "mneme.focus.property-name";
 const FOCUS_PROPERTY_VALUE: &str = "mneme.focus.property-value";
 const FOCUS_TABLE_FILTER: &str = "mneme.focus.table-filter";
@@ -26,6 +35,8 @@ const FOCUS_RECALL_QUERY: &str = "mneme.focus.recall-query";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusTarget {
+    NoteFilter,
+    NewNote,
     Editor,
     PropertyName,
     PropertyValue,
@@ -37,6 +48,8 @@ enum FocusTarget {
 impl FocusTarget {
     fn id(self) -> &'static str {
         match self {
+            FocusTarget::NoteFilter => FOCUS_NOTE_FILTER,
+            FocusTarget::NewNote => FOCUS_NEW_NOTE,
             FocusTarget::Editor => FOCUS_EDITOR,
             FocusTarget::PropertyName => FOCUS_PROPERTY_NAME,
             FocusTarget::PropertyValue => FOCUS_PROPERTY_VALUE,
@@ -48,6 +61,8 @@ impl FocusTarget {
 
     fn label(self) -> &'static str {
         match self {
+            FocusTarget::NoteFilter => "note filter",
+            FocusTarget::NewNote => "new note title",
             FocusTarget::Editor => "source editor",
             FocusTarget::PropertyName => "property name",
             FocusTarget::PropertyValue => "property value",
@@ -56,6 +71,13 @@ impl FocusTarget {
             FocusTarget::RecallQuery => "recall query",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextTab {
+    Links,
+    Properties,
+    Memory,
 }
 
 fn main() -> iced::Result {
@@ -106,8 +128,21 @@ impl Config {
 }
 
 struct State {
+    vault: Option<Vault>,
+    notes: Vec<NoteSummary>,
+    notes_total: usize,
+    notes_truncated: bool,
+    notes_message: String,
+    note_filter: String,
+    new_note_title: String,
     controller: Option<WorkspaceController>,
     editor: text_editor::Content,
+    preview: Vec<Block>,
+    preview_limited: bool,
+    show_preview: bool,
+    links: Option<NoteLinks>,
+    links_message: String,
+    context_tab: ContextTab,
     property_name: String,
     property_value: String,
     table: Option<TablePage>,
@@ -136,60 +171,28 @@ struct State {
     recall_query: String,
     recall_message: String,
     message: String,
-    themes: usize,
 }
 
-impl State {
-    fn new(config: Config) -> Self {
-        let themes = iced_widgets::theme::built_in_iced_themes()
-            .map(|themes| themes.len())
-            .unwrap_or(0);
-        let controller = match (config.workspace, config.document) {
-            (Some(root), Some(document)) => parse_document(&document)
-                .and_then(|document| {
-                    let scope = parse_scope(&config.scope)?;
-                    WorkspaceController::open(&root, "desktop-user", scope, document)
-                        .map_err(|error| error.to_string())
-                })
-                .ok(),
-            _ => None,
-        };
-        let (editor, property_name, property_value, message) = match &controller {
-            Some(controller) => {
-                let source = controller.draft_source();
-                let property = controller
-                    .state()
-                    .cached_rows
-                    .iter()
-                    .find(|entity| {
-                        entity.canonical == controller.state().entity.unwrap_or(entity.canonical)
-                    })
-                    .and_then(|entity| {
-                        entity.editable_properties.first().map(|property| {
-                            (property.name.clone(), value_text::render(&property.value))
-                        })
-                    })
-                    .unwrap_or_else(|| (String::new(), String::new()));
-                (
-                    text_editor::Content::with_text(source),
-                    property.0,
-                    property.1,
-                    "ready".to_owned(),
-                )
-            }
-            None => (
-                text_editor::Content::new(),
-                String::new(),
-                String::new(),
-                "Open with --workspace DIR --document RECORD_ID --scope project:cedar".to_owned(),
-            ),
-        };
-        let recall_runner = controller.as_ref().map(WorkspaceController::recall_runner);
-        let mut state = State {
-            controller,
-            editor,
-            property_name,
-            property_value,
+impl Default for State {
+    fn default() -> Self {
+        State {
+            vault: None,
+            notes: Vec::new(),
+            notes_total: 0,
+            notes_truncated: false,
+            notes_message: String::new(),
+            note_filter: String::new(),
+            new_note_title: String::new(),
+            controller: None,
+            editor: text_editor::Content::new(),
+            preview: Vec::new(),
+            preview_limited: false,
+            show_preview: true,
+            links: None,
+            links_message: String::new(),
+            context_tab: ContextTab::Links,
+            property_name: String::new(),
+            property_value: String::new(),
             table: None,
             table_filter: String::new(),
             table_sort: None,
@@ -212,14 +215,176 @@ impl State {
             checkpoint: None,
             checkpoint_message: String::new(),
             recall: RecallSession::default(),
-            recall_runner,
+            recall_runner: None,
             recall_query: String::new(),
             recall_message: String::new(),
-            message,
-            themes,
+            message: String::new(),
+        }
+    }
+}
+
+impl State {
+    fn new(config: Config) -> Self {
+        let mut state = State::default();
+        let Some(root) = config.workspace else {
+            state.message =
+                "Open with --workspace DIR [--document RECORD_ID] --scope project:cedar".to_owned();
+            return state;
         };
-        reload_panels(&mut state);
+        let scope = match parse_scope(&config.scope) {
+            Ok(scope) => scope,
+            Err(error) => {
+                state.message = error;
+                return state;
+            }
+        };
+        let vault = Vault::open(&root, "desktop-user", scope);
+        state.vault = Some(vault);
+        state.reload_notes();
+        let requested = match config.document.as_deref().map(parse_document).transpose() {
+            Ok(document) => document,
+            Err(error) => {
+                state.message = error;
+                None
+            }
+        };
+        let document = requested.or_else(|| state.notes.first().map(|note| note.document));
+        match document {
+            Some(document) => {
+                if let Err(error) = state.load_note(document) {
+                    state.message = error.to_string();
+                }
+            }
+            None if state.notes.is_empty() => {
+                state.message = "No notes yet. Create the first note to begin.".to_owned();
+            }
+            None => {
+                state.message = state.notes_message.clone();
+            }
+        }
         state
+    }
+
+    fn reload_notes(&mut self) {
+        let Some(vault) = self.vault.as_ref() else {
+            return;
+        };
+        match vault.notes() {
+            Ok(listing) => {
+                self.notes = listing.notes;
+                self.notes_total = listing.total;
+                self.notes_truncated = listing.truncated;
+                self.notes_message.clear();
+            }
+            Err(error) => {
+                self.notes_message = error.to_string();
+            }
+        }
+    }
+
+    fn load_note(&mut self, document: RecordId) -> Result<(), UiError> {
+        let vault = self
+            .vault
+            .clone()
+            .ok_or_else(|| UiError::State("no vault is open".to_owned()))?;
+        let controller = vault.open_note(document)?;
+        let property = controller
+            .state()
+            .cached_rows
+            .iter()
+            .find(|entity| {
+                entity.canonical == controller.state().entity.unwrap_or(entity.canonical)
+            })
+            .and_then(|entity| {
+                entity
+                    .editable_properties
+                    .first()
+                    .map(|property| (property.name.clone(), value_text::render(&property.value)))
+            })
+            .unwrap_or_else(|| (String::new(), String::new()));
+        self.editor = text_editor::Content::with_text(controller.draft_source());
+        self.property_name = property.0;
+        self.property_value = property.1;
+        self.recall_runner = Some(controller.recall_runner());
+        self.controller = Some(controller);
+        self.table = None;
+        self.table_selection = None;
+        self.table_message.clear();
+        self.graph = None;
+        self.graph_selection = None;
+        self.graph_message.clear();
+        self.claim_inspector = None;
+        self.claim_message.clear();
+        self.proposal_message.clear();
+        self.proposal_rationale.clear();
+        self.checkpoint = None;
+        self.refresh_preview();
+        self.reload_links();
+        reload_panels(self);
+        Ok(())
+    }
+
+    fn refresh_preview(&mut self) {
+        let Some(controller) = self.controller.as_ref() else {
+            self.preview.clear();
+            self.preview_limited = false;
+            return;
+        };
+        let source = controller.draft_source();
+        if source.len() > PREVIEW_SOURCE_LIMIT {
+            self.preview.clear();
+            self.preview_limited = true;
+            return;
+        }
+        self.preview = preview::parse(source);
+        self.preview_limited = false;
+    }
+
+    fn reload_links(&mut self) {
+        let (Some(vault), Some(controller)) = (self.vault.clone(), self.controller.as_ref()) else {
+            self.links = None;
+            return;
+        };
+        match vault.links_for(controller.state().document) {
+            Ok(links) => {
+                self.links = Some(links);
+                self.links_message.clear();
+            }
+            Err(error) => {
+                self.links = None;
+                self.links_message = error.to_string();
+            }
+        }
+    }
+
+    fn resolve_link(&self, target: &str) -> Result<RecordId, String> {
+        let normalized = normalize_link_target(target);
+        if let Some(link) = self.links.as_ref().and_then(|links| {
+            links
+                .outgoing
+                .iter()
+                .find(|link| normalize_link_target(&link.target) == normalized)
+        }) {
+            return match (&link.resolved, &link.problem) {
+                (Some(document), _) => Ok(*document),
+                (None, Some(LinkProblem::Ambiguous)) => Err(format!(
+                    "link \"{target}\" is ambiguous between more than one note"
+                )),
+                _ => Err(format!("link \"{target}\" does not resolve to a note")),
+            };
+        }
+        // The draft may contain links that are not committed yet. Navigation
+        // resolves them against the current vault inventory; backlinks remain
+        // committed-only.
+        match resolve_note(&self.notes, target) {
+            Ok(document) => Ok(document),
+            Err(LinkProblem::Ambiguous) => Err(format!(
+                "link \"{target}\" is ambiguous between more than one note"
+            )),
+            Err(LinkProblem::Unresolved) => {
+                Err(format!("link \"{target}\" does not resolve to a note"))
+            }
+        }
     }
 
     fn selection(&self) -> Option<Selection> {
@@ -247,6 +412,13 @@ enum GraphSelection {
 
 #[derive(Debug, Clone)]
 enum Message {
+    NoteFilter(String),
+    NewNoteTitle(String),
+    CreateNote,
+    OpenNote(RecordId),
+    OpenLink(String),
+    TogglePreview,
+    SetContextTab(ContextTab),
     Edit(text_editor::Action),
     Save,
     Refresh,
@@ -333,6 +505,9 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
             return match character.to_lowercase().as_str() {
                 "s" if !modifiers.shift() => Some(Message::Save),
                 "r" if modifiers.shift() => Some(Message::Refresh),
+                "p" => Some(Message::Focus(FocusTarget::NoteFilter)),
+                "n" => Some(Message::Focus(FocusTarget::NewNote)),
+                "e" => Some(Message::TogglePreview),
                 "1" => Some(Message::Focus(FocusTarget::Editor)),
                 "2" => Some(Message::Focus(FocusTarget::PropertyName)),
                 "3" => Some(Message::Focus(FocusTarget::PropertyValue)),
@@ -430,6 +605,13 @@ fn reload_panels(state: &mut State) {
     reload_checkpoints(state);
     state.claim_inspector = None;
     state.claim_message.clear();
+}
+
+fn refresh_after_mutation(state: &mut State) {
+    state.reload_notes();
+    state.reload_links();
+    state.refresh_preview();
+    reload_panels(state);
 }
 
 fn reload_checkpoints(state: &mut State) {
@@ -634,12 +816,69 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
             state.graph_message = "selected graph node has no linked claim or evidence".to_owned();
         }
+        Message::NoteFilter(text) => state.note_filter = text,
+        Message::NewNoteTitle(title) => state.new_note_title = title,
+        Message::CreateNote => {
+            let Some(vault) = state.vault.clone() else {
+                state.message = "no workspace is open".to_owned();
+                return Task::none();
+            };
+            let title = state.new_note_title.trim().to_owned();
+            match vault.create_note(&title) {
+                Ok(document) => {
+                    state.new_note_title.clear();
+                    state.reload_notes();
+                    match state.load_note(document) {
+                        Ok(()) => {
+                            state.message = format!("created note \"{title}\"");
+                            state.focus_status = "focus: source editor".to_owned();
+                            return operation::focus(FocusTarget::Editor.id());
+                        }
+                        Err(error) => state.message = error.to_string(),
+                    }
+                }
+                Err(error) => state.message = error.to_string(),
+            }
+        }
+        Message::OpenNote(document) => match state.load_note(document) {
+            Ok(()) => {
+                let title = state
+                    .controller
+                    .as_ref()
+                    .map(|controller| controller.state().title.clone())
+                    .unwrap_or_else(|| document.to_hex());
+                state.message = format!("opened \"{title}\"");
+                state.focus_status = "focus: source editor".to_owned();
+                return operation::focus(FocusTarget::Editor.id());
+            }
+            Err(error) => state.message = error.to_string(),
+        },
+        Message::OpenLink(target) => match state.resolve_link(&target) {
+            Ok(document) => return update(state, Message::OpenNote(document)),
+            Err(message) => state.message = message,
+        },
+        Message::TogglePreview => {
+            state.show_preview = !state.show_preview;
+            state.message = if state.show_preview {
+                "preview shown".to_owned()
+            } else {
+                "preview hidden".to_owned()
+            };
+            state.focus_status = "focus: source editor".to_owned();
+            return operation::focus(FocusTarget::Editor.id());
+        }
+        Message::SetContextTab(tab) => state.context_tab = tab,
         Message::Edit(action) => {
             state.editor.perform(action);
-            if let Some(controller) = state.controller.as_mut()
-                && let Err(error) = controller.set_draft(state.editor.text())
-            {
-                state.message = error.to_string();
+            let mut refresh = false;
+            if let Some(controller) = state.controller.as_mut() {
+                match controller.set_draft(state.editor.text()) {
+                    Ok(()) => refresh = true,
+                    Err(error) => state.message = error.to_string(),
+                }
+            }
+            if refresh {
+                state.refresh_preview();
             }
         }
         Message::Save => {
@@ -664,7 +903,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             if reload {
-                reload_panels(state);
+                refresh_after_mutation(state);
             }
         }
         Message::Refresh => {
@@ -685,7 +924,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             if reload {
-                reload_panels(state);
+                refresh_after_mutation(state);
             }
         }
         Message::Revalidate => {
@@ -719,7 +958,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             if reload {
-                reload_panels(state);
+                refresh_after_mutation(state);
             }
         }
         Message::PropertyName(name) => state.property_name = name,
@@ -766,7 +1005,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Err(error) => state.message = error.to_string(),
             }
             if reload {
-                reload_panels(state);
+                refresh_after_mutation(state);
             }
         }
         Message::ClearBinding => {
@@ -791,7 +1030,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Err(error) => state.message = error.to_string(),
             }
             if reload {
-                reload_panels(state);
+                refresh_after_mutation(state);
             }
         }
         Message::TableFilter(text) => {
@@ -1010,133 +1249,566 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
 }
 
 fn view(state: &State) -> Element<'_, Message> {
-    let themes = state.themes;
-    let mut content = column![
-        text("Mneme workspace").size(28),
-        text(format!(
-            "Rats theme projections: {themes} · {}",
-            state.message
-        )),
-    ]
-    .spacing(10)
-    .padding(16);
-    content = content.push(text(format!(
-        "Keyboard focus: {}",
-        if state.focus_status.is_empty() {
-            "none (Ctrl+1 editor, Ctrl+2 property name, Ctrl+3 property value, Ctrl+4 table filter, Ctrl+5 graph filter, Ctrl+6 recall)"
-        } else {
-            &state.focus_status
+    row![sidebar(state), main_pane(state), context_pane(state)]
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
+}
+
+fn sidebar_style(theme: &iced::Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.weaker.color.into()),
+        text_color: Some(palette.background.weaker.text),
+        ..container::Style::default()
+    }
+}
+
+fn context_style(theme: &iced::Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.weakest.color.into()),
+        text_color: Some(palette.background.weakest.text),
+        ..container::Style::default()
+    }
+}
+
+fn code_style(theme: &iced::Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.strong.color.into()),
+        text_color: Some(palette.background.strong.text),
+        border: iced::Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+fn quote_style(theme: &iced::Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        text_color: Some(palette.background.base.text),
+        border: iced::Border {
+            color: palette.primary.base.color,
+            width: 3.0,
+            radius: 2.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+fn admonition_style(theme: &iced::Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.warning.weak.color.into()),
+        text_color: Some(palette.warning.weak.text),
+        border: iced::Border {
+            color: palette.warning.base.color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
+fn rule_style(theme: &iced::Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style {
+        background: Some(palette.background.strong.color.into()),
+        ..container::Style::default()
+    }
+}
+
+fn bold_font() -> Font {
+    Font {
+        weight: iced::font::Weight::Bold,
+        ..Font::DEFAULT
+    }
+}
+
+fn italic_font() -> Font {
+    Font {
+        style: iced::font::Style::Italic,
+        ..Font::DEFAULT
+    }
+}
+
+fn sidebar(state: &State) -> Element<'_, Message> {
+    let filter = state.note_filter.to_lowercase();
+    let mut note_rows = column![].spacing(2);
+    let mut visible = 0;
+    for note in &state.notes {
+        if !filter.is_empty()
+            && !note.title.to_lowercase().contains(&filter)
+            && !note.path.to_lowercase().contains(&filter)
+        {
+            continue;
         }
-    )));
-    content = content.push(text(
-        "Shortcuts: Ctrl+S save · Ctrl+Shift+R refresh · Ctrl+Enter recall · Ctrl+Tab/Shift+Tab focus · Alt+J/K graph node · Alt+C/V table cell · Alt+Enter open selected result · Alt+A/R proposal decision · Alt+N/P table pages · Alt+Left/Escape return to result. Text status cues are used instead of color alone.",
-    ));
-    if let Some(controller) = state.controller.as_ref() {
-        let document = controller.state();
-        content = content.push(text(format!(
-            "{} · document {} · source bytes {} · workspace {} · generation {} · scope {} · schema {} · rules {} · index {}",
-            document.title,
-            document.document,
-            document.source.len(),
-            document.revision,
-            document.generation,
-            document.scope,
-            document.schema_version,
-            document.rule_version,
-            document.index_version
-        )));
-        if let Some(reason) = &document.unavailable {
-            content = content.push(text(
-                "Unavailable · current access and erasure policy suppress this view",
-            ));
-            content = content.push(text(reason));
-            content = content.push(button("Refresh canonical").on_press(Message::Refresh));
+        visible += 1;
+        let active = state
+            .controller
+            .as_ref()
+            .is_some_and(|controller| controller.state().document == note.document);
+        let label = if active {
+            format!("▸ {}", note.title)
         } else {
-            if let Some(entity) = document.entity {
-                content = content.push(text(format!("Bound entity: {entity}")));
-            }
-            if !document.diagnostics.is_empty() {
-                content = content.push(text(format!(
-                    "Diagnostics: {}",
-                    document.diagnostics.join("; ")
-                )));
-            }
+            note.title.clone()
+        };
+        let label = if note.pending_draft {
+            format!("{label} · draft")
+        } else {
+            label
+        };
+        note_rows = note_rows.push(
+            button(text(label).size(14))
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(button::text)
+                .on_press(Message::OpenNote(note.document)),
+        );
+    }
+    if visible == 0 {
+        note_rows = note_rows.push(text("No matching notes.").size(12));
+    }
+    let summary = if state.notes_truncated {
+        format!(
+            "Showing {} of {} notes",
+            state.notes.len(),
+            state.notes_total
+        )
+    } else {
+        format!("{} notes", state.notes_total)
+    };
+    let scope = state
+        .vault
+        .as_ref()
+        .map(|vault| vault.scope().to_string())
+        .unwrap_or_default();
+    container(
+        column![
+            text("Mneme").size(24),
+            text(scope).size(11),
+            text_input("Filter notes (Ctrl+P)", &state.note_filter)
+                .id(FOCUS_NOTE_FILTER)
+                .on_input(Message::NoteFilter),
+            scrollable(note_rows).height(Length::Fill),
+            text(summary).size(11),
+            text_input("New note title (Ctrl+N)", &state.new_note_title)
+                .id(FOCUS_NEW_NOTE)
+                .on_input(Message::NewNoteTitle)
+                .on_submit(Message::CreateNote),
+            button("Create note")
+                .width(Length::Fill)
+                .on_press(Message::CreateNote),
+            text(&state.notes_message).size(11),
+        ]
+        .spacing(8)
+        .padding(12),
+    )
+    .width(250)
+    .height(Length::Fill)
+    .style(sidebar_style)
+    .into()
+}
+
+fn main_pane(state: &State) -> Element<'_, Message> {
+    let mut content = column![].spacing(10);
+    match state.controller.as_ref() {
+        Some(controller) => {
+            let document = controller.state();
             content = content.push(
                 row![
-                    button("Save draft").on_press(Message::Save),
-                    button("Refresh canonical").on_press(Message::Refresh),
-                    button("Clear binding").on_press(Message::ClearBinding),
+                    text(document.path.clone()).size(12),
+                    text(format!("· revision {}", document.revision)).size(12),
+                ]
+                .spacing(6),
+            );
+            content = content.push(text(document.title.clone()).size(30));
+            content = content.push(
+                row![
+                    button("Save (Ctrl+S)").on_press(Message::Save),
+                    button(if state.show_preview {
+                        "Hide preview (Ctrl+E)"
+                    } else {
+                        "Show preview (Ctrl+E)"
+                    })
+                    .on_press(Message::TogglePreview),
+                    button("Refresh (Ctrl+Shift+R)").on_press(Message::Refresh),
                     text(if document.draft.is_some() {
                         "DRAFT"
                     } else {
                         "COMMITTED"
-                    }),
+                    })
+                    .size(12),
                 ]
                 .spacing(8),
             );
-            content = content.push(
-                row![
-                    column![
-                        text("Source editor").size(18),
-                        text_editor(&state.editor)
-                            .id(FOCUS_EDITOR)
-                            .placeholder("AsciiDoc source")
-                            .on_action(Message::Edit)
-                            .height(260.0),
-                    ]
-                    .spacing(6)
-                    .width(iced::Length::FillPortion(1)),
-                    column![
-                        text("Sanitized preview (plain text)").size(18),
-                        scrollable(text(preview_label(document))).height(260.0),
-                    ]
-                    .spacing(6)
-                    .width(iced::Length::FillPortion(1)),
+            if let Some(reason) = &document.unavailable {
+                content = content.push(
+                    text("Unavailable · current access and erasure policy suppress this view")
+                        .size(14),
+                );
+                content = content.push(text(reason.clone()).size(12));
+                content = content.push(button("Refresh canonical").on_press(Message::Refresh));
+            } else {
+                let editor = column![
+                    text("Source").size(12),
+                    text_editor(&state.editor)
+                        .id(FOCUS_EDITOR)
+                        .placeholder("AsciiDoc source")
+                        .on_action(Message::Edit)
+                        .height(Length::Fill),
                 ]
-                .spacing(12),
-            );
-            content = content.push(text("Typed properties").size(18));
-            if let Some(entity) = document
-                .cached_rows
-                .iter()
-                .find(|entity| Some(entity.canonical) == document.entity)
-            {
-                for property in &entity.editable_properties {
-                    content = content.push(property_row(property));
+                .spacing(4)
+                .height(Length::Fill);
+                let body = if state.show_preview {
+                    row![
+                        editor.width(Length::FillPortion(1)),
+                        column![
+                            text("Preview").size(12),
+                            container(scrollable(preview_content(state)))
+                                .height(Length::Fill)
+                                .width(Length::Fill),
+                        ]
+                        .spacing(4)
+                        .height(Length::Fill)
+                        .width(Length::FillPortion(1)),
+                    ]
+                    .spacing(14)
+                    .height(Length::Fill)
+                } else {
+                    row![editor.width(Length::Fill)].height(Length::Fill)
+                };
+                content = content.push(body);
+                if !document.diagnostics.is_empty() {
+                    content = content.push(
+                        text(format!("Diagnostics: {}", document.diagnostics.join("; "))).size(12),
+                    );
                 }
             }
-            content = content.push(
-                row![
-                    text("Property name"),
-                    text_input("property name", &state.property_name)
-                        .id(FOCUS_PROPERTY_NAME)
-                        .on_input(Message::PropertyName)
-                        .width(180.0),
-                    text("Property value"),
-                    text_input("typed string value", &state.property_value)
-                        .id(FOCUS_PROPERTY_VALUE)
-                        .on_input(Message::PropertyValue)
-                        .width(280.0),
-                    button("Commit string property").on_press(Message::CommitProperty),
-                ]
-                .spacing(8),
-            );
-            if let Some(selection) = state.selection() {
-                content = content.push(text(selection_label(&selection)));
-            }
-            content = content.push(table_section(state));
-            content = content.push(graph_section(state));
-            content = content.push(inspector_section(state));
-            content = content.push(checkpoint_section(state));
-            content = content.push(recall_section(state));
         }
-        let _ = UiIntent::SaveDraft;
-    } else {
-        content = content.push(text(
-            "Run with --workspace DIR --document RECORD_ID --scope project:cedar",
-        ));
+        None => {
+            content = content.push(text("No note is open").size(24));
+            content = content.push(text(state.message.clone()));
+            content = content
+                .push(text("Choose a note from the sidebar, or create one with a title.").size(12));
+        }
     }
-    scrollable(content).into()
+    content = content.push(text(footer(state)).size(11));
+    container(content.padding(16))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn footer(state: &State) -> String {
+    match (state.message.is_empty(), state.focus_status.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => state.focus_status.clone(),
+        (false, true) => state.message.clone(),
+        (false, false) => format!("{} · {}", state.message, state.focus_status),
+    }
+}
+
+fn tab_button(
+    label: &'static str,
+    tab: ContextTab,
+    current: ContextTab,
+) -> Element<'static, Message> {
+    let marker = if tab == current { "▸ " } else { "" };
+    button(text(format!("{marker}{label}")).size(12))
+        .padding([4, 8])
+        .style(if tab == current {
+            button::primary
+        } else {
+            button::text
+        })
+        .on_press(Message::SetContextTab(tab))
+        .into()
+}
+
+fn context_pane(state: &State) -> Element<'_, Message> {
+    let content = match state.context_tab {
+        ContextTab::Links => links_section(state),
+        ContextTab::Properties => properties_section(state),
+        ContextTab::Memory => memory_section(state),
+    };
+    container(
+        column![
+            row![
+                tab_button("Links", ContextTab::Links, state.context_tab),
+                tab_button("Properties", ContextTab::Properties, state.context_tab),
+                tab_button("Memory", ContextTab::Memory, state.context_tab),
+            ]
+            .spacing(4),
+            scrollable(content)
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                })
+                .height(Length::Fill),
+        ]
+        .spacing(10)
+        .padding(12),
+    )
+    .width(380)
+    .height(Length::Fill)
+    .style(context_style)
+    .into()
+}
+
+fn links_section(state: &State) -> Element<'_, Message> {
+    let mut content = column![].spacing(8);
+    match state.links.as_ref() {
+        Some(links) => {
+            content = content.push(text("Outgoing links").size(14));
+            if links.outgoing.is_empty() {
+                content = content.push(text("No [[wiki links]] in this note.").size(12));
+            }
+            for link in &links.outgoing {
+                content = content.push(link_row(link));
+            }
+            content = content.push(text(format!("Backlinks · {}", links.backlinks.len())).size(14));
+            if links.backlinks.is_empty() {
+                content = content.push(text("No committed note links here.").size(12));
+            }
+            for note in &links.backlinks {
+                content = content.push(
+                    button(
+                        column![
+                            text(note.title.clone()).size(13),
+                            text(note.path.clone()).size(11),
+                        ]
+                        .spacing(1),
+                    )
+                    .width(Length::Fill)
+                    .padding([4, 6])
+                    .style(button::text)
+                    .on_press(Message::OpenNote(note.document)),
+                );
+            }
+            content = content.push(text(format!("Scanned {} notes", links.scanned)).size(11));
+            if links.truncated {
+                content = content.push(
+                    text("Backlink scan limit reached; this list may be incomplete").size(11),
+                );
+            }
+            for skipped in &links.skipped {
+                content = content.push(text(skipped.clone()).size(11));
+            }
+        }
+        None => {
+            content = content.push(text("Links unavailable").size(14));
+        }
+    }
+    content = content.push(text(state.links_message.clone()).size(11));
+    content.into()
+}
+
+fn link_row(link: &NoteLink) -> Element<'_, Message> {
+    let status = match (&link.resolved, &link.problem) {
+        (Some(document), _) => format!("resolved · {document}"),
+        (None, Some(LinkProblem::Ambiguous)) => "ambiguous target".to_owned(),
+        _ => "unresolved".to_owned(),
+    };
+    let mut entry = button(
+        column![
+            text(format!("[[{}]]", link.target)).size(13),
+            text(status).size(11),
+        ]
+        .spacing(1),
+    )
+    .width(Length::Fill)
+    .padding([4, 6])
+    .style(button::text);
+    if let Some(document) = link.resolved {
+        entry = entry.on_press(Message::OpenNote(document));
+    }
+    entry.into()
+}
+
+fn properties_section(state: &State) -> Element<'_, Message> {
+    let mut content = column![].spacing(8);
+    let Some(controller) = state.controller.as_ref() else {
+        return content.push(text("No note is open.").size(12)).into();
+    };
+    let document = controller.state();
+    if let Some(entity) = document.entity {
+        content = content.push(text(format!("Bound entity: {entity}")).size(12));
+    }
+    if let Some(entity) = document
+        .cached_rows
+        .iter()
+        .find(|entity| Some(entity.canonical) == document.entity)
+    {
+        for property in &entity.editable_properties {
+            content = content.push(property_row(property));
+        }
+    }
+    content = content.push(text("Property name").size(12));
+    content = content.push(
+        text_input("property name", &state.property_name)
+            .id(FOCUS_PROPERTY_NAME)
+            .on_input(Message::PropertyName),
+    );
+    content = content.push(text("Property value").size(12));
+    content = content.push(
+        text_input("typed string value", &state.property_value)
+            .id(FOCUS_PROPERTY_VALUE)
+            .on_input(Message::PropertyValue),
+    );
+    content = content.push(button("Commit string property").on_press(Message::CommitProperty));
+    content = content.push(button("Clear binding").on_press(Message::ClearBinding));
+    if let Some(selection) = state.selection() {
+        content = content.push(text(selection_label(&selection)).size(11));
+    }
+    content.into()
+}
+
+fn memory_section(state: &State) -> Element<'_, Message> {
+    column![
+        table_section(state),
+        graph_section(state),
+        inspector_section(state),
+        checkpoint_section(state),
+        recall_section(state),
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn preview_content(state: &State) -> Element<'_, Message> {
+    let mut content = column![].spacing(10);
+    if state.preview_limited {
+        content = content.push(
+            text(format!(
+                "Preview disabled: source exceeds {PREVIEW_SOURCE_LIMIT} bytes"
+            ))
+            .size(12),
+        );
+    } else if state.preview.is_empty() {
+        content = content.push(text("Nothing to render yet.").size(12));
+    } else {
+        // The note title is already the pane heading; a leading AsciiDoc
+        // document title would duplicate it.
+        let blocks = match state.preview.first() {
+            Some(Block::Heading { level: 1, .. }) => &state.preview[1..],
+            _ => state.preview.as_slice(),
+        };
+        for block in blocks {
+            content = content.push(preview_block(block));
+        }
+    }
+    content.into()
+}
+
+fn preview_block(block: &Block) -> Element<'_, Message> {
+    match block {
+        Block::Heading {
+            level,
+            text: heading,
+        } => text(heading.clone())
+            .size(match level {
+                1 => 26,
+                2 => 20,
+                3 => 17,
+                _ => 15,
+            })
+            .font(if *level <= 3 {
+                bold_font()
+            } else {
+                Font::DEFAULT
+            })
+            .into(),
+        Block::Paragraph(spans) => rich_spans(spans),
+        Block::List { kind, items } => {
+            let mut list = column![].spacing(3);
+            for (index, item) in items.iter().enumerate() {
+                let marker = match kind {
+                    ListKind::Bullets => "•".to_owned(),
+                    ListKind::Ordered => format!("{}.", index + 1),
+                };
+                list = list.push(
+                    row![
+                        space().width(Length::Fixed(item.depth as f32 * 18.0)),
+                        text(marker).size(13),
+                        rich_spans(&item.spans),
+                    ]
+                    .spacing(6),
+                );
+            }
+            list.into()
+        }
+        Block::Code { language, lines } => {
+            let mut body = column![].spacing(2);
+            if let Some(language) = language {
+                body = body.push(text(language.clone()).size(10));
+            }
+            body = body.push(text(lines.join("\n")).size(13).font(Font::MONOSPACE));
+            container(body)
+                .padding(8)
+                .width(Length::Fill)
+                .style(code_style)
+                .into()
+        }
+        Block::Quote(lines) => {
+            let mut body = column![].spacing(4);
+            for line in lines {
+                body = body.push(rich_spans(line));
+            }
+            container(body)
+                .padding([4, 12])
+                .width(Length::Fill)
+                .style(quote_style)
+                .into()
+        }
+        Block::Admonition { kind, spans } => container(
+            column![
+                text(admonition_label(*kind)).size(11).font(bold_font()),
+                rich_spans(spans),
+            ]
+            .spacing(2),
+        )
+        .padding(8)
+        .width(Length::Fill)
+        .style(admonition_style)
+        .into(),
+        Block::Rule => container(space())
+            .height(Length::Fixed(1.0))
+            .width(Length::Fill)
+            .style(rule_style)
+            .into(),
+    }
+}
+
+fn admonition_label(kind: AdmonitionKind) -> &'static str {
+    kind.label()
+}
+
+fn rich_spans(spans: &[Span]) -> Element<'static, Message> {
+    let mut converted: Vec<iced::widget::text::Span<'static, String>> =
+        Vec::with_capacity(spans.len());
+    for span in spans {
+        converted.push(match span {
+            Span::Text(value) => iced::widget::text::Span::new(value.clone()),
+            Span::Strong(value) => iced::widget::text::Span::new(value.clone()).font(bold_font()),
+            Span::Emphasis(value) => {
+                iced::widget::text::Span::new(value.clone()).font(italic_font())
+            }
+            Span::Code(value) => iced::widget::text::Span::new(value.clone()).font(Font::MONOSPACE),
+            Span::Link { label, target, .. } => iced::widget::text::Span::new(label.clone())
+                .link(target.clone())
+                .underline(true),
+            Span::LineBreak => iced::widget::text::Span::new("\n"),
+        });
+    }
+    rich_text(converted)
+        .width(Length::Fill)
+        .on_link_click(Message::OpenLink)
+        .into()
 }
 
 fn table_section(state: &State) -> Element<'_, Message> {
@@ -1934,40 +2606,17 @@ mod tests {
             ordering: OrderingCoverage::LoadedPage,
         };
         let state = State {
-            controller: None,
-            editor: text_editor::Content::new(),
-            property_name: String::new(),
-            property_value: String::new(),
             table: Some(page),
             table_filter: "alice".to_owned(),
             table_sort: Some(TableSort {
                 column: "property:owner".to_owned(),
                 descending: false,
             }),
-            table_offset: 0,
-            table_limit: 10,
             table_selection: Some((row_id, "property:owner".to_owned())),
             table_value: "alice".to_owned(),
             table_message: "authored cell selected".to_owned(),
-            graph: None,
-            graph_selection: None,
-            graph_message: String::new(),
-            graph_filter: String::new(),
-            focus_status: String::new(),
-            focus_return: None,
-            claim_inspector: None,
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
-            checkpoints: Vec::new(),
-            checkpoint: None,
-            checkpoint_message: String::new(),
-            recall: RecallSession::default(),
-            recall_runner: None,
-            recall_query: String::new(),
-            recall_message: String::new(),
             message: "ready".to_owned(),
-            themes: 0,
+            ..State::default()
         };
         let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
         let capture = surface.render::<()>(table_section(&state).map(|_| ()), &iced::Theme::Light);
@@ -2044,37 +2693,11 @@ mod tests {
             },
         };
         let state = State {
-            controller: None,
-            editor: text_editor::Content::new(),
-            property_name: String::new(),
-            property_value: String::new(),
-            table: None,
-            table_filter: String::new(),
-            table_sort: None,
-            table_offset: 0,
-            table_limit: 10,
-            table_selection: None,
-            table_value: String::new(),
-            table_message: String::new(),
             graph: Some(graph),
             graph_selection: Some(GraphSelection::Edge(relation)),
             graph_message: "edge selected".to_owned(),
-            graph_filter: String::new(),
-            focus_status: String::new(),
-            focus_return: None,
-            claim_inspector: None,
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
-            checkpoints: Vec::new(),
-            checkpoint: None,
-            checkpoint_message: String::new(),
-            recall: RecallSession::default(),
-            recall_runner: None,
-            recall_query: String::new(),
-            recall_message: String::new(),
             message: "ready".to_owned(),
-            themes: 0,
+            ..State::default()
         };
         let mut surface = HeadlessSurface::new(900, 600, Color::WHITE).expect("headless surface");
         let capture = surface.render::<()>(graph_section(&state).map(|_| ()), &iced::Theme::Light);
@@ -2111,42 +2734,14 @@ mod tests {
             truncated: false,
         };
         let state = State {
-            controller: None,
-            editor: text_editor::Content::new(),
-            property_name: String::new(),
-            property_value: String::new(),
-            table: None,
-            table_filter: String::new(),
-            table_sort: None,
-            table_offset: 0,
-            table_limit: 10,
-            table_selection: None,
-            table_value: String::new(),
-            table_message: String::new(),
-            graph: None,
-            graph_selection: None,
-            graph_message: String::new(),
-            graph_filter: String::new(),
-            focus_status: String::new(),
-            focus_return: None,
             claim_inspector: Some(ClaimInspector::Available {
                 metadata,
                 explanation: Box::new(explanation),
                 evidence: Vec::new(),
                 ancestry_roots: Vec::new(),
             }),
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
-            checkpoints: Vec::new(),
-            checkpoint: None,
-            checkpoint_message: String::new(),
-            recall: RecallSession::default(),
-            recall_runner: None,
-            recall_query: String::new(),
-            recall_message: String::new(),
             message: "ready".to_owned(),
-            themes: 0,
+            ..State::default()
         };
         let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
         let capture =
@@ -2198,41 +2793,14 @@ mod tests {
             unresolved_attempts: vec![attempt],
         };
         let state = State {
-            controller: None,
-            editor: text_editor::Content::new(),
-            property_name: String::new(),
-            property_value: String::new(),
-            table: None,
-            table_filter: String::new(),
-            table_sort: None,
-            table_offset: 0,
-            table_limit: 10,
-            table_selection: None,
-            table_value: String::new(),
-            table_message: String::new(),
-            graph: None,
-            graph_selection: None,
-            graph_message: String::new(),
-            graph_filter: String::new(),
-            focus_status: String::new(),
-            focus_return: None,
-            claim_inspector: None,
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
             checkpoints: vec![CheckpointSummary {
                 checkpoint,
                 goal: "resume external task".to_owned(),
                 state: "paused".to_owned(),
             }],
             checkpoint: Some(inspection),
-            checkpoint_message: String::new(),
-            recall: RecallSession::default(),
-            recall_runner: None,
-            recall_query: String::new(),
-            recall_message: String::new(),
             message: "ready".to_owned(),
-            themes: 0,
+            ..State::default()
         };
         let mut surface = HeadlessSurface::new(900, 600, Color::WHITE).expect("headless surface");
         let capture =
@@ -2272,37 +2840,10 @@ mod tests {
         let (query_id, _) = session.begin("timeout query");
         assert!(session.finish(query_id, "timeout query", Ok(response)));
         let state = State {
-            controller: None,
-            editor: text_editor::Content::new(),
-            property_name: String::new(),
-            property_value: String::new(),
-            table: None,
-            table_filter: String::new(),
-            table_sort: None,
-            table_offset: 0,
-            table_limit: 10,
-            table_selection: None,
-            table_value: String::new(),
-            table_message: String::new(),
-            graph: None,
-            graph_selection: None,
-            graph_message: String::new(),
-            graph_filter: String::new(),
-            focus_status: String::new(),
-            focus_return: None,
-            claim_inspector: None,
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
-            checkpoints: Vec::new(),
-            checkpoint: None,
-            checkpoint_message: String::new(),
             recall: session,
-            recall_runner: None,
             recall_query: "timeout query".to_owned(),
-            recall_message: String::new(),
             message: "ready".to_owned(),
-            themes: 0,
+            ..State::default()
         };
         let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
         let capture = surface.render::<()>(recall_section(&state).map(|_| ()), &iced::Theme::Light);
@@ -2369,45 +2910,188 @@ mod tests {
             index_version: "direct-workspace".to_owned(),
         };
         let mut state = State {
-            controller: None,
-            editor: text_editor::Content::new(),
-            property_name: String::new(),
-            property_value: String::new(),
-            table: None,
-            table_filter: String::new(),
-            table_sort: None,
-            table_offset: 0,
-            table_limit: 10,
-            table_selection: None,
-            table_value: String::new(),
-            table_message: String::new(),
-            graph: None,
-            graph_selection: None,
-            graph_message: String::new(),
-            graph_filter: String::new(),
-            focus_status: String::new(),
             focus_return: Some(FocusTarget::GraphFilter),
             claim_inspector: Some(ClaimInspector::Unavailable {
                 metadata,
                 target: RecordId::from_bytes([0x71; 16]),
                 reason: "unavailable".to_owned(),
             }),
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
-            checkpoints: Vec::new(),
-            checkpoint: None,
-            checkpoint_message: String::new(),
-            recall: RecallSession::default(),
-            recall_runner: None,
-            recall_query: String::new(),
-            recall_message: String::new(),
             message: "ready".to_owned(),
-            themes: 0,
+            ..State::default()
         };
         let _ = update(&mut state, Message::ReturnToResult);
         assert!(state.claim_inspector.is_none());
         assert_eq!(state.focus_status, "focus: graph filter");
         assert_eq!(state.claim_message, "returned to the originating result");
+    }
+
+    fn demo_state() -> (tempfile::TempDir, State) {
+        let temp = tempfile::tempdir().expect("temp");
+        mneme_store::Workspace::create(temp.path(), mneme_store::WorkspaceConfig::default())
+            .expect("workspace");
+        let vault = Vault::open(
+            temp.path(),
+            "ui-test",
+            parse_scope("project:cedar").expect("scope"),
+        );
+        vault.create_note("Alpha").expect("alpha");
+        vault.create_note("Beta").expect("beta");
+        let state = State::new(Config {
+            workspace: Some(temp.path().to_path_buf()),
+            scope: "project:cedar".to_owned(),
+            document: None,
+        });
+        (temp, state)
+    }
+
+    #[test]
+    fn shell_creates_and_opens_a_note() {
+        let (_temp, mut state) = demo_state();
+        assert_eq!(state.notes.len(), 2);
+        assert_eq!(
+            state.controller.as_ref().expect("controller").state().title,
+            "Alpha"
+        );
+        state.new_note_title = "Reading list".to_owned();
+        let _ = update(&mut state, Message::CreateNote);
+        assert_eq!(state.notes.len(), 3);
+        assert!(state.notes.iter().any(|note| note.title == "Reading list"));
+        let controller = state.controller.as_ref().expect("controller");
+        assert_eq!(controller.state().title, "Reading list");
+        assert!(state.editor.text().contains("= Reading list"));
+        assert!(!state.preview_limited);
+        assert!(!state.preview.is_empty());
+    }
+
+    #[test]
+    fn shell_refuses_empty_and_duplicate_titles() {
+        let (_temp, mut state) = demo_state();
+        let _ = update(&mut state, Message::CreateNote);
+        assert_eq!(state.notes.len(), 2);
+        assert!(state.message.contains("title is required"));
+        state.new_note_title = "Alpha".to_owned();
+        let _ = update(&mut state, Message::CreateNote);
+        assert_eq!(state.notes.len(), 2);
+        assert!(state.message.contains("already exists"));
+    }
+
+    #[test]
+    fn save_conflict_keeps_the_draft_and_rendered_preview() {
+        let (_temp, mut state) = demo_state();
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha note")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(alpha));
+        let external = state.vault.clone().expect("vault");
+        let mut controller = external.open_note(alpha).expect("external controller");
+        controller
+            .set_draft("= Alpha\n\nexternal revision\n")
+            .expect("external draft");
+        controller.save_draft().expect("external save");
+
+        state.editor = text_editor::Content::with_text("= Alpha\n\nlocal words\n");
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Alpha\n\nlocal words\n")
+            .expect("local draft");
+        state.refresh_preview();
+        let _ = update(&mut state, Message::Save);
+
+        assert!(state.message.contains("conflict"));
+        assert!(state.editor.text().contains("local words"));
+        assert!(!state.preview.is_empty());
+        let canonical = external.open_note(alpha).expect("canonical");
+        assert!(canonical.state().source.contains("external revision"));
+    }
+
+    #[test]
+    fn preview_link_opens_the_resolved_note() {
+        let (_temp, mut state) = demo_state();
+        let beta = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Beta")
+            .expect("beta note")
+            .document;
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha note")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(beta));
+        state.editor = text_editor::Content::with_text("= Beta\n\nSee [[Alpha]].\n");
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Beta\n\nSee [[Alpha]].\n")
+            .expect("draft");
+        state.refresh_preview();
+        let _ = update(&mut state, Message::Save);
+        assert!(state.links.is_some());
+        let _ = update(&mut state, Message::OpenLink("Alpha".to_owned()));
+        assert_eq!(
+            state
+                .controller
+                .as_ref()
+                .expect("controller")
+                .state()
+                .document,
+            alpha
+        );
+    }
+
+    #[test]
+    fn unsaved_draft_link_still_opens_a_committed_note() {
+        let (_temp, mut state) = demo_state();
+        let beta = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Beta")
+            .expect("beta note")
+            .document;
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha note")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(beta));
+        state.editor = text_editor::Content::with_text("= Beta\n\nDraft [[Alpha]].\n");
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Beta\n\nDraft [[Alpha]].\n")
+            .expect("draft");
+        state.refresh_preview();
+        assert!(state.links.as_ref().expect("links").outgoing.is_empty());
+        let _ = update(&mut state, Message::OpenLink("Alpha".to_owned()));
+        assert_eq!(
+            state
+                .controller
+                .as_ref()
+                .expect("controller")
+                .state()
+                .document,
+            alpha
+        );
+    }
+
+    #[test]
+    fn notes_shell_renders_sidebar_editor_and_context() {
+        let (_temp, state) = demo_state();
+        let mut surface = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
+        let capture = surface.render::<()>(view(&state).map(|_| ()), &iced::Theme::Light);
+        assert_eq!(capture.width(), 1200);
+        assert_eq!(capture.height(), 800);
+        assert!(capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(!capture.blake3().is_empty());
     }
 }

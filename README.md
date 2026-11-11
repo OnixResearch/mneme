@@ -87,6 +87,7 @@ open.
 | [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
 | [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
 | [add-workspace-ui](openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
+| [add-notes-vault](openspec/changes/archive/2026-11-11-add-notes-vault/proposal.md) | Vault sidebar, note creation, rendered preview, wiki backlinks |
 | [add-memory-evaluation](openspec/changes/archive/2026-11-11-add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
 Implemented baselines are
@@ -97,13 +98,13 @@ Implemented baselines are
 [`openspec/specs/datalog-views`](openspec/specs/datalog-views/spec.md),
 [`openspec/specs/memory-retrieval`](openspec/specs/memory-retrieval/spec.md),
 [`openspec/specs/agent-memory-api`](openspec/specs/agent-memory-api/spec.md),
-and
 [`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md),
 [`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md),
-[`openspec/specs/memory-consolidation`](openspec/specs/memory-consolidation/spec.md), and
-[`openspec/specs/prolog-reasoning`](openspec/specs/prolog-reasoning/spec.md);
-their proposals live under `openspec/changes/archive/`. The other capabilities
-remain active under `openspec/changes/` and are not treated as shipped.
+[`openspec/specs/memory-consolidation`](openspec/specs/memory-consolidation/spec.md),
+[`openspec/specs/prolog-reasoning`](openspec/specs/prolog-reasoning/spec.md),
+[`openspec/specs/workspace-interface`](openspec/specs/workspace-interface/spec.md), and
+[`openspec/specs/notes-vault`](openspec/specs/notes-vault/spec.md);
+their proposals live under `openspec/changes/archive/`.
 
 ## Develop with Nix
 
@@ -143,16 +144,19 @@ cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune --scope proje
 cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
 cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
 cargo run -p mneme-cli -- eval run --allow-incomplete
-cargo run -p mneme-desktop -- --workspace /tmp/mneme-workspace --document <document-id>
+cargo run -p mneme-desktop -- --workspace /tmp/mneme-workspace [--document <document-id>]
 ```
 
 These commands implement typed-record transport/validation/content identity, the
 durable commit/read/recovery path, attributed evidence/belief explanation,
 scoped retention planning/cleanup, and source-first document import/preview.
-The desktop command opens the native workspace with source/property editing,
-bounded tables and graphs, claim/evidence inspection, proposal decisions,
-checkpoint/resume context, cancellable recall, and keyboard shortcuts. Prolog
-reasoning remains active.
+The desktop command opens the native notes shell: a vault sidebar with note
+creation and quick filter, a source editor with a rendered AsciiDoc-subset
+preview, `[[wiki-link]]` resolution with committed backlinks, and a context
+panel with properties plus bounded tables, graphs, claim/evidence inspection,
+proposal decisions, checkpoint/resume context, and cancellable recall. Without
+`--document`, the first note in the scope opens. Prolog reasoning remains
+active.
 
 Optional direnv integration is supplied by `.envrc`; enable it with `direnv allow`
 if you use direnv. See the [development guide](development.md) for checks,

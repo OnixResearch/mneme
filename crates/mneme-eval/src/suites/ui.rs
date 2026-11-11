@@ -428,17 +428,23 @@ fn load_and_run(
     suite: &str,
     runner: fn(&Path, &Case) -> Result<(), String>,
 ) -> Result<SuiteOutcome, HarnessError> {
+    load_and_run_as(root, fixtures, suite, "workspace-interface", runner)
+}
+
+fn load_and_run_as(
+    root: &Path,
+    fixtures: &[ResolvedFixture],
+    suite: &str,
+    capability: &str,
+    runner: fn(&Path, &Case) -> Result<(), String>,
+) -> Result<SuiteOutcome, HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         for case in load_cases(&fixture.path, suite)? {
             outcomes.push(finish(&case, runner(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(
-        suite,
-        "workspace-interface",
-        outcomes,
-    ))
+    Ok(SuiteOutcome::from_cases(suite, capability, outcomes))
 }
 
 pub fn snapshot(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
@@ -455,4 +461,207 @@ pub fn evidence(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcom
 
 pub fn render(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
     load_and_run(root, fixtures, "ui/render", run)
+}
+
+/// The notes-vault shell model over real workspaces and committed sources.
+pub fn notes(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+    load_and_run_as(root, fixtures, "ui/notes", "notes-vault", |_, case| {
+        run_notes(case)
+    })
+}
+
+fn run_notes(case: &Case) -> Result<(), String> {
+    use mneme_desktop::notes::{LinkProblem, Vault};
+    use mneme_desktop::preview::{self, Block, ListKind, Span};
+
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    Workspace::create(temp.path(), WorkspaceConfig::default())
+        .map_err(|error| error.to_string())?;
+    let vault = Vault::open(temp.path(), "ui-eval", scope());
+    let other = Vault::open(temp.path(), "ui-eval", other_scope());
+    match case.id.as_str() {
+        "vault-lists-created-notes" => {
+            vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            vault
+                .create_note("Beta")
+                .map_err(|error| error.to_string())?;
+            let listing = vault.notes().map_err(|error| error.to_string())?;
+            if listing.total != 2 || listing.notes.len() != 2 {
+                return Err(format!("unexpected vault listing {listing:?}"));
+            }
+            let titles: Vec<&str> = listing
+                .notes
+                .iter()
+                .map(|note| note.title.as_str())
+                .collect();
+            if titles != ["Alpha", "Beta"] {
+                return Err(format!("unexpected order {titles:?}"));
+            }
+            Ok(())
+        }
+        "note-creation-refuses-collision" => {
+            vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            if vault.create_note("Alpha").is_ok() {
+                return Err("duplicate note creation was accepted".to_owned());
+            }
+            if vault.create_note("").is_ok() {
+                return Err("empty title was accepted".to_owned());
+            }
+            let listing = vault.notes().map_err(|error| error.to_string())?;
+            if listing.total != 1 {
+                return Err("refused creation left a committed note".to_owned());
+            }
+            Ok(())
+        }
+        "wiki-links-resolve" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            let beta = vault
+                .create_note("Beta")
+                .map_err(|error| error.to_string())?;
+            let mut controller = vault.open_note(beta).map_err(|error| error.to_string())?;
+            controller
+                .set_draft("= Beta\n\nSee [[Alpha]] and [[Unknown note]].\n")
+                .map_err(|error| error.to_string())?;
+            controller.save_draft().map_err(|error| error.to_string())?;
+            let links = vault.links_for(beta).map_err(|error| error.to_string())?;
+            let resolved = links
+                .outgoing
+                .iter()
+                .find(|link| link.target == "Alpha")
+                .ok_or_else(|| "missing Alpha link".to_owned())?;
+            if resolved.resolved != Some(alpha) {
+                return Err("Alpha link did not resolve".to_owned());
+            }
+            let unresolved = links
+                .outgoing
+                .iter()
+                .find(|link| link.target == "Unknown note")
+                .ok_or_else(|| "missing unknown link".to_owned())?;
+            if unresolved.resolved.is_some() || unresolved.problem != Some(LinkProblem::Unresolved)
+            {
+                return Err("unresolved link was claimed".to_owned());
+            }
+            Ok(())
+        }
+        "backlinks-are-committed-only" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            let beta = vault
+                .create_note("Beta")
+                .map_err(|error| error.to_string())?;
+            let gamma = vault
+                .create_note("Gamma")
+                .map_err(|error| error.to_string())?;
+            let mut beta_controller = vault.open_note(beta).map_err(|error| error.to_string())?;
+            beta_controller
+                .set_draft("= Beta\n\n[[Alpha]]\n")
+                .map_err(|error| error.to_string())?;
+            beta_controller
+                .save_draft()
+                .map_err(|error| error.to_string())?;
+            let mut gamma_controller = vault.open_note(gamma).map_err(|error| error.to_string())?;
+            gamma_controller
+                .set_draft("= Gamma\n\n[[Alpha]] unsaved\n")
+                .map_err(|error| error.to_string())?;
+            let links = vault.links_for(alpha).map_err(|error| error.to_string())?;
+            let titles: Vec<&str> = links
+                .backlinks
+                .iter()
+                .map(|note| note.title.as_str())
+                .collect();
+            if titles != ["Beta"] {
+                return Err(format!("unexpected backlinks {titles:?}"));
+            }
+            Ok(())
+        }
+        "preview-parses-subset" => {
+            let blocks = preview::parse(
+                "= Title\n\nIntro\n\n== Section\n\n* one\n. two\n\n----\ncode\n----\n\nNOTE: read\n",
+            );
+            if !matches!(&blocks[0], Block::Heading { level: 1, .. }) {
+                return Err("missing document heading".to_owned());
+            }
+            if !matches!(&blocks[1], Block::Paragraph(_)) {
+                return Err("missing paragraph".to_owned());
+            }
+            if !matches!(&blocks[2], Block::Heading { level: 2, .. }) {
+                return Err("missing section heading".to_owned());
+            }
+            if !matches!(
+                &blocks[3],
+                Block::List {
+                    kind: ListKind::Bullets,
+                    ..
+                }
+            ) {
+                return Err("missing bullet list".to_owned());
+            }
+            if !matches!(
+                &blocks[4],
+                Block::List {
+                    kind: ListKind::Ordered,
+                    ..
+                }
+            ) {
+                return Err("missing ordered list".to_owned());
+            }
+            if !matches!(&blocks[5], Block::Code { lines, .. } if lines == &["code".to_owned()]) {
+                return Err("missing code block".to_owned());
+            }
+            if !matches!(&blocks[6], Block::Admonition { .. }) {
+                return Err("missing admonition".to_owned());
+            }
+            Ok(())
+        }
+        "preview-inline-spans" => {
+            let spans = preview::parse_inline("a *bold* _soft_ `code` [[Note]]");
+            if !spans
+                .iter()
+                .any(|span| matches!(span, Span::Strong(text) if text == "bold"))
+            {
+                return Err("missing strong span".to_owned());
+            }
+            if !spans
+                .iter()
+                .any(|span| matches!(span, Span::Emphasis(text) if text == "soft"))
+            {
+                return Err("missing emphasis span".to_owned());
+            }
+            if !spans
+                .iter()
+                .any(|span| matches!(span, Span::Code(text) if text == "code"))
+            {
+                return Err("missing code span".to_owned());
+            }
+            if !spans.iter().any(
+                |span| matches!(span, Span::Link { target, wiki: true, .. } if target == "Note"),
+            ) {
+                return Err("missing wiki link span".to_owned());
+            }
+            Ok(())
+        }
+        "out-of-scope-note-denied" => {
+            vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            let beta = other
+                .create_note("Beta")
+                .map_err(|error| error.to_string())?;
+            if vault.links_for(beta).is_ok() {
+                return Err("out-of-scope links were served".to_owned());
+            }
+            if vault.open_note(beta).is_ok() {
+                return Err("out-of-scope document was opened".to_owned());
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown notes acceptance case {other}")),
+    }
 }
