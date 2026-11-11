@@ -2227,9 +2227,9 @@ Executed evidence:
 - All-lint `octet-all` baseline regenerated to 2455 identities / 2861
   occurrences; 0 new, 0 stale against the current tree.
 - Workspace `cargo check`, Clippy, and the full workspace tests remain green.
-- `node scripts/loop-state.mjs verify` — all required gates passed, including
-  strict `octet`, the `octet-all` baseline ratchet, `nix build`, and
-  `nix flake check` (remote builder `leviathan`).
+- `node scripts/loop-state.mjs verify` — all required gates passed after each
+  pass, including strict `octet`, the `octet-all` baseline ratchet, `nix build`,
+  and `nix flake check` (remote builder `leviathan`).
 
 Second pass: boolean bindings were renamed through rust-analyzer workspace
 renames (107), and 1,445 non-trait imports were qualified at use sites with
