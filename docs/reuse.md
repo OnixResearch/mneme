@@ -40,6 +40,13 @@ source/provenance and licensing boundaries, and is not described as release
 approved. Existing verification receipts remain bound to their original source
 and tooling; an adapter or changed source needs its own evidence.
 
+The [Datalog engine evaluation](datalog-evaluation.md) reviewed
+`memory-ir-query-core` at its AGPL-3.0-only boundary. Its epoch, authority,
+continuation and completeness principles informed `mneme-datalog`'s context and
+result types, but no source is imported or linked. The selected profile is a
+narrow native Rust rule evaluator; Cozo was exercised as a comparison engine and
+is not a dependency.
+
 ## Identity and schema cores
 
 [schema-identity-core](https://github.com/OnixResearch/schema-identity-core)

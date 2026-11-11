@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/completeness",
+  "cases": [
+    {"id": "negative-requires-complete-extent", "expect": "negative-requires-complete-extent"},
+    {"id": "forget-invalidates-projection", "expect": "forget-invalidates-projection"},
+    {"id": "serialization-distinguishes-empty-incomplete-truncated", "expect": "serialization-distinguishes-empty-incomplete-truncated"}
+  ]
+}

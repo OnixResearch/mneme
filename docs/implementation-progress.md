@@ -380,9 +380,72 @@ Archived: `add-asciidoc-documents` passed the final local gates and is archived
 as `openspec/changes/archive/2026-11-10-add-asciidoc-documents`; the
 `document-authoring` baseline is populated.
 
-Next concrete step: implement `add-datalog-views`: versioned restricted rules,
-complete scoped relation rebuilds, explicit coverage/exhaustiveness, and bounded
-query diagnostics.
+Next concrete step at that point was `add-datalog-views`; the following slice
+implements it.
+
+## Slice 6: Bounded Datalog views — 2026-11-11
+
+Delivered `mneme-datalog` and the `datalog-views` baseline:
+
+- Versioned `RuleBundle` validation rejects unsafe head variables, forbidden
+  external operations, non-stratified negation, schema/arity mismatch, and
+  unsupported generative recursion before evaluation.
+- Positive recursion, stratified negation, bound comparisons, and final
+  aggregates run over one committed scoped snapshot. Context binds requested and
+  served revisions, scope, schema, rule bundle, projection build ID, and
+  eligibility generation. Build identity also binds limits and declared
+  incomplete extents, so a changed bound cannot reuse another result.
+- Work, wall-clock, recursion-depth, row, and support bounds produce explicit
+  `Partial`, `Timeout`, or `Cancelled` status. Coverage is separate: no absence
+  is claimed for an incomplete extent, timed-out/cancelled execution, or a
+  truncated result. Unrelated incomplete extents do not invalidate an exhaustive
+  queried relation.
+- Conditional derivations retain rule version, premises, canonical ancestry,
+  source roots, revision, scope, and source availability. Support enumeration and
+  row output are capped, with `support_truncated` and row `truncated` stated.
+- Private builds recompute from the pinned snapshot. `publish_build`, query, and
+  publication recheck the current eligibility generation. Invalid bundles do not
+  create a projection; a stale build cannot replace an existing projection; an
+  explicit forget invalidates builds and cached results. Timed-out, cancelled,
+  and failed builds are recomputed on retry and never published.
+- Canonical query summaries make complete-empty, incomplete, and truncated
+  results distinguishable at the transport boundary.
+- `docs/datalog-evaluation.md` records the comparison against Cozo 0.7.6
+  (MPL-2.0; recursive query, timeout kill, row-cap anomaly, no per-row proof),
+  the memory-ir query-core boundary (AGPL-3.0-only; epoch/completeness principles
+  only, no import), and the selected native profile and excluded features.
+- Evaluation suites `datalog/rules`, `datalog/completeness`, and
+  `datalog/limits` exercise scoped recursion, refused computed recursion,
+  complete/incomplete negation, forget publication rejection, serialization,
+  timeout, depth exhaustion, and row caps.
+
+Executed evidence for this slice:
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `cargo test --locked --workspace --all-targets --all-features` — passed, 206
+  tests, including 16 `mneme-datalog` integration tests.
+- `just acceptance-dev` — datalog-views passed 9 cases; six implemented
+  capabilities passed in total (87 cases, 0 failed); remaining capabilities are
+  reported unimplemented; exit 0 under the development flag.
+- `just acceptance` (strict) — exit 1 with six implemented capabilities passing
+  and the remaining required capabilities unimplemented. This is intentional
+  until the full plan exists.
+- `npm run check` — OpenSpec strict validation, docs/lifecycle checks, and 23
+  tooling tests passed.
+- `nix build --no-link .#default` — passed on the remote builder with the
+  Datalog service in the package.
+
+Remaining limits: the native profile has no function terms, incremental
+maintenance, or exhaustive proof inventory; wall-time is checked between rule
+iterations; aggregates and negation require complete lower strata. Archived:
+`openspec/changes/archive/2026-11-10-add-datalog-views`, with the populated
+`openspec/specs/datalog-views` baseline.
+
+Next concrete step: implement `add-hybrid-recall`: scoped lexical and structured
+retrieval, deterministic fusion, budgets, and evidence projection over committed
+snapshots.
 
 ## Evidence and handoff
 

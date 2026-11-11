@@ -7,16 +7,16 @@ knowledge, evidence, relational views, and bounded reasoning in one local
 workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
-**Status: typed records, durable workspace, evidence memory, retention, and
-document authoring implemented.** The versioned record contract, SQLite/blob
+**Status: typed records, durable workspace, evidence memory, retention, Datalog,
+and document authoring implemented.** The versioned record contract, SQLite/blob
 workspace coordinator, attributed evidence/belief policy, scoped retention
-barriers and cleanup, source-first document adapter with safe preview, and
-evaluation-harness scaffold exist in Rust. The `mneme` CLI records and inspects a
+barriers and cleanup, source-first document adapter with safe preview, bounded
+Datalog projections, and evaluation-harness scaffold exist in Rust. The `mneme` CLI records and inspects a
 durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
-`canonical-workspace`, `evidence-memory`, `memory-retention`, and
+`canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`, and
 `document-authoring` changes are implemented and archived; the evaluation change
-has its scaffold, and the other six changes remain unimplemented.
+has its scaffold, and the other five changes remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -75,7 +75,7 @@ open.
 | [add-canonical-workspace](openspec/changes/archive/2026-11-10-add-canonical-workspace/proposal.md) | Committed snapshots, write coordination, recovery |
 | [add-evidence-memory](openspec/changes/archive/2026-11-10-add-evidence-memory/proposal.md) | Sources, assertions, support, time, scope |
 | [add-retention-and-retraction](openspec/changes/archive/2026-11-10-add-retention-and-retraction/proposal.md) | Retraction, forgetting, erasure, replay suppression |
-| [add-datalog-views](openspec/changes/add-datalog-views/proposal.md) | Versioned rules, relational views, query completeness |
+| [add-datalog-views](openspec/changes/archive/2026-11-10-add-datalog-views/proposal.md) | Versioned rules, relational views, query completeness |
 | [add-hybrid-recall](openspec/changes/add-hybrid-recall/proposal.md) | Scoped lexical, structured and optional semantic retrieval |
 | [add-memory-consolidation](openspec/changes/add-memory-consolidation/proposal.md) | Evidence-linked summaries and reusable memory candidates |
 | [add-prolog-reasoning](openspec/changes/add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
@@ -89,6 +89,7 @@ Implemented baselines are
 [`openspec/specs/workspace-transactions`](openspec/specs/workspace-transactions/spec.md),
 [`openspec/specs/evidence-memory`](openspec/specs/evidence-memory/spec.md),
 [`openspec/specs/memory-retention`](openspec/specs/memory-retention/spec.md),
+[`openspec/specs/datalog-views`](openspec/specs/datalog-views/spec.md),
 and
 [`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md);
 their proposals live under `openspec/changes/archive/`. The other capabilities

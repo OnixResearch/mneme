@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/limits",
+  "cases": [
+    {"id": "timeout-and-row-cap-no-absence", "expect": "timeout-and-row-cap-no-absence"},
+    {"id": "recursion-depth-exhaustion-no-absence", "expect": "recursion-depth-exhaustion-no-absence"}
+  ]
+}

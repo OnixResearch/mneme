@@ -2,7 +2,7 @@
 
 No runtime implementation exists. The canonical workspace is a committed manifest plus retained content and typed record revisions. The Datalog adapter consumes that state; it does not make its own database authoritative. Queries must distinguish an assertion's recorded status from the truth of its subject and must preserve the conditions under which an inference follows.
 
-The first runtime slice needs exact positive queries and explainable joins. Recursive reachability, aggregation, negation, and more efficient maintenance can follow as their contracts are verified. Cozo is a Rust engine candidate and Lion is a semantics reference for a possible native profile; no engine dependency is settled. Cozo's official [documentation](https://docs.cozodb.org/en/latest/) and [repository](https://github.com/cozodb/cozo), plus the source-grounded [Lion assessment](../../../docs/lion-evaluation.md), are implementation references; the application contract below determines eligibility.
+The first runtime slice needs exact positive queries and explainable joins. Recursive reachability, aggregation, negation, and more efficient maintenance can follow as their contracts are verified. Cozo is a Rust engine candidate and Lion is a semantics reference for a possible native profile; no engine dependency is adopted. Cozo's official [documentation](https://docs.cozodb.org/en/latest/) and [repository](https://github.com/cozodb/cozo), plus the source-grounded [Lion assessment](../../../../docs/lion-evaluation.md), are implementation references; the application contract below determines eligibility.
 
 # Goals / Non-Goals
 
@@ -23,7 +23,7 @@ The first runtime slice needs exact positive queries and explainable joins. Recu
 
 ## 0. Assess reuse before implementing kernel policy
 
-Follow the [repository reuse boundaries](../../../docs/reuse.md) and assess the existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) query, policy, and image contracts before implementing overlapping behavior. Record revision/epoch mapping, completeness witnesses, semantic mismatches, and licensing constraints. No import, source copying, license grant, or compatibility is assumed; the assessment precedes adapter policy implementation.
+Follow the [repository reuse boundaries](../../../../docs/reuse.md) and assess the existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) query, policy, and image contracts before implementing overlapping behavior. Record revision/epoch mapping, completeness witnesses, semantic mismatches, and licensing constraints. No import, source copying, license grant, or compatibility is assumed; the assessment precedes adapter policy implementation. The completed [engine evaluation](../../../../docs/datalog-evaluation.md) selects the native profile and records Cozo as an unadopted comparison candidate.
 
 ## 1. Pin the evaluation context before reading facts
 

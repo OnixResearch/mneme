@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "datalog/rules",
+  "cases": [
+    {"id": "positive-recursive-and-scoped", "expect": "positive-recursive-and-scoped"},
+    {"id": "generative-head-rejected", "expect": "generative-head-rejected"},
+    {"id": "computed-body-recursion-refused", "expect": "computed-body-recursion-refused"},
+    {"id": "publication-recheck-rejects-stale-and-invalid", "expect": "publication-recheck-rejects-stale-and-invalid"}
+  ]
+}

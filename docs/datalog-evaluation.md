@@ -1,0 +1,123 @@
+# Datalog engine evaluation
+
+Reviewed 2026-11-11 for `add-datalog-views`. This records an evaluation of a
+Rust-compatible external engine and the reuse boundary of OnixResearch query
+code. It does not establish termination, completeness, or correctness for any
+engine.
+
+## Selected profile
+
+Mneme keeps its own small Rust rule profile in `mneme-datalog`:
+
+- Positive relational rules with constants, repeated variables in a body, and
+  positive recursion over finite values.
+- Stratified negation, comparisons against bound terms, and a final aggregate
+  (`count`, `sum`, `min`, `max`) only after all positive inputs are complete.
+- No function terms, arithmetic constructors, host callbacks, disjunction, or
+  value-generating recursion. A rule cannot compute a new value in its head.
+- Bounds on work, wall time, rows, supports per fact, and iteration depth.
+- Rules and declared-complete source extents are versioned in the bundle;
+  build IDs bind revision, scope, eligibility generation, bundle content,
+  evaluation limits, and declared incomplete extents.
+- Support is conditional and ancestry-preserving. The profile does not claim an
+  exhaustive inventory of proofs; `support_truncated` labels the cap.
+- Absence is available only for a declared-complete relation whose evaluation is
+  complete, non-cancelled, non-timed-out, and not row- or support-truncated.
+  Unrelated incomplete extents do not invalidate a complete queried relation.
+
+The selected profile is tested by `cargo test -p mneme-datalog` and by the
+`datalog/rules`, `datalog/completeness`, and `datalog/limits` evaluation suites.
+The suites exercise scoped positive recursion, a refused generative head,
+declared-complete negation, explicit forget with stale-build rejection, canonical
+result summaries, timeout, and row caps.
+
+## Cozo evaluation
+
+`cozo 0.7.6` (MPL-2.0, crates.io) was compiled in an isolated temporary project
+with the in-memory engine. A three-edge graph (`a -> b -> c -> d`) was loaded as
+a relation and queried with a recursive `path` rule. Observations:
+
+| Probe | Observed behavior |
+| --- | --- |
+| Snapshot loading | A Cozo relation is loaded through scripts; there is no Mneme workspace revision, scope, eligibility generation, or committed-snapshot binding. |
+| Recursive path | The recursive rule returned the expected six paths for the three-edge graph. |
+| Timeout | `:timeout 0.000001` returned `eval::killed` ("Running query is killed before completion"), so host-enforced timeout exists. |
+| Row cap | `:limit 2` returned four rows in this fixture. The final output was not capped as requested; this must not be treated as a guaranteed output bound. |
+| `::explain` | Returned compilation/plan columns (`stratum`, `rule_idx`, `op`, `joins_on`, ...). No per-row proof, support inventory, source assertion, or rule-version explanation was exposed. |
+| Deletion | Removing `c -> d` removed dependent paths on the next query. There is no Mneme retention selector, suppression ancestry, or stale-projection barrier. |
+| Value/schema model | Cozo uses its own data model and parser; it does not validate Mneme's Preserves projections, stable relation identities, or source extents. |
+
+Representative command used:
+
+```sh
+# /tmp/cozo-eval/Cargo.toml: cozo = { version = "0.7.6", default-features = false, features = ["rayon"] }
+cargo run --quiet
+```
+
+Cozo is not selected as a product dependency. It supplies a useful comparison
+engine and kill behavior, but adopting it would add an unneeded MPL-2.0 database
+and query language while still requiring external wrappers for Mneme context,
+scope, provenance, completeness, deletion barriers, and serialization. The
+observed `:limit` behavior means even its bounds cannot be trusted without an
+adapter-level wrapper.
+
+## memory-ir reuse mapping
+
+`brittonr/memory-ir` (`rust/memory-ir-query-core`, AGPL-3.0-only) was reviewed as
+the closest existing OnixResearch query core:
+
+- It models an immutable repository epoch, explicit query authority, filter and
+  ordering identity in cache keys, continuation binding, and provenance pages.
+  This aligns with the requirement that results bind the served revision and
+  that a resumed page cannot silently cross an epoch.
+- It exposes complete/incomplete coverage decisions in its own contract and
+  accelerator conformance surfaces.
+- It is a pure query/paging core over records supplied by a shell. It is not a
+  Datalog evaluator: no joins, fixed-point rules, negation strata, aggregate
+  semantics, rule versioning, or derivation support.
+- Its AGPL-3.0-only license is incompatible with an assumed permissive Mneme
+  distribution and would require a product licensing decision. No code is
+  imported, linked, or copied.
+
+Mneme therefore keeps the epoch/revision, authority, and completeness principles
+in its own types without claiming source or binary compatibility. `BuildContext`
+pins `requested_revision`, `served_revision`, scope, schema, bundle identity, and
+eligibility generation; `QueryResult` separately exposes status, coverage,
+exhaustiveness, truncation, absence, and the explicit requested revision. No
+memory-ir API is imported.
+
+## Lion reference cases
+
+Lion's reviewed cases were mapped as follows:
+
+- **Two supports, then retract one.** Mneme's derivation support is per-fact and
+  retains rule, premises, canonical ancestry, sources, revision, scope, and
+  temporal parameters. Removing one support does not delete a fact that has
+  another; removing the last support removes it. Tests in `mneme-datalog` and
+  `mneme-retention` cover the support separation.
+- **Computed-body recursion.** Lion accepts a body equality that computes a new
+  string for a recursive head. Mneme's profile has no function/constructor term,
+  so such a rule is not evaluable: a head variable that is not bound by a
+  positive body relation is rejected with `unsafe-head-variable`. The profile
+  does not claim to terminate or reproduce Lion's computed recursion.
+- **Typed values.** Facts are ground Preserves `Value`s decoded from committed
+  records. Unsupported values are rejected at the record boundary rather than
+  coerced by a query engine.
+- **`why` single proof.** Mneme does not copy Lion's first-proof explanation.
+  Derivations carry premises and source roots and are explicitly budgeted;
+  support truncation is reported.
+
+## Residual boundaries
+
+- The profile has no incremental maintenance across workspace edits. A new build
+  recomputes from the pinned snapshot, and barrier checks reject stale builds.
+- `max_time_ms` is checked after rule iterations, not preemptively inside a
+  single large iteration; an individual evaluation step can exceed the requested
+  wall time. Work, row, support, and depth caps still bound the result.
+- Timed-out, cancelled, and failed builds are never published and are recomputed
+  on retry rather than served from the build cache.
+- Recursion is bounded by iteration count and the finite base domain. A rule that
+  cannot reach a new ground fact remains stable; there is no host callback that
+  could generate values.
+- Aggregates require complete positive inputs. Recursion through aggregates or
+  negation is rejected by stratification/completeness diagnostics.

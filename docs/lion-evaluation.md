@@ -16,7 +16,7 @@ The logic implementation evaluates bottom-up using semi-naive computation.
 See the [logic guide][guide] and [engine source][database].
 
 Evaluate a Rust-compatible engine or native rule profile against the existing
-[Datalog adapter contract](../openspec/changes/add-datalog-views/specs/datalog-views/spec.md),
+[Datalog adapter contract](../openspec/specs/datalog-views/spec.md),
 using Lion's documented semantics and observed cases below as reference inputs.
 Preserves remains the proposed canonical record format, AsciiDoc owns authored
 prose, and the Rust workspace core owns revisions, evidence, scope and retention.

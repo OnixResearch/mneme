@@ -151,6 +151,24 @@
       "suite": "documents/conflicts",
       "path": "documents/conflicts.json",
       "description": "Binding conflicts and stale-base document updates."
+    },
+    {
+      "id": "datalog-rules",
+      "suite": "datalog/rules",
+      "path": "datalog/rules.json",
+      "description": "Bounded recursive rules, scope, support ancestry, and generative-head refusal."
+    },
+    {
+      "id": "datalog-completeness",
+      "suite": "datalog/completeness",
+      "path": "datalog/completeness.json",
+      "description": "Declared-complete negation and deletion barriers across projections."
+    },
+    {
+      "id": "datalog-limits",
+      "suite": "datalog/limits",
+      "path": "datalog/limits.json",
+      "description": "Timeout and row caps that never establish absence."
     }
   ]
 }

@@ -1,6 +1,6 @@
 # Implementation coverage
 
-Status: 2026-11-10. Coverage is recorded capability by capability. A row names
+Status: 2026-11-11. Coverage is recorded capability by capability. A row names
 the requirement or scenario, the implementation that owns it, and executable
 evidence with its current result. "Not implemented" is a real result: the
 acceptance harness reports those capabilities as unimplemented and strict
@@ -385,6 +385,70 @@ suites.
 | Independently authored synthetic histories with expected evidence and unknown/unscored labels | Partially: fixture support records carry exact IDs, scopes, time and provenance; expected-evidence labels and unscored labels are not implemented | Future evidence/retrieval suites | not implemented |
 | Extraction/retrieval/reading separation, baselines, lifecycle adversaries, task outcomes, budgets, external benchmark provenance | Not implemented; the workspace suites now provide real transaction/recovery evidence | Remaining evaluation suites report unimplemented | not implemented |
 
+## Datalog views (`add-datalog-views`)
+
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-datalog-views`; the implemented
+baseline is [`openspec/specs/datalog-views/spec.md`](../openspec/specs/datalog-views/spec.md).
+Implemented in `crates/mneme-datalog` over committed workspace snapshots, with
+the [engine evaluation](datalog-evaluation.md) recording the native profile and
+the Cozo and memory-ir boundary decisions.
+
+### Requirement: Pinned authorized evaluation context
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Build/query context pins revision, scope, schema, rule version, build identity, limits, and eligibility generation; current barriers apply | `BuildContext`, bound build identity, `DatalogService::build`, `query_loaded` | `positive_recursive_paths_are_scoped_to_the_pinned_revision`, `stale_builds_require_explicit_permission_and_publication_is_registered`, `build_identity_binds_limits_and_incomplete_extents`; evaluation `positive-recursive-and-scoped` | passed |
+| Excluded scope cannot change rows or absence | scoped snapshot load before rule evaluation | same path test and excluded-scope assertion | passed |
+
+### Requirement: Validated versioned rule profiles
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Reject unsafe variables, forbidden operations, non-stratified negation, and schema mismatch before execution | `RuleBundle::validate`, `rules::validate` | `unsafe_forbidden_non_stratified_and_schema_rules_are_rejected`; evaluation `generative-head-rejected`, `computed-body-recursion-refused` | passed |
+
+### Requirement: Explicit relation completeness
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Negation and aggregates require declared-complete dependencies; incomplete, unknown, or truncated coverage yields explicit incomplete output | `Evaluation::coverage_status`, `build`/`evaluate_rule`, `update_derived_coverage` | `completeness_gates_negation_and_absent_results`, `aggregates_require_complete_inputs_and_return_counts`; evaluation `negative-requires-complete-extent` | passed |
+
+### Requirement: Bounded execution and partial results
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Work, time, recursion-depth, row, and support bounds; cancellation; no exhaustive empty result after a bound | `Limits`, `Evaluation::charge`, fixpoint depth check, query row cap | `cancellation_timeout_and_row_caps_never_establish_absence`, `recursion_depth_exhaustion_is_partial_and_non_exhaustive`, `support_budget_truncation_is_explicit`, `terminal_failures_are_recomputed_and_never_published`; evaluation `datalog/limits` | passed |
+
+### Requirement: Coherent versioned publication
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Publish only one snapshot after barrier validation; failed or stale builds cannot replace the registered projection | `DatalogService::publish`, `publish_build`, workspace projection registry | `invalid_or_stale_publication_never_replaces_the_registered_projection`, `explicit_forget_invalidates_builds_and_prevents_replay_rows`; evaluation `publication-recheck-rejects-stale-and-invalid` | passed |
+
+### Requirement: Conditional derivation provenance
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Derivation names rule version, premises, revision/scope, and source availability; ancestry is deduplicated; support truncation is labelled | `Derivation`, `Premise`, `premises_for_binding`, `QueryRow::support_truncated`, `QueryResult::summary_value` | `positive_recursive_paths_are_scoped_to_the_pinned_revision`, `support_budget_truncation_is_explicit`, `query_summary_serialization_distinguishes_complete_incomplete_and_truncated`; evaluation `datalog/completeness` serialization case | passed |
+
+### Requirement: Retraction preserves only eligible support
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Rule/retention changes invalidate projections; independent support survives; last support and explicit forget remove rows and block replay | `SourceSupport` evaluation, retention snapshot filtering, barrier checks in `publish`/`query_loaded` | `retraction_pruning_and_forget_update_datalog_support`, `explicit_forget_invalidates_builds_and_prevents_replay_rows`; evaluation forget case | passed |
+
+### Requirement: One-way engine boundary
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Consume only canonical snapshot facts; reject Prolog callbacks, transient facts, and inferred commits | closed `Term`/`Literal` profile; `Literal::Forbidden`; no canonical writes in the service | `unsafe_forbidden_non_stratified_and_schema_rules_are_rejected`; engine evaluation boundary | passed for the supported profile |
+
+### Requirement: Engine conformance before activation
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Selected profile passes snapshot, scope, bounds, completeness, provenance, and retraction suites; unsupported features fail explicitly | native profile documented in `docs/datalog-evaluation.md` | `datalog/rules` 4/4, `datalog/completeness` 3/3, `datalog/limits` 2/2 | passed |
+
 ## Capabilities not yet implemented
 
 The remaining capabilities are not mapped scenario by scenario because no
@@ -392,13 +456,12 @@ implementation or executable acceptance evidence exists for them. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
-typed-records, workspace-transactions, evidence-memory, memory-retention, and
-document-authoring capabilities are archived; the remaining active capabilities
+typed-records, workspace-transactions, evidence-memory, memory-retention,
+datalog-views, and document-authoring capabilities are archived; the remaining active capabilities
 are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-datalog-views | datalog-views | `datalog/rules`, `datalog/completeness`, `datalog/limits` | unimplemented |
 | add-hybrid-recall | memory-retrieval | `recall/lexical`, `recall/fusion`, `recall/budget`, `recall/scope` | unimplemented |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
@@ -406,14 +469,14 @@ are listed below.
 | add-workspace-ui | workspace-interface | `ui/snapshot`, `ui/edit`, `ui/evidence`, `ui/render` | unimplemented |
 | add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | scaffold only |
 
-## Verification log (2026-11-10)
+## Verification log (2026-11-11)
 
 | Command | Observed result |
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 190 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, document integration, evaluation unit/harness, and CLI subprocess |
-| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); memory-retention: passed (9 cases); document-authoring: passed (7 cases); remaining capabilities: unimplemented; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: five implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed on the document-slice source with the CLI, document adapter, restricted preview, SQLite/blob store, evidence, and retention policy. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 190-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |
+| `cargo test --workspace --all-targets --all-features` | passed: 206 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, Datalog integration, document integration, evaluation unit/harness, and CLI subprocess |
+| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); memory-retention: passed (9 cases); datalog-views: passed (9 cases); document-authoring: passed (7 cases); remaining capabilities: unimplemented; 87 passed, 0 failed; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: six implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
+| `nix build --no-link .#default` | passed on the Datalog source with the CLI, record/workspace/evidence/retention policy, document adapter, Datalog service, SQLite/blob store, and evaluation runner. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 206-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |

@@ -50,7 +50,8 @@
         "add-canonical-workspace",
         "add-evidence-memory"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-10-add-datalog-views"
     },
     {
       "id": "add-hybrid-recall",
