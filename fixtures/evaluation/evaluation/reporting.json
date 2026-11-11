@@ -1,0 +1,27 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evaluation/reporting",
+  "cases": [
+    {
+      "id": "machine-and-human-report-retain-gates-failures-metrics",
+      "expect": "machine-and-human-report-retain-gates-failures-metrics"
+    },
+    {
+      "id": "incomplete-run-is-not-a-passing-milestone",
+      "expect": "incomplete-run-is-not-a-passing-milestone"
+    },
+    {
+      "id": "single-latency-sample-withholds-percentiles",
+      "expect": "single-latency-sample-withholds-percentiles"
+    },
+    {
+      "id": "sampled-latency-reports-sample-count",
+      "expect": "sampled-latency-reports-sample-count"
+    },
+    {
+      "id": "exceeded-budget-blocks-satisfaction",
+      "expect": "exceeded-budget-blocks-satisfaction"
+    }
+  ]
+}

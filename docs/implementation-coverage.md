@@ -386,7 +386,7 @@ suites.
 | Extraction/retrieval/reading stage separation and oracle-evidence attribution | `evaluation::{StageStatus, evaluate_case}`; exact citation-span/byte checks; retrieval misses block reading attribution; unknown labels unscored | `evaluation/harness` cases `retrieval-miss-is-not-a-reader-failure`, `reader-failure-with-correct-retrieval`, `citation-must-use-supporting-span`, `citation-must-match-exact-bytes`, `unknown-label-remains-unscored`, `extraction-failure-is-separate-from-reading` | passed |
 | Task-checkpoint resume and independent postconditions | `task::{evaluate_task, TaskEvaluation}`; read-only resume context; uncertainty for unobserved/unverified attempts; simulated action counter; independent postcondition gate | `evaluation/continuation` 5 cases | passed |
 | Controlled baseline/ablation groups and optional external adapters | `baselines::{compare_baselines, BaselineRun, ExternalBenchmarkAdapter}`; held-out splits; condition keys; explicit missing-baseline reasons; pinned data-use descriptors | `evaluation/baselines` 9 cases | passed |
-| Report gates, quality metrics, budgets, and remaining external benchmark provenance | `evaluation/reporting` remains without a runner | Suite reports `unimplemented` | not implemented |
+| Report gates, per-case failures, quality metrics, budgets/costs, and sampled latency | `report::{GateResult, QualityMetric, BudgetUsage, LatencySummary}`; budget overruns fail gates; sampled percentiles withheld below two samples | `evaluation/reporting` 5 cases | passed |
 
 ## Datalog views (`add-datalog-views`)
 
@@ -576,9 +576,9 @@ foundation, Nix source pin, native smoke, draft storage, and limitations.
 The native package builds with `nix build --no-link .#default`. Native
 screen-reader support remains unsupported by the pinned Iced release. The
 archived `ui/*` suites pass; strict acceptance remains incomplete only for
-consolidation, Prolog, and evaluation.
+consolidation and Prolog.
 
-## Memory evaluation (`add-memory-evaluation`, partial)
+## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
 `mneme-eval::run_manifest`, alongside the existing fixture and report
@@ -601,28 +601,27 @@ shapes and boundaries.
 | 3.1 | Separate extraction, retrieval, and reading stages; oracle-evidence replay; retrieval-miss attribution distinct from reader failure; exact supporting-span/byte citation checks; unknown labels unscored | `evaluation::{StageStatus, evaluate_case}`; `evaluation/harness` 6 cases including retrieval-miss, reader-failure, span, byte, unknown-label, and extraction-failure adversaries | passed |
 | 3.2 | Read-only checkpoint resume; plan and unknown attempts never count as success; resume changes no action invocation; independent postcondition required for completion; failed postcondition overrides self-report | `task::evaluate_task`; `evaluation/continuation` cases `plan-only-is-not-success`, `unobserved-attempt-is-uncertain-not-success`, `independent-postcondition-establishes-success`, `observed-attempt-without-postcondition-is-not-success`, `failed-postcondition-overrides-observation` | passed |
 | 3.3 | Controlled baseline and ablation comparisons under identical reader/context conditions; held-out-only runs; explicit missing baselines; pinned optional LongMemEval/V2 adapter declarations with data-use constraints | `baselines::compare_baselines`; `evaluation/baselines` cases `identical-reader-and-context-conditions`, `missing-vector-and-structured-baselines-are-declared`, `reader-or-context-change-is-a-new-group`, `ablations-keep-reader-and-context`, `tuning-split-is-not-a-held-out-comparison`, external-adapter cases | passed |
+| 3.4 | Machine-readable and human reports retain correctness gates, per-case failures, quality metrics, budgets/costs, and sampled latency; exceeded budgets fail satisfaction; incomplete or unimplemented runs render incomplete and never a benchmark win | `report::{Report::with_metrics, render_human, LatencySummary}`; `evaluation/reporting` cases `machine-and-human-report-retain-gates-failures-metrics`, `incomplete-run-is-not-a-passing-milestone`, `single-latency-sample-withholds-percentiles`, `sampled-latency-reports-sample-count`, `exceeded-budget-blocks-satisfaction` | passed |
 
-Task 3.4 remains open: `evaluation/reporting` has no runner. The schema,
-history, staged, continuation, and baseline work above does not make the
-capability complete.
+All `add-memory-evaluation` tasks are checked. The capability passes its
+four required evaluation suites; archive review remains.
 
 ## Incomplete capabilities
 
-The capabilities below still lack complete executable acceptance evidence; the
-memory-evaluation capability has only the partial schema work above. Their required
+The capabilities below still lack complete executable acceptance evidence. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring, and
-workspace-interface capabilities are archived; the remaining active
+workspace-interface capabilities are archived. Memory evaluation now passes its
+required suites and awaits archive review; the remaining unimplemented
 capabilities are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
-| add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | partial schema/harness; required suites unimplemented |
 
 ## Verification log (2026-11-11)
 
@@ -859,3 +858,14 @@ the unimplemented `ui/*` acceptance suites.
 | `npm run check` | passed |
 | `nix flake check --no-build --no-write-lock-file` | passed |
 | Full `nix build` / `nix flake check` | blocked: shared pool ~577 MiB available; daemon `No space left on device` |
+
+## Verification log (2026-11-11 report observations)
+
+| Command | Observed result |
+| --- | --- |
+| Acceptance development run | evaluation/reporting 5 passed; totals 151 passed, 0 failed; memory-evaluation capability passed |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `npm run check` | passed |
+| `nix flake check --no-build --no-write-lock-file` | passed |
+| Full `nix build` / `nix flake check` | blocked: shared pool ~500 MiB available; daemon `No space left on device` |

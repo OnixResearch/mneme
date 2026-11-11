@@ -177,6 +177,12 @@
       "description": "Binding conflicts and stale-base document updates."
     },
     {
+      "id": "evaluation-reporting",
+      "suite": "evaluation/reporting",
+      "path": "evaluation/reporting.json",
+      "description": "Machine/human gates, failures, quality, budgets, and sampled latency."
+    },
+    {
       "id": "evaluation-baselines",
       "suite": "evaluation/baselines",
       "path": "evaluation/baselines.json",

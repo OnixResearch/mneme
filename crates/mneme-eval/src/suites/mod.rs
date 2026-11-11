@@ -19,6 +19,7 @@ pub mod documents;
 pub mod evaluation;
 pub mod evidence;
 pub mod recall;
+pub mod reporting;
 pub mod retention;
 pub mod typed_records;
 pub mod ui;
@@ -57,6 +58,7 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("evaluation/harness", evaluation::harness),
     ("evaluation/continuation", continuation::continuation),
     ("evaluation/baselines", baselines::baselines),
+    ("evaluation/reporting", reporting::reporting),
     ("datalog/rules", datalog::rules),
     ("datalog/completeness", datalog::completeness),
     ("datalog/limits", datalog::limits),

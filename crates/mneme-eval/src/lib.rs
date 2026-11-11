@@ -32,8 +32,8 @@ pub use history::{
     HistoryEvent, HistorySpan, HistoryTime, SyntheticHistory, load_history,
 };
 pub use report::{
-    CapabilityOutcome, CaseOutcome, REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome,
-    Totals,
+    BudgetUsage, CapabilityOutcome, CaseOutcome, GateResult, LatencySummary, QualityMetric,
+    REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome, Totals,
 };
 pub use run_manifest::{
     BackendAdapterDescriptor, BackendAvailability, RUN_MANIFEST_FORMAT, RUN_SCHEMA_VERSION,
@@ -215,6 +215,14 @@ pub fn run(
         }
     }
 
+    let correctness_gates = capabilities
+        .iter()
+        .map(|capability| GateResult {
+            name: format!("capability:{}", capability.capability),
+            status: capability.status,
+            detail: capability.detail.clone(),
+        })
+        .collect();
     Ok(Report {
         format: REPORT_FORMAT.to_owned(),
         version: REPORT_VERSION,
@@ -225,6 +233,10 @@ pub fn run(
         totals,
         satisfied: reasons.is_empty(),
         reasons,
+        correctness_gates,
+        quality_metrics: Vec::new(),
+        budgets: Vec::new(),
+        latency: Vec::new(),
     })
 }
 

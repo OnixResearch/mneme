@@ -1261,10 +1261,41 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Task 3.4 remains open: `evaluation/reporting` has no runner. Next concrete
-action: implement machine-readable and human reports with correctness gates,
-per-case failures, quality metrics, budgets/costs, sampled latency, and honest
-incomplete/unimplemented statuses.
+## Report gates, metrics, budgets, and latency: 2026-11-11
+
+Implemented task 3.4:
+
+- extended `Report` with correctness gates, quality metrics, budget/cost usage,
+  and sampled latency summaries;
+- `run` now emits one capability gate per required capability;
+- budget overruns add a failed `budget:<name>` gate, an explicit reason, and
+  force `satisfied = false`;
+- latency keeps sample counts and withholds p50/p95 below two samples, so one
+  timing is not presented as a distribution;
+- machine JSON retains gates, per-case failure details, metrics, budgets, and
+  latency; human rendering prints the same observations and an explicit
+  `result: incomplete` with reasons;
+- registered `evaluation/reporting` with five cases covering retained
+  observations, incomplete-run honesty, single-sample latency, sampled latency,
+  and budget overrun.
+
+`memory-evaluation` now passes all four required evaluation suites and awaits
+archive review.
+
+Executed evidence:
+
+- Acceptance development run: `evaluation/reporting` 5 cases passed; totals 151
+  passed, 0 failed; capability `memory-evaluation` passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed (built with `CARGO_TARGET_DIR=/tmp/mneme-target` because the
+  shared home pool is full).
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+- `nix flake check --no-build --no-write-lock-file` — passed.
+- Full Nix build/check could not run: the shared `zroot` pool has under 1 GiB
+  available and the local Nix daemon failed with `No space left on device`;
+  this is a host-storage blocker, not a suite failure.
 
 ## Evidence and handoff
 
@@ -1276,7 +1307,3 @@ Use `node scripts/loop-state.mjs verify` to produce final verification evidence.
 Use the controller's `block` command only for an evidenced external blocker,
 including the concrete next action needed to resume. A blocker is not completion.
 This progress log is mutable and does not itself establish completion.
-- `nix flake check --no-build --no-write-lock-file` — passed.
-- Full Nix build/check could not run: the shared `zroot` pool has ~1.5 GiB
-  available and the local Nix daemon failed with `No space left on device`;
-  this is a host-storage blocker, not a suite failure.

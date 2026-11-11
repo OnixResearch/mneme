@@ -186,3 +186,21 @@ least one data-use constraint, and availability. Availability `available` only
 means the adapter may be invoked; it is not a result. Unavailable maps to
 skipped and unlicensed to unimplemented. These declarations do not download
 external data, invoke online models, or make a benchmark claim.
+
+## Report observations
+
+`mneme.evaluation-report` version `1` retains capabilities, suites, per-case
+failures, reasons, totals, and `satisfied`. It also carries:
+
+- `correctness_gates` — one gate per capability plus `budget:<name>` gates;
+- `quality_metrics` — named value/unit/sample observations;
+- `budgets` — named `used`/`limit`/unit observations; exceeding a limit adds a
+  failed budget gate, an explicit reason, and forces `satisfied = false`;
+- `latency` — sample count, total/min/max milliseconds, and p50/p95 only when at
+  least two samples exist. One sample is never presented as a distribution.
+
+`Report::render_human` prints gates, non-passing cases with details, quality
+metrics, budgets, latency, totals, and either `result: satisfied` or
+`result: incomplete` with reasons. Quality metrics cannot override a failed
+correctness gate. Incomplete or unimplemented capabilities remain
+`unimplemented`/`incomplete`; reports never label them a pass or benchmark win.
