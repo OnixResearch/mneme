@@ -872,7 +872,7 @@ the unimplemented `ui/*` acceptance suites.
 | `nix flake check --no-build --no-write-lock-file` | passed |
 | Full `nix build` / `nix flake check` | blocked: shared pool ~500 MiB available; daemon `No space left on device` |
 
-## Memory consolidation (tasks 1.1–2.3)
+## Memory consolidation (tasks 1.1–2.4)
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -881,3 +881,4 @@ the unimplemented `ui/*` acceptance suites.
 | 2.1 | Pinned authorized recall-batch construction retains scope, requested/served revisions, eligibility generation, mode coverage, omissions, truncation, and unpinned candidates; absence/cleanup proposals are refused unless complete declared coverage permits them | `InputBatch::from_recall`, `allows_absence_or_cleanup`, `validate_proposal_against_batch`; `ranked_recall_batch_retains_limitations_and_blocks_cleanup`, `cleanup_requires_complete_coverage` | passed |
 | 2.2 | Deterministic extractive summaries and optional extractor proposals validate reviewed input identity, span bounds, and exact quoted bytes; generated proposals stay unsupported hypotheses until a separate attributed semantic-support review, and unsupported detail cannot be accepted through a valid citation | `DeterministicGenerator`, `Extractor`, `generate_extracted`, `record_support_review`; 3 generator tests | passed |
 | 2.3 | Premises carry distinct ancestry roots and authority; repeated summaries deduplicate to one independent root; proposals record recorded time separately from valid time; disputes remain pending; supersession by later ingestion alone is refused for authored facts while explicit correction is allowed | `ConsolidationProposal::independent_support_count`, `ProposalPremise::{ancestry_roots,authority}`, `ConsolidationProposal::recorded_at`, `SupersessionBasis`; tests `copied_summaries_share_one_independent_root`, `later_ingestion_cannot_supersede_authored_fact`, `dispute_remains_pending_and_does_not_rewrite_accepted_assertion`, `valid_and_recorded_times_are_separate` | passed |
+| 2.4 | Durable file-backed job progress resumes without replaying completed inputs or duplicate proposal IDs; cancellation and time limits stop before marking the current unit; retry identity distinguishes policy/extractor changes; interruption between units preserves completed progress | `JobRunner`, `JobProgress`, `ProgressStore`, `JobControl`, `classify_retry`; tests `retry_resumes_without_duplicate_proposals`, `cancellation_keeps_completed_units_and_does_not_advance`, `time_limit_blocks_completion`, `policy_change_is_a_new_run_identity`, `progress_store_roundtrips_and_resumes` | passed |

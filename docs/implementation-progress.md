@@ -1431,6 +1431,32 @@ Next concrete action: implement task 2.4, job limits, cancellation, durable
 progress, retry identity, and interruption coverage/duplication checks.
 
 
+## Consolidation job progress, cancellation, and retries: 2026-11-11
+
+Implemented task 2.4:
+- added `JobProgress`/`JobRunner` with durable completion and proposal-ID sets,
+  reconstructible resume, input/proposal/time limits, and terminal statuses;
+- cancellation stops before the current input is marked complete and preserves
+  already completed units;
+- retrying a completed input is idempotent and cannot duplicate proposals;
+- `JobIdentity`/`classify_retry` distinguish resuming the same policy/extractor
+  identity from starting a new run when either changes;
+- tests inject an interruption between input units, resume from progress, and
+  verify no coverage gap or duplicate proposal.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 19 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 283 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 3.1, proposal inspection and separate
+compare-and-swap acceptance/rejection commands with stale-base, changed-target,
+altered-source, and repeated-acceptance outcomes.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
