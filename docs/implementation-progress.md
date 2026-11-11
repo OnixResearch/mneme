@@ -2229,7 +2229,7 @@ Executed evidence:
 - Workspace `cargo check`, Clippy, and the full workspace tests remain green.
 - `node scripts/loop-state.mjs verify` — all required gates passed after each
   pass, including strict `octet`, the `octet-all` baseline ratchet, `nix build`,
-  and `nix flake check` (remote builder `leviathan`).
+  and `nix flake check` (remote builder `leviathan`), after the fourth pass.
 
 Second pass: boolean bindings were renamed through rust-analyzer workspace
 renames (107), and 1,445 non-trait imports were qualified at use sites with
