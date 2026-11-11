@@ -15,7 +15,7 @@
 ## 3. Validate acceptance and preserve boundaries
 
 - [x] 3.1 Implement proposal inspection and separate compare-and-swap acceptance/rejection commands; verify stale base, changed target, altered source, and repeated acceptance produce explicit conflict or prior-outcome responses.
-- [ ] 3.2 Integrate retention/authorization barrier checks during generation and acceptance; verify explicit forget blocks affected proposals/replay, while raw-byte pruning preserves permitted claim envelopes and blocks unsupported quotation or re-extraction.
+- [x] 3.2 Integrate retention/authorization barrier checks during generation and acceptance; verify explicit forget blocks affected proposals/replay, while raw-byte pruning preserves permitted claim envelopes and blocks unsupported quotation or re-extraction.
 - [ ] 3.3 Route procedural proposals to their own validators without executing them; verify embedded instructions, proposed rules, and suggested tools cannot change worker privileges or canonical procedures.
 
 ## 4. Evaluate the consolidation slice

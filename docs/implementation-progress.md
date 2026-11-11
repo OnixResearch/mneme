@@ -1483,6 +1483,31 @@ barriers during generation and acceptance, including forget and source-pruning
 behavior.
 
 
+## Consolidation retention and authorization barriers: 2026-11-11
+
+Implemented task 3.2:
+- generation rejects explicitly forgotten inputs and any Pruned input requiring a
+  quoted span, while allowing a retained claim envelope with no span;
+- `AcceptanceState` carries authorized scope, eligibility generation, forgotten
+  record IDs, and retained/pruned/forgotten source states;
+- acceptance rechecks scope, generation, forgotten ancestry, source digests, and
+  pruned-byte requirements before applying a decision;
+- explicit forget blocks acceptance and replay with `ForgottenSource`; pruned
+  bytes block quotations with `PrunedSource` but allow a claim-envelope proposal;
+- generation, scope, and source changes produce explicit conflicts.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 28 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 292 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 3.3, routing procedural proposals to
+separate validators without executing instructions, rules, or suggested tools.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
