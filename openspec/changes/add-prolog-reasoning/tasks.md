@@ -8,7 +8,7 @@
 
 ## 2. Implement an isolated bounded positive profile
 
-- [ ] 2.1 Implement authorized immutable input-image construction from one canonical/Datalog context; verify mixed revisions, stale barriers, and hidden-scope premises are rejected.
+- [x] 2.1 Implement authorized immutable input-image construction from one canonical/Datalog context; verify mixed revisions, stale barriers, and hidden-scope premises are rejected.
 - [ ] 2.2 Implement rule/goal allowlists and finite term encoding; verify file/process/network directives, dynamic mutations, cyclic terms, and oversized outputs fail without host effects.
 - [ ] 2.3 Implement worker isolation, limits, cancellation, and reset; verify nontermination and exhausted solution budgets return qualified outcomes without blocking coordinator or recall operations.
 - [ ] 2.4 Implement conditional support instrumentation and typed hypothetical assumptions; verify complete individual premise chains, independent support, unavailable-byte disclosure for retained claims, and explicit uncertified-hypothesis fallback.

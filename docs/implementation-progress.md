@@ -1636,6 +1636,32 @@ images from one canonical/Datalog context and rejecting mixed revisions, stale
 barriers, and hidden-scope premises.
 
 
+## Prolog immutable input-image construction: 2026-11-11
+
+Implemented task 2.1:
+- added `mneme_prolog::image::build_input_image`;
+- loads accepted canonical assertions from one pinned memory view and selected
+  Datalog query results;
+- verifies view/revision, scope, eligibility generation, rule-bundle identity,
+  derivation revision/scope, and every canonical premise;
+- rejects mixed revisions, stale barriers, hidden-scope premises, missing
+  premises, and mixed rule contexts;
+- preserves relation coverage/limitations and canonical facts in the immutable
+  image context.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 9 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 304 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.2, rule/goal allowlists and finite-term
+encoding, rejecting effectful directives, dynamic mutations, cyclic terms, and
+oversized outputs without host effects.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
