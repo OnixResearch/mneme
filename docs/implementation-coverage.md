@@ -877,3 +877,4 @@ the unimplemented `ui/*` acceptance suites.
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
 | 1.1 | Consolidation-specific memory-ir reuse/license assessment maps epoch/authority context, bounded completeness, summary admission, and proposal semantics to Mneme-owned implementation boundaries | [reuse assessment](reuse.md#consolidation-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |
+| 1.2 | Job/batch coverage, exact input units, typed proposals, support review, disposition, accepted-assertion references, and acceptance preconditions; fixtures distinguish observations, model-proposed claims, accepted assertions, and procedural suggestions | `mneme-consolidation::{fixture, ConsolidationFixture, ...}`; 5 crate tests covering class separation, unsupported acceptance refusal, complete coverage, accepted lifecycle, and partial coverage | passed |

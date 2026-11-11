@@ -3,7 +3,7 @@
 ## 1. Define policy and proposal boundaries
 
 - [x] 1.1 Assess memory-ir reuse and licensing boundaries before overlapping policy implementation; verify a written decision maps context, completeness, summary, and proposal semantics without assuming imports or compatibility.
-- [ ] 1.2 Define job, batch coverage, proposal, disposition, and acceptance precondition types; verify fixtures distinguish observations, model-proposed claims, accepted assertions, and procedural suggestions.
+- [x] 1.2 Define job, batch coverage, proposal, disposition, and acceptance precondition types; verify fixtures distinguish observations, model-proposed claims, accepted assertions, and procedural suggestions.
 
 ## 2. Generate bounded evidence-preserving proposals
 

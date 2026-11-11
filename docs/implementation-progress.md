@@ -1297,6 +1297,35 @@ Executed evidence:
   available and the local Nix daemon failed with `No space left on device`;
   this is a host-storage blocker, not a suite failure.
 
+## Consolidation type contracts: 2026-11-11
+
+Implemented task 1.2:
+
+- added the `mneme-consolidation` crate with job limits/identity, exact input
+  batches and reviewed extents, complete/partial/unknown coverage, job status,
+  extractor identity, typed proposal operations, exact premises, semantic
+  support review, disposition, accepted-assertion references, and
+  compare-and-swap acceptance preconditions;
+- separated observations, model-proposed claims (assertion/summary proposals),
+  accepted assertions, and procedural suggestions in one typed fixture;
+- validation refuses duplicate inputs, complete coverage without a matching
+  declared extent, incomplete coverage without a reason, accepted assertions
+  with non-accepted lifecycle, and acceptance of unsupported claims;
+- procedural suggestions require a separate validator and cannot be treated as
+  observations or accepted assertions.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 5 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 269 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.1, authorized pinned input batches and
+retained recall limitations, so top-k omissions and incomplete ranges cannot
+generate absence or cleanup proposals.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
