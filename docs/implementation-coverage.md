@@ -381,9 +381,10 @@ suites.
 | --- | --- | --- | --- |
 | Versioned fixture/report schemas; passed, failed, skipped, and unimplemented are distinct; absent adapters are not passes | `mneme-eval::{fixture, report}`, `run` | `crates/mneme-eval/tests/harness.rs` (missing runner, failed/skipped cases, missing fixtures) | passed for the scaffold |
 | Existing cores assessed before duplication | [implementation decisions](implementation-decisions.md#reuse-assessment) | Written assessment; no memory-ir source access or compatibility claim | passed for this capability's assessment task |
-| Additional versioned backend-adapter descriptor | Not yet implemented | Evaluation task 1.2 remains open; acceptance reports `evaluation/harness` unimplemented | not implemented |
-| Independently authored synthetic histories with expected evidence and unknown/unscored labels | Partially: fixture support records carry exact IDs, scopes, time and provenance; expected-evidence labels and unscored labels are not implemented | Future evidence/retrieval suites | not implemented |
-| Extraction/retrieval/reading separation, baselines, lifecycle adversaries, task outcomes, budgets, external benchmark provenance | Not implemented; the workspace suites now provide real transaction/recovery evidence | Remaining evaluation suites report unimplemented | not implemented |
+| Versioned backend-adapter and run-manifest descriptors | `run_manifest::{BackendAdapterDescriptor, RunManifest}` validation and round trips | `run_manifest::tests::*`; evaluation coverage row 1.2 | passed |
+| Independently authored synthetic histories with expected evidence and unknown/unscored labels | `history::SyntheticHistory` validated base64 bytes, digests, spans, quotes, times, scopes, and explicit unknown/unscored reasons | `history::tests::*`; `fixtures/evaluation/histories/*.json` | passed |
+| Extraction/retrieval/reading stage separation and oracle-evidence attribution | `evaluation::{StageStatus, evaluate_case}`; exact citation-span/byte checks; retrieval misses block reading attribution; unknown labels unscored | `evaluation/harness` cases `retrieval-miss-is-not-a-reader-failure`, `reader-failure-with-correct-retrieval`, `citation-must-use-supporting-span`, `citation-must-match-exact-bytes`, `unknown-label-remains-unscored`, `extraction-failure-is-separate-from-reading` | passed |
+| Baselines, task continuation, report gates, budgets, and external benchmark provenance | Not implemented; `evaluation/baselines` and `evaluation/reporting` remain without runners | Those suites report `unimplemented` | not implemented |
 
 ## Datalog views (`add-datalog-views`)
 
@@ -595,8 +596,9 @@ shapes and boundaries.
 | 2.3 | Exact source spans, repeated-include single provenance, pinned historical includes, labelled generated metadata, sanitized preview, copied-claim non-independence, and instruction text bounded as data | `evidence/sources` case `exact-span`; `documents/anchors` cases `explicit-anchor-exact-span`, `repeated-include-single-provenance`; `documents/preview` cases `sanitized-active-content`, `historical-include-uses-pinned-source`; `evidence/support` case `corroboration`; `recall/fusion` case `shared-ancestry-is-not-independent`; `recall/budget` case `instruction-text-remains-data` | passed |
 | 2.4 | Temporal correction with retained lineage, independent contradictions, same-name cross-scope isolation, source pruning without quote fabrication, independent-support retraction, explicit forget, historical views, warm-index invalidation, restart/rebuild, and persisted erasure-generation fencing | `evidence/lifecycle` case `temporal-correction-preserves-lineage`; `evidence/support` case `conflicts`; `recall/fusion` case `independent-contradiction-survives-copies`; `recall/scope` cases `same-name-other-scope-is-isolated`, `historical-superseded-unknown-time`, `forget-invalidates-warm-index`, `forget-survives-restart-and-rebuild`, `source-pruning-keeps-claim-without-quote`; `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay`, `retention/contracts` | passed |
 | 2.5 | Complete-relation negative extents, row/top-k caps, work/depth timeouts, build and query cancellation, partial depth results, no absence from incomplete/terminal results, and truthful work/limit envelopes | `datalog/completeness` cases `negative-requires-complete-extent`, `serialization-distinguishes-empty-incomplete-truncated`; `datalog/limits` cases `timeout-and-row-cap-no-absence`, `cancellation-is-not-completion`, `recursion-depth-exhaustion-no-absence`; `recall/budget` cases `quote-truncation-and-explicit-omission`, `cancelled-or-timed-out-is-not-success`; `recall/lexical` case `empty-task-is-not-factual-absence` | passed |
+| 3.1 | Separate extraction, retrieval, and reading stages; oracle-evidence replay; retrieval-miss attribution distinct from reader failure; exact supporting-span/byte citation checks; unknown labels unscored | `evaluation::{StageStatus, evaluate_case}`; `evaluation/harness` 6 cases including retrieval-miss, reader-failure, span, byte, unknown-label, and extraction-failure adversaries | passed |
 
-Tasks 3.1–3.4 remain open. The `evaluation/*` acceptance suites are
+Tasks 3.2–3.4 remain open. The `evaluation/*` acceptance suites are
 still unimplemented; this partial schema/history/interface work does not make
 the capability complete.
 
@@ -815,6 +817,17 @@ the unimplemented `ui/*` acceptance suites.
 | Command | Observed result |
 | --- | --- |
 | Acceptance development run | datalog/completeness 3, datalog/limits 3, datalog/rules 4, recall/budget 3 passed; totals 126 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `npm run check` | passed |
+| `nix flake check --no-write-lock-file` | passed |
+| `nix build --no-link .#default` | passed |
+
+## Verification log (2026-11-11 staged evaluation coverage)
+
+| Command | Observed result |
+| --- | --- |
+| Acceptance development run | evaluation/harness 6 passed; totals 132 passed, 0 failed |
 | `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
 | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
 | `npm run check` | passed |

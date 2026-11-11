@@ -1168,10 +1168,41 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Tasks 3.1–3.4 remain open; `evaluation/*` acceptance suites are still
-unimplemented. Next concrete action: implement task 3.1, separate extraction,
-retrieval, and reading evaluation with oracle-evidence runs, distinguishable
-retrieval misses and reader failures, and citation-span verification.
+## Staged extraction, retrieval, and reading evaluation: 2026-11-11
+
+Implemented task 3.1:
+
+- added `mneme-eval::evaluation` with independent `Passed`, `Failed`, and
+  `Unscored` results for extraction, retrieval, and reading;
+- extraction requires known expected values and exact supporting citations;
+  unknown and unscored labels are excluded;
+- retrieval reports each known claim whose evidence is absent;
+- reading is unscored when retrieval missed its target claim, so a retrieval
+  miss is not attributed to the reader;
+- reading fails on wrong answers, unrelated spans, fabricated quotes, or absent
+  citations, even when answer text is correct;
+- oracle-evidence replay scores the same reader answer against all authored
+  evidence, exposing a genuine reader failure independently of retrieval;
+- registered `evaluation/harness` with six authored cases covering retrieval
+  miss, reader failure, span mismatch, byte mismatch, unknown labels, and an
+  extraction failure that leaves retrieval/reading unaffected.
+
+Documented the case shape and attribution semantics in
+`docs/evaluation-schema.md`.
+
+Executed evidence:
+
+- Acceptance development run: `evaluation/harness` 6 cases passed; totals 132
+  passed, 0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Tasks 3.2–3.4 remain open; `evaluation/baselines` and `evaluation/reporting`
+still have no runners. Next concrete action: implement task 3.2, task-checkpoint
+and simulated-action interruptions with independent postcondition evidence.
 
 ## Evidence and handoff
 

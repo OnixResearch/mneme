@@ -177,6 +177,12 @@
       "description": "Binding conflicts and stale-base document updates."
     },
     {
+      "id": "evaluation-harness",
+      "suite": "evaluation/harness",
+      "path": "evaluation/harness.json",
+      "description": "Separated extraction, retrieval, reading, citations, and oracle-evidence runs."
+    },
+    {
       "id": "datalog-rules",
       "suite": "datalog/rules",
       "path": "datalog/rules.json",

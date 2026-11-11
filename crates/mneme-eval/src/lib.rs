@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod evaluation;
 pub mod fixture;
 pub mod history;
 pub mod report;

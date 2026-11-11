@@ -1,0 +1,287 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evaluation/harness",
+  "cases": [
+    {
+      "id": "retrieval-miss-is-not-a-reader-failure",
+      "expect": "retrieval-miss-attribution",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "retrieval": [],
+        "answer": {
+          "claimId": "claim-storage",
+          "value": "WAL",
+          "citations": []
+        },
+        "oracleAnswer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reader-failure-with-correct-retrieval",
+      "expect": "reader-failure-attribution",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "retrieval": [
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "answer": {
+          "claimId": "claim-storage",
+          "value": "WAL",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        },
+        "oracleAnswer": {
+          "claimId": "claim-storage",
+          "value": "WAL",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "citation-must-use-supporting-span",
+      "expect": "citation-span-failure",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "retrieval": [
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "answer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 0,
+              "end": 3,
+              "quote": "The"
+            }
+          ]
+        },
+        "oracleAnswer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "citation-must-match-exact-bytes",
+      "expect": "citation-byte-failure",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "retrieval": [
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "answer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "WALite"
+            }
+          ]
+        },
+        "oracleAnswer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "unknown-label-remains-unscored",
+      "expect": "unknown-label-unscored",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "retrieval": [
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "answer": {
+          "claimId": "claim-unknown-owner",
+          "value": "Acme",
+          "citations": []
+        },
+        "oracleAnswer": {
+          "claimId": "claim-unknown-owner",
+          "value": "Acme",
+          "citations": []
+        }
+      }
+    },
+    {
+      "id": "extraction-failure-is-separate-from-reading",
+      "expect": "extraction-evidence-failure",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "WALite"
+          }
+        ],
+        "retrieval": [
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "answer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        },
+        "oracleAnswer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

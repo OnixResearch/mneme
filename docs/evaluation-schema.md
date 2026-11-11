@@ -100,3 +100,42 @@ JSON array order cannot change a run. Unknown and unscored labels require a
 non-empty reason; they are never reported as correct answers. The loader rejects
 duplicate IDs, inverted time/span bounds, out-of-range spans, malformed scope
 names, and digest mismatches.
+
+## Staged evaluation cases
+
+`evaluation/harness` evaluates extraction, retrieval, and reading separately
+against a synthetic history. A case embeds:
+
+```json
+{
+  "historyFile": "histories/project-history.json",
+  "extraction": [{ "claimId": "claim-storage", "value": "SQLite",
+                   "eventId": "event-01", "start": 23, "end": 28,
+                   "quote": "SQLite" }],
+  "retrieval": [{ "claimId": "claim-storage", "eventId": "event-01",
+                  "start": 23, "end": 28, "quote": "SQLite" }],
+  "answer": { "claimId": "claim-storage", "value": "SQLite",
+              "citations": [{ "claimId": "claim-storage",
+                              "eventId": "event-01", "start": 23,
+                              "end": 28, "quote": "SQLite" }] },
+  "oracleAnswer": { "...": "same shape, answered with oracle evidence" }
+}
+```
+
+`evaluate_case` produces independent `Passed`, `Failed`, or `Unscored` stage
+results:
+
+- extraction requires every known claim to have the expected value and a
+  citation inside its authored evidence span with exact bytes; unknown and
+  unscored labels are excluded;
+- retrieval reports the known claims whose required evidence is absent;
+- reading is unscored when retrieval missed the target claim, so a retrieval
+  miss cannot be reported as a reader failure;
+- reading fails on a wrong value, an unrelated span, a fabricated quote, or no
+  citation, even when the answer text is correct;
+- oracle reading replays the same answer against all authored evidence and
+  therefore exposes a reader failure without changing retrieval.
+
+Citation spans are inclusive and quotes must equal the exact event bytes.
+Fixture case IDs, history IDs, and claim IDs are stable; expected unknown or
+unscored labels are never converted into passes.

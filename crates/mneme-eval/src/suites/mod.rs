@@ -14,6 +14,7 @@ use crate::report::SuiteOutcome;
 pub mod api;
 pub mod datalog;
 pub mod documents;
+pub mod evaluation;
 pub mod evidence;
 pub mod recall;
 pub mod retention;
@@ -51,6 +52,7 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("documents/anchors", documents::anchors),
     ("documents/preview", documents::preview),
     ("documents/conflicts", documents::conflicts),
+    ("evaluation/harness", evaluation::harness),
     ("datalog/rules", datalog::rules),
     ("datalog/completeness", datalog::completeness),
     ("datalog/limits", datalog::limits),
@@ -147,7 +149,7 @@ pub fn required<'a>(value: Option<&'a Json>, name: &str, case: &Case) -> Result<
     value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
 }
 
-fn checked_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+pub(crate) fn checked_path(root: &Path, file: &str) -> Result<PathBuf, String> {
     let relative = Path::new(file);
     if file.is_empty()
         || relative.is_absolute()
