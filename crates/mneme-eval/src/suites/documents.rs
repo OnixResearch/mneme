@@ -1,6 +1,7 @@
 //! Behavioral document-authoring suites over real workspaces and blobs.
 
 // The suite uses constant fixture identities; failures are harness defects.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::path::Path;
@@ -173,7 +174,8 @@ fn run_anchors(_root: &Path, case: &Case) -> Result<(), String> {
                 return Err("explicit anchor was not recorded".to_owned());
             }
             let span = anchors[0].span.expect("span");
-            let excerpt = &source[span.start() as usize..=span.end() as usize];
+            let excerpt = &source[usize::try_from(span.start()).expect("span start")
+                ..=usize::try_from(span.end()).expect("span end")];
             if excerpt != b"[[intro,Introduction]]" {
                 return Err("anchor span does not identify the directive".to_owned());
             }

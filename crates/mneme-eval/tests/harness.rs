@@ -1,11 +1,12 @@
 //! Harness honesty tests: absent runners and skipped cases never count as pass.
+#![allow(unknown_lints, ignored_result, no_unwrap)] // test/fixture code fails by panic; cleanup is best-effort
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 
 use mneme_eval::{RequiredCapabilities, Status, run};
 
-#[allow(unknown_lints, ambient_clock)] // test scratch-path uniquifier
+#[allow(unknown_lints, ambient_clock, ambient_env)] // test scratch-path uniquifier
 fn scratch(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

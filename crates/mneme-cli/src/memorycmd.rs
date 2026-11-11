@@ -12,7 +12,7 @@ use mneme_retention::{
     Selector,
 };
 use mneme_store::{StoreError, Workspace, WorkspaceConfig};
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
 use crate::{CliError, MemoryCmd};
 
@@ -322,7 +322,7 @@ fn hex_nibble(byte: u8) -> Result<u8, CliError> {
     }
 }
 
-fn plan_json(plan: &RetentionPlan) -> Json {
+fn plan_json(plan: &RetentionPlan) -> serde_json::Value {
     json!({
         "operationId": plan.operation_id,
         "operationKind": plan.commit.operation_kind,
@@ -357,7 +357,7 @@ fn plan_json(plan: &RetentionPlan) -> Json {
     })
 }
 
-fn result_json(result: &RetentionResult) -> Json {
+fn result_json(result: &RetentionResult) -> serde_json::Value {
     json!({
         "operationId": result.operation_id,
         "operationKind": result.operation_kind,
@@ -379,7 +379,7 @@ fn result_json(result: &RetentionResult) -> Json {
     })
 }
 
-fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> Json {
+fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> serde_json::Value {
     json!({
         "id": location.location_id,
         "kind": location.location_kind,
@@ -391,7 +391,7 @@ fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> Json {
     })
 }
 
-fn audit_json(audit: &RetentionAudit) -> Json {
+fn audit_json(audit: &RetentionAudit) -> serde_json::Value {
     json!({
         "operationId": audit.operation_id,
         "operationKind": audit.operation_kind,
@@ -439,7 +439,7 @@ fn view_revision(memory: &Memory<'_>) -> Result<String, CliError> {
     Ok(memory.view().map_err(memory_error)?.revision().to_hex())
 }
 
-fn assertion_json(assertion: &AssertionView) -> Json {
+fn assertion_json(assertion: &AssertionView) -> serde_json::Value {
     json!({
         "recordId": assertion.record.record_id.to_hex(),
         "revisionId": assertion.record.revision_id.to_hex(),
@@ -462,7 +462,7 @@ fn assertion_json(assertion: &AssertionView) -> Json {
     })
 }
 
-fn valid_time_json(valid_time: ValidTime) -> Json {
+fn valid_time_json(valid_time: ValidTime) -> serde_json::Value {
     match valid_time {
         ValidTime::Unknown => json!({"kind": "unknown"}),
         ValidTime::Bounded { start, end } => json!({
@@ -473,7 +473,7 @@ fn valid_time_json(valid_time: ValidTime) -> Json {
     }
 }
 
-fn evidence_json(evidence: &EvidenceExplanation) -> Json {
+fn evidence_json(evidence: &EvidenceExplanation) -> serde_json::Value {
     json!({
         "recordId": evidence.evidence.to_hex(),
         "source": evidence.source.to_hex(),
@@ -490,7 +490,7 @@ fn evidence_json(evidence: &EvidenceExplanation) -> Json {
     })
 }
 
-fn corroboration_json(corroboration: &Corroboration) -> Json {
+fn corroboration_json(corroboration: &Corroboration) -> serde_json::Value {
     json!({
         "independentSupports": corroboration.independent_supports,
         "sharedAncestry": corroboration.shared_ancestry,
@@ -513,7 +513,7 @@ fn retention_error(error: mneme_retention::RetentionError) -> CliError {
     CliError::Message(error.to_string())
 }
 
-fn print(value: &Json) -> Result<ExitCode, CliError> {
+fn print(value: &serde_json::Value) -> Result<ExitCode, CliError> {
     let rendered = serde_json::to_string_pretty(value)
         .map_err(|error| CliError::Message(error.to_string()))?;
     println!("{rendered}");

@@ -1,6 +1,7 @@
 //! Datalog rule, completeness, and limit suites over committed snapshots.
 
 // The suite uses constant fixture identities; a failure is a harness defect.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::collections::{BTreeMap, BTreeSet};

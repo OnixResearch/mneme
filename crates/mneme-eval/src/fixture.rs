@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use serde::Deserialize;
-use serde_json::Value as Json;
 
 /// Fixture-file format name.
 pub const FIXTURE_FORMAT: &str = "mneme.fixture-file";
@@ -93,45 +92,45 @@ pub struct Case {
     pub id: String,
     pub expect: String,
     #[serde(default)]
-    pub value: Option<Json>,
+    pub value: Option<serde_json::Value>,
     #[serde(default)]
     pub value_file: Option<String>,
     #[serde(default)]
-    pub document: Option<Json>,
+    pub document: Option<serde_json::Value>,
     #[serde(default)]
-    pub left: Option<Json>,
+    pub left: Option<serde_json::Value>,
     #[serde(default)]
     pub left_file: Option<String>,
     #[serde(default)]
-    pub right: Option<Json>,
+    pub right: Option<serde_json::Value>,
     #[serde(default)]
     pub right_file: Option<String>,
     #[serde(default)]
-    pub records: Option<Vec<Json>>,
+    pub records: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub records_file: Option<String>,
     #[serde(default)]
     pub record_files: Option<Vec<String>>,
     #[serde(default)]
-    pub before: Option<Vec<Json>>,
+    pub before: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub before_file: Option<String>,
     #[serde(default)]
     pub before_files: Option<Vec<String>>,
     #[serde(default)]
-    pub after: Option<Vec<Json>>,
+    pub after: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub after_file: Option<String>,
     #[serde(default)]
     pub after_files: Option<Vec<String>>,
     #[serde(default)]
-    pub record: Option<Json>,
+    pub record: Option<serde_json::Value>,
     #[serde(default)]
     pub record_file: Option<String>,
     #[serde(default)]
     pub source_files: Option<Vec<String>>,
     #[serde(default)]
-    pub publications: Option<Vec<Json>>,
+    pub publications: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub mode: Option<String>,
     #[serde(default)]

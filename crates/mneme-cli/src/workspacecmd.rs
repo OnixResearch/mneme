@@ -15,7 +15,7 @@ use mneme_store::{
     SourceBlobDraft, StoreError, Workspace, WorkspaceConfig,
 };
 use serde::Deserialize;
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
 use crate::{CliError, WorkspaceCmd, diagnostic_error, read_input};
 
@@ -32,7 +32,7 @@ struct CommandDocument {
     scope: ScopeDocument,
     idempotency_key: String,
     #[serde(default)]
-    records: Vec<Json>,
+    records: Vec<serde_json::Value>,
     #[serde(default)]
     source_blobs: Vec<BlobDocument>,
     #[serde(default)]
@@ -241,7 +241,7 @@ fn store_error(error: StoreError) -> CliError {
     }
 }
 
-fn status_json(workspace: &Workspace) -> Result<Json, CliError> {
+fn status_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
     let status = workspace.status().map_err(store_error)?;
     Ok(json!({
         "revision": status.revision.to_hex(),
@@ -253,9 +253,9 @@ fn status_json(workspace: &Workspace) -> Result<Json, CliError> {
     }))
 }
 
-fn snapshot_json(workspace: &Workspace) -> Result<Json, CliError> {
+fn snapshot_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
     let snapshot = workspace.snapshot().map_err(store_error)?;
-    let records: Vec<Json> = snapshot
+    let records: Vec<serde_json::Value> = snapshot
         .records
         .iter()
         .map(|record| {
@@ -282,7 +282,7 @@ fn snapshot_json(workspace: &Workspace) -> Result<Json, CliError> {
     }))
 }
 
-fn publication_json(outcome: &PublicationOutcome) -> Json {
+fn publication_json(outcome: &PublicationOutcome) -> serde_json::Value {
     json!({
         "intentId": outcome.intent_id,
         "path": outcome.path,
@@ -292,7 +292,7 @@ fn publication_json(outcome: &PublicationOutcome) -> Json {
     })
 }
 
-fn print_json(value: &Json) -> Result<ExitCode, CliError> {
+fn print_json(value: &serde_json::Value) -> Result<ExitCode, CliError> {
     let rendered = serde_json::to_string_pretty(value)
         .map_err(|error| CliError::Message(error.to_string()))?;
     println!("{rendered}");

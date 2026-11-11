@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use mneme_api::{ApiCommand, ApiService, LocalSession, decode_command, error_document};
 use mneme_core::encode_document;
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
 use crate::{AgentCmd, CliError, read_input};
 
@@ -69,7 +69,7 @@ fn mcp_loop(service: ApiService) -> Result<ExitCode, CliError> {
         if line.trim().is_empty() {
             continue;
         }
-        let message: Json = match serde_json::from_str(&line) {
+        let message: serde_json::Value = match serde_json::from_str(&line) {
             Ok(message) => message,
             Err(error) => {
                 eprintln!("MCP: invalid JSON: {error}");
@@ -91,13 +91,13 @@ fn mcp_loop(service: ApiService) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn handle_message(service: &ApiService, message: &Json) -> Option<Json> {
+fn handle_message(service: &ApiService, message: &serde_json::Value) -> Option<serde_json::Value> {
     let id = message.get("id").cloned();
-    let method = message.get("method").and_then(Json::as_str);
+    let method = message.get("method").and_then(serde_json::Value::as_str);
     if method == Some("notifications/initialized") || id.is_none() {
         return None;
     }
-    let id = id.unwrap_or(Json::Null);
+    let id = id.unwrap_or(serde_json::Value::Null);
     let result = match method {
         Some("initialize") => Ok(json!({
             "protocolVersion": "2024-11-05",
@@ -107,7 +107,7 @@ fn handle_message(service: &ApiService, message: &Json) -> Option<Json> {
         Some("ping") => Ok(json!({})),
         Some("tools/list") => Ok(json!({ "tools": tools() })),
         Some("tools/call") => call_tool(service, message.get("params")),
-        Some("shutdown") => Ok(Json::Null),
+        Some("shutdown") => Ok(serde_json::Value::Null),
         Some(_) => Err((-32601, "method not found")),
         None => Err((-32600, "invalid JSON-RPC request")),
     };
@@ -121,11 +121,14 @@ fn handle_message(service: &ApiService, message: &Json) -> Option<Json> {
     })
 }
 
-fn call_tool(service: &ApiService, params: Option<&Json>) -> Result<Json, (i64, &'static str)> {
+fn call_tool(
+    service: &ApiService,
+    params: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, (i64, &'static str)> {
     let Some(params) = params else {
         return Err((-32602, "missing params"));
     };
-    let Some(name) = params.get("name").and_then(Json::as_str) else {
+    let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
         return Err((-32602, "missing tool name"));
     };
     let arguments = params
@@ -141,7 +144,7 @@ fn call_tool(service: &ApiService, params: Option<&Json>) -> Result<Json, (i64, 
                 return Ok(tool_error("missing document argument"));
             };
             let text = match document {
-                Json::String(text) => text.clone(),
+                serde_json::Value::String(text) => text.clone(),
                 _ => serde_json::to_string(document).map_err(|_| (-32602, "invalid document"))?,
             };
             match decode_command(&text) {
@@ -161,21 +164,21 @@ fn call_tool(service: &ApiService, params: Option<&Json>) -> Result<Json, (i64, 
     Ok(tool_result(&text, !response.ok))
 }
 
-fn tool_result(text: &str, is_error: bool) -> Json {
+fn tool_result(text: &str, is_error: bool) -> serde_json::Value {
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": is_error
     })
 }
 
-fn tool_error(message: &str) -> Json {
+fn tool_error(message: &str) -> serde_json::Value {
     json!({
         "content": [{ "type": "text", "text": message }],
         "isError": true
     })
 }
 
-fn tools() -> Vec<Json> {
+fn tools() -> Vec<serde_json::Value> {
     vec![
         json!({
             "name": "mneme_command",

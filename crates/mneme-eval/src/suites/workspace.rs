@@ -7,6 +7,7 @@
 
 // The suite constructs its evaluation scope from a compile-time constant. A
 // failure here is a harness defect that every workspace case would expose.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::path::Path;

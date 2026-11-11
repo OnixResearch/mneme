@@ -20,10 +20,10 @@ use mneme_core::{
 };
 use mneme_eval::{Report, RequiredCapabilities};
 
-mod agent_cmd;
-mod document_cmd;
-mod memory_cmd;
-mod workspace_cmd;
+mod agentcmd;
+mod documentcmd;
+mod memorycmd;
+mod workspacecmd;
 
 #[derive(Parser)]
 #[command(
@@ -338,13 +338,13 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<ExitCode, CliError> {
     match cli.command {
-        Command::Memory { command } => memory_cmd::run(command),
-        Command::Workspace { command } => workspace_cmd::run(command),
+        Command::Memory { command } => memorycmd::run(command),
+        Command::Workspace { command } => workspacecmd::run(command),
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
-        Command::Document { command } => document_cmd::run(command),
-        Command::Agent { command } => agent_cmd::run(command),
+        Command::Document { command } => documentcmd::run(command),
+        Command::Agent { command } => agentcmd::run(command),
     }
 }
 

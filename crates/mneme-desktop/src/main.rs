@@ -11,7 +11,7 @@ use iced::widget::{
     text_input,
 };
 use iced::{Element, Font, Length, Task};
-use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
+use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value};
 use mneme_desktop::design;
 use mneme_desktop::model::{
     CheckpointInspection, CheckpointSummary, ClaimInspector, GRAPH_DEFAULT_DEPTH,
@@ -120,6 +120,7 @@ fn main() -> iced::Result {
         .run()
 }
 
+#[allow(unknown_lints, ambient_env)] // process argument boundary for the launcher
 fn parse_args() -> Result<Startup, String> {
     let mut workspace: Option<PathBuf> = None;
     let mut scope = "user:default".to_owned();
@@ -376,10 +377,12 @@ impl State {
                 entity.canonical == controller.state().entity.unwrap_or(entity.canonical)
             })
             .and_then(|entity| {
-                entity
-                    .editable_properties
-                    .first()
-                    .map(|property| (property.name.clone(), value_text::render(&property.value)))
+                entity.editable_properties.first().map(|property| {
+                    (
+                        property.name.clone(),
+                        mneme_core::text::render(&property.value),
+                    )
+                })
             })
             .unwrap_or_else(|| (String::new(), String::new()));
         self.editor = text_editor::Content::with_text(controller.draft_source());
@@ -765,8 +768,10 @@ fn select_graph_node(state: &mut State, forward: bool) {
         _ => None,
     };
     let index = match (current, forward) {
-        (Some(index), true) => (index + 1) % graph.nodes.len(),
-        (Some(index), false) => (index + graph.nodes.len() - 1) % graph.nodes.len(),
+        (Some(index), true) => (index + 1).checked_rem(graph.nodes.len()).unwrap_or(0),
+        (Some(index), false) => (index + graph.nodes.len() - 1)
+            .checked_rem(graph.nodes.len())
+            .unwrap_or(0),
         (None, _) => 0,
     };
     let node = graph.nodes[index].canonical;
@@ -804,8 +809,10 @@ fn move_table_cell(state: &mut State, forward: bool) {
             .position(|(candidate, key, _, _)| candidate == row && key == column)
     });
     let index = match (current, forward) {
-        (Some(index), true) => (index + 1) % cells.len(),
-        (Some(index), false) => (index + cells.len() - 1) % cells.len(),
+        (Some(index), true) => (index + 1).checked_rem(cells.len()).unwrap_or(0),
+        (Some(index), false) => (index + cells.len() - 1)
+            .checked_rem(cells.len())
+            .unwrap_or(0),
         (None, _) => 0,
     };
     let (row, column, display, editable) = &cells[index];
@@ -1176,7 +1183,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         && let Some(property) = entity.editable_properties.first()
                     {
                         state.property_name = property.name.clone();
-                        state.property_value = value_text::render(&property.value);
+                        state.property_value = mneme_core::text::render(&property.value);
                     }
                     reload = true;
                 }
@@ -2621,7 +2628,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
                 )));
                 section = section.push(text(format!(
                     "Properties: {}",
-                    value_text::render(&edge.provenance.properties)
+                    mneme_core::text::render(&edge.provenance.properties)
                 )));
                 section = section.push(text(&edge.provenance.explanation));
             }
@@ -2688,7 +2695,7 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
                 "Subject {} · predicate {} · value {}",
                 assertion.subject,
                 assertion.predicate,
-                value_text::render(&assertion.value)
+                mneme_core::text::render(&assertion.value)
             )));
             section = section.push(text(format!(
                 "Valid time: {} · Recorded time: {} order {} · asserted by {}",

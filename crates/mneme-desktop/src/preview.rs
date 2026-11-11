@@ -146,7 +146,7 @@ pub fn parse(source: &str) -> Vec<Block> {
             flush_list(&mut list, &mut blocks);
             let language = match std::mem::replace(&mut pending, Pending::None) {
                 Pending::Source(language) => language,
-                _ => None,
+                Pending::None | Pending::Quote | Pending::Admonition(_) => None,
             };
             code = Some((language, Vec::new()));
             continue;

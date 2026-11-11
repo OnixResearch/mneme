@@ -1,6 +1,7 @@
 //! Behavioral recall suites over real committed workspaces.
 
 // The suite uses constant fixture identities; a failure is a harness defect.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -434,7 +435,8 @@ fn run_lexical(_root: &Path, case: &Case) -> Result<(), String> {
             let span = source
                 .span
                 .ok_or_else(|| "source candidate lost span".to_owned())?;
-            if &SOURCE_TEXT.as_bytes()[span.start() as usize..=span.end() as usize]
+            if &SOURCE_TEXT.as_bytes()[usize::try_from(span.start()).expect("span start")
+                ..=usize::try_from(span.end()).expect("span end")]
                 != source.text.as_bytes()
             {
                 return Err("source excerpt span does not match exact text".to_owned());
@@ -637,7 +639,8 @@ fn run_budget(_root: &Path, case: &Case) -> Result<(), String> {
             let span = source
                 .span
                 .ok_or_else(|| "truncated source lost span".to_owned())?;
-            if &SOURCE_TEXT.as_bytes()[span.start() as usize..=span.end() as usize]
+            if &SOURCE_TEXT.as_bytes()[usize::try_from(span.start()).expect("span start")
+                ..=usize::try_from(span.end()).expect("span end")]
                 != source.text.as_bytes()
             {
                 return Err("truncated source span is not exact".to_owned());

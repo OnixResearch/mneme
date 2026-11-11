@@ -1,6 +1,7 @@
 //! Shared core/CLI/MCP conformance suites.
 
 // The suite uses real workspaces and the installed CLI; failures are defects.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -14,7 +15,7 @@ use mneme_core::{
 };
 
 use mneme_store::{FixedClock, NoFaults, StoreError, Workspace, WorkspaceConfig};
-use serde_json::{Value as Json, json};
+use serde_json::json;
 use tempfile::TempDir;
 
 use crate::HarnessError;
@@ -96,7 +97,7 @@ impl Harness {
         Ok(response_revision(&accepted.value))
     }
 
-    fn cli(&self, document: &Json) -> Result<(bool, Value), String> {
+    fn cli(&self, document: &serde_json::Value) -> Result<(bool, Value), String> {
         let path = self.session.with_extension("command.json");
         std::fs::write(
             &path,
@@ -120,7 +121,7 @@ impl Harness {
 
     fn cli_raw(
         &self,
-        document: &Json,
+        document: &serde_json::Value,
     ) -> Result<(std::process::ExitStatus, String, String), String> {
         let path = self.session.with_extension("raw-command.json");
         std::fs::write(
@@ -157,7 +158,7 @@ impl Harness {
         ))
     }
 
-    fn mcp(&self, document: &Json) -> Result<Value, String> {
+    fn mcp(&self, document: &serde_json::Value) -> Result<Value, String> {
         let mut child = Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
             .args([
                 "agent",
@@ -191,21 +192,21 @@ impl Harness {
         }
         let stdout = child.stdout.take().expect("stdout");
         let mut lines = BufReader::new(stdout).lines();
-        let _init: Json = serde_json::from_str(
+        let _init: serde_json::Value = serde_json::from_str(
             &lines
                 .next()
                 .ok_or_else(|| "missing MCP initialize".to_owned())?
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let call: Json = serde_json::from_str(
+        let call: serde_json::Value = serde_json::from_str(
             &lines
                 .next()
                 .ok_or_else(|| "missing MCP call".to_owned())?
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let _ = child.wait();
+        child.wait().map_err(|error| error.to_string())?;
         let text = call["result"]["content"][0]["text"]
             .as_str()
             .ok_or_else(|| "missing MCP tool text".to_owned())?;
@@ -213,11 +214,11 @@ impl Harness {
     }
 }
 
-fn command(operation: &str, payload: Value) -> Json {
+fn command(operation: &str, payload: Value) -> serde_json::Value {
     command_with_version(operation, payload, 1)
 }
 
-fn command_with_version(operation: &str, payload: Value, version: i64) -> Json {
+fn command_with_version(operation: &str, payload: Value, version: i64) -> serde_json::Value {
     encode_document(&Value::symbol_dictionary([
         (
             mneme_core::Symbol::from("format"),
@@ -236,7 +237,7 @@ fn command_with_version(operation: &str, payload: Value, version: i64) -> Json {
     ]))
 }
 
-fn record_command(base: WorkspaceRevisionId, key: &str) -> Json {
+fn record_command(base: WorkspaceRevisionId, key: &str) -> serde_json::Value {
     command("record", record_payload(base, key))
 }
 
@@ -272,7 +273,7 @@ fn record_payload(base: WorkspaceRevisionId, key: &str) -> Value {
     ])
 }
 
-fn accept_command(base: WorkspaceRevisionId) -> Json {
+fn accept_command(base: WorkspaceRevisionId) -> serde_json::Value {
     command(
         "accept",
         Value::symbol_dictionary([
@@ -312,7 +313,7 @@ fn accept_command(base: WorkspaceRevisionId) -> Json {
     )
 }
 
-fn recall_command(base: WorkspaceRevisionId) -> Json {
+fn recall_command(base: WorkspaceRevisionId) -> serde_json::Value {
     command("recall", recall_payload(base))
 }
 
@@ -357,7 +358,7 @@ fn response_status(value: &Value) -> &str {
         .unwrap_or("missing")
 }
 
-fn decode_direct(document: &Json) -> Result<ApiCommand, String> {
+fn decode_direct(document: &serde_json::Value) -> Result<ApiCommand, String> {
     let text = serde_json::to_string(document).map_err(|error| error.to_string())?;
     decode_command(&text).map_err(|error| error.to_string())
 }

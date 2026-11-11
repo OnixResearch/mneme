@@ -12,7 +12,6 @@ use mneme_core::{
     SchemaRegistry, ValidTime, decode_document_value, decode_value, encode, encode_document,
     encode_value, fixtures, validate_batch, validate_record_value,
 };
-use serde_json::Value as Json;
 
 use crate::HarnessError;
 use crate::fixture::{Case, ResolvedFixture};
@@ -225,7 +224,7 @@ fn run_identity(root: &Path, case: &Case) -> Result<(), String> {
             let record_id = mneme_core::RecordId::from_hex(
                 case.record
                     .as_ref()
-                    .and_then(Json::as_str)
+                    .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| "record id is missing".to_owned())?,
             )
             .map_err(str::to_owned)?;

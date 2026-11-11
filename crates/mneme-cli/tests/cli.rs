@@ -1,4 +1,5 @@
 //! Subprocess tests for the installed `mneme` binary.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::PathBuf;

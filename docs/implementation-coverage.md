@@ -666,7 +666,7 @@ is [`openspec/specs/octet-all-lint-ratchet/spec.md`](../openspec/specs/octet-all
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
 | All lints registered and checked | `dylint-all.toml` (empty config, 72 lints); `octet-all` Nix check over `--workspace --all-targets --all-features` with crane-vendored offline deps | `nix build .#checks.x86_64-linux.octet-all`; local baseline run | passed |
-| New finding fails | committed `octet-baseline.json` (2768 stable identities / 3216 occurrences); baseline comparison fails on new IDs | temporary probe produced new findings and exit 1; current baseline 0 new | passed |
+| New finding fails | committed `octet-baseline.json` (currently 2455 stable identities / 2861 occurrences); baseline comparison fails on new IDs | temporary probe produced new findings and exit 1; current baseline 0 new | passed |
 | Baseline is explicit debt | accepted/stale counts reported; strict `octet` profile remains clean; remaining families documented | local and Nix runs; progress/coverage measurement | documented debt |
 
 ## Memory evaluation (`add-memory-evaluation`)

@@ -144,6 +144,7 @@ pub struct Vault {
 ///
 /// Order: `MNEME_WORKSPACE`, then `$XDG_DATA_HOME/mneme`, then
 /// `$HOME/.local/share/mneme`, then `./mneme`.
+#[allow(unknown_lints, ambient_env)] // launcher default-path resolution boundary
 pub fn default_workspace_path() -> PathBuf {
     workspace_path_for(
         std::env::var_os("MNEME_WORKSPACE").map(PathBuf::from),
@@ -421,7 +422,11 @@ impl Vault {
             && old.exists()
             && std::fs::read(&old).ok().as_deref() == Some(source.as_slice())
         {
-            let _ = std::fs::remove_file(&old);
+            match std::fs::remove_file(&old) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(UiError::Io(error.to_string())),
+            }
         }
         Ok(NoteChange {
             document,
@@ -579,7 +584,7 @@ impl Vault {
                         target: link.target,
                         resolved: match resolution {
                             Resolution::Resolved(id) => Some(id),
-                            _ => None,
+                            Resolution::Unresolved | Resolution::Ambiguous => None,
                         },
                         problem: match resolution {
                             Resolution::Resolved(_) => None,

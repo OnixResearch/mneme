@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::report::Status;
-use crate::run_manifest::{BackendAvailability, RUN_SCHEMA_VERSION, ReaderDescriptor, RunManifest};
+use crate::runmanifest::{BackendAvailability, RUN_SCHEMA_VERSION, ReaderDescriptor, RunManifest};
 
 /// External benchmark adapter document format.
 pub const EXTERNAL_ADAPTER_FORMAT: &str = "mneme.external-benchmark-adapter";

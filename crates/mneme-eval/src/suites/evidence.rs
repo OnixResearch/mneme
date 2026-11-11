@@ -6,6 +6,7 @@
 
 // Cases construct constant scopes, timestamps, and spans; a failure here is a
 // harness defect that the case's own assertions would expose.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::path::Path;

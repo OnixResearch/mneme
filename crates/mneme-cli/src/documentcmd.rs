@@ -8,7 +8,7 @@ use mneme_doc::{
     MoveRequest, PreviewArtifact, RenderConfig, ValidatedDocument,
 };
 use mneme_store::{StoreError, Workspace, WorkspaceConfig};
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
 use crate::{CliError, DocumentCmd};
 
@@ -250,7 +250,7 @@ fn render_diagnostics(diagnostics: &[Diagnostic]) -> String {
         .join("\n")
 }
 
-fn validated_json(validated: &ValidatedDocument) -> Json {
+fn validated_json(validated: &ValidatedDocument) -> serde_json::Value {
     json!({
         "candidateId": validated.candidate_id,
         "baseRevision": validated.base_revision.to_hex(),
@@ -277,7 +277,7 @@ fn validated_json(validated: &ValidatedDocument) -> Json {
     })
 }
 
-fn revision_json(revision: &mneme_doc::DocumentRevision) -> Json {
+fn revision_json(revision: &mneme_doc::DocumentRevision) -> serde_json::Value {
     json!({
         "documentId": revision.document_id.to_hex(),
         "documentRevision": revision.document_revision.to_hex(),
@@ -305,7 +305,7 @@ fn revision_json(revision: &mneme_doc::DocumentRevision) -> Json {
     })
 }
 
-fn preview_json(preview: &PreviewArtifact) -> Json {
+fn preview_json(preview: &PreviewArtifact) -> serde_json::Value {
     json!({
         "document": preview.document.to_hex(),
         "documentRevision": preview.document_revision.to_hex(),
@@ -340,7 +340,7 @@ fn preview_json(preview: &PreviewArtifact) -> Json {
     })
 }
 
-fn diagnostics_json(diagnostics: &[Diagnostic]) -> Vec<Json> {
+fn diagnostics_json(diagnostics: &[Diagnostic]) -> Vec<serde_json::Value> {
     diagnostics
         .iter()
         .map(|diagnostic| json!({
@@ -354,7 +354,7 @@ fn diagnostics_json(diagnostics: &[Diagnostic]) -> Vec<Json> {
         .collect()
 }
 
-fn print(value: &Json) -> Result<ExitCode, CliError> {
+fn print(value: &serde_json::Value) -> Result<ExitCode, CliError> {
     let rendered = serde_json::to_string_pretty(value)
         .map_err(|error| CliError::Message(error.to_string()))?;
     println!("{rendered}");

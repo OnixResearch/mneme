@@ -1,11 +1,9 @@
 //! Suite registry and shared fixture helpers.
 
+#![allow(unknown_lints, module_file_count)] // intentional suite module layout
 use std::path::{Component, Path, PathBuf};
 
-use mneme_core::{
-    Diagnostic, Path as FieldPath, RecordEnvelope, Value, decode_document, decode_value,
-};
-use serde_json::Value as Json;
+use mneme_core::{Diagnostic, RecordEnvelope, Value, decode_document, decode_value};
 
 use crate::HarnessError;
 use crate::fixture::{Case, FixtureFile, ResolvedFixture};
@@ -23,7 +21,7 @@ pub mod prolog;
 pub mod recall;
 pub mod reporting;
 pub mod retention;
-pub mod typed_records;
+pub mod typedrecords;
 pub mod ui;
 pub mod workspace;
 
@@ -32,12 +30,12 @@ pub type Runner = fn(&Path, &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessE
 
 /// Registered suites in stable order.
 pub const REGISTERED: &[(&str, Runner)] = &[
-    ("typed-records/canonical", typed_records::canonical),
-    ("typed-records/evolution", typed_records::evolution),
-    ("typed-records/identity", typed_records::identity),
-    ("typed-records/schema", typed_records::schema),
-    ("typed-records/time", typed_records::time),
-    ("typed-records/transport", typed_records::transport),
+    ("typed-records/canonical", typedrecords::canonical),
+    ("typed-records/evolution", typedrecords::evolution),
+    ("typed-records/identity", typedrecords::identity),
+    ("typed-records/schema", typedrecords::schema),
+    ("typed-records/time", typedrecords::time),
+    ("typed-records/transport", typedrecords::transport),
     ("workspace/barriers", workspace::barriers),
     ("workspace/commit", workspace::commit),
     ("workspace/idempotency", workspace::idempotency),
@@ -114,18 +112,18 @@ pub fn load_cases(path: &Path, suite: &str) -> Result<Vec<Case>, HarnessError> {
 }
 
 /// Decode one tagged JSON value from a fixture.
-pub fn decode_tagged(json: &Json) -> Result<Value, String> {
-    decode_value(json, &FieldPath::root()).map_err(|diagnostic| render(&[diagnostic]))
+pub fn decode_tagged(json: &serde_json::Value) -> Result<Value, String> {
+    decode_value(json, &mneme_core::Path::root()).map_err(|diagnostic| render(&[diagnostic]))
 }
 
 /// Decode one tagged envelope from a fixture.
-pub fn decode_envelope(json: &Json) -> Result<RecordEnvelope, String> {
+pub fn decode_envelope(json: &serde_json::Value) -> Result<RecordEnvelope, String> {
     let value = decode_tagged(json)?;
     RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
 }
 
 /// Decode a fixture array of envelopes.
-pub fn decode_envelopes(json: &[Json]) -> Result<Vec<RecordEnvelope>, String> {
+pub fn decode_envelopes(json: &[serde_json::Value]) -> Result<Vec<RecordEnvelope>, String> {
     json.iter().map(decode_envelope).collect()
 }
 
@@ -163,7 +161,11 @@ pub fn finish(case: &Case, result: Result<(), String>) -> crate::report::CaseOut
 }
 
 /// Require a JSON member, reporting an invalid fixture.
-pub fn required<'a>(value: Option<&'a Json>, name: &str, case: &Case) -> Result<&'a Json, String> {
+pub fn required<'a>(
+    value: Option<&'a serde_json::Value>,
+    name: &str,
+    case: &Case,
+) -> Result<&'a serde_json::Value, String> {
     value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
 }
 
@@ -221,7 +223,7 @@ pub fn load_envelopes(root: &Path, file: &str) -> Result<Vec<RecordEnvelope>, St
 /// Resolve an inline value or a referenced support file.
 pub fn resolve_value(
     root: &Path,
-    inline: Option<&Json>,
+    inline: Option<&serde_json::Value>,
     file: Option<&String>,
     name: &str,
 ) -> Result<Value, String> {
@@ -235,7 +237,7 @@ pub fn resolve_value(
 /// Resolve an inline envelope or a referenced support file.
 pub fn resolve_envelope(
     root: &Path,
-    inline: Option<&Json>,
+    inline: Option<&serde_json::Value>,
     file: Option<&String>,
     name: &str,
 ) -> Result<RecordEnvelope, String> {
@@ -249,7 +251,7 @@ pub fn resolve_envelope(
 /// Resolve an inline envelope array or a referenced support file.
 pub fn resolve_envelopes(
     root: &Path,
-    inline: Option<&Vec<Json>>,
+    inline: Option<&Vec<serde_json::Value>>,
     file: Option<&String>,
     files: Option<&Vec<String>>,
     name: &str,
@@ -287,7 +289,7 @@ fn load_values(root: &Path, file: &str) -> Result<Vec<Value>, String> {
 /// diagnostics carry their batch position.
 pub fn resolve_values(
     root: &Path,
-    inline: Option<&Vec<Json>>,
+    inline: Option<&Vec<serde_json::Value>>,
     file: Option<&String>,
     files: Option<&Vec<String>>,
     name: &str,

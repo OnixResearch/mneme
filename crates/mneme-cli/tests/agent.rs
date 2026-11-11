@@ -1,4 +1,5 @@
 //! CLI and local stdio MCP conformance for the shared agent API.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -9,13 +10,13 @@ use mneme_core::{
     encode_document,
 };
 use mneme_store::{FixedClock, NoFaults, Workspace, WorkspaceConfig};
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
 fn scope() -> ScopeId {
     ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn command(operation: &str, payload: Value) -> Json {
+fn command(operation: &str, payload: Value) -> serde_json::Value {
     encode_document(&Value::symbol_dictionary([
         (
             mneme_core::Symbol::from("format"),
@@ -34,7 +35,7 @@ fn command(operation: &str, payload: Value) -> Json {
     ]))
 }
 
-fn record_command(base: WorkspaceRevisionId) -> Json {
+fn record_command(base: WorkspaceRevisionId) -> serde_json::Value {
     let records: Vec<Value> = mneme_core::fixtures::fixture_batch()
         .iter()
         .map(|record| record.to_value())
@@ -69,7 +70,7 @@ fn record_command(base: WorkspaceRevisionId) -> Json {
     )
 }
 
-fn accept_command(base: WorkspaceRevisionId) -> Json {
+fn accept_command(base: WorkspaceRevisionId) -> serde_json::Value {
     command(
         "accept",
         Value::symbol_dictionary([
@@ -109,7 +110,7 @@ fn accept_command(base: WorkspaceRevisionId) -> Json {
     )
 }
 
-fn recall_command(base: WorkspaceRevisionId) -> Json {
+fn recall_command(base: WorkspaceRevisionId) -> serde_json::Value {
     command(
         "recall",
         Value::symbol_dictionary([
@@ -175,7 +176,7 @@ impl Environment {
             .expect("revision")
     }
 
-    fn execute(&self, document: &Json) -> (bool, Value, Json) {
+    fn execute(&self, document: &serde_json::Value) -> (bool, Value, serde_json::Value) {
         let path = self.session.with_extension("command.json");
         std::fs::write(&path, serde_json::to_vec_pretty(document).expect("json"))
             .expect("command file");
@@ -196,7 +197,8 @@ impl Environment {
             stdout,
             String::from_utf8_lossy(&output.stderr)
         );
-        let document: Json = serde_json::from_str(&stdout).expect("tagged result JSON");
+        let document: serde_json::Value =
+            serde_json::from_str(&stdout).expect("tagged result JSON");
         let value = mneme_core::decode_document(&stdout).expect("tagged result");
         (output.status.success(), value, document)
     }
@@ -245,11 +247,13 @@ fn cli_and_mcp_share_commands_and_results() {
     }
     let stdout = child.stdout.take().expect("stdout");
     let mut lines = BufReader::new(stdout).lines();
-    let init: Json = serde_json::from_str(&lines.next().expect("init line").expect("line"))
-        .expect("init response");
+    let init: serde_json::Value =
+        serde_json::from_str(&lines.next().expect("init line").expect("line"))
+            .expect("init response");
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
-    let call: Json = serde_json::from_str(&lines.next().expect("call line").expect("line"))
-        .expect("call response");
+    let call: serde_json::Value =
+        serde_json::from_str(&lines.next().expect("call line").expect("line"))
+            .expect("call response");
     assert_eq!(call["id"], 2);
     let text = call["result"]["content"][0]["text"]
         .as_str()

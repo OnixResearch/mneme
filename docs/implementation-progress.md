@@ -2188,6 +2188,52 @@ Archived:
 `openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet` with the
 `octet-all-lint-ratchet` baseline.
 
+## Octet debt burn-down: 2026-11-11
+
+Started the real rewrite pass against the all-lint baseline. Accepted findings
+fell from **3216 occurrences / 2768 identities** to **2861 / 2455** without
+disabling a lint.
+
+Rewrites and narrow boundary fixes:
+
+- `unchecked_narrowing`/`unchecked_division`: checked span and time conversions,
+  `checked_rem` keyboard navigation, and a guarded calendar conversion.
+- `sentinel_fallback`: aggregate counts and span conversions now propagate
+  errors; timestamp/number saturation is confined to named boundary helpers.
+- `ambient_env`/`ambient_random`: launcher argument/env resolution, test scratch
+  paths, and blob entropy carry narrow boundary allowances.
+- `renamed_imports`: removed serde `Value as Json`, `text as value_text`,
+  fixture, `Path`, and `ExecutionStatus` aliases; uses are qualified.
+- `catch_all_on_enum`: value accessors use let-else; remaining matches spell out
+  every variant.
+- `ignored_result`: child waits and file cleanup propagate or report; String
+  formatting writes carry a documented infallible-write allowance.
+- `underscore_in_module_filename`/`module_file_count`: CLI/eval modules were
+  renamed; public transport/eval module paths and intentional directory layout
+  carry reasoned crate-level allowances.
+- `no_unwrap`: test and synthetic-fixture panics are explicitly allowed at the
+  test file scope; production paths keep error propagation.
+- `platform_dependent_cast`: base64 and span conversions use `usize::from` or
+  checked `try_from`.
+
+Remaining accepted debt (2455 identities): `non_trait_imports` 2065,
+`explicit_defaults` 171, `path_segment_repetition` 144,
+`unbounded_collection_growth` 141, `function_length` 120, `bool_naming` 107,
+`excessive_file_length` 72, `too_many_parameters` 24, `no_recursion` 14,
+`nested_conditionals` 3.
+
+Executed evidence:
+
+- Strict `octet` profile: clean, 0 findings.
+- All-lint `octet-all` baseline regenerated to 2455 identities / 2861
+  occurrences; 0 new, 0 stale against the current tree.
+- Workspace `cargo check` and Clippy remain green.
+
+This is a partial burn-down, not a claim that all 72 lints are clean. The
+remaining families require import-qualification sweeps, constructor changes,
+reservations, function/file splits, and recursion rewrites. The ratchet keeps
+new findings out while those are completed.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

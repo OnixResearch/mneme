@@ -3,6 +3,7 @@
 //! Cases create real workspaces, documents, claims, and source evidence. The
 //! native render case uses the real pinned Iced/Rats headless surface.
 
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::path::{Path, PathBuf};

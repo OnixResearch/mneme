@@ -7,6 +7,7 @@
 //! `just acceptance`; the acceptance recipe decides whether completion is
 //! required or whether a development run may proceed with honest gaps.
 
+#![allow(unknown_lints, module_file_count)] // intentional evaluation module layout
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -19,7 +20,7 @@ pub mod evaluation;
 pub mod fixture;
 pub mod history;
 pub mod report;
-pub mod run_manifest;
+pub mod runmanifest;
 pub mod suites;
 pub mod task;
 
@@ -35,7 +36,7 @@ pub use report::{
     BudgetUsage, CapabilityOutcome, CaseOutcome, GateResult, LatencySummary, QualityMetric,
     REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome, Totals,
 };
-pub use run_manifest::{
+pub use runmanifest::{
     BackendAdapterDescriptor, BackendAvailability, RUN_MANIFEST_FORMAT, RUN_SCHEMA_VERSION,
     ReaderDescriptor, RunManifest,
 };

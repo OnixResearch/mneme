@@ -1,4 +1,5 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -638,7 +639,7 @@ impl RecallRunner {
     }
 }
 
-#[allow(unknown_lints, ambient_clock, fallible_int_fallback)] // UI timestamp boundary
+#[allow(unknown_lints, ambient_clock, fallible_int_fallback, sentinel_fallback)] // UI timestamp boundary
 fn current_timestamp() -> Timestamp {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2192,7 +2193,7 @@ fn reference_target(value: &Value) -> Option<RecordId> {
     match mneme_core::Reference::from_value(value, &mneme_core::Path::root()).ok()? {
         mneme_core::Reference::Local { target, .. }
         | mneme_core::Reference::Pinned { target, .. } => Some(target),
-        _ => None,
+        mneme_core::Reference::External { .. } | mneme_core::Reference::Unresolved { .. } => None,
     }
 }
 

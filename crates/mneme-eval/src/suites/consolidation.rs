@@ -14,7 +14,7 @@ use mneme_consolidation::job::{JobControl, JobRunner};
 use mneme_consolidation::{
     ConsolidationFixture, InputKey, JobStatus, ProposalAuthority, ProposalDisposition,
     ProposalOperation, SupersessionBasis, SupersessionProposal, SupportOutcome, SupportReview,
-    fixture as sample_fixture, validate_proposal_against_batch,
+    validate_proposal_against_batch,
 };
 use mneme_core::{RecordId, RevisionId, SourceSpan, Value};
 
@@ -24,7 +24,7 @@ use crate::report::SuiteOutcome;
 use crate::suites::{finish, load_cases};
 
 fn fixture() -> Result<ConsolidationFixture, String> {
-    sample_fixture()
+    mneme_consolidation::fixture()
 }
 
 fn source_key() -> InputKey {
