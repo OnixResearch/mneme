@@ -287,11 +287,11 @@ fn run_canonical(root: &Path, case: &Case) -> Result<(), String> {
             let left = resolve_value(root, case.left.as_ref(), case.left_file.as_ref(), "left")?;
             let right =
                 resolve_value(root, case.right.as_ref(), case.right_file.as_ref(), "right")?;
-            let equal = encode(&left) == encode(&right);
-            if case.expect == "same-canonical-bytes" && !equal {
+            let is_equal = encode(&left) == encode(&right);
+            if case.expect == "same-canonical-bytes" && !is_equal {
                 return Err("equivalent values produced different canonical bytes".to_owned());
             }
-            if case.expect == "different-canonical-bytes" && equal {
+            if case.expect == "different-canonical-bytes" && is_equal {
                 return Err("distinct values produced identical canonical bytes".to_owned());
             }
             Ok(())
@@ -304,11 +304,11 @@ fn run_canonical(root: &Path, case: &Case) -> Result<(), String> {
                 .map_err(|diagnostics| render(&diagnostics))?;
             validate_record_value(&right.to_value(), &SchemaRegistry::v1(), None)
                 .map_err(|diagnostics| render(&diagnostics))?;
-            let equal = left.full_digest() == right.full_digest();
-            if case.expect == "same-full-digest" && !equal {
+            let is_equal = left.full_digest() == right.full_digest();
+            if case.expect == "same-full-digest" && !is_equal {
                 return Err("equivalent full records produced different digests".to_owned());
             }
-            if case.expect == "different-full-digest" && equal {
+            if case.expect == "different-full-digest" && is_equal {
                 return Err("distinct full records produced the same digest".to_owned());
             }
             Ok(())

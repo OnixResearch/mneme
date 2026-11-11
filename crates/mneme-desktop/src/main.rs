@@ -295,7 +295,7 @@ impl State {
     fn new(config: Config) -> Self {
         let mut state = State::default();
         let root = config.workspace;
-        let created = !root.join(mneme_store::LEDGER_FILE).exists();
+        let is_created = !root.join(mneme_store::LEDGER_FILE).exists();
         let vault = match Vault::ensure(&root, "desktop-user", config.scope) {
             Ok(vault) => vault,
             Err(error) => {
@@ -303,7 +303,7 @@ impl State {
                 return state;
             }
         };
-        state.vault_created = created;
+        state.vault_created = is_created;
         state.vault = Some(vault);
         state.reload_notes();
         let requested = config.document;
@@ -314,7 +314,7 @@ impl State {
                     state.message = error.to_string();
                 }
             }
-            None if created => {
+            None if is_created => {
                 state.message = format!("workspace created at {}", root.display());
             }
             None if state.notes.is_empty() => {
@@ -668,7 +668,7 @@ fn reload_graph(state: &mut State) {
     );
     match controller.graph(&query) {
         Ok(graph) => {
-            let selection_is_present = match &state.graph_selection {
+            let is_selection_is_present = match &state.graph_selection {
                 Some(GraphSelection::Node(node)) => graph
                     .nodes
                     .iter()
@@ -679,7 +679,7 @@ fn reload_graph(state: &mut State) {
                     .any(|candidate| candidate.canonical == *edge),
                 None => true,
             };
-            if !selection_is_present {
+            if !is_selection_is_present {
                 state.graph_selection = None;
             }
             state.graph = Some(graph);
@@ -1056,19 +1056,19 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::RestoreNote => apply_note_settings(state, NoteSettingsAction::Restore),
         Message::Edit(action) => {
             state.editor.perform(action);
-            let mut refresh = false;
+            let mut is_refresh = false;
             if let Some(controller) = state.controller.as_mut() {
                 match controller.set_draft(state.editor.text()) {
-                    Ok(()) => refresh = true,
+                    Ok(()) => is_refresh = true,
                     Err(error) => state.message = error.to_string(),
                 }
             }
-            if refresh {
+            if is_refresh {
                 state.refresh_preview();
             }
         }
         Message::Save => {
-            let mut reload = false;
+            let mut is_reload = false;
             if let Some(controller) = state.controller.as_mut() {
                 match controller.apply(UiIntent::SaveDraft) {
                     Ok(Some(outcome)) => {
@@ -1077,7 +1077,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                             outcome.revision, outcome.generation, outcome.publication
                         );
                         state.editor = text_editor::Content::with_text(&controller.state().source);
-                        reload = true;
+                        is_reload = true;
                     }
                     Ok(None) => state.message = "save returned no outcome".to_owned(),
                     Err(error) => {
@@ -1088,18 +1088,18 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                 }
             }
-            if reload {
+            if is_reload {
                 refresh_after_mutation(state);
             }
         }
         Message::Refresh => {
-            let mut reload = false;
+            let mut is_reload = false;
             if let Some(controller) = state.controller.as_mut() {
                 match controller.apply(UiIntent::Refresh) {
                     Ok(_) => {
                         state.message = "refreshed canonical state".to_owned();
                         state.editor = text_editor::Content::with_text(controller.draft_source());
-                        reload = true;
+                        is_reload = true;
                     }
                     Err(error) => {
                         state.message = error.to_string();
@@ -1109,12 +1109,12 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                 }
             }
-            if reload {
+            if is_reload {
                 refresh_after_mutation(state);
             }
         }
         Message::Revalidate => {
-            let mut reload = false;
+            let mut is_reload = false;
             if let Some(controller) = state.controller.as_mut() {
                 let state_generation = controller.state().generation;
                 let state_revision = controller.state().revision;
@@ -1129,7 +1129,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                                     "refreshed after revision/erasure policy change".to_owned();
                                 state.editor =
                                     text_editor::Content::with_text(controller.draft_source());
-                                reload = true;
+                                is_reload = true;
                             }
                             Err(error) => {
                                 state.message = error.to_string();
@@ -1143,14 +1143,14 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     Err(error) => state.message = error.to_string(),
                 }
             }
-            if reload {
+            if is_reload {
                 refresh_after_mutation(state);
             }
         }
         Message::PropertyName(name) => state.property_name = name,
         Message::PropertyValue(value) => state.property_value = value,
         Message::CommitProperty => {
-            let mut reload = false;
+            let mut is_reload = false;
             let Some(selection) = state.selection() else {
                 state.message = "document has no bound entity".to_owned();
                 return Task::none();
@@ -1185,17 +1185,17 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         state.property_name = property.name.clone();
                         state.property_value = mneme_core::text::render(&property.value);
                     }
-                    reload = true;
+                    is_reload = true;
                 }
                 Ok(None) => state.message = "property edit returned no outcome".to_owned(),
                 Err(error) => state.message = error.to_string(),
             }
-            if reload {
+            if is_reload {
                 refresh_after_mutation(state);
             }
         }
         Message::ClearBinding => {
-            let mut reload = false;
+            let mut is_reload = false;
             let Some(selection) = state.selection() else {
                 state.message = "document has no bound entity".to_owned();
                 return Task::none();
@@ -1210,12 +1210,12 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }) {
                 Ok(Some(outcome)) => {
                     state.message = format!("binding cleared at revision {}", outcome.revision);
-                    reload = true;
+                    is_reload = true;
                 }
                 Ok(None) => state.message = "binding returned no outcome".to_owned(),
                 Err(error) => state.message = error.to_string(),
             }
-            if reload {
+            if is_reload {
                 refresh_after_mutation(state);
             }
         }
@@ -1417,10 +1417,10 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             query,
             result,
         } => {
-            let accepted = state
+            let is_accepted = state
                 .recall
                 .finish(query_id, query, (*result).map_err(UiError::State));
-            if accepted {
+            if is_accepted {
                 state.recall_message = format!("query {query_id} finished");
             } else {
                 state.recall_message =
@@ -1509,12 +1509,12 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     let mut note_rows = column![].spacing(2);
     let mut visible = 0;
     for note in &state.notes {
-        let active = state
+        let is_active = state
             .controller
             .as_ref()
             .is_some_and(|controller| controller.state().document == note.document);
-        let archived = is_archived_path(&note.path);
-        if archived && !state.show_archived && !active {
+        let is_archived = is_archived_path(&note.path);
+        if is_archived && !state.show_archived && !is_active {
             continue;
         }
         if !filter.is_empty()
@@ -1524,7 +1524,7 @@ fn sidebar(state: &State) -> Element<'_, Message> {
             continue;
         }
         visible += 1;
-        let label = if active {
+        let label = if is_active {
             format!("▸ {}", note.title)
         } else {
             note.title.clone()
@@ -1534,7 +1534,7 @@ fn sidebar(state: &State) -> Element<'_, Message> {
         } else {
             label
         };
-        let label = if archived {
+        let label = if is_archived {
             format!("{label} · archived")
         } else {
             label
@@ -1543,7 +1543,7 @@ fn sidebar(state: &State) -> Element<'_, Message> {
             button(text(label).size(design::TEXT_BODY))
                 .width(Length::Fill)
                 .padding([6, 8])
-                .style(design::selectable(if active {
+                .style(design::selectable(if is_active {
                     design::Selected::Yes
                 } else {
                     design::Selected::No
@@ -2091,14 +2091,14 @@ fn properties_section(state: &State) -> Element<'_, Message> {
             .style(design::text_input_style)
             .width(Length::Fill),
     );
-    let archived = is_archived_path(&document.path);
+    let is_archived = is_archived_path(&document.path);
     content = content.push(
         row![
             button("Rename")
                 .padding([5, 10])
                 .style(design::primary_button)
                 .on_press(Message::RenameNote),
-            if archived {
+            if is_archived {
                 button("Restore")
                     .padding([5, 10])
                     .style(design::primary_button)

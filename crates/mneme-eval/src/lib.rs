@@ -207,11 +207,11 @@ pub fn run(
     }
 
     for suite in &suites {
-        let required_suite = required
+        let is_required_suite = required
             .capabilities
             .iter()
             .any(|capability| capability.suites.contains(&suite.id));
-        if !required_suite && suite.status == Status::Failed {
+        if !is_required_suite && suite.status == Status::Failed {
             reasons.push(format!("unassigned suite {} failed", suite.id));
         }
     }

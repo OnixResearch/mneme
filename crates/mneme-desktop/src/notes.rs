@@ -232,7 +232,7 @@ impl Vault {
             if notes.len() >= VAULT_NOTE_LIMIT {
                 continue;
             }
-            let pending_draft = drafts
+            let is_pending_draft = drafts
                 .load(summary.document_id)
                 .map(|draft| draft.is_some())
                 .unwrap_or(true);
@@ -242,7 +242,7 @@ impl Vault {
                 path: summary
                     .path
                     .unwrap_or_else(|| format!("<{}>", summary.document_id)),
-                pending_draft,
+                pending_draft: is_pending_draft,
             });
         }
         Ok(NoteListing {
@@ -386,8 +386,8 @@ impl Vault {
                 documents.source_bytes(document)?,
             )
         };
-        let title_changed = title.as_deref().is_some_and(|title| title != current_title);
-        if path == current_path && !title_changed {
+        let is_title_changed = title.as_deref().is_some_and(|title| title != current_title);
+        if path == current_path && !is_title_changed {
             return Err(UiError::State("title and path are unchanged".to_owned()));
         }
         let working_root = self.root.join("working");
@@ -464,15 +464,15 @@ impl Vault {
         let mut hits = Vec::new();
         let mut skipped = Vec::new();
         let mut scanned = 0;
-        let mut truncated = false;
-        let mut exhaustive = true;
+        let mut is_truncated = false;
+        let mut is_exhaustive = true;
         for source in sources
             .into_iter()
             .filter(|source| source.scope == self.scope)
         {
             if scanned >= SEARCH_SCAN_LIMIT {
-                truncated = true;
-                exhaustive = false;
+                is_truncated = true;
+                is_exhaustive = false;
                 break;
             }
             let path = source
@@ -481,17 +481,17 @@ impl Vault {
                 .unwrap_or_else(|| format!("<{}>", source.document_id));
             let Some(bytes) = source.source.as_deref() else {
                 skipped.push(format!("{}: source unavailable", source.title));
-                exhaustive = false;
+                is_exhaustive = false;
                 continue;
             };
             if bytes.len() > LINK_SOURCE_LIMIT {
                 skipped.push(format!("{}: exceeds search byte bound", source.title));
-                exhaustive = false;
+                is_exhaustive = false;
                 continue;
             }
             let Ok(text) = std::str::from_utf8(bytes) else {
                 skipped.push(format!("{}: source is not UTF-8", source.title));
-                exhaustive = false;
+                is_exhaustive = false;
                 continue;
             };
             scanned += 1;
@@ -523,8 +523,8 @@ impl Vault {
                 snippet,
             });
             if hits.len() > limit {
-                truncated = true;
-                exhaustive = false;
+                is_truncated = true;
+                is_exhaustive = false;
                 break;
             }
         }
@@ -541,8 +541,8 @@ impl Vault {
                 })
         });
         hits.truncate(limit);
-        if scanned < in_scope && skipped.is_empty() && !truncated {
-            exhaustive = false;
+        if scanned < in_scope && skipped.is_empty() && !is_truncated {
+            is_exhaustive = false;
         }
         Ok(NoteSearch {
             metadata,
@@ -550,8 +550,8 @@ impl Vault {
             hits,
             scanned,
             skipped,
-            truncated,
-            exhaustive,
+            truncated: is_truncated,
+            exhaustive: is_exhaustive,
         })
     }
 
@@ -599,13 +599,13 @@ impl Vault {
         let mut backlinks = Vec::new();
         let mut skipped = Vec::new();
         let mut scanned = 0;
-        let mut truncated = false;
+        let mut is_truncated = false;
         for source in &in_scope {
             if source.document_id == document {
                 continue;
             }
             if scanned >= LINK_SCAN_LIMIT {
-                truncated = true;
+                is_truncated = true;
                 break;
             }
             let Some(bytes) = source.source.as_deref() else {
@@ -647,7 +647,7 @@ impl Vault {
             backlinks,
             scanned,
             skipped,
-            truncated,
+            truncated: is_truncated,
         })
     }
 }
@@ -667,22 +667,22 @@ pub struct WikiLink {
 pub fn wiki_links(source: &str) -> Vec<WikiLink> {
     let mut links = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut in_code = false;
-    let mut in_comment = false;
+    let mut is_in_code = false;
+    let mut is_in_comment = false;
     for line in source.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("////") {
-            in_comment = !in_comment;
+            is_in_comment = !is_in_comment;
             continue;
         }
-        if in_comment {
+        if is_in_comment {
             continue;
         }
         if trimmed.len() >= 4 && trimmed.chars().all(|character| character == '-') {
-            in_code = !in_code;
+            is_in_code = !is_in_code;
             continue;
         }
-        if in_code {
+        if is_in_code {
             continue;
         }
         let stripped = strip_monospace(trimmed);
@@ -718,13 +718,13 @@ pub fn wiki_links(source: &str) -> Vec<WikiLink> {
 
 fn strip_monospace(line: &str) -> String {
     let mut output = String::with_capacity(line.len());
-    let mut in_code = false;
+    let mut is_in_code = false;
     for character in line.chars() {
         if character == '`' {
-            in_code = !in_code;
+            is_in_code = !is_in_code;
             continue;
         }
-        if !in_code {
+        if !is_in_code {
             output.push(character);
         }
     }
@@ -914,14 +914,14 @@ fn validate_title(title: &str) -> Result<String, UiError> {
 /// Derive a stable, readable file slug from a title.
 pub fn slug(title: &str) -> String {
     let mut slug = String::new();
-    let mut dash = false;
+    let mut is_dash = false;
     for character in title.chars().flat_map(char::to_lowercase) {
         if character.is_alphanumeric() {
             slug.push(character);
-            dash = false;
-        } else if !dash && !slug.is_empty() {
+            is_dash = false;
+        } else if !is_dash && !slug.is_empty() {
             slug.push('-');
-            dash = true;
+            is_dash = true;
         }
     }
     while slug.ends_with('-') {

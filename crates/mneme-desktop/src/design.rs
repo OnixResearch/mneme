@@ -378,10 +378,10 @@ pub enum Selected {
 
 /// A selectable row or tab: ghost at rest, accent-tinted when active.
 pub fn selectable(selection: Selected) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let active = selection == Selected::Yes;
+    let is_active = selection == Selected::Yes;
     move |theme, status| {
         let accent = theme.palette().primary;
-        let (background, text_color) = if active {
+        let (background, text_color) = if is_active {
             match status {
                 button::Status::Hovered => (Some(accent_soft(theme)), accent),
                 button::Status::Pressed => (
@@ -485,11 +485,11 @@ pub fn editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::
 
 /// Thin scrollbar rail with a muted scroller and accent hover.
 pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
-    let hovering = matches!(
+    let is_hovering = matches!(
         status,
         scrollable::Status::Hovered { .. } | scrollable::Status::Dragged { .. }
     );
-    let scroller_color = if hovering {
+    let scroller_color = if is_hovering {
         mix(theme.palette().primary, theme.palette().background, 0.35)
     } else {
         mix(muted(theme), theme.palette().background, 0.45)

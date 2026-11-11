@@ -63,12 +63,12 @@ pub struct PropertyControl {
 
 impl PropertyControl {
     fn from_value(name: String, value: Value) -> Self {
-        let editable = editable_scalar(&value);
+        let is_editable = editable_scalar(&value);
         PropertyControl {
             name,
             value,
-            editable,
-            reason: if editable {
+            editable: is_editable,
+            reason: if is_editable {
                 None
             } else {
                 Some("unsupported typed value; inspect as data, not an editable string".to_owned())
@@ -568,11 +568,11 @@ impl RecallSession {
                 error: Some(error.to_string()),
             },
         };
-        let accepted = self
+        let is_accepted = self
             .active
             .as_ref()
             .is_some_and(|active| active.query_id == query_id);
-        if accepted {
+        if is_accepted {
             self.active = None;
             self.current = Some(outcome);
         } else {
@@ -585,7 +585,7 @@ impl RecallSession {
                 self.superseded.drain(0..excess);
             }
         }
-        accepted
+        is_accepted
     }
 
     pub fn is_running(&self) -> bool {
@@ -1167,7 +1167,7 @@ impl WorkspaceController {
                     &self.scope,
                     &draft.idempotency_key,
                 )? {
-                    let pending = committed.publications.iter().any(|publication| {
+                    let is_pending = committed.publications.iter().any(|publication| {
                         matches!(
                             publication.state,
                             PublicationState::Pending | PublicationState::Failed
@@ -1176,7 +1176,7 @@ impl WorkspaceController {
                     let outcome = UiOutcome {
                         revision: committed.revision,
                         generation: workspace.eligibility_generation()?,
-                        status: if pending {
+                        status: if is_pending {
                             "committed; publication pending".to_owned()
                         } else {
                             "committed".to_owned()
@@ -1703,7 +1703,7 @@ impl WorkspaceController {
                     return Err(UiError::Denied);
                 }
             }
-            let verified = verified_ids.contains(&episode_id);
+            let is_verified = verified_ids.contains(&episode_id);
             let entry = CheckpointEpisode {
                 record: episode_id,
                 episode_type: episode.episode_type.name().to_owned(),
@@ -1713,12 +1713,12 @@ impl WorkspaceController {
                 summary: episode.summary,
                 source: episode.source,
                 related: episode.related.into_iter().collect(),
-                verified,
+                verified: is_verified,
             };
             match episode.episode_type {
                 mneme_memory::EpisodeType::Intent => planned.push(entry),
                 mneme_memory::EpisodeType::Attempt => {
-                    if !verified {
+                    if !is_verified {
                         unresolved_attempts.push(episode_id);
                     }
                     attempts.push(entry);
@@ -2323,9 +2323,9 @@ fn build_graph_page(
     let mut queue = VecDeque::from([(root.record_id, 0usize)]);
     let mut edges: std::collections::BTreeMap<RecordId, GraphEdge> =
         std::collections::BTreeMap::new();
-    let mut node_limit_reached = false;
-    let mut edge_limit_reached = false;
-    let mut depth_limit_reached = false;
+    let mut is_node_limit_reached = false;
+    let mut is_edge_limit_reached = false;
+    let mut is_depth_limit_reached = false;
     while let Some((node, depth)) = queue.pop_front() {
         let Some(indices) = adjacency.get(&node) else {
             continue;
@@ -2337,16 +2337,16 @@ fn build_graph_page(
             }
             let other = if *from == node { *to } else { *from };
             if edges.len() >= max_edges {
-                edge_limit_reached = true;
+                is_edge_limit_reached = true;
                 continue;
             }
             if !included.contains(&other) {
                 if depth >= max_depth {
-                    depth_limit_reached = true;
+                    is_depth_limit_reached = true;
                     continue;
                 }
                 if included.len() >= max_nodes {
-                    node_limit_reached = true;
+                    is_node_limit_reached = true;
                     continue;
                 }
                 included.insert(other);
@@ -2435,9 +2435,9 @@ fn build_graph_page(
         max_edges,
         max_depth,
         coverage: GraphCoverage {
-            node_limit_reached,
-            edge_limit_reached,
-            depth_limit_reached,
+            node_limit_reached: is_node_limit_reached,
+            edge_limit_reached: is_edge_limit_reached,
+            depth_limit_reached: is_depth_limit_reached,
             ignored_non_entity_relations,
         },
     })

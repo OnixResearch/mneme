@@ -100,15 +100,15 @@ pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
         action_invocations: case.environment.action_invocations,
     };
     let after = case.environment.action_invocations;
-    let resume_executed_action = before != after;
+    let is_resume_executed_action = before != after;
     let actual = case.environment.files.get(&case.postcondition.path);
-    let postcondition_satisfied = actual.is_some_and(|value| value == &case.postcondition.expected);
+    let is_postcondition_satisfied = actual.is_some_and(|value| value == &case.postcondition.expected);
     let (task_success, reason) = if !case.postcondition.checked {
         (
             false,
             Some("independent postcondition has not been checked".to_owned()),
         )
-    } else if !postcondition_satisfied {
+    } else if !is_postcondition_satisfied {
         (
             false,
             Some(format!(
@@ -121,9 +121,9 @@ pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
     };
     TaskEvaluation {
         resume,
-        resume_executed_action,
+        resume_executed_action: is_resume_executed_action,
         postcondition_checked: case.postcondition.checked,
-        postcondition_satisfied,
+        postcondition_satisfied: is_postcondition_satisfied,
         task_success,
         reason,
     }

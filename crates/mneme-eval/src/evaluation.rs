@@ -181,7 +181,7 @@ fn evaluate_extraction(
             continue;
         };
         known += 1;
-        let supported = candidates.iter().any(|candidate| {
+        let is_supported = candidates.iter().any(|candidate| {
             candidate.claim_id == claim.id
                 && &candidate.value == value
                 && citation_supports_claim(
@@ -194,7 +194,7 @@ fn evaluate_extraction(
                     &candidate.quote,
                 )
         });
-        if !supported {
+        if !is_supported {
             missing.insert(claim.id.clone());
         }
     }
@@ -232,7 +232,7 @@ fn evaluate_retrieval(
             continue;
         }
         known += 1;
-        let covered = context.iter().any(|citation| {
+        let is_covered = context.iter().any(|citation| {
             citation_supports_claim(
                 bytes,
                 claim,
@@ -243,7 +243,7 @@ fn evaluate_retrieval(
                 &citation.quote,
             )
         });
-        if !covered {
+        if !is_covered {
             missed.insert(claim.id.clone());
         }
     }
@@ -292,8 +292,8 @@ fn evaluate_reading(
                     citations_valid: false,
                 });
             }
-            let answer_correct = answer.value.as_deref() == Some(value.as_str());
-            let mut citations_valid = true;
+            let is_answer_correct = answer.value.as_deref() == Some(value.as_str());
+            let mut is_citations_valid = true;
             let mut citation_failures = Vec::new();
             for citation in &answer.citations {
                 if let Err(reason) = validate_citation(
@@ -303,7 +303,7 @@ fn evaluate_reading(
                     citation.end,
                     &citation.quote,
                 ) {
-                    citations_valid = false;
+                    is_citations_valid = false;
                     citation_failures.push(reason);
                     continue;
                 }
@@ -316,7 +316,7 @@ fn evaluate_reading(
                     citation.end,
                     &citation.quote,
                 ) {
-                    citations_valid = false;
+                    is_citations_valid = false;
                     citation_failures.push(format!(
                         "citation for {} does not support the claim",
                         citation.claim_id
@@ -335,17 +335,17 @@ fn evaluate_reading(
                 )
             });
             if answer.citations.is_empty() {
-                citations_valid = false;
+                is_citations_valid = false;
                 citation_failures.push("answer has no citations".to_owned());
             } else if !has_support {
-                citations_valid = false;
+                is_citations_valid = false;
             }
-            let stage = if !answer_correct {
+            let stage = if !is_answer_correct {
                 StageResult::failed(format!(
                     "reader answered {:?}; expected {}",
                     answer.value, value
                 ))
-            } else if !citations_valid {
+            } else if !is_citations_valid {
                 StageResult::failed(format!(
                     "reader citations do not support the answer: {}",
                     citation_failures.join("; ")
@@ -356,8 +356,8 @@ fn evaluate_reading(
             Ok(ReadingEvaluation {
                 stage,
                 scored: true,
-                answer_correct,
-                citations_valid,
+                answer_correct: is_answer_correct,
+                citations_valid: is_citations_valid,
             })
         }
     }

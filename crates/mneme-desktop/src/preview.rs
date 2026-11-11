@@ -100,7 +100,7 @@ pub fn parse(source: &str) -> Vec<Block> {
     let mut list: Option<(ListKind, Vec<ListItem>)> = None;
     let mut code: Option<(Option<String>, Vec<String>)> = None;
     let mut quote: Option<Vec<String>> = None;
-    let mut in_comment = false;
+    let mut is_in_comment = false;
     let mut pending = Pending::None;
 
     for line in source.lines() {
@@ -125,9 +125,9 @@ pub fn parse(source: &str) -> Vec<Block> {
             }
             continue;
         }
-        if in_comment {
+        if is_in_comment {
             if trimmed.starts_with("////") {
-                in_comment = false;
+                is_in_comment = false;
             }
             continue;
         }
@@ -138,7 +138,7 @@ pub fn parse(source: &str) -> Vec<Block> {
         if trimmed.starts_with("////") {
             flush_paragraph(&mut paragraph, &mut blocks);
             flush_list(&mut list, &mut blocks);
-            in_comment = true;
+            is_in_comment = true;
             continue;
         }
         if is_delimiter(trimmed, '-') || is_delimiter(trimmed, '.') {
@@ -269,8 +269,8 @@ fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<Block>) {
     let mut spans = Vec::new();
     let mut buffer = String::new();
     for line in &lines {
-        let hard_break = line.ends_with(" +");
-        let text = if hard_break {
+        let is_hard_break = line.ends_with(" +");
+        let text = if is_hard_break {
             line.trim_end_matches(" +")
         } else {
             line.as_str()
@@ -279,7 +279,7 @@ fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<Block>) {
             buffer.push(' ');
         }
         buffer.push_str(text);
-        if hard_break {
+        if is_hard_break {
             spans.extend(parse_inline(&buffer));
             spans.push(Span::LineBreak);
             buffer.clear();

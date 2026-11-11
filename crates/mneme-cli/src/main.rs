@@ -392,7 +392,7 @@ fn transport(command: TransportCommand) -> Result<ExitCode, CliError> {
 fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
     match command {
         RecordCommand::Validate { files } => {
-            let mut failed = false;
+            let mut is_failed = false;
             for file in &files {
                 let text = read_input(Some(file))?;
                 let document = decode_document(&text).map_err(diagnostic_error)?;
@@ -409,13 +409,13 @@ fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
                         }
                     }
                     Err(diagnostics) => {
-                        failed = true;
+                        is_failed = true;
                         eprintln!("{file}: validation failed");
                         eprintln!("{}", render_diagnostics(&diagnostics));
                     }
                 }
             }
-            if failed {
+            if is_failed {
                 Ok(ExitCode::from(2))
             } else {
                 Ok(ExitCode::SUCCESS)
