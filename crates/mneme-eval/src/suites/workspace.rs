@@ -549,79 +549,77 @@ fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
         other => Err(format!("unknown workspace/recovery expectation {other:?}")),
     }
 }
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_publication(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "external-edit-diverges" => {
-            let (temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            let first = publications(root, case)?;
-            let outcome = workspace
-                .commit(command(
-                    base,
-                    "first-publication",
-                    drafts(root, case)?,
-                    source_blobs(root, case)?,
-                    first.clone(),
-                ))
-                .map_err(store_text)?;
-            if outcome.publications[0].state != mneme_store::PublicationState::Published {
-                return Err("first publication was not published".to_owned());
-            }
-            let path = &first[0].path;
-            mneme_store::blob::publish_working_file(temp.path(), path, b"external edit")
-                .map_err(store_text)?;
-            let second = mneme_store::PublicationDraft {
-                path: path.clone(),
-                expected_previous: Some(mneme_core::ContentDigest::of_source_bytes(
-                    &first[0].bytes,
-                )),
-                bytes: b"version two".to_vec(),
-            };
-            let outcome = workspace
-                .commit(command(
-                    workspace.current_revision().map_err(store_text)?,
-                    "second-publication",
-                    Vec::new(),
-                    Vec::new(),
-                    vec![second],
-                ))
-                .map_err(store_text)?;
-            if outcome.publications[0].state != mneme_store::PublicationState::Diverged {
-                return Err(format!(
-                    "expected divergence, found {:?}",
-                    outcome.publications[0].state
-                ));
-            }
-            let bytes =
-                mneme_store::blob::read_working_file(temp.path(), path).map_err(store_text)?;
-            if bytes.as_deref() != Some(b"external edit") {
-                return Err("an external edit was overwritten".to_owned());
-            }
-            let committed = mneme_core::ContentDigest::of_source_bytes(b"version two");
-            if mneme_store::blob::read(temp.path(), committed).map_err(store_text)?
-                != b"version two"
-            {
-                return Err("committed publication payload was not retained".to_owned());
-            }
-            Ok(())
-        }
-        "path-escapes" => {
-            let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            let result = workspace.commit(command(
-                base,
-                "escape",
-                drafts(root, case)?,
-                source_blobs(root, case)?,
-                publications(root, case)?,
-            ));
-            expect_error(result, "path-escapes")
-        }
+        "external-edit-diverges" => external_edit_case(root, case),
+        "path-escapes" => path_escape_case(root, case),
         other => Err(format!(
             "unknown workspace/publication expectation {other:?}"
         )),
     }
+}
+
+fn external_edit_case(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    let first = publications(root, case)?;
+    let outcome = workspace
+        .commit(command(
+            base,
+            "first-publication",
+            drafts(root, case)?,
+            source_blobs(root, case)?,
+            first.clone(),
+        ))
+        .map_err(store_text)?;
+    if outcome.publications[0].state != mneme_store::PublicationState::Published {
+        return Err("first publication was not published".to_owned());
+    }
+    let path = &first[0].path;
+    mneme_store::blob::publish_working_file(temp.path(), path, b"external edit")
+        .map_err(store_text)?;
+    let second = mneme_store::PublicationDraft {
+        path: path.clone(),
+        expected_previous: Some(mneme_core::ContentDigest::of_source_bytes(&first[0].bytes)),
+        bytes: b"version two".to_vec(),
+    };
+    let outcome = workspace
+        .commit(command(
+            workspace.current_revision().map_err(store_text)?,
+            "second-publication",
+            Vec::new(),
+            Vec::new(),
+            vec![second],
+        ))
+        .map_err(store_text)?;
+    if outcome.publications[0].state != mneme_store::PublicationState::Diverged {
+        return Err(format!(
+            "expected divergence, found {:?}",
+            outcome.publications[0].state
+        ));
+    }
+    let bytes = mneme_store::blob::read_working_file(temp.path(), path).map_err(store_text)?;
+    if bytes.as_deref() != Some(b"external edit") {
+        return Err("an external edit was overwritten".to_owned());
+    }
+    let committed = mneme_core::ContentDigest::of_source_bytes(b"version two");
+    if mneme_store::blob::read(temp.path(), committed).map_err(store_text)? != b"version two" {
+        return Err("committed publication payload was not retained".to_owned());
+    }
+    Ok(())
+}
+
+fn path_escape_case(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    let result = workspace.commit(command(
+        base,
+        "escape",
+        drafts(root, case)?,
+        source_blobs(root, case)?,
+        publications(root, case)?,
+    ));
+    expect_error(result, "path-escapes")
 }
 fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {

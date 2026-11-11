@@ -280,7 +280,6 @@ impl Vault {
     /// working file is reused only when it is byte-identical to the initial
     /// source, so an interrupted creation can be retried without overwriting
     /// someone else's file.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn create_note(&self, title: &str) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
         let path = format!("{}.adoc", slug(&title));
@@ -292,14 +291,7 @@ impl Vault {
                 Box::new(mneme_store::NoFaults),
             ),
         )?;
-        if mneme_doc::Documents::new(&mut workspace)
-            .document_by_path(&path)?
-            .is_some()
-        {
-            return Err(crate::model::UiError::Conflict(format!(
-                "a note already exists at {path}"
-            )));
-        }
+        ensure_available(&path, &mut workspace)?;
         let working = self.root.join("working").join(&path);
         match std::fs::read(&working) {
             Ok(bytes) if bytes == initial.as_bytes() => {}
@@ -421,7 +413,6 @@ impl Vault {
         Ok(view)
     }
 
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn move_note(
         &self,
         document: mneme_core::RecordId,
@@ -493,12 +484,7 @@ impl Vault {
                 Err(error) => return Err(crate::model::UiError::Io(error.to_string())),
             }
         }
-        Ok(NoteChange {
-            document,
-            title: title.unwrap_or(current_title),
-            path: path.to_owned(),
-            revision: revision.workspace_revision,
-        })
+        note_change(document, path, title, current_title, revision)
     }
 
     /// Search titles, paths, and committed sources under explicit bounds.
@@ -737,6 +723,36 @@ impl Vault {
             truncated: is_truncated,
         })
     }
+}
+
+fn ensure_available(
+    path: &str,
+    workspace: &mut mneme_store::Workspace,
+) -> Result<(), crate::model::UiError> {
+    if mneme_doc::Documents::new(workspace)
+        .document_by_path(path)?
+        .is_some()
+    {
+        return Err(crate::model::UiError::Conflict(format!(
+            "a note already exists at {path}"
+        )));
+    }
+    Ok(())
+}
+
+fn note_change(
+    document: mneme_core::RecordId,
+    path: &str,
+    title: Option<String>,
+    current_title: String,
+    revision: mneme_doc::DocumentRevision,
+) -> Result<NoteChange, crate::model::UiError> {
+    Ok(NoteChange {
+        document,
+        title: title.unwrap_or(current_title),
+        path: path.to_owned(),
+        revision: revision.workspace_revision,
+    })
 }
 
 /// One parsed wiki link before resolution.

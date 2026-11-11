@@ -262,20 +262,9 @@ fn add_graph(harness: &mut Harness) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
     harness.add_entity("assertion-entity", rid(0x10), &scope(), "A")?;
-    let source_bytes = b"= Source A\n\nExact source A.\n";
-    let (source_record, source_blob) = mneme_memory::build_source(
-        rid(0x20),
-        rev(0x21),
-        &scope(),
-        source_bytes,
-        "text/asciidoc",
-        Some(rid(0x10)),
-        Some("a.adoc"),
-    )
-    .map_err(memory_text)?;
+    let (source_record, source_blob) = build_source_fixture()?;
     harness.commit("sources", vec![source_record], vec![source_blob])?;
     let span = mneme_core::SourceSpan::new(0, 10).expect("span");
     let evidence = mneme_memory::build_evidence(
@@ -340,6 +329,22 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
     harness.commit("accept", vec![decision, accepted], Vec::new())
 }
 
+fn build_source_fixture() -> Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft), String>
+{
+    let source_bytes = b"= Source A\n\nExact source A.\n";
+    let (source_record, source_blob) = mneme_memory::build_source(
+        rid(0x20),
+        rev(0x21),
+        &scope(),
+        source_bytes,
+        "text/asciidoc",
+        Some(rid(0x10)),
+        Some("a.adoc"),
+    )
+    .map_err(memory_text)?;
+    Ok((source_record, source_blob))
+}
+
 fn claim_bundle() -> mneme_datalog::RuleBundle {
     mneme_datalog::RuleBundle::new(
         "base",
@@ -363,615 +368,596 @@ fn claim_bundle() -> mneme_datalog::RuleBundle {
     )
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "positive-recursive-and-scoped" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            harness.add_entity("entity-d", rid(0x13), &other_scope(), "D")?;
-            harness.add_relation("edge-cd", rid(0x22), &other_scope(), rid(0x12), rid(0x13))?;
-            let build = harness.build(
-                path_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            if build.status != mneme_datalog::ExecutionStatus::Complete
-                || build.context.scope != scope()
-            {
-                return Err("build did not complete in the authorized scope".to_owned());
-            }
-            let result = harness.query(&build, mneme_datalog::Query::all("path", 100))?;
-            if result.rows.len() != 3 || !result.exhaustive {
-                return Err(format!("unexpected path rows: {}", result.rows.len()));
-            }
-            if result
-                .rows
-                .iter()
-                .any(|row| row.values == vec![rid(0x10).to_value(), rid(0x13).to_value()])
-            {
-                return Err("excluded-scope relation leaked into derived rows".to_owned());
-            }
-            if result.rows.iter().any(|row| {
-                row.supports.iter().any(|support| {
-                    support
-                        .premises
-                        .iter()
-                        .any(|premise| premise.canonical.is_none())
-                })
-            }) {
-                return Err("derived support lacks canonical ancestry".to_owned());
-            }
-            Ok(())
-        }
-        "generative-head-rejected" => {
-            let generated = mneme_datalog::Rule::new(
-                "grow",
-                atom("grow", vec![var("next")]),
-                vec![mneme_datalog::Literal::Positive(atom(
-                    "relation",
-                    vec![
-                        constant(mneme_core::Value::symbol("depends")),
-                        var("x"),
-                        var("y"),
-                    ],
-                ))],
-            );
-            let diagnostics = bundle(vec![generated], &[])
-                .validate()
-                .expect_err("generative head must be rejected");
-            if !diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "unsafe-head-variable")
-            {
-                return Err("unbound generative head was not rejected".to_owned());
-            }
-            Ok(())
-        }
-        "computed-body-recursion-refused" => {
-            let generated = mneme_datalog::Rule::new(
-                "grow",
-                atom("grow", vec![var("next")]),
-                vec![
-                    mneme_datalog::Literal::Positive(atom("grow", vec![var("current")])),
-                    mneme_datalog::Literal::Compare {
-                        op: mneme_datalog::CompareOp::Lt,
-                        left: var("current"),
-                        right: constant(mneme_core::Value::string("aaaaa")),
-                    },
-                ],
-            );
-            let diagnostics = bundle(vec![generated], &[])
-                .validate()
-                .expect_err("computed head must be rejected");
-            if !diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "unsafe-head-variable")
-            {
-                return Err("computed-body recursion was not refused".to_owned());
-            }
-            Ok(())
-        }
-        "publication-recheck-rejects-stale-and-invalid" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            let projection_name = format!("datalog:base:{}", scope());
-            let revision = harness.workspace.current_revision().map_err(store_text)?;
-            let invalid = bundle(
-                vec![mneme_datalog::Rule::new(
-                    "unsafe",
-                    atom("out", vec![var("unbound")]),
-                    vec![mneme_datalog::Literal::Positive(atom(
-                        "relation",
-                        vec![
-                            constant(mneme_core::Value::symbol("depends")),
-                            var("x"),
-                            var("y"),
-                        ],
-                    ))],
-                )],
-                &[],
-            );
-            let invalid_result = {
-                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
-                service.build(mneme_datalog::BuildRequest {
-                    actor: "evaluation-runner".to_owned(),
-                    scope: scope(),
-                    revision,
-                    bundle: invalid,
-                    limits: mneme_datalog::Limits {
-                        max_work: 100_000,
-                        max_time_ms: 2_000,
-                        max_result_rows: 1_000,
-                        max_supports_per_fact: 8,
-                        max_recursion_depth: 32,
-                    },
-                    publish: true,
-                    incomplete_extents: std::collections::BTreeSet::new(),
-                    cancellation: None,
-                })
-            };
-            if !matches!(
-                invalid_result,
-                Err(mneme_datalog::DatalogError::InvalidBundle(_))
-            ) {
-                return Err("invalid bundle did not fail before publication".to_owned());
-            }
-            if harness
-                .workspace
-                .projection(&projection_name)
-                .map_err(store_text)?
-                .is_some()
-            {
-                return Err("invalid build published a projection".to_owned());
-            }
-            let build = {
-                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
-                let build = service
-                    .build(mneme_datalog::BuildRequest {
-                        actor: "evaluation-runner".to_owned(),
-                        scope: scope(),
-                        revision,
-                        bundle: path_bundle(),
-                        limits: mneme_datalog::Limits {
-                            max_work: 100_000,
-                            max_time_ms: 2_000,
-                            max_result_rows: 1_000,
-                            max_supports_per_fact: 8,
-                            max_recursion_depth: 32,
-                        },
-                        publish: false,
-                        incomplete_extents: std::collections::BTreeSet::new(),
-                        cancellation: None,
-                    })
-                    .map_err(datalog_text)?;
-                service.publish_build(&build).map_err(datalog_text)?;
-                build
-            };
-            let published = harness
-                .workspace
-                .projection(&projection_name)
-                .map_err(store_text)?
-                .expect("published projection");
-            if published.revision != build.context.served_revision {
-                return Err("published projection names another revision".to_owned());
-            }
-            harness
-                .workspace
-                .advance_eligibility_barrier()
-                .map_err(store_text)?;
-            let stale = {
-                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
-                service.publish_build(&build)
-            };
-            if !matches!(
-                stale,
-                Err(mneme_datalog::DatalogError::Store(
-                    mneme_store::StoreError::BarrierAdvanced { .. }
-                ))
-            ) {
-                return Err("stale build was republished across a barrier".to_owned());
-            }
-            let unchanged = harness
-                .workspace
-                .projection(&projection_name)
-                .map_err(store_text)?
-                .expect("existing projection");
-            if unchanged.revision != published.revision {
-                return Err("stale publication replaced the prior projection".to_owned());
-            }
-            Ok(())
-        }
+        "positive-recursive-and-scoped" => extracted_9(),
+        "generative-head-rejected" => extracted_8(),
+        "computed-body-recursion-refused" => extracted_7(),
+        "publication-recheck-rejects-stale-and-invalid" => extracted_6(),
         other => Err(format!("unknown datalog/rules expectation {other:?}")),
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
-    match case.expect.as_str() {
-        "negative-requires-complete-extent" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            let negation_rule = mneme_datalog::Rule::new(
-                "isolated",
-                atom("isolated", vec![var("x")]),
+fn extracted_9() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    harness.add_entity("entity-d", rid(0x13), &other_scope(), "D")?;
+    harness.add_relation("edge-cd", rid(0x22), &other_scope(), rid(0x12), rid(0x13))?;
+    let build = harness.build(
+        path_bundle(),
+        std::collections::BTreeSet::new(),
+        test_limits(),
+    )?;
+    if build.status != mneme_datalog::ExecutionStatus::Complete || build.context.scope != scope() {
+        return Err("build did not complete in the authorized scope".to_owned());
+    }
+    let result = harness.query(&build, mneme_datalog::Query::all("path", 100))?;
+    if result.rows.len() != 3 || !result.exhaustive {
+        return Err(format!("unexpected path rows: {}", result.rows.len()));
+    }
+    if result
+        .rows
+        .iter()
+        .any(|row| row.values == vec![rid(0x10).to_value(), rid(0x13).to_value()])
+    {
+        return Err("excluded-scope relation leaked into derived rows".to_owned());
+    }
+    if result.rows.iter().any(|row| {
+        row.supports.iter().any(|support| {
+            support
+                .premises
+                .iter()
+                .any(|premise| premise.canonical.is_none())
+        })
+    }) {
+        return Err("derived support lacks canonical ancestry".to_owned());
+    }
+    Ok(())
+}
+
+fn extracted_8() -> Result<(), String> {
+    let generated = mneme_datalog::Rule::new(
+        "grow",
+        atom("grow", vec![var("next")]),
+        vec![mneme_datalog::Literal::Positive(atom(
+            "relation",
+            vec![
+                constant(mneme_core::Value::symbol("depends")),
+                var("x"),
+                var("y"),
+            ],
+        ))],
+    );
+    let diagnostics = bundle(vec![generated], &[])
+        .validate()
+        .expect_err("generative head must be rejected");
+    if !diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "unsafe-head-variable")
+    {
+        return Err("unbound generative head was not rejected".to_owned());
+    }
+    Ok(())
+}
+
+fn extracted_7() -> Result<(), String> {
+    let generated = mneme_datalog::Rule::new(
+        "grow",
+        atom("grow", vec![var("next")]),
+        vec![
+            mneme_datalog::Literal::Positive(atom("grow", vec![var("current")])),
+            mneme_datalog::Literal::Compare {
+                op: mneme_datalog::CompareOp::Lt,
+                left: var("current"),
+                right: constant(mneme_core::Value::string("aaaaa")),
+            },
+        ],
+    );
+    let diagnostics = bundle(vec![generated], &[])
+        .validate()
+        .expect_err("computed head must be rejected");
+    if !diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == "unsafe-head-variable")
+    {
+        return Err("computed-body recursion was not refused".to_owned());
+    }
+    Ok(())
+}
+
+fn extracted_6() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    let projection_name = format!("datalog:base:{}", scope());
+    let revision = harness.workspace.current_revision().map_err(store_text)?;
+    let invalid = bundle(
+        vec![mneme_datalog::Rule::new(
+            "unsafe",
+            atom("out", vec![var("unbound")]),
+            vec![mneme_datalog::Literal::Positive(atom(
+                "relation",
                 vec![
-                    mneme_datalog::Literal::Positive(atom(
-                        "entity",
-                        vec![var("x"), var("t"), var("l")],
-                    )),
-                    mneme_datalog::Literal::Negative(atom(
-                        "relation",
-                        vec![
-                            constant(mneme_core::Value::symbol("depends")),
-                            var("x"),
-                            var("x"),
-                        ],
-                    )),
+                    constant(mneme_core::Value::symbol("depends")),
+                    var("x"),
+                    var("y"),
                 ],
-            );
-            let rules = bundle(vec![negation_rule], &["relation"]);
-            let build = harness.build(
-                rules.clone(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let complete = harness.query(
-                &build,
-                mneme_datalog::Query {
-                    predicate: "isolated".to_owned(),
-                    constants: vec![Some(rid(0x99).to_value())],
-                    limit: 10,
-                    allow_stale: false,
-                    cancellation: None,
-                },
-            )?;
-            if !complete.rows.is_empty() || !complete.absence_established {
-                return Err("complete absent result did not establish absence".to_owned());
-            }
-            let incomplete = harness.build(
-                rules,
-                std::collections::BTreeSet::from(["relation".to_owned()]),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let result = harness.query(
-                &incomplete,
-                mneme_datalog::Query {
-                    predicate: "isolated".to_owned(),
-                    constants: vec![Some(rid(0x99).to_value())],
-                    limit: 10,
-                    allow_stale: false,
-                    cancellation: None,
-                },
-            )?;
-            if !result.rows.is_empty() || result.absence_established || result.exhaustive {
-                return Err("incomplete extent established absence".to_owned());
-            }
-            if !result.coverage.iter().any(|coverage| {
-                coverage.predicate == "isolated"
-                    && coverage.status == mneme_datalog::CoverageStatus::Incomplete
-            }) {
-                return Err("incomplete coverage was not reported".to_owned());
-            }
-            Ok(())
-        }
-        "forget-invalidates-projection" => {
-            let mut harness = Harness::new()?;
-            add_assertion_support(&mut harness)?;
-            let old = harness.build(
-                claim_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let before = harness.query(
-                &old,
-                mneme_datalog::Query {
-                    predicate: "claim".to_owned(),
-                    constants: vec![
-                        Some(rid(0x10).to_value()),
-                        Some(mneme_core::Value::string("retained")),
-                    ],
-                    limit: 10,
-                    allow_stale: false,
-                    cancellation: None,
-                },
-            )?;
-            if before.rows.len() != 1 {
-                return Err("accepted claim was not projected".to_owned());
-            }
-            let request = mneme_retention::RetentionRequest {
+            ))],
+        )],
+        &[],
+    );
+    let invalid_result = {
+        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        service.build(mneme_datalog::BuildRequest {
+            actor: "evaluation-runner".to_owned(),
+            scope: scope(),
+            revision,
+            bundle: invalid,
+            limits: test_limits(),
+            publish: true,
+            incomplete_extents: std::collections::BTreeSet::new(),
+            cancellation: None,
+        })
+    };
+    if !matches!(
+        invalid_result,
+        Err(mneme_datalog::DatalogError::InvalidBundle(_))
+    ) {
+        return Err("invalid bundle did not fail before publication".to_owned());
+    }
+    if harness
+        .workspace
+        .projection(&projection_name)
+        .map_err(store_text)?
+        .is_some()
+    {
+        return Err("invalid build published a projection".to_owned());
+    }
+    publish_and_barrier(harness, projection_name, revision)?;
+    Ok(())
+}
+
+fn publish_and_barrier(
+    mut harness: Harness,
+    projection_name: String,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> Result<(), String> {
+    let build = {
+        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        let build = service
+            .build(mneme_datalog::BuildRequest {
                 actor: "evaluation-runner".to_owned(),
                 scope: scope(),
-                base_revision: harness.workspace.current_revision().map_err(store_text)?,
-                idempotency_key: "forget-source-a".to_owned(),
-                operation: mneme_retention::OperationKind::Forget,
-                selector: mneme_retention::Selector::Source(rid(0x20)),
-                effective: None,
-                policy: mneme_retention::RetentionPolicy {
-                    version: mneme_retention::POLICY_VERSION.to_owned(),
-                    retain_assertion_after_prune: true,
-                    block_content_replay: true,
-                    retain_withdrawn_evidence_metadata: true,
-                },
-            };
-            mneme_retention::Retention::new(&mut harness.workspace)
-                .execute(request)
-                .map_err(retention_text)?;
-            let rebuilt = harness.build(
-                claim_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let after = harness.query(&rebuilt, mneme_datalog::Query::all("claim", 10))?;
-            if !after.rows.is_empty() {
-                return Err("forgotten source still produced projection rows".to_owned());
-            }
-            let publish = {
-                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
-                service.publish_build(&old)
-            };
-            if !matches!(
-                publish,
-                Err(mneme_datalog::DatalogError::Store(
-                    mneme_store::StoreError::BarrierAdvanced { .. }
-                ))
-            ) {
-                return Err("forgotten source build was published".to_owned());
-            }
-            let stale = harness.query_raw(&old, mneme_datalog::Query::all("claim", 10));
-            if !matches!(
-                stale,
-                Err(mneme_datalog::DatalogError::Store(
-                    mneme_store::StoreError::BarrierAdvanced { .. }
-                ))
-            ) {
-                return Err("stale projection was served across a forget barrier".to_owned());
-            }
-            Ok(())
-        }
-        "serialization-distinguishes-empty-incomplete-truncated" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            let complete_build = harness.build(
-                path_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let empty = harness.query(
-                &complete_build,
-                mneme_datalog::Query {
-                    predicate: "path".to_owned(),
-                    constants: vec![Some(rid(0x99).to_value()), Some(rid(0x98).to_value())],
-                    limit: 10,
-                    allow_stale: false,
-                    cancellation: None,
-                },
-            )?;
-            if !empty.absence_established {
-                return Err("complete empty result did not establish absence".to_owned());
-            }
-            let truncated = harness.query(&complete_build, mneme_datalog::Query::all("path", 1))?;
-            if !truncated.truncated || truncated.exhaustive {
-                return Err("row-limited result was not marked truncated".to_owned());
-            }
-            let negation_rule = mneme_datalog::Rule::new(
-                "isolated",
-                atom("isolated", vec![var("x")]),
-                vec![
-                    mneme_datalog::Literal::Positive(atom(
-                        "entity",
-                        vec![var("x"), var("t"), var("l")],
-                    )),
-                    mneme_datalog::Literal::Negative(atom(
-                        "relation",
-                        vec![
-                            constant(mneme_core::Value::symbol("depends")),
-                            var("x"),
-                            var("x"),
-                        ],
-                    )),
-                ],
-            );
-            let rules = bundle(vec![negation_rule], &["relation"]);
-            let incomplete = harness.build(
-                rules,
-                std::collections::BTreeSet::from(["relation".to_owned()]),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let incomplete =
-                harness.query(&incomplete, mneme_datalog::Query::all("isolated", 10))?;
-            if incomplete.exhaustive || incomplete.absence_established {
-                return Err("incomplete result claimed exhaustiveness or absence".to_owned());
-            }
-            let encoded = [
-                mneme_core::binary::encode(&empty.summary_value()),
-                mneme_core::binary::encode(&incomplete.summary_value()),
-                mneme_core::binary::encode(&truncated.summary_value()),
-            ];
-            if encoded[0] == encoded[1] || encoded[0] == encoded[2] || encoded[1] == encoded[2] {
-                return Err("result summaries are not distinguishable".to_owned());
-            }
-            Ok(())
-        }
+                revision,
+                bundle: path_bundle(),
+                limits: test_limits(),
+                publish: false,
+                incomplete_extents: std::collections::BTreeSet::new(),
+                cancellation: None,
+            })
+            .map_err(datalog_text)?;
+        service.publish_build(&build).map_err(datalog_text)?;
+        build
+    };
+    let published = harness
+        .workspace
+        .projection(&projection_name)
+        .map_err(store_text)?
+        .expect("published projection");
+    if published.revision != build.context.served_revision {
+        return Err("published projection names another revision".to_owned());
+    }
+    harness
+        .workspace
+        .advance_eligibility_barrier()
+        .map_err(store_text)?;
+    let stale = {
+        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        service.publish_build(&build)
+    };
+    if !matches!(
+        stale,
+        Err(mneme_datalog::DatalogError::Store(
+            mneme_store::StoreError::BarrierAdvanced { .. }
+        ))
+    ) {
+        return Err("stale build was republished across a barrier".to_owned());
+    }
+    let unchanged = harness
+        .workspace
+        .projection(&projection_name)
+        .map_err(store_text)?
+        .expect("existing projection");
+    if unchanged.revision != published.revision {
+        return Err("stale publication replaced the prior projection".to_owned());
+    }
+    Ok(())
+}
+
+fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+    match case.expect.as_str() {
+        "negative-requires-complete-extent" => extracted_5(),
+        "forget-invalidates-projection" => extracted_4(),
+        "serialization-distinguishes-empty-incomplete-truncated" => extracted_3(),
         other => Err(format!(
             "unknown datalog/completeness expectation {other:?}"
         )),
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+fn extracted_5() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    let negation_rule = mneme_datalog::Rule::new(
+        "isolated",
+        atom("isolated", vec![var("x")]),
+        vec![
+            mneme_datalog::Literal::Positive(atom("entity", vec![var("x"), var("t"), var("l")])),
+            mneme_datalog::Literal::Negative(atom(
+                "relation",
+                vec![
+                    constant(mneme_core::Value::symbol("depends")),
+                    var("x"),
+                    var("x"),
+                ],
+            )),
+        ],
+    );
+    let rules = bundle(vec![negation_rule], &["relation"]);
+    let build = harness.build(
+        rules.clone(),
+        std::collections::BTreeSet::new(),
+        test_limits(),
+    )?;
+    let complete = harness.query(
+        &build,
+        mneme_datalog::Query {
+            predicate: "isolated".to_owned(),
+            constants: vec![Some(rid(0x99).to_value())],
+            limit: 10,
+            allow_stale: false,
+            cancellation: None,
+        },
+    )?;
+    if !complete.rows.is_empty() || !complete.absence_established {
+        return Err("complete absent result did not establish absence".to_owned());
+    }
+    let incomplete = harness.build(
+        rules,
+        std::collections::BTreeSet::from(["relation".to_owned()]),
+        test_limits(),
+    )?;
+    let result = harness.query(
+        &incomplete,
+        mneme_datalog::Query {
+            predicate: "isolated".to_owned(),
+            constants: vec![Some(rid(0x99).to_value())],
+            limit: 10,
+            allow_stale: false,
+            cancellation: None,
+        },
+    )?;
+    if let Some(value) = incomplete_extent_check(result) {
+        return value;
+    }
+    Ok(())
+}
+
+fn incomplete_extent_check(result: mneme_datalog::QueryResult) -> Option<Result<(), String>> {
+    if !result.rows.is_empty() || result.absence_established || result.exhaustive {
+        return Some(Err("incomplete extent established absence".to_owned()));
+    }
+    if !result.coverage.iter().any(|coverage| {
+        coverage.predicate == "isolated"
+            && coverage.status == mneme_datalog::CoverageStatus::Incomplete
+    }) {
+        return Some(Err("incomplete coverage was not reported".to_owned()));
+    }
+    None
+}
+
+fn test_limits() -> mneme_datalog::Limits {
+    mneme_datalog::Limits {
+        max_work: 100_000,
+        max_time_ms: 2_000,
+        max_result_rows: 1_000,
+        max_supports_per_fact: 8,
+        max_recursion_depth: 32,
+    }
+}
+
+fn extracted_4() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_assertion_support(&mut harness)?;
+    let old = harness.build(
+        claim_bundle(),
+        std::collections::BTreeSet::new(),
+        test_limits(),
+    )?;
+    let before = harness.query(
+        &old,
+        mneme_datalog::Query {
+            predicate: "claim".to_owned(),
+            constants: vec![
+                Some(rid(0x10).to_value()),
+                Some(mneme_core::Value::string("retained")),
+            ],
+            limit: 10,
+            allow_stale: false,
+            cancellation: None,
+        },
+    )?;
+    if let Some(value) = accepted_claim_check(before) {
+        return value;
+    }
+    let request = mneme_retention::RetentionRequest {
+        actor: "evaluation-runner".to_owned(),
+        scope: scope(),
+        base_revision: harness.workspace.current_revision().map_err(store_text)?,
+        idempotency_key: "forget-source-a".to_owned(),
+        operation: mneme_retention::OperationKind::Forget,
+        selector: mneme_retention::Selector::Source(rid(0x20)),
+        effective: None,
+        policy: mneme_retention::RetentionPolicy {
+            version: mneme_retention::POLICY_VERSION.to_owned(),
+            retain_assertion_after_prune: true,
+            block_content_replay: true,
+            retain_withdrawn_evidence_metadata: true,
+        },
+    };
+    mneme_retention::Retention::new(&mut harness.workspace)
+        .execute(request)
+        .map_err(retention_text)?;
+    let rebuilt = harness.build(
+        claim_bundle(),
+        std::collections::BTreeSet::new(),
+        test_limits(),
+    )?;
+    let after = harness.query(&rebuilt, mneme_datalog::Query::all("claim", 10))?;
+    if !after.rows.is_empty() {
+        return Err("forgotten source still produced projection rows".to_owned());
+    }
+    let publish = {
+        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        service.publish_build(&old)
+    };
+    if let Some(value) = publish_guard(publish) {
+        return value;
+    }
+    if let Some(value) = stale_projection_check(harness, old) {
+        return value;
+    }
+    Ok(())
+}
+
+fn accepted_claim_check(before: mneme_datalog::QueryResult) -> Option<Result<(), String>> {
+    if before.rows.len() != 1 {
+        return Some(Err("accepted claim was not projected".to_owned()));
+    }
+    None
+}
+
+fn publish_guard(publish: Result<(), mneme_datalog::DatalogError>) -> Option<Result<(), String>> {
+    if !matches!(
+        publish,
+        Err(mneme_datalog::DatalogError::Store(
+            mneme_store::StoreError::BarrierAdvanced { .. }
+        ))
+    ) {
+        return Some(Err("forgotten source build was published".to_owned()));
+    }
+    None
+}
+
+fn stale_projection_check(
+    mut harness: Harness,
+    old: mneme_datalog::DatalogBuild,
+) -> Option<Result<(), String>> {
+    let stale = harness.query_raw(&old, mneme_datalog::Query::all("claim", 10));
+    if !matches!(
+        stale,
+        Err(mneme_datalog::DatalogError::Store(
+            mneme_store::StoreError::BarrierAdvanced { .. }
+        ))
+    ) {
+        return Some(Err(
+            "stale projection was served across a forget barrier".to_owned()
+        ));
+    }
+    None
+}
+
+fn extracted_3() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    let complete_build = harness.build(
+        path_bundle(),
+        std::collections::BTreeSet::new(),
+        test_limits(),
+    )?;
+    let empty = harness.query(
+        &complete_build,
+        mneme_datalog::Query {
+            predicate: "path".to_owned(),
+            constants: vec![Some(rid(0x99).to_value()), Some(rid(0x98).to_value())],
+            limit: 10,
+            allow_stale: false,
+            cancellation: None,
+        },
+    )?;
+    if !empty.absence_established {
+        return Err("complete empty result did not establish absence".to_owned());
+    }
+    let truncated = harness.query(&complete_build, mneme_datalog::Query::all("path", 1))?;
+    if !truncated.truncated || truncated.exhaustive {
+        return Err("row-limited result was not marked truncated".to_owned());
+    }
+    let negation_rule = mneme_datalog::Rule::new(
+        "isolated",
+        atom("isolated", vec![var("x")]),
+        vec![
+            mneme_datalog::Literal::Positive(atom("entity", vec![var("x"), var("t"), var("l")])),
+            mneme_datalog::Literal::Negative(atom(
+                "relation",
+                vec![
+                    constant(mneme_core::Value::symbol("depends")),
+                    var("x"),
+                    var("x"),
+                ],
+            )),
+        ],
+    );
+    let rules = bundle(vec![negation_rule], &["relation"]);
+    let incomplete = harness.build(
+        rules,
+        std::collections::BTreeSet::from(["relation".to_owned()]),
+        test_limits(),
+    )?;
+    let incomplete = harness.query(&incomplete, mneme_datalog::Query::all("isolated", 10))?;
+    if incomplete.exhaustive || incomplete.absence_established {
+        return Err("incomplete result claimed exhaustiveness or absence".to_owned());
+    }
+    let encoded = [
+        mneme_core::binary::encode(&empty.summary_value()),
+        mneme_core::binary::encode(&incomplete.summary_value()),
+        mneme_core::binary::encode(&truncated.summary_value()),
+    ];
+    if encoded[0] == encoded[1] || encoded[0] == encoded[2] || encoded[1] == encoded[2] {
+        return Err("result summaries are not distinguishable".to_owned());
+    }
+    Ok(())
+}
+
 fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "timeout-and-row-cap-no-absence" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            let timed = harness.build(
-                path_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 0,
-                    ..mneme_datalog::Limits {
-                        max_work: 100_000,
-                        max_time_ms: 2_000,
-                        max_result_rows: 1_000,
-                        max_supports_per_fact: 8,
-                        max_recursion_depth: 32,
-                    }
-                },
-            )?;
-            if timed.status != mneme_datalog::ExecutionStatus::Timeout {
-                return Err(format!("expected timeout build, got {:?}", timed.status));
-            }
-            if timed.limits.max_work != 0 || timed.work == 0 {
-                return Err(format!(
-                    "timeout envelope is not truthful: work {} limit {}",
-                    timed.work, timed.limits.max_work
-                ));
-            }
-            let absent = harness.query(
-                &timed,
-                mneme_datalog::Query {
-                    predicate: "path".to_owned(),
-                    constants: vec![Some(rid(0x99).to_value()), Some(rid(0x98).to_value())],
-                    limit: 10,
-                    allow_stale: false,
-                    cancellation: None,
-                },
-            )?;
-            if !absent.rows.is_empty() || absent.absence_established || absent.exhaustive {
-                return Err("timed-out query established absence".to_owned());
-            }
-            if absent.work != timed.work {
-                return Err("timed-out query reported different work than its build".to_owned());
-            }
-            let build = harness.build(
-                path_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_work: 100_000,
-                    max_time_ms: 2_000,
-                    max_result_rows: 1_000,
-                    max_supports_per_fact: 8,
-                    max_recursion_depth: 32,
-                },
-            )?;
-            let capped = harness.query(&build, mneme_datalog::Query::all("path", 1))?;
-            if capped.rows.len() != 1
-                || !capped.truncated
-                || capped.exhaustive
-                || capped.absence_established
-            {
-                return Err("row cap did not remain non-exhaustive".to_owned());
-            }
-            if capped.work != build.work || capped.work > build.limits.max_work {
-                return Err("row-cap query work escaped its build envelope".to_owned());
-            }
-            Ok(())
-        }
-        "cancellation-is-not-completion" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-            let revision = harness.workspace.current_revision().map_err(store_text)?;
-            let build = {
-                let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
-                service
-                    .build(mneme_datalog::BuildRequest {
-                        actor: "evaluation-runner".to_owned(),
-                        scope: scope(),
-                        revision,
-                        bundle: path_bundle(),
-                        limits: mneme_datalog::Limits {
-                            max_work: 100_000,
-                            max_time_ms: 2_000,
-                            max_result_rows: 1_000,
-                            max_supports_per_fact: 8,
-                            max_recursion_depth: 32,
-                        },
-                        publish: false,
-                        incomplete_extents: std::collections::BTreeSet::new(),
-                        cancellation: Some(cancellation),
-                    })
-                    .map_err(datalog_text)?
-            };
-            if build.status != mneme_datalog::ExecutionStatus::Cancelled
-                || build.work > build.limits.max_work
-            {
-                return Err(format!(
-                    "cancelled build was not bounded: status {:?}, work {}",
-                    build.status, build.work
-                ));
-            }
-            let result = harness.query(&build, mneme_datalog::Query::all("path", 10))?;
-            if result.status != mneme_datalog::ExecutionStatus::Cancelled
-                || !result.rows.is_empty()
-                || result.exhaustive
-                || result.absence_established
-                || result.work != build.work
-            {
-                return Err("cancelled build produced a successful query".to_owned());
-            }
-            Ok(())
-        }
-        "recursion-depth-exhaustion-no-absence" => {
-            let mut harness = Harness::new()?;
-            add_graph(&mut harness)?;
-            let build = harness.build(
-                path_bundle(),
-                std::collections::BTreeSet::new(),
-                mneme_datalog::Limits {
-                    max_recursion_depth: 0,
-                    ..mneme_datalog::Limits {
-                        max_work: 100_000,
-                        max_time_ms: 2_000,
-                        max_result_rows: 1_000,
-                        max_supports_per_fact: 8,
-                        max_recursion_depth: 32,
-                    }
-                },
-            )?;
-            if build.status != mneme_datalog::ExecutionStatus::Partial {
-                return Err(format!(
-                    "expected partial depth exhaustion, got {:?}",
-                    build.status
-                ));
-            }
-            let result = harness.query(&build, mneme_datalog::Query::all("path", 10))?;
-            if result.exhaustive || result.absence_established {
-                return Err("depth exhaustion claimed completeness or absence".to_owned());
-            }
-            if !result.coverage.iter().any(|coverage| {
-                coverage.predicate == "path"
-                    && coverage.status == mneme_datalog::CoverageStatus::Incomplete
-            }) {
-                return Err("depth exhaustion did not mark path coverage incomplete".to_owned());
-            }
-            Ok(())
-        }
+        "timeout-and-row-cap-no-absence" => extracted_2(),
+        "cancellation-is-not-completion" => extracted_1(),
+        "recursion-depth-exhaustion-no-absence" => extracted_0(),
         other => Err(format!("unknown datalog/limits expectation {other:?}")),
     }
+}
+
+fn extracted_2() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    let timed = harness.build(
+        path_bundle(),
+        std::collections::BTreeSet::new(),
+        mneme_datalog::Limits {
+            max_work: 0,
+            ..test_limits()
+        },
+    )?;
+    if timed.status != mneme_datalog::ExecutionStatus::Timeout {
+        return Err(format!("expected timeout build, got {:?}", timed.status));
+    }
+    if timed.limits.max_work != 0 || timed.work == 0 {
+        return Err(format!(
+            "timeout envelope is not truthful: work {} limit {}",
+            timed.work, timed.limits.max_work
+        ));
+    }
+    let absent = harness.query(
+        &timed,
+        mneme_datalog::Query {
+            predicate: "path".to_owned(),
+            constants: vec![Some(rid(0x99).to_value()), Some(rid(0x98).to_value())],
+            limit: 10,
+            allow_stale: false,
+            cancellation: None,
+        },
+    )?;
+    if !absent.rows.is_empty() || absent.absence_established || absent.exhaustive {
+        return Err("timed-out query established absence".to_owned());
+    }
+    if absent.work != timed.work {
+        return Err("timed-out query reported different work than its build".to_owned());
+    }
+    let build = harness.build(
+        path_bundle(),
+        std::collections::BTreeSet::new(),
+        test_limits(),
+    )?;
+    let capped = harness.query(&build, mneme_datalog::Query::all("path", 1))?;
+    if capped.rows.len() != 1
+        || !capped.truncated
+        || capped.exhaustive
+        || capped.absence_established
+    {
+        return Err("row cap did not remain non-exhaustive".to_owned());
+    }
+    if capped.work != build.work || capped.work > build.limits.max_work {
+        return Err("row-cap query work escaped its build envelope".to_owned());
+    }
+    Ok(())
+}
+
+fn extracted_1() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let revision = harness.workspace.current_revision().map_err(store_text)?;
+    let build = {
+        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        service
+            .build(mneme_datalog::BuildRequest {
+                actor: "evaluation-runner".to_owned(),
+                scope: scope(),
+                revision,
+                bundle: path_bundle(),
+                limits: test_limits(),
+                publish: false,
+                incomplete_extents: std::collections::BTreeSet::new(),
+                cancellation: Some(cancellation),
+            })
+            .map_err(datalog_text)?
+    };
+    if build.status != mneme_datalog::ExecutionStatus::Cancelled
+        || build.work > build.limits.max_work
+    {
+        return Err(format!(
+            "cancelled build was not bounded: status {:?}, work {}",
+            build.status, build.work
+        ));
+    }
+    let result = harness.query(&build, mneme_datalog::Query::all("path", 10))?;
+    if result.status != mneme_datalog::ExecutionStatus::Cancelled
+        || !result.rows.is_empty()
+        || result.exhaustive
+        || result.absence_established
+        || result.work != build.work
+    {
+        return Err("cancelled build produced a successful query".to_owned());
+    }
+    Ok(())
+}
+
+fn extracted_0() -> Result<(), String> {
+    let mut harness = Harness::new()?;
+    add_graph(&mut harness)?;
+    let build = harness.build(
+        path_bundle(),
+        std::collections::BTreeSet::new(),
+        mneme_datalog::Limits {
+            max_recursion_depth: 0,
+            ..test_limits()
+        },
+    )?;
+    if build.status != mneme_datalog::ExecutionStatus::Partial {
+        return Err(format!(
+            "expected partial depth exhaustion, got {:?}",
+            build.status
+        ));
+    }
+    let result = harness.query(&build, mneme_datalog::Query::all("path", 10))?;
+    if result.exhaustive || result.absence_established {
+        return Err("depth exhaustion claimed completeness or absence".to_owned());
+    }
+    if !result.coverage.iter().any(|coverage| {
+        coverage.predicate == "path" && coverage.status == mneme_datalog::CoverageStatus::Incomplete
+    }) {
+        return Err("depth exhaustion did not mark path coverage incomplete".to_owned());
+    }
+    Ok(())
 }
 
 fn store_text(error: mneme_store::StoreError) -> String {

@@ -214,81 +214,96 @@ fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_promotion(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     let proposal = summary_proposal(&fixture);
     match case.expect.as_str() {
-        "supported-proposal-acceptance" => {
-            let mut registry = registry(&fixture, &proposal, false)?;
-            let outcome = registry.accept(acceptance(&registry, "promote-1")?);
-            if !matches!(
-                outcome,
-                mneme_consolidation::commands::CommandOutcome::Accepted { .. }
-            ) {
-                return Err(format!("supported proposal was not accepted: {outcome:?}"));
-            }
-            let inspection = registry.inspect("proposal-summary")?;
-            if !matches!(
-                inspection.proposal.disposition,
-                mneme_consolidation::ProposalDisposition::Accepted { .. }
-            ) || inspection.proposal_revision != 2
-            {
-                return Err("acceptance did not update the proposal exactly once".to_owned());
-            }
-            Ok(())
-        }
-        "stale-acceptance-conflict" => {
-            let mut registry = registry(&fixture, &proposal, false)?;
-            registry.current.base_revision =
-                mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]);
-            let outcome = registry.accept(acceptance(&registry, "stale-1")?);
-            if !matches!(
-                outcome,
-                mneme_consolidation::commands::CommandOutcome::Conflict {
-                    kind: mneme_consolidation::commands::ConflictKind::StaleBase,
-                    ..
-                }
-            ) {
-                return Err(format!("stale base was not refused: {outcome:?}"));
-            }
-            Ok(())
-        }
-        "repeated-acceptance-is-idempotent" => {
-            let mut registry = registry(&fixture, &proposal, false)?;
-            let command = acceptance(&registry, "repeat-1")?;
-            registry.accept(command.clone());
-            let before = registry.inspect("proposal-summary")?.proposal_revision;
-            let outcome = registry.accept(command);
-            if !matches!(
-                outcome,
-                mneme_consolidation::commands::CommandOutcome::PriorOutcome { .. }
-            ) || registry.inspect("proposal-summary")?.proposal_revision != before
-            {
-                return Err("repeated acceptance duplicated the outcome".to_owned());
-            }
-            Ok(())
-        }
-        "later-ingestion-does-not-supersede-authored" => {
-            let mut proposal = proposal;
-            proposal.operation = mneme_consolidation::ProposalOperation::Supersession(
-                mneme_consolidation::SupersessionProposal {
-                    prior: mneme_core::RecordId::from_bytes([0x40; 16]),
-                    prior_authority: mneme_consolidation::ProposalAuthority::Authored,
-                    replacement: mneme_core::Value::string("PostgreSQL"),
-                    reason: "newer import".to_owned(),
-                    basis: mneme_consolidation::SupersessionBasis::LaterIngestion,
-                },
-            );
-            if proposal.validate().is_ok() {
-                return Err("later ingestion superseded an authored assertion".to_owned());
-            }
-            Ok(())
-        }
+        "supported-proposal-acceptance" => supported_proposal_acceptance(&fixture, &proposal),
+        "stale-acceptance-conflict" => stale_acceptance_conflict(&fixture, &proposal),
+        "repeated-acceptance-is-idempotent" => repeated_acceptance(fixture, &proposal),
+        "later-ingestion-does-not-supersede-authored" => later_ingestion(proposal),
         other => Err(format!(
             "unknown consolidation/promotion expectation {other:?}"
         )),
     }
+}
+
+fn supported_proposal_acceptance(
+    fixture: &mneme_consolidation::ConsolidationFixture,
+    proposal: &mneme_consolidation::ConsolidationProposal,
+) -> Result<(), String> {
+    let mut registry = registry(fixture, proposal, false)?;
+    let outcome = registry.accept(acceptance(&registry, "promote-1")?);
+    if !matches!(
+        outcome,
+        mneme_consolidation::commands::CommandOutcome::Accepted { .. }
+    ) {
+        return Err(format!("supported proposal was not accepted: {outcome:?}"));
+    }
+    let inspection = registry.inspect("proposal-summary")?;
+    if !matches!(
+        inspection.proposal.disposition,
+        mneme_consolidation::ProposalDisposition::Accepted { .. }
+    ) || inspection.proposal_revision != 2
+    {
+        return Err("acceptance did not update the proposal exactly once".to_owned());
+    }
+    Ok(())
+}
+
+fn stale_acceptance_conflict(
+    fixture: &mneme_consolidation::ConsolidationFixture,
+    proposal: &mneme_consolidation::ConsolidationProposal,
+) -> Result<(), String> {
+    let mut registry = registry(fixture, proposal, false)?;
+    registry.current.base_revision = mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]);
+    let outcome = registry.accept(acceptance(&registry, "stale-1")?);
+    if !matches!(
+        outcome,
+        mneme_consolidation::commands::CommandOutcome::Conflict {
+            kind: mneme_consolidation::commands::ConflictKind::StaleBase,
+            ..
+        }
+    ) {
+        return Err(format!("stale base was not refused: {outcome:?}"));
+    }
+    Ok(())
+}
+
+fn repeated_acceptance(
+    fixture: mneme_consolidation::ConsolidationFixture,
+    proposal: &mneme_consolidation::ConsolidationProposal,
+) -> Result<(), String> {
+    let mut registry = registry(&fixture, proposal, false)?;
+    let command = acceptance(&registry, "repeat-1")?;
+    registry.accept(command.clone());
+    let before = registry.inspect("proposal-summary")?.proposal_revision;
+    let outcome = registry.accept(command);
+    if !matches!(
+        outcome,
+        mneme_consolidation::commands::CommandOutcome::PriorOutcome { .. }
+    ) || registry.inspect("proposal-summary")?.proposal_revision != before
+    {
+        return Err("repeated acceptance duplicated the outcome".to_owned());
+    }
+    Ok(())
+}
+
+fn later_ingestion(proposal: mneme_consolidation::ConsolidationProposal) -> Result<(), String> {
+    let mut proposal = proposal;
+    proposal.operation = mneme_consolidation::ProposalOperation::Supersession(
+        mneme_consolidation::SupersessionProposal {
+            prior: mneme_core::RecordId::from_bytes([0x40; 16]),
+            prior_authority: mneme_consolidation::ProposalAuthority::Authored,
+            replacement: mneme_core::Value::string("PostgreSQL"),
+            reason: "newer import".to_owned(),
+            basis: mneme_consolidation::SupersessionBasis::LaterIngestion,
+        },
+    );
+    if proposal.validate().is_ok() {
+        return Err("later ingestion superseded an authored assertion".to_owned());
+    }
+    Ok(())
 }
 
 fn run_invalidation(case: &crate::fixture::Case) -> Result<(), String> {

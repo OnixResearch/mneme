@@ -2253,6 +2253,8 @@ metadata refresh, and the structured recall fallback.
 
 Sixth pass: replaced 13 scoped exceptions with real changes. Non-trait imports were qualified in the CLI, API test, eval suite, desktop design/lib/headless, and core ids files; notes and graph/model collection loops now reserve capacities or use a capacity-backed map. `main.rs` retains its UI macro-import exception. 226 scoped structural exceptions remain.
 
+Seventh pass: extracted 36 long functions into named helpers across `mneme-api` command decoding, binary/text codecs, desktop notes, and eval evidence/datalog/recall suites; removed the corresponding `function_length` exceptions. 204 scoped structural exceptions remain.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps
