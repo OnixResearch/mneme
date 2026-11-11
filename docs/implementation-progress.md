@@ -2077,6 +2077,11 @@ Executed evidence:
   and worker spawns behind a test-only mutex. A concurrent fork could inherit a
   script write descriptor and make the next exec fail with `ETXTBSY`; 15
   repeated suite runs are clean after the fix.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed fingerprint: specifications, formatting, Clippy, 363 workspace
+  tests, doctests, strict acceptance (192 cases), `nix build`, and
+  `nix flake check` including `octet-core` and `desktop-help` (remote builder
+  `leviathan`). Status recorded `complete`.
 
 Remaining limits: the gate covers `mneme-core` only; the disabled list is
 explicit rollout debt, not a clean bill for the workspace; Octet's toolchain is
