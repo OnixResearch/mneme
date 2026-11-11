@@ -2227,7 +2227,10 @@ Executed evidence:
 - Strict `octet` profile: clean, 0 findings.
 - All-lint `octet-all` baseline regenerated to 2455 identities / 2861
   occurrences; 0 new, 0 stale against the current tree.
-- Workspace `cargo check` and Clippy remain green.
+- Workspace `cargo check`, Clippy, and the full workspace tests remain green.
+- `node scripts/loop-state.mjs verify` — all required gates passed, including
+  strict `octet`, the `octet-all` baseline ratchet, `nix build`, and
+  `nix flake check` (remote builder `leviathan`).
 
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require import-qualification sweeps, constructor changes,
