@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use iced::widget::{button, column, row, scrollable, text, text_editor, text_input};
 use iced::{Element, Task};
-use mneme_core::{RecordId, ScopeClass, ScopeId, Value, text as value_text};
+use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
 use mneme_desktop::model::{
-    GRAPH_DEFAULT_DEPTH, GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery,
-    PropertyControl, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort,
-    UiIntent, WorkspaceController, preview_label, property_text, selection_label,
+    ClaimInspector, GRAPH_DEFAULT_DEPTH, GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage,
+    GraphQuery, PropertyControl, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage,
+    TableQuery, TableSort, UiIntent, WorkspaceController, preview_label, property_text,
+    selection_label,
 };
 
 fn main() -> iced::Result {
@@ -75,6 +76,8 @@ struct State {
     graph: Option<GraphPage>,
     graph_selection: Option<GraphSelection>,
     graph_message: String,
+    claim_inspector: Option<ClaimInspector>,
+    claim_message: String,
     message: String,
     themes: usize,
 }
@@ -140,6 +143,8 @@ impl State {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            claim_inspector: None,
+            claim_message: String::new(),
             message,
             themes,
         };
@@ -189,6 +194,8 @@ enum Message {
     CommitTableCell,
     GraphNode(RecordId),
     GraphEdge(RecordId),
+    InspectClaim(RecordId),
+    InspectEvidence(RecordId),
 }
 
 fn reload_table(state: &mut State) {
@@ -272,6 +279,8 @@ fn reload_graph(state: &mut State) {
 fn reload_panels(state: &mut State) {
     reload_table(state);
     reload_graph(state);
+    state.claim_inspector = None;
+    state.claim_message.clear();
 }
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -538,6 +547,40 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.graph_message =
                 "edge selected; available canonical relation provenance is shown below".to_owned();
         }
+        Message::InspectClaim(claim) => {
+            let result = state
+                .controller
+                .as_ref()
+                .map(|controller| controller.claim_inspector(claim));
+            match result {
+                Some(Ok(inspector)) => {
+                    state.claim_inspector = Some(inspector);
+                    state.claim_message.clear();
+                }
+                Some(Err(error)) => {
+                    state.claim_inspector = None;
+                    state.claim_message = error.to_string();
+                }
+                None => state.claim_message = "no workspace is open".to_owned(),
+            }
+        }
+        Message::InspectEvidence(evidence) => {
+            let result = state
+                .controller
+                .as_ref()
+                .map(|controller| controller.evidence_inspector(evidence));
+            match result {
+                Some(Ok(inspector)) => {
+                    state.claim_inspector = Some(inspector);
+                    state.claim_message.clear();
+                }
+                Some(Err(error)) => {
+                    state.claim_inspector = None;
+                    state.claim_message = error.to_string();
+                }
+                None => state.claim_message = "no workspace is open".to_owned(),
+            }
+        }
     }
     Task::none()
 }
@@ -643,6 +686,7 @@ fn view(state: &State) -> Element<'_, Message> {
             }
             content = content.push(table_section(state));
             content = content.push(graph_section(state));
+            content = content.push(inspector_section(state));
         }
         let _ = UiIntent::SaveDraft;
     } else {
@@ -813,30 +857,26 @@ fn graph_section(state: &State) -> Element<'_, Message> {
                             .join(", ")
                     }
                 )));
-                section = section.push(text(format!(
-                    "Assertions: {}",
-                    if node.assertions.is_empty() {
-                        "none in this bounded view".to_owned()
-                    } else {
-                        node.assertions
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
-                )));
-                section = section.push(text(format!(
-                    "Evidence: {}",
-                    if node.evidence.is_empty() {
-                        "none in this bounded view".to_owned()
-                    } else {
-                        node.evidence
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
-                )));
+                section = section.push(text("Claims (select to inspect)"));
+                if node.assertions.is_empty() {
+                    section = section.push(text("none in this bounded view"));
+                }
+                for assertion in &node.assertions {
+                    section = section.push(
+                        button(text(format!("Inspect claim {assertion}")))
+                            .on_press(Message::InspectClaim(*assertion)),
+                    );
+                }
+                section = section.push(text("Evidence (select to inspect)"));
+                if node.evidence.is_empty() {
+                    section = section.push(text("none in this bounded view"));
+                }
+                for evidence in &node.evidence {
+                    section = section.push(
+                        button(text(format!("Inspect evidence {evidence}")))
+                            .on_press(Message::InspectEvidence(*evidence)),
+                    );
+                }
             }
         }
         Some(GraphSelection::Edge(id)) => {
@@ -864,6 +904,183 @@ fn graph_section(state: &State) -> Element<'_, Message> {
         section = section.push(text(&state.graph_message));
     }
     section.into()
+}
+
+fn inspector_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![
+        text("Claim and evidence inspector").size(18),
+        text(
+            "Valid time and recorded time are distinct. Exact bytes appear only when retained; unavailable sources are stated explicitly."
+        ),
+    ]
+    .spacing(6);
+    let Some(inspector) = state.claim_inspector.as_ref() else {
+        if !state.claim_message.is_empty() {
+            section = section.push(text(&state.claim_message));
+        }
+        return section.into();
+    };
+    match inspector {
+        ClaimInspector::Unavailable { target, reason, .. } => {
+            section = section.push(text(format!("Unavailable target {target}: {reason}")));
+        }
+        ClaimInspector::Available {
+            explanation,
+            evidence,
+            ancestry_roots,
+            ..
+        } => {
+            let assertion = &explanation.assertion;
+            let stance = match assertion.stance {
+                mneme_memory::Stance::Affirm => "affirm",
+                mneme_memory::Stance::Deny => "deny",
+                mneme_memory::Stance::Hypothesis => "hypothesis",
+            };
+            section = section.push(text(format!(
+                "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
+                assertion.record.record_id,
+                assertion.record.revision_id,
+                assertion.lifecycle.symbol(),
+                stance,
+                assertion.origin.symbol()
+            )));
+            section = section.push(text(format!(
+                "Subject {} · predicate {} · value {}",
+                assertion.subject,
+                assertion.predicate,
+                value_text::render(&assertion.value)
+            )));
+            section = section.push(text(format!(
+                "Valid time: {} · Recorded time: {} order {} · asserted by {}",
+                valid_time_label(&assertion.valid_time),
+                assertion.record.recorded.at(),
+                assertion.record.recorded.revision_order(),
+                assertion.asserted_by
+            )));
+            if let Some(superseded_by) = assertion.superseded_by {
+                section = section.push(text(format!("Superseded by {superseded_by}")));
+            }
+            section = section.push(text("Decisions"));
+            if explanation.decisions.is_empty() {
+                section = section.push(text("none recorded"));
+            }
+            for decision in &explanation.decisions {
+                section = section.push(text(format!(
+                    "{} · {} · by {} · {}",
+                    decision.decision_kind.name(),
+                    decision.outcome,
+                    decision.actor,
+                    decision.rationale
+                )));
+            }
+            section = section.push(text("Evidence and exact sources"));
+            if evidence.is_empty() {
+                section = section.push(text("no evidence records in the explanation"));
+            }
+            for item in evidence {
+                let detail = &item.explanation;
+                section = section.push(text(format!(
+                    "Evidence {} · {} · origin {} · source {} revision {} · availability {}",
+                    item.evidence,
+                    item.relation,
+                    item.origin,
+                    detail.source,
+                    detail.source_revision,
+                    detail.availability.name()
+                )));
+                match (detail.span_start, detail.span_end) {
+                    (Some(start), Some(end)) => {
+                        section = section.push(text(format!("Exact span: bytes {start}..={end}")));
+                    }
+                    _ => {
+                        section = section.push(text("Exact span: not recorded"));
+                    }
+                }
+                if let Some(excerpt) = &detail.excerpt {
+                    let text_value =
+                        String::from_utf8(excerpt.bytes.clone()).unwrap_or_else(|_| {
+                            format!(
+                                "[{} exact bytes; the excerpt is not valid UTF-8]",
+                                excerpt.bytes.len()
+                            )
+                        });
+                    section = section.push(text(format!(
+                        "Exact excerpt{}:\n{text_value}",
+                        if excerpt.truncated {
+                            " (truncated)"
+                        } else {
+                            ""
+                        }
+                    )));
+                } else {
+                    section = section.push(text(
+                        "No exact excerpt is available for this evidence state.",
+                    ));
+                }
+                section = section.push(text(format!(
+                    "withdrawn {} · eligible {} · ancestry roots {}",
+                    detail.withdrawn,
+                    detail.eligible,
+                    detail.ancestry_roots.len()
+                )));
+            }
+            section = section.push(text("Deduplicated ancestry roots"));
+            if ancestry_roots.is_empty() {
+                section = section.push(text("none recorded"));
+            }
+            for (source, revision) in ancestry_roots {
+                section = section.push(text(format!("{source}@{revision}")));
+            }
+            section = section.push(text(format!(
+                "Corroboration: {} independent supports · shared ancestry {}",
+                explanation.corroboration.independent_supports,
+                explanation.corroboration.shared_ancestry
+            )));
+            for (source, revision) in &explanation.corroboration.roots {
+                section = section.push(text(format!("root {source}@{revision}")));
+            }
+            section = section.push(text("Derivation support"));
+            if explanation.derivations.is_empty() {
+                section = section.push(text("none recorded"));
+            }
+            for derivation in &explanation.derivations {
+                section = section.push(text(format!(
+                    "rule {} version {} · eligible {} · {}",
+                    derivation.rule_id,
+                    derivation.rule_version,
+                    derivation.eligible,
+                    derivation.reasons.join("; ")
+                )));
+            }
+            if explanation.truncated {
+                section = section.push(text(
+                    "Explanation is truncated at the configured node/excerpt limit.",
+                ));
+            }
+        }
+    }
+    if !state.claim_message.is_empty() {
+        section = section.push(text(&state.claim_message));
+    }
+    section.into()
+}
+
+fn valid_time_label(valid: &ValidTime) -> String {
+    match valid {
+        ValidTime::Unknown => "unknown".to_owned(),
+        ValidTime::Bounded {
+            start: None,
+            end: None,
+        } => "always".to_owned(),
+        ValidTime::Bounded { start, end } => format!(
+            "{}..{}",
+            start
+                .as_ref()
+                .map_or_else(|| "open".to_owned(), ToString::to_string),
+            end.as_ref()
+                .map_or_else(|| "open".to_owned(), ToString::to_string)
+        ),
+    }
 }
 
 fn property_row(property: &PropertyControl) -> Element<'static, Message> {
@@ -910,6 +1127,7 @@ mod tests {
         GraphCoverage, GraphEdge, GraphEdgeProvenance, GraphNode, OrderingCoverage, ProjectionId,
         TableCell, TableCellMapping, TableColumn, TableColumnKind, TableRow, ViewMetadata,
     };
+    use mneme_memory::{AssertionView, Corroboration, Explanation};
 
     #[test]
     fn table_panel_renders_bounded_rows_and_computed_cells() {
@@ -984,6 +1202,8 @@ mod tests {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            claim_inspector: None,
+            claim_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1077,6 +1297,8 @@ mod tests {
             graph: Some(graph),
             graph_selection: Some(GraphSelection::Edge(relation)),
             graph_message: "edge selected".to_owned(),
+            claim_inspector: None,
+            claim_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1084,6 +1306,67 @@ mod tests {
         let capture = surface.render::<()>(graph_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 600);
+        assert!(capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(!capture.blake3().is_empty());
+    }
+
+    #[test]
+    fn inspector_panel_renders_times_status_and_corroboration() {
+        let scope = parse_scope("project:cedar").expect("scope");
+        let metadata = ViewMetadata {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            generation: 2,
+            scope: scope.clone(),
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "direct-workspace".to_owned(),
+        };
+        let assertion =
+            AssertionView::parse(mneme_core::fixtures::proposed_assertion()).expect("assertion");
+        let explanation = Explanation {
+            assertion,
+            workspace_revision: metadata.revision,
+            decisions: Vec::new(),
+            evidence: Vec::new(),
+            derivations: Vec::new(),
+            corroboration: Corroboration {
+                roots: std::collections::BTreeSet::new(),
+                independent_supports: 0,
+                shared_ancestry: false,
+            },
+            truncated: false,
+        };
+        let state = State {
+            controller: None,
+            editor: text_editor::Content::new(),
+            property_name: String::new(),
+            property_value: String::new(),
+            table: None,
+            table_filter: String::new(),
+            table_sort: None,
+            table_offset: 0,
+            table_limit: 10,
+            table_selection: None,
+            table_value: String::new(),
+            table_message: String::new(),
+            graph: None,
+            graph_selection: None,
+            graph_message: String::new(),
+            claim_inspector: Some(ClaimInspector::Available {
+                metadata,
+                explanation: Box::new(explanation),
+                evidence: Vec::new(),
+                ancestry_roots: Vec::new(),
+            }),
+            claim_message: String::new(),
+            message: "ready".to_owned(),
+            themes: 0,
+        };
+        let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
+        let capture =
+            surface.render::<()>(inspector_section(&state).map(|_| ()), &iced::Theme::Light);
+        assert_eq!(capture.width(), 900);
+        assert_eq!(capture.height(), 500);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
     }

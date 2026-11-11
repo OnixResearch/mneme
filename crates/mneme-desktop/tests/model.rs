@@ -3,12 +3,18 @@
 
 use std::path::{Path, PathBuf};
 
-use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, Symbol, Timestamp, Value};
+use mneme_core::{
+    RecordId, Reference, RevisionId, ScopeClass, ScopeId, SourceSpan, Symbol, Timestamp, ValidTime,
+    Value,
+};
 use mneme_desktop::model::{
-    DraftStore, GraphQuery, OrderingCoverage, ProjectionId, Selection, TableFilter, TableQuery,
-    TableSort, UiError, UiIntent, WorkspaceController, preview_label, property_text,
+    ClaimInspector, DraftStore, GraphQuery, OrderingCoverage, ProjectionId, Selection, TableFilter,
+    TableQuery, TableSort, UiError, UiIntent, WorkspaceController, preview_label, property_text,
 };
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
+use mneme_memory::{
+    Memory, MemoryBatch, Origin, Stance, SupportRelation, build_evidence, build_proposed_assertion,
+};
 use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
 use mneme_store::{
     CommitCommand, FaultAt, FaultPoint, FixedClock, NoFaults, Workspace, WorkspaceConfig, blob,
@@ -213,6 +219,94 @@ fn add_relation(
         })
         .expect("graph relation");
     id
+}
+
+struct ClaimFixture {
+    assertion: RecordId,
+    evidence: Vec<RecordId>,
+    source: RecordId,
+    source_revision: RevisionId,
+    excerpt: String,
+}
+
+fn add_claim(root: &Path, document: RecordId) -> ClaimFixture {
+    let mut workspace = Workspace::open(root, WorkspaceConfig::default()).expect("workspace");
+    let source = Documents::new(&mut workspace)
+        .document(document)
+        .expect("document")
+        .source;
+    let bytes = Documents::new(&mut workspace)
+        .source_bytes(document)
+        .expect("source bytes");
+    let span = SourceSpan::new(0, 6).expect("span");
+    let excerpt = String::from_utf8(bytes[..=6].to_vec()).expect("excerpt text");
+    let assertion = RecordId::from_bytes([0x41; 16]);
+    let evidence_one = RecordId::from_bytes([0x42; 16]);
+    let evidence_two = RecordId::from_bytes([0x43; 16]);
+    let assertion_draft = build_proposed_assertion(
+        assertion,
+        rev(0x41),
+        &scope(),
+        mneme_core::fixtures::entity_id(),
+        "storage-engine",
+        Value::string("SQLite"),
+        Stance::Affirm,
+        Origin::AuthoredStatement,
+        "synthetic author",
+        ValidTime::since(Timestamp::from_nanos(10)),
+        &[
+            Reference::local(evidence_one, mneme_core::RecordKind::Evidence),
+            Reference::local(evidence_two, mneme_core::RecordKind::Evidence),
+        ],
+        None,
+        None,
+    );
+    let first_evidence = build_evidence(
+        evidence_one,
+        rev(0x42),
+        &scope(),
+        assertion,
+        source.source,
+        source.revision,
+        Some(span),
+        None,
+        SupportRelation::Supports,
+        Origin::AuthoredStatement,
+        &[],
+    );
+    let second_evidence = build_evidence(
+        evidence_two,
+        rev(0x43),
+        &scope(),
+        assertion,
+        source.source,
+        source.revision,
+        Some(span),
+        None,
+        SupportRelation::Supports,
+        Origin::AuthoredStatement,
+        &[Reference::local(
+            evidence_one,
+            mneme_core::RecordKind::Evidence,
+        )],
+    );
+    Memory::new(&mut workspace)
+        .commit(MemoryBatch {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "inspector-claim".to_owned(),
+            records: vec![assertion_draft, first_evidence, second_evidence],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("claim batch");
+    ClaimFixture {
+        assertion,
+        evidence: vec![evidence_one, evidence_two],
+        source: source.source,
+        source_revision: source.revision,
+        excerpt,
+    }
 }
 
 #[test]
@@ -809,4 +903,158 @@ fn graph_bounds_nodes_and_depth_without_claiming_absent_edges() {
         vec![harness.document]
     );
     assert!(full.edges.iter().any(|edge| edge.canonical == third));
+}
+
+#[test]
+fn claim_inspector_reports_times_spans_and_deduplicated_ancestry() {
+    let harness = Harness::new();
+    let claim = add_claim(&harness.root, harness.document);
+    let controller = harness.open();
+    let ClaimInspector::Available {
+        explanation,
+        evidence,
+        ancestry_roots,
+        ..
+    } = controller
+        .claim_inspector(claim.assertion)
+        .expect("claim inspector")
+    else {
+        panic!("claim should be available");
+    };
+    assert_eq!(
+        explanation.assertion.lifecycle,
+        mneme_core::Lifecycle::Proposed
+    );
+    assert_eq!(
+        explanation.assertion.valid_time,
+        ValidTime::since(Timestamp::from_nanos(10))
+    );
+    assert!(explanation.assertion.record.recorded.revision_order() > 0);
+    assert!(explanation.workspace_revision == controller.state().revision);
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0].relation, "supports");
+    assert_eq!(evidence[0].origin, "authored-statement");
+    assert_eq!(
+        evidence[0].explanation.source_revision,
+        claim.source_revision
+    );
+    assert_eq!(evidence[0].explanation.span_start, Some(0));
+    assert_eq!(evidence[0].explanation.span_end, Some(6));
+    assert_eq!(
+        evidence[0]
+            .explanation
+            .excerpt
+            .as_ref()
+            .expect("retained excerpt")
+            .bytes,
+        claim.excerpt.as_bytes()
+    );
+    assert!(!evidence[0].explanation.withdrawn);
+    assert!(evidence[0].explanation.eligible);
+    assert_eq!(ancestry_roots.len(), 1);
+    assert!(ancestry_roots.contains(&(claim.source, claim.source_revision)));
+    assert_eq!(explanation.corroboration.independent_supports, 1);
+    assert!(explanation.corroboration.shared_ancestry);
+    assert!(!explanation.truncated);
+
+    assert!(matches!(
+        controller
+            .evidence_inspector(claim.evidence[0])
+            .expect("evidence inspector"),
+        ClaimInspector::Available { .. }
+    ));
+}
+
+#[test]
+fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
+    let harness = Harness::new();
+    let claim = add_claim(&harness.root, harness.document);
+    let controller = harness.open();
+    let mut workspace =
+        Workspace::open(&harness.root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    Retention::new(&mut workspace)
+        .execute(RetentionRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "inspector-prune".to_owned(),
+            operation: OperationKind::SourcePruning,
+            selector: Selector::Source(claim.source),
+            effective: None,
+            policy: RetentionPolicy::default(),
+        })
+        .expect("source pruning");
+
+    let ClaimInspector::Available { evidence, .. } = controller
+        .claim_inspector(claim.assertion)
+        .expect("pruned claim remains inspectable")
+    else {
+        panic!("pruned source keeps its claim");
+    };
+    assert_eq!(evidence[0].explanation.availability.name(), "pruned");
+    assert!(evidence[0].explanation.excerpt.is_none());
+    assert_eq!(evidence[0].explanation.span_start, Some(0));
+
+    let mut workspace =
+        Workspace::open(&harness.root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    Retention::new(&mut workspace)
+        .execute(RetentionRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "inspector-forget".to_owned(),
+            operation: OperationKind::Forget,
+            selector: Selector::Source(claim.source),
+            effective: None,
+            policy: RetentionPolicy::default(),
+        })
+        .expect("forget claim");
+    let unavailable = controller
+        .claim_inspector(claim.assertion)
+        .expect("forgotten claim has an explicit state");
+    assert!(matches!(unavailable, ClaimInspector::Unavailable { .. }));
+    let ClaimInspector::Unavailable { reason, .. } = unavailable else {
+        panic!("forgotten claim must be unavailable");
+    };
+    assert!(reason.contains("forgotten"));
+}
+
+#[test]
+fn claim_inspector_shows_retraction_separately_from_missing_source() {
+    let harness = Harness::new();
+    let claim = add_claim(&harness.root, harness.document);
+    let controller = harness.open();
+    let mut workspace =
+        Workspace::open(&harness.root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    Retention::new(&mut workspace)
+        .execute(RetentionRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "inspector-retract".to_owned(),
+            operation: OperationKind::AssertionRetraction,
+            selector: Selector::Assertion(claim.assertion),
+            effective: None,
+            policy: RetentionPolicy::default(),
+        })
+        .expect("retract claim");
+    let ClaimInspector::Available {
+        explanation,
+        evidence,
+        ..
+    } = controller
+        .claim_inspector(claim.assertion)
+        .expect("retracted claim remains inspectable")
+    else {
+        panic!("retraction does not forget the claim");
+    };
+    assert_eq!(
+        explanation.assertion.lifecycle,
+        mneme_core::Lifecycle::Retracted
+    );
+    assert_eq!(evidence[0].explanation.availability.name(), "retained");
+    assert!(evidence[0].explanation.excerpt.is_some());
 }

@@ -199,6 +199,50 @@ Datalog-derived edges; derived-edge explanations remain tied to the Datalog
 evaluation surface. The node inspector lists associated evidence IDs but the
 full claim/evidence inspector with spans is task 2.4.
 
+## Claim and evidence inspector (task 2.4)
+
+`WorkspaceController::claim_inspector` and `evidence_inspector` return a
+`ClaimInspector` for one canonical claim or evidence target. The inspector uses
+the pinned memory policy explanation; it does not promote a proposed claim or
+invent display-only state. The explanation is bounded to 32 nodes and 2048
+excerpt bytes, and the result records whether it was truncated.
+
+The available inspector exposes:
+
+- claim lifecycle, stance, origin, asserted-by, subject, predicate, value,
+  record revision, and scope;
+- valid time and recorded time/revision order as separate fields;
+- decisions with kind, outcome, actor, and rationale;
+- each evidence record's support/challenge relation, origin, exact source
+  revision, byte span, availability, withdrawn/eligible state, and ancestry
+  roots;
+- exact UTF-8 excerpt bytes only when the source is retained; non-UTF-8 bytes
+  are identified by byte count rather than replaced with invented text;
+- deduplicated ancestry roots, independent-support count, and shared-ancestry
+  flag;
+- bounded derivation alternatives with rule ID/version, eligibility, and
+  reasons.
+
+Raw source pruning keeps the claim available while marking each evidence item
+`pruned` and withholding its excerpt. Retraction remains an inspectable claim
+with lifecycle `retracted` and retained evidence. Explicit forget of the source
+or claim produces `ClaimInspector::Unavailable` with a reason and no claim or
+source content. Assertion, evidence, source, decision, derivation, and ancestry
+records are scope-checked before their details are returned.
+
+The graph node inspector now offers buttons for associated claims and evidence;
+the native claim panel shows the fields above, uses text labels (not color) for
+withdrawn/eligible/truncated states, and renders exact excerpts as plain text.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 2.4 | Bounded claim/evidence inspection, separate valid/recorded time, exact source spans, deduplicated ancestry and corroboration, derivations, scope checks, pruning/retraction/forget states | `claim_inspector_reports_times_spans_and_deduplicated_ancestry`; `claim_inspector_distinguishes_source_pruning_and_explicit_forget`; `claim_inspector_shows_retraction_separately_from_missing_source`; `inspector_panel_renders_times_status_and_corroboration` | passed |
+
+Known inspector limits: the view is claim-centric rather than a separate
+historical-revision browser; excerpts are capped at 2048 bytes; and non-UTF-8
+excerpts are reported by length rather than shown as raw bytes. The display
+does not claim OS screen-reader coverage.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
@@ -206,9 +250,9 @@ full claim/evidence inspector with spans is task 2.4.
 - Native Iced accessibility metadata is not available in this pinned fork; the
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
-- Claim/evidence inspectors, proposal
+- Proposal
   accept/reject, checkpoint/resume, execution coverage, and complete
-  public-screen effects are tasks 2 and 3. Do not
+  public-screen effects are task 3. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are
   implemented and evidenced.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault

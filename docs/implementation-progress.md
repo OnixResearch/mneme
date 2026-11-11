@@ -754,6 +754,49 @@ Next concrete action: implement task 2.4, claim/evidence inspectors with valid
 time, recorded time, exact spans, ancestry deduplication, and distinct pruning,
 retraction, and forget states.
 
+## Workspace UI claim and evidence inspector: 2026-11-11
+
+Implemented task 2.4. `ClaimInspector`/`ClaimEvidence` wrap the pinned
+`MemoryView::explain` result with a 32-node and 2048-byte excerpt policy. The
+available view separates valid time from recorded time/revision order, shows
+lifecycle/stance/origin/decisions, exact source revision and byte span, retained
+excerpt bytes, source availability, withdrawn/eligible flags, deduplicated
+ancestry roots, corroboration and shared ancestry, and derivation alternatives.
+
+Assertions, evidence, sources, decisions, derivations, and corroboration roots
+are scope-checked before details are returned. Raw source pruning keeps the
+claim inspectable with a `pruned` source and no excerpt; retraction remains an
+inspectable `retracted` claim; explicit forget produces an unavailable target
+with a reason and no content. Evidence targets can be inspected back to their
+claim.
+
+The native graph node now offers claim/evidence inspection buttons; the
+inspector panel renders text labels for state and exact excerpts as plain text.
+Inspector state is cleared on document/table revision and erasure revalidation
+so a previous explanation cannot be redisplayed as current.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 17 model tests, one
+  headless library render test, and three panel render tests, including:
+  - `claim_inspector_reports_times_spans_and_deduplicated_ancestry`
+  - `claim_inspector_distinguishes_source_pruning_and_explicit_forget`
+  - `claim_inspector_shows_retraction_separately_from_missing_source`
+  - `inspector_panel_renders_times_status_and_corroboration`
+- `cargo test --locked --workspace --all-targets --all-features` — 249
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Limitations: the inspector is claim-centric rather than a separate historical
+revision browser; excerpts are bounded and non-UTF-8 excerpts are reported by
+length. Task group 2 is complete, but `add-workspace-ui` remains `in_progress`
+because task group 3 (proposals, checkpoint/resume, execution/coverage
+feedback/cancellation, and accessibility pass) is still open.
+
+Next concrete action: implement task 3.1, proposal inspection and explicit
+accept/reject commands without mutation on open.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

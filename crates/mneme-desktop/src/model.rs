@@ -7,9 +7,10 @@ use mneme_core::{
     ContentDigest, RecordId, RecordedTime, RevisionId, ScopeId, Value, WorkspaceRevisionId, text,
 };
 use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
-use mneme_memory::MemoryError;
+use mneme_memory::{EvidenceExplanation, Explanation, Memory, MemoryError, Policy};
 use mneme_store::{
-    PublicationOutcome, PublicationState, StoreError, Workspace, WorkspaceConfig, blob,
+    PublicationOutcome, PublicationState, StoreError, SuppressionMode, Workspace, WorkspaceConfig,
+    blob,
 };
 use serde::{Deserialize, Serialize};
 
@@ -352,6 +353,46 @@ impl GraphPage {
             self.max_edges,
             reasons.join(", ")
         )
+    }
+}
+
+/// Bound on explanation nodes and exact excerpt bytes returned to the UI.
+pub const INSPECTOR_MAX_NODES: usize = 32;
+pub const INSPECTOR_MAX_EXCERPT_BYTES: usize = 2048;
+
+/// One evidence item with its support relation, origin, and exact source state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimEvidence {
+    pub evidence: RecordId,
+    pub relation: String,
+    pub origin: String,
+    pub explanation: EvidenceExplanation,
+}
+
+/// A claim/evidence inspection result. Forgotten or missing targets are
+/// represented explicitly without fabricating claim or source content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaimInspector {
+    Available {
+        metadata: ViewMetadata,
+        explanation: Box<Explanation>,
+        evidence: Vec<ClaimEvidence>,
+        /// Deduplicated source-revision roots across all inspected evidence.
+        ancestry_roots: Vec<(RecordId, RevisionId)>,
+    },
+    Unavailable {
+        metadata: ViewMetadata,
+        target: RecordId,
+        reason: String,
+    },
+}
+
+impl ClaimInspector {
+    pub fn metadata(&self) -> &ViewMetadata {
+        match self {
+            ClaimInspector::Available { metadata, .. }
+            | ClaimInspector::Unavailable { metadata, .. } => metadata,
+        }
     }
 }
 
@@ -1031,6 +1072,156 @@ impl WorkspaceController {
         build_graph_page(&workspace, &self.scope, query)
     }
 
+    /// Inspect one claim with bounded evidence, time, ancestry, and derivation
+    /// details. A forgotten or missing target remains explicit.
+    pub fn claim_inspector(&self, claim: RecordId) -> Result<ClaimInspector, UiError> {
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
+        let suppressions = workspace.active_suppressions()?;
+        let memory = Memory::new(&mut workspace);
+        let view = memory.view()?;
+        let assertion = match view.assertion(claim) {
+            Ok(assertion) => assertion,
+            Err(error) => {
+                if let Some(reason) = suppression_reason(&suppressions, claim) {
+                    return Ok(ClaimInspector::Unavailable {
+                        metadata,
+                        target: claim,
+                        reason,
+                    });
+                }
+                return Err(error.into());
+            }
+        };
+        if assertion.record.scope != self.scope {
+            return Err(UiError::Denied);
+        }
+        let mut details = std::collections::BTreeMap::new();
+        for evidence_id in &assertion.evidence {
+            let evidence = match view.evidence(*evidence_id) {
+                Ok(evidence) => evidence,
+                Err(error) => {
+                    if let Some(reason) = suppression_reason(&suppressions, *evidence_id) {
+                        return Ok(ClaimInspector::Unavailable {
+                            metadata,
+                            target: *evidence_id,
+                            reason,
+                        });
+                    }
+                    return Err(error.into());
+                }
+            };
+            if evidence.record.scope != self.scope {
+                return Err(UiError::Denied);
+            }
+            let source = match view.evidence_source(&evidence) {
+                Ok(source) => source,
+                Err(error) => {
+                    if let Some(reason) = suppression_reason(&suppressions, evidence.source) {
+                        return Ok(ClaimInspector::Unavailable {
+                            metadata,
+                            target: evidence.source,
+                            reason,
+                        });
+                    }
+                    return Err(error.into());
+                }
+            };
+            if source.record.scope != self.scope {
+                return Err(UiError::Denied);
+            }
+            details.insert(
+                *evidence_id,
+                (
+                    match evidence.relation {
+                        mneme_memory::SupportRelation::Supports => "supports",
+                        mneme_memory::SupportRelation::Challenges => "challenges",
+                    }
+                    .to_owned(),
+                    evidence.origin.symbol().to_owned(),
+                ),
+            );
+        }
+        let explanation = view.explain(
+            claim,
+            Policy {
+                max_explanation_nodes: INSPECTOR_MAX_NODES,
+                max_excerpt_bytes: INSPECTOR_MAX_EXCERPT_BYTES,
+            },
+        )?;
+        for decision in &explanation.decisions {
+            if decision.record.scope != self.scope {
+                return Err(UiError::Denied);
+            }
+        }
+        for derivation in &explanation.derivations {
+            if view.derivation(derivation.derivation)?.record.scope != self.scope {
+                return Err(UiError::Denied);
+            }
+        }
+        for (source, _) in &explanation.corroboration.roots {
+            if let Ok(record) = view.record(*source)
+                && record.scope != self.scope
+            {
+                return Err(UiError::Denied);
+            }
+        }
+        let evidence = explanation
+            .evidence
+            .iter()
+            .map(|item| {
+                let (relation, origin) = details
+                    .get(&item.evidence)
+                    .cloned()
+                    .unwrap_or_else(|| ("unknown".to_owned(), "unknown".to_owned()));
+                ClaimEvidence {
+                    evidence: item.evidence,
+                    relation,
+                    origin,
+                    explanation: item.clone(),
+                }
+            })
+            .collect();
+        let ancestry_roots = explanation
+            .evidence
+            .iter()
+            .flat_map(|item| item.ancestry_roots.iter().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Ok(ClaimInspector::Available {
+            metadata,
+            explanation: Box::new(explanation),
+            evidence,
+            ancestry_roots,
+        })
+    }
+
+    /// Inspect the claim reached by one evidence record.
+    pub fn evidence_inspector(&self, evidence_id: RecordId) -> Result<ClaimInspector, UiError> {
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
+        let suppressions = workspace.active_suppressions()?;
+        let view = Memory::new(&mut workspace).view()?;
+        let evidence = match view.evidence(evidence_id) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                if let Some(reason) = suppression_reason(&suppressions, evidence_id) {
+                    return Ok(ClaimInspector::Unavailable {
+                        metadata,
+                        target: evidence_id,
+                        reason,
+                    });
+                }
+                return Err(error.into());
+            }
+        };
+        if evidence.record.scope != self.scope {
+            return Err(UiError::Denied);
+        }
+        self.claim_inspector(evidence.assertion)
+    }
+
     /// Edit one authored table cell through its explicit property mapping.
     pub fn edit_table_cell(
         &mut self,
@@ -1433,6 +1624,23 @@ fn build_table_page(
         limit,
         ordering: OrderingCoverage::LoadedPage,
     })
+}
+
+fn suppression_reason(
+    suppressions: &[mneme_store::RetentionSuppression],
+    target: RecordId,
+) -> Option<String> {
+    suppressions
+        .iter()
+        .find(|suppression| suppression.target == target)
+        .map(|suppression| match suppression.mode {
+            SuppressionMode::Forgotten => {
+                "target was explicitly forgotten by retention policy".to_owned()
+            }
+            SuppressionMode::Withdrawn => {
+                "target was withdrawn from support by retention policy".to_owned()
+            }
+        })
 }
 
 fn reference_target(value: &Value) -> Option<RecordId> {
