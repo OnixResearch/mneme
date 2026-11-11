@@ -1,0 +1,8 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "documents/conflicts",
+  "cases": [
+    {"id": "binding-conflict-and-stale-base-refused", "expect": "binding-conflict-and-stale-base-refused"}
+  ]
+}

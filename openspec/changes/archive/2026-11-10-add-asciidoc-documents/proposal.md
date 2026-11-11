@@ -28,12 +28,12 @@ The Rust core will need document import, validation, source-location, dependency
 
 ## Dependencies
 
-- [Typed records](../archive/2026-11-10-add-preserves-record-model/proposal.md) supplies stable IDs, versioned references, and schema validation.
-- [Workspace transactions](../archive/2026-11-10-add-canonical-workspace/proposal.md) supplies revision manifests, source blobs, compare-and-swap commits, and crash recovery.
+- [Typed records](../../archive/2026-11-10-add-preserves-record-model/proposal.md) supplies stable IDs, versioned references, and schema validation.
+- [Workspace transactions](../../archive/2026-11-10-add-canonical-workspace/proposal.md) supplies revision manifests, source blobs, compare-and-swap commits, and crash recovery.
 
-These are the runtime prerequisites; [the dependency plan](../../../docs/plan.json) is authoritative.
+These are the runtime prerequisites; [the dependency plan](../../../../docs/plan.json) is authoritative.
 
 ### Downstream integration, not prerequisites
 
-- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md) can consume document evidence once available; it does not block saving and previewing an ordinary document.
-- [Workspace interface](../add-workspace-ui/proposal.md) consumes document commands for its source editor and preview. Document authoring does not depend on the UI, so this relationship creates no dependency cycle.
+- [Evidence memory](../../archive/2026-11-10-add-evidence-memory/proposal.md) can consume document evidence once available; it does not block saving and previewing an ordinary document.
+- [Workspace interface](../../add-workspace-ui/proposal.md) consumes document commands for its source editor and preview. Document authoring does not depend on the UI, so this relationship creates no dependency cycle.

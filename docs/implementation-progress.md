@@ -316,6 +316,74 @@ editing/import, exact source revisions, stable anchors, include ancestry, safe
 preview, and explicit unsupported-syntax diagnostics through the committed
 workspace.
 
+## Slice 5: AsciiDoc document authoring — 2026-11-10
+
+Delivered `mneme-doc`, schema version 3 document records, CLI, and evaluation
+suites for `add-asciidoc-documents`:
+
+- Schema v3 adds optional document entity binding, `DocumentBinding`, and
+  `DocumentAnchor` records while retaining v1/v2 interpretation. Document IDs
+  are independent of path/title/hash; moves preserve ID and source pin.
+- Exact UTF-8 source imports preserve line endings, whitespace, and trailing
+  bytes. External working edits become candidates; binding/entity errors leave
+  the prior committed document authoritative. Save/import/move/bind use the
+  coordinator's base CAS and idempotency key; publication recovery preserves
+  committed revisions and reports external-edit divergence without overwriting.
+- Literal `entity-id` header bindings require an existing same-scope entity and
+  reject duplicate, conditional, substituted, malformed, unset, or unauthorized
+  declarations. Binding patches change only the header line; entity property
+  edits change structured records and leave document bytes unchanged.
+- Bounded include resolution against committed documents only: allowlisted
+  logical roots, depth/input/byte/time limits, cycle/traversal/remote rejection,
+  optional-missing diagnostics, and pinned include closure dictionaries.
+- A bounded native Rust AsciiDoc subset renders escaped HTML with no scripts,
+  event handlers, unsafe navigation, asset fetching, passthrough execution, or
+  custom macros. The supported matrix is documented in
+  [docs/asciidoc.md](asciidoc.md).
+- Preview artifacts pin document/source revision, workspace revision,
+  eligibility generation, include closure, config version/fingerprint,
+  processor version, and source digest. Exact cache keys cover all of them;
+  historical previews use pinned include revisions and current availability
+  gates.
+- Explicit anchor records carry exact source spans. Extraction candidates carry
+  source pin/span and occurrence mappings, deduplicate repeated includes, and
+  exclude generated metadata/HTML. Evidence can cite document source revisions
+  directly and retains the pinned span after edits.
+- CLI: `document import` (`--dry-run`), `move`, `bind`, `property`, `preview`,
+  `anchors`, and `extract`.
+- Evaluation suites `documents/import`, `documents/anchors`,
+  `documents/preview`, and `documents/conflicts` exercise real workspaces,
+  blobs, publication recovery, and the production renderer.
+
+Executed evidence (this slice):
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` —
+  passed.
+- `cargo test --locked --workspace --all-targets --all-features` — passed with
+  core, store, evidence, retention, document, evaluation, and CLI subprocess
+  tests.
+- `just acceptance-dev` — typed-records 36, workspace-transactions 11,
+  evidence-memory 15, memory-retention 9, document-authoring 7; remaining
+  capabilities unimplemented; exit 0 under the explicit development flag.
+- `just acceptance` (strict) — exit 1 with five implemented capabilities
+  passing and remaining required capabilities unimplemented.
+- `npm run check` and final Nix gates are rerun after this slice.
+
+Remaining limits: the preview is a documented safe subset, not general
+Asciidoctor compatibility or a lossless AST round trip; include attributes other
+than `opts=optional` are not interpreted; generated metadata is a projection and
+not authored evidence; external assets are never fetched. Strict acceptance
+remains intentionally incomplete.
+
+Archived: `add-asciidoc-documents` passed the final local gates and is archived
+as `openspec/changes/archive/2026-11-10-add-asciidoc-documents`; the
+`document-authoring` baseline is populated.
+
+Next concrete step: implement `add-datalog-views`: versioned restricted rules,
+complete scoped relation rebuilds, explicit coverage/exhaustiveness, and bounded
+query diagnostics.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

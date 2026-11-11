@@ -7,15 +7,16 @@ knowledge, evidence, relational views, and bounded reasoning in one local
 workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
-**Status: typed records, durable workspace, evidence memory, and retention
-implemented.** The versioned record contract, SQLite/blob workspace coordinator,
-attributed evidence/belief policy, scoped retention barriers and cleanup, and
+**Status: typed records, durable workspace, evidence memory, retention, and
+document authoring implemented.** The versioned record contract, SQLite/blob
+workspace coordinator, attributed evidence/belief policy, scoped retention
+barriers and cleanup, source-first document adapter with safe preview, and
 evaluation-harness scaffold exist in Rust. The `mneme` CLI records and inspects a
-durable workspace, explains claims with exact evidence, plans/executes retention,
-and runs the evaluation suites. The `typed-records`, `canonical-workspace`,
-`evidence-memory`, and `memory-retention` changes are implemented and archived;
-the evaluation change has its scaffold, and the other seven changes remain
-unimplemented.
+durable workspace, explains claims, plans/executes retention, imports and
+previews documents, and runs the evaluation suites. The `typed-records`,
+`canonical-workspace`, `evidence-memory`, `memory-retention`, and
+`document-authoring` changes are implemented and archived; the evaluation change
+has its scaffold, and the other six changes remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -64,8 +65,9 @@ for the update protocol and reasoning boundary.
 
 Each change includes a proposal, design, normative requirements and scenarios,
 and an implementation task list. The `typed-records`, `canonical-workspace`,
-`evidence-memory`, and `memory-retention` changes are archived with populated
-baselines and executable evidence; the others remain open.
+`evidence-memory`, `memory-retention`, and `document-authoring` changes are
+archived with populated baselines and executable evidence; the others remain
+open.
 
 | Change | Capability |
 | --- | --- |
@@ -77,7 +79,7 @@ baselines and executable evidence; the others remain open.
 | [add-hybrid-recall](openspec/changes/add-hybrid-recall/proposal.md) | Scoped lexical, structured and optional semantic retrieval |
 | [add-memory-consolidation](openspec/changes/add-memory-consolidation/proposal.md) | Evidence-linked summaries and reusable memory candidates |
 | [add-prolog-reasoning](openspec/changes/add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
-| [add-asciidoc-documents](openspec/changes/add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
+| [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
 | [add-agent-memory-api](openspec/changes/add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
 | [add-workspace-ui](openspec/changes/add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
 | [add-memory-evaluation](openspec/changes/add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
@@ -85,8 +87,10 @@ baselines and executable evidence; the others remain open.
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
 [`openspec/specs/workspace-transactions`](openspec/specs/workspace-transactions/spec.md),
-[`openspec/specs/evidence-memory`](openspec/specs/evidence-memory/spec.md), and
-[`openspec/specs/memory-retention`](openspec/specs/memory-retention/spec.md);
+[`openspec/specs/evidence-memory`](openspec/specs/evidence-memory/spec.md),
+[`openspec/specs/memory-retention`](openspec/specs/memory-retention/spec.md),
+and
+[`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md);
 their proposals live under `openspec/changes/archive/`. The other capabilities
 remain active under `openspec/changes/` and are not treated as shipped.
 
@@ -125,13 +129,15 @@ cargo run -p mneme-cli -- workspace recover /tmp/mneme-workspace
 cargo run -p mneme-cli -- memory explain /tmp/mneme-workspace <assertion-id>
 cargo run -p mneme-cli -- memory beliefs /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
 cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune --scope project:cedar --actor author --idempotency-key prune-1 --source <source-id> --dry-run
+cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
+cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
 cargo run -p mneme-cli -- eval run --allow-incomplete
 ```
 
 These commands implement typed-record transport/validation/content identity, the
-durable commit/read/recovery path, attributed evidence/belief explanation, and
-scoped retention planning/cleanup. Recall, reasoning, documents, MCP, and the
-desktop UI arrive with later capabilities.
+durable commit/read/recovery path, attributed evidence/belief explanation,
+scoped retention planning/cleanup, and source-first document import/preview.
+Recall, reasoning, MCP, and the desktop UI arrive with later capabilities.
 
 Optional direnv integration is supplied by `.envrc`; enable it with `direnv allow`
 if you use direnv. See the [development guide](development.md) for checks,

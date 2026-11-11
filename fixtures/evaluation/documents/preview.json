@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "documents/preview",
+  "cases": [
+    {"id": "sanitized-active-content", "expect": "sanitized-active-content"},
+    {"id": "historical-include-uses-pinned-source", "expect": "historical-include-uses-pinned-source"}
+  ]
+}

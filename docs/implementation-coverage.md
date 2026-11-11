@@ -307,6 +307,74 @@ then runs resumable cleanup.
 | Retain only policy audit/suppression metadata; no text or raw adapter errors in progress/audit | suppression record encoding, safe location detail codes, `RetentionAudit` | `shared_content_address_retains_bytes_and_reports_without_owner_detail`, audit CLI path; plan/result JSON fields | passed |
 | Scenario: purge error includes an excerpt | store returns typed errors; service maps to fixed detail code, never stores error text | cleanup fault path records `payload-removal-failed`/pending only | passed |
 
+## Document authoring (`add-asciidoc-documents`)
+
+Implemented in `crates/mneme-doc` (schema v3 Document/DocumentBinding/
+DocumentAnchor records, source-first imports, include closure, restricted
+preview, anchors, and extraction candidates) with CLI commands and evaluation
+suites.
+
+### Requirement: Stable document identity and explicit entity binding
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Stable document ID independent of path/title/hash; literal header binding to an existing authorized entity; duplicate/conflicting/conditional/substituted/invalid bindings reject without changing the committed document | `DocumentView`, `parse_header`, `prepare_source`, `DocumentBinding`, `patch_entity_header` | `import_move_and_property_edit_preserve_identity_and_source_bytes`, `conflicting_and_conditional_bindings_are_rejected_without_commit`, `substituted_binding_and_invalid_utf8_are_rejected`, `binding_patch_changes_only_the_header_attribute`; evaluation `documents/import`, `documents/conflicts` | passed |
+| Scenario: rename a bound document | `move_document` preserves ID/source | import/move test; evaluation `exact-source-and-stable-identity` | passed |
+| Scenario: conflicting binding import | header conflict diagnostics before commit | conflicting-binding test and evaluation | passed |
+
+### Requirement: Exact source revisions and explicit draft state
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Exact UTF-8 bytes/hash retained; external edits become candidates; draft identifies candidate/base; failed validation leaves prior source | raw SourceRevision blob, `validate_working_file`, `ValidatedDocument`, canonical working-file check | `invalid_external_edit_leaves_prior_revision_authoritative`, `draft_validation_reports_candidate_without_mutating`, `substituted_binding_and_invalid_utf8_are_rejected`; evaluation `documents/import` | passed |
+| Scenario: invalid external edit | validation diagnostics; prior source bytes unchanged | invalid external edit test/evaluation | passed |
+
+### Requirement: Single authority for entity metadata
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Entity property edits commit structured records and preserve source bytes; metadata display is a labelled projection; binding/prose changes are explicit source mutations | `edit_entity_property`, source bytes untouched, preview metadata `data-projection="entity-metadata"` | `import_move_and_property_edit_preserve_identity_and_source_bytes`, `binding_patch_changes_only_the_header_attribute`, preview test/evaluation | passed |
+| Scenario: change a property from the document view | Entity revision changes; document source hash/bytes unchanged | property edit test | passed |
+
+### Requirement: Bounded and revisioned include resolution
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Local allowlists; depth/input/byte/time limits; reject remote/traversal/cycles/missing; preview pins dependency revisions and obeys current source availability | `resolve_import_includes`, `DocumentPolicy`, include dictionary, `include-unavailable` diagnostics | include/limit/cycle tests, unavailable-source test, historical preview test; evaluation `documents/preview` | passed |
+| Scenario: include escapes workspace | path normalization and symlink-safe working-file read | traversal/remote validation tests; symlink escape test | passed |
+| Scenario: historical include preview | pinned closure + current availability overlay | historical include test/evaluation | passed |
+
+### Requirement: Restricted and sanitized preview
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| No network/executable extensions; escape active HTML/unsafe URLs/asset references; identify source revision/config/processor | `mneme-doc::preview`, fixed-tag renderer, `RenderConfig`, `PreviewArtifact` | `preview_escapes_active_content_and_unregistered_constructs`, `preview_cache_keys_cover_configuration_processor_dependencies_and_generation`; evaluation sanitized preview | passed |
+| Scenario: active content in prose | escaped text and diagnostics | sanitized preview test/evaluation | passed |
+| Scenario: unregistered custom macro | no execution; unsupported-macro diagnostic | sanitized preview test | passed |
+
+### Requirement: Evidence refers to exact source revisions
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Evidence locations use document/source revision and validated byte span; included excerpts refer to origin; missing mappings are explicit | DocumentAnchor records, SourceRevision pins, exact spans | anchor span test, evidence pinning test, include occurrence test; evaluation `documents/anchors` | passed |
+| Scenario: heading/body change after citation | old source revision retained and resolved by pin | evidence pinning test | passed |
+| Scenario: source revision unavailable | preview reports unavailable and omits substitute text | unavailable source preview test | passed |
+
+### Requirement: Extraction preserves provenance and claim status
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Distinguish observations, proposals, and accepted assertions; extraction records source ancestry/configuration; generated/repeated copies do not become independent evidence | `ExtractionCandidate`, deduplicated spans, metadata excluded | repeated includes test/evaluation; preview metadata projection | passed |
+| Scenario: repeated included statement | one candidate with multiple occurrences and shared source pin | repeated-include test/evaluation | passed |
+
+### Requirement: Document mutations use recoverable commits
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Base revision/idempotency; stale pre-commit conflict; post-commit recovery no duplicate revision; publication expected-bytes divergence | workspace coordinator, `command_outcome_by_key`, publication drafts | stale candidate test, repeated save test, publication recovery test; evaluation `documents/conflicts` | passed |
+| Scenario: interrupted staging before commitment | stale base preserves newer revision | stale test | passed |
+| Scenario: interrupted publication after commitment | committed revision preserved; external edit diverges, no overwrite | publication recovery test | passed |
+
 ## Memory evaluation scaffold (`add-memory-evaluation`)
 
 | Obligation | Implementation | Executable evidence | Result |
@@ -324,8 +392,9 @@ implementation or executable acceptance evidence exists for them. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
-typed-records, workspace-transactions, evidence-memory, and memory-retention
-capabilities are archived; the remaining active capabilities are listed below.
+typed-records, workspace-transactions, evidence-memory, memory-retention, and
+document-authoring capabilities are archived; the remaining active capabilities
+are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
@@ -333,7 +402,6 @@ capabilities are archived; the remaining active capabilities are listed below.
 | add-hybrid-recall | memory-retrieval | `recall/lexical`, `recall/fusion`, `recall/budget`, `recall/scope` | unimplemented |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
-| add-asciidoc-documents | document-authoring | `documents/import`, `documents/anchors`, `documents/preview`, `documents/conflicts` | unimplemented |
 | add-agent-memory-api | agent-memory-api | `api/cli`, `api/mcp`, `api/errors` | unimplemented |
 | add-workspace-ui | workspace-interface | `ui/snapshot`, `ui/edit`, `ui/evidence`, `ui/render` | unimplemented |
 | add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | scaffold only |
@@ -344,8 +412,8 @@ capabilities are archived; the remaining active capabilities are listed below.
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 170 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, evaluation unit/harness, and CLI subprocess |
-| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); memory-retention: passed (9 cases); remaining capabilities: unimplemented; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: four implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed on the committed retention-slice source with the CLI, SQLite-backed store, evidence policy, and retention planner/cleanup. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 170-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |
+| `cargo test --workspace --all-targets --all-features` | passed: 190 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, document integration, evaluation unit/harness, and CLI subprocess |
+| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); memory-retention: passed (9 cases); document-authoring: passed (7 cases); remaining capabilities: unimplemented; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: five implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
+| `nix build --no-link .#default` | passed on the document-slice source with the CLI, document adapter, restricted preview, SQLite/blob store, evidence, and retention policy. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 190-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |

@@ -100,6 +100,11 @@ cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace forget \
 cargo run -p mneme-cli -- memory retention-status /tmp/mneme-workspace <operation-id>
 cargo run -p mneme-cli -- memory retention-resume /tmp/mneme-workspace <operation-id>
 cargo run -p mneme-cli -- memory retention-audit /tmp/mneme-workspace <operation-id>
+cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc \
+  --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
+cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
+cargo run -p mneme-cli -- document anchors /tmp/mneme-workspace <document-id>
+cargo run -p mneme-cli -- document extract /tmp/mneme-workspace <document-id>
 ```
 
 `command.json` is a versioned `mneme.workspace-command` document; its records
@@ -113,6 +118,11 @@ prints the authorized impact plan; execution commits the eligibility barrier
 before physical cleanup. Retention cleanup is separately resumable, and a
 divergent working-file edit is preserved rather than deleted. See
 [retention decisions](docs/implementation-decisions.md#memory-retention-decisions).
+`document import` validates the exact managed working-file bytes; use
+`document move`, `bind`, and `property` for localized mutations. Preview is a
+bounded safe subset, not general Asciidoctor compatibility. See
+[the AsciiDoc source guide](docs/asciidoc.md) and
+[document decisions](docs/implementation-decisions.md#document-authoring-decisions).
 
 Useful evaluation commands are:
 

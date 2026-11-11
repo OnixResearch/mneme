@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "documents/import",
+  "cases": [
+    {"id": "exact-source-and-stable-identity", "expect": "exact-source-and-stable-identity"},
+    {"id": "invalid-external-edit-keeps-prior-source", "expect": "invalid-external-edit-keeps-prior-source"}
+  ]
+}

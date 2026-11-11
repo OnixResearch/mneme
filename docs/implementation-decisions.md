@@ -1,10 +1,11 @@
 # Implementation decisions
 
 Status: phase 1 of the twelve-change plan. The typed-record contract, canonical
-workspace coordinator, evidence memory policy, and memory retention policy are
-implemented, verified, and archived; the evaluation harness scaffold is
-implemented. Every other capability remains open. This file records decisions and
-their rationale, not evidence that a capability is complete. Executable results live in
+workspace coordinator, evidence memory policy, memory retention policy, and
+source-first document authoring are implemented, verified, and archived; the
+evaluation harness scaffold is implemented. Every other capability remains open.
+This file records decisions and their rationale, not evidence that a capability
+is complete. Executable results live in
 [implementation-coverage.md](implementation-coverage.md) and the recurring
 [progress log](implementation-progress.md).
 
@@ -441,6 +442,60 @@ source was copied.
   `register_projection` accepts it. This is the participation contract for
   indexes, caches, summaries, vectors, and backups.
 
+## Document authoring decisions
+
+### Source authority, identity, and schema version
+
+- Document source bytes are authoritative. The adapter stores each revision as a
+  raw `SourceRevision` blob and emits schema version 3 `Document`,
+  `DocumentBinding`, and `DocumentAnchor` records. Version 1/2 records remain
+  interpretable; version 1 snapshot-local source references are resolved to the
+  committed source revision for views.
+- A document identity is independent of path, title, and hash. A path move emits
+  a Document revision with the same ID and source pin. A deliberate header patch
+  changes only the `:entity-id:` line; property edits emit Entity revisions and
+  leave document bytes byte-for-byte unchanged.
+- The bound entity must exist in the same scope. Duplicate, conditional,
+  substituted, malformed, unset, or absent entity IDs reject the import with
+  source-local diagnostics; the prior committed document remains authoritative.
+- Import candidates are read from managed working files through the store's
+  canonical-path check, so symlink escapes fail closed. External edits become
+  candidates; supplied save bytes are committed with publication. Both use the
+  workspace base-revision CAS and idempotency key.
+
+### Processor selection and safe preview
+
+The preview processor is a bounded native Rust subset rather than an embedded
+Asciidoctor/Ruby process. This avoids a second language runtime and a
+renderer-wide filesystem/network surface while keeping the security boundary in
+Mneme code. The supported matrix and explicit unsupported constructs are in
+[docs/asciidoc.md](asciidoc.md). The renderer escapes all source text and emits
+only fixed tags; active HTML, event handlers, inline/raw passthrough, unsafe
+URLs, unregistered macros, and asset fetches cannot execute. Unsupported syntax
+is diagnosed, not silently trusted. Entity metadata is a labelled generated
+projection and is excluded from extraction.
+
+### Bounded includes and preview pinning
+
+- Includes resolve only against committed documents under authorized logical
+  roots. Remote/absolute targets, traversal, cycles, missing required sources,
+  unauthorized scopes, and configured depth/input/byte/time limits fail closed.
+  Missing optional inputs are non-fatal diagnostics.
+- An accepted root stores canonical include path to pinned source-revision
+  entries. Historical previews resolve that closure, then apply current source
+  availability; they never substitute current working files or newer include
+  revisions. Missing/pruned/erased inputs produce diagnostics and no invented
+  text.
+- Preview artifacts identify source revision, workspace revision, eligibility
+  generation, include closure, source digest, configuration
+  version/fingerprint, and processor version. The cache key covers document
+  revision, generation, configuration fingerprint, processor version, and every
+  included revision.
+- Explicit anchors are source-byte spans, not generated heading IDs. Extraction
+  candidates carry exact source pins/spans and deduplicate repeated include
+  occurrences; rendered metadata and HTML are not extracted. Candidates remain
+  proposals and do not become accepted assertions automatically.
+
 ## Current mismatches and limits
 
 - Evidence policy is a bounded local implementation, not a universal ontology or
@@ -450,9 +505,11 @@ source was copied.
   declared inventory. Indexes, caches, vectors, summaries, and external backups
   do not exist yet; their adapters must satisfy the registered participation
   contract before persisting content. No forensic media-erasure claim is made.
-- Retrieval, Datalog, consolidation, documents, API/MCP, and the UI are not
-  implemented. `mneme memory` inspects one committed snapshot; it is not the
-  bounded context packer or agent transport.
+- Retrieval, Datalog, consolidation, API/MCP, and the UI are not implemented.
+  `mneme memory` and `mneme document` inspect one committed snapshot; they are
+  not the bounded context packer or agent transport. The AsciiDoc preview is a
+  documented safe subset, not general Asciidoctor compatibility or a lossless
+  AST round trip.
 - The human Preserves text writer is diagnostic-only. There is no text parser, so
   `examples/memory.pr` remains illustrative and is not a supported schema.
 - The store is a local filesystem/SQLite prototype. It claims no atomicity across

@@ -1,0 +1,75 @@
+# AsciiDoc source and preview
+
+Mneme treats exact AsciiDoc source bytes as authoritative. The Rust document
+adapter stores each accepted source revision as an immutable `SourceRevision`
+blob and references it from a stable `Document` identity. It does not claim a
+lossless syntax tree or general Asciidoctor compatibility.
+
+## Supported source subset
+
+The bounded native processor accepts UTF-8 source and preserves the original
+line endings, whitespace, and trailing spaces byte-for-byte.
+
+- Document title `= Title` and header attributes `:name: value`.
+- A literal `:entity-id: <opaque-id>` header attribute. Duplicate, conditional,
+  unset, substituted, non-literal, malformed, missing, or unauthorized bindings
+  reject the import candidate. Exactly one header declaration is accepted.
+- Headings from `= ` through `====== `.
+- Paragraphs.
+- Simple unordered (`* `) and ordered (`. `) lists.
+- Listing blocks delimited by `----` or `....`, rendered as escaped preformatted
+  text.
+- Explicit anchors `[[id]]`, `[[id,label]]`, `[#id]`, and `[#id,label]`.
+  Heading IDs are not generated implicitly.
+- Include directives `include::path[]` and `include::path[opts=optional]`.
+  Other include attributes are not interpreted.
+- Safe local links: `link:#anchor[text]`, `xref:anchor[text]`, and ordinary
+  escaped prose. External link targets are never made automatically navigable.
+- Images are reported as unfetched external assets; their alt text is displayed.
+
+## Explicitly unsupported or escaped
+
+No raw HTML, script, event handler, inline passthrough, raw passthrough block,
+style, custom macro, table, or conditional directive executes. The processor
+escapes the bytes, adds a source-local diagnostic, and continues where possible.
+Unsupported constructs do not gain trust merely because the input is local.
+Unknown include attributes, remote or absolute includes, path escapes, cycles,
+missing required inputs, and exceeded resource limits reject the candidate.
+Missing optional inputs produce a non-fatal `include-optional-missing`
+diagnostic.
+
+The preview emits only a fixed set of HTML tags and escapes every source text
+value. It performs no network fetch, shell execution, or registered extension
+call. A generated entity metadata panel is marked
+`data-projection="entity-metadata"` and is never treated as authored source or
+independent evidence.
+
+## Includes, preview, and cache identity
+
+Include resolution runs against committed documents through an allowed logical
+path root. Default policy allows the workspace-relative root, a depth of 8, 64
+inputs, 4 MiB of source, and 1 second of resolution. Each accepted root document
+stores a dictionary of canonical included paths to pinned source revisions.
+Historical previews use that pinned closure rather than current working files or
+newer include revisions. Current source availability overlays are still applied:
+pruned, erased, forgotten, missing, or unauthorized inputs produce diagnostics
+without substituted text.
+
+A preview artifact identifies its document revision, workspace revision,
+eligibility generation, source digest when available, include closure,
+configuration version/fingerprint, and processor version. Cache lookup requires
+an exact key over document revision, generation, configuration fingerprint,
+processor version, and included source revisions. Any change misses the old
+entry and requires a rebuild.
+
+## Evidence and extraction
+
+Anchors are `DocumentAnchor` records carrying the document, pinned source
+revision, inclusive byte span, anchor name, optional label, and display line and
+column. Extraction returns revision-bound `ExtractionCandidate` values; it does
+not accept assertions. Each candidate carries its origin source pin and exact
+byte span. Repeated includes of one source paragraph produce one candidate with
+multiple occurrence mappings; the copies are not independent corroboration.
+Generated metadata and rendered HTML are excluded from extraction. Evidence can
+cite a document's `SourceRevision` directly with a validated span; later source
+revisions do not move the pinned citation.

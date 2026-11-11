@@ -2,9 +2,10 @@
 
 The [typed-records](typed-records/spec.md),
 [workspace-transactions](workspace-transactions/spec.md),
-[evidence-memory](evidence-memory/spec.md), and
-[memory-retention](memory-retention/spec.md) baselines are populated from their
-archived changes. The other eight capabilities are active proposals under
+[evidence-memory](evidence-memory/spec.md),
+[memory-retention](memory-retention/spec.md), and
+[document-authoring](document-authoring/spec.md) baselines are populated from
+their archived changes. The other seven capabilities are active proposals under
 [changes](../changes/) and are indexed in the
 [project README](../../README.md#openspec-changes). The evaluation harness
 scaffold is implemented but its change remains active until its remaining

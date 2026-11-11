@@ -91,7 +91,8 @@
         "add-preserves-record-model",
         "add-canonical-workspace"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-10-add-asciidoc-documents"
     },
     {
       "id": "add-agent-memory-api",

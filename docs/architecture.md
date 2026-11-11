@@ -4,8 +4,9 @@ Status: partially implemented, 2026-11-10. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
 explains how the pieces fit together. The typed-record contract, SQLite/blob
 workspace coordinator, attributed evidence/belief policy, scoped retention
-barriers/cleanup, and evaluation harness scaffold exist in Rust; retrieval,
-reasoning, documents, the API, and the desktop UI remain proposed.
+barriers/cleanup, source-first AsciiDoc documents with bounded preview, and
+evaluation harness scaffold exist in Rust; retrieval, reasoning, the API, and
+the desktop UI remain proposed.
 
 ## Product boundary
 
@@ -263,9 +264,12 @@ authority and deliberate localized source bindings; they do not round-trip the
 entire document through a lossy AST.
 
 Preview rendering uses an explicit include policy, source dependency tracking,
-sanitized output and a controlled macro set. Asciidoctor source maps locate block
-starts but are not a complete representation for preserving every inline span or
-original formatting. A rich block editor needs a separate compatibility proposal.
+sanitized output, and a documented safe vocabulary. The current native adapter
+escapes raw HTML/passthrough and unregistered macros rather than executing a
+macro set; external assets and navigation are not fetched automatically.
+Asciidoctor source maps locate block starts but are not a complete representation
+for preserving every inline span or original formatting. A rich block editor
+needs a separate compatibility proposal.
 
 The first UI offers a source editor, preview, properties, tables, graph navigation
 and an evidence/explanation panel. It exposes revision, conflict, stale-index and

@@ -20,6 +20,7 @@ use mneme_core::{
 };
 use mneme_eval::{Report, RequiredCapabilities};
 
+mod document_cmd;
 mod memory_cmd;
 mod workspace_cmd;
 
@@ -60,6 +61,11 @@ enum Command {
     Eval {
         #[command(subcommand)]
         command: EvalCommand,
+    },
+    /// Source-first AsciiDoc documents.
+    Document {
+        #[command(subcommand)]
+        command: DocumentCmd,
     },
 }
 
@@ -213,6 +219,82 @@ enum EvalCommand {
     List,
 }
 
+#[derive(Subcommand)]
+pub(crate) enum DocumentCmd {
+    /// Validate or import the exact current working file.
+    Import {
+        root: PathBuf,
+        path: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        idempotency_key: String,
+        #[arg(long)]
+        document: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Move a document to another logical path.
+    Move {
+        root: PathBuf,
+        document: String,
+        path: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        idempotency_key: String,
+    },
+    /// Patch the literal entity-id header and import the result.
+    Bind {
+        root: PathBuf,
+        document: String,
+        #[arg(long)]
+        entity: Option<String>,
+        #[arg(long)]
+        clear: bool,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        idempotency_key: String,
+        #[arg(long)]
+        publish: bool,
+    },
+    /// Change one structured entity property.
+    Property {
+        root: PathBuf,
+        entity: String,
+        property: String,
+        value: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        idempotency_key: String,
+    },
+    /// Render a current or historical document preview.
+    Preview {
+        root: PathBuf,
+        document: String,
+        #[arg(long)]
+        revision: Option<String>,
+        #[arg(long)]
+        config: Option<String>,
+    },
+    /// List explicit document anchors.
+    Anchors { root: PathBuf, document: String },
+    /// List revision-bound extraction candidates.
+    Extract { root: PathBuf, document: String },
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -231,6 +313,7 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
         Command::Transport { command } => transport(command),
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
+        Command::Document { command } => document_cmd::run(command),
     }
 }
 

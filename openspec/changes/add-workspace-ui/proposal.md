@@ -30,7 +30,7 @@ The application will need a local window, UI state management, source editing an
 
 ## Dependencies
 
-- [Document authoring](../add-asciidoc-documents/proposal.md) supplies exact source editing, binding, includes, safe preview, and diagnostics.
+- [Document authoring](../archive/2026-11-10-add-asciidoc-documents/proposal.md) supplies exact source editing, binding, includes, safe preview, and diagnostics.
 - [Datalog views](../add-datalog-views/proposal.md) supplies relational and derived views as they become available.
 - [Memory retrieval](../add-hybrid-recall/proposal.md) supplies bounded scoped search and query envelopes.
 - [Workspace transactions](../archive/2026-11-10-add-canonical-workspace/proposal.md) supplies conflicts and commit receipts.

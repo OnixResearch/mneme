@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "documents/anchors",
+  "cases": [
+    {"id": "explicit-anchor-exact-span", "expect": "explicit-anchor-exact-span"},
+    {"id": "repeated-include-single-provenance", "expect": "repeated-include-single-provenance"}
+  ]
+}

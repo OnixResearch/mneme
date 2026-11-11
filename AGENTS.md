@@ -5,11 +5,12 @@
 This repository contains specifications plus the implemented Rust runtime so far:
 the versioned `typed-records` contract, the SQLite/immutable-blob
 `workspace-transactions` coordinator, attributed `evidence-memory` policy, and
-scoped `memory-retention` barriers/cleanup (all archived baselines), plus the
-evaluation-harness scaffold. Retrieval, reasoning, document, API, MCP, and UI
-capabilities remain intended behavior; active OpenSpec changes are not evidence
-that those features, performance targets, or formal properties already hold. The
-repository also supplies the pinned Nix development environment and the
+scoped `memory-retention` barriers/cleanup and source-first
+`document-authoring` adapter (all archived baselines), plus the
+evaluation-harness scaffold. Retrieval, reasoning, API, MCP, and UI capabilities
+remain intended behavior; active OpenSpec changes are not evidence that those
+features, performance targets, or formal properties already hold. The repository
+also supplies the pinned Nix development environment and the
 [implementation loop](docs/implementation-loop.md).
 
 ## Read first

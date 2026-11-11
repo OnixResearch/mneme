@@ -263,6 +263,67 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
     assert_eq!(status["sequence"], 1);
     assert_eq!(status["recordCount"], 5);
 
+    let source = format!(
+        "= CLI Document\n:entity-id: {}\n\n[[cli-anchor]]\nImported by the subprocess CLI.\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    std::fs::create_dir_all(root.join("working/docs")).expect("working docs");
+    std::fs::write(root.join("working/docs/cli.adoc"), &source).expect("working source");
+    let imported = run(&[
+        "document",
+        "import",
+        root_text,
+        "docs/cli.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "cli-document",
+    ]);
+    assert!(imported.status.success(), "{}", stderr(&imported));
+    let imported: serde_json::Value =
+        serde_json::from_str(&stdout(&imported)).expect("document import JSON");
+    let imported_id = imported["documentId"]
+        .as_str()
+        .expect("imported document id")
+        .to_owned();
+    assert_eq!(imported["path"], "docs/cli.adoc");
+    assert!(
+        imported["anchors"]
+            .as_array()
+            .is_some_and(|anchors| anchors.len() == 1)
+    );
+
+    let preview = run(&["document", "preview", root_text, &imported_id]);
+    assert!(preview.status.success(), "{}", stderr(&preview));
+    let preview: serde_json::Value = serde_json::from_str(&stdout(&preview)).expect("preview JSON");
+    assert_eq!(preview["sourceAvailable"], true);
+    assert!(
+        preview["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("Imported by the subprocess CLI"))
+    );
+
+    let anchors = run(&["document", "anchors", root_text, &imported_id]);
+    assert!(anchors.status.success(), "{}", stderr(&anchors));
+    let anchors: serde_json::Value = serde_json::from_str(&stdout(&anchors)).expect("anchors JSON");
+    assert_eq!(anchors["anchors"][0]["anchor"], "cli-anchor");
+
+    let extracted = run(&["document", "extract", root_text, &imported_id]);
+    assert!(extracted.status.success(), "{}", stderr(&extracted));
+    let extracted: serde_json::Value =
+        serde_json::from_str(&stdout(&extracted)).expect("extract JSON");
+    assert!(
+        extracted["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.iter().any(|candidate| {
+                candidate["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("subprocess CLI"))
+            }))
+    );
+
     let assertion_id = records
         .iter()
         .find(|record| record["kind"] == "assertion")

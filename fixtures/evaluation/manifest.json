@@ -127,6 +127,30 @@
       "suite": "retention/contracts",
       "path": "retention/contracts.json",
       "description": "Operation/selector separation, expiry, and scope preflight."
+    },
+    {
+      "id": "documents-import",
+      "suite": "documents/import",
+      "path": "documents/import.json",
+      "description": "Exact source imports, stable identity, and invalid external edits."
+    },
+    {
+      "id": "documents-anchors",
+      "suite": "documents/anchors",
+      "path": "documents/anchors.json",
+      "description": "Explicit source anchors and repeated-include extraction provenance."
+    },
+    {
+      "id": "documents-preview",
+      "suite": "documents/preview",
+      "path": "documents/preview.json",
+      "description": "Sanitized active content and pinned historical include previews."
+    },
+    {
+      "id": "documents-conflicts",
+      "suite": "documents/conflicts",
+      "path": "documents/conflicts.json",
+      "description": "Binding conflicts and stale-base document updates."
     }
   ]
 }

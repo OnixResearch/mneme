@@ -1,10 +1,10 @@
 # Roadmap and dependency plan
 
-`typed-records`, `canonical-workspace`, `evidence-memory`, and
-`memory-retention` are implemented and archived; every other change remains a
-proposal. Phase numbers describe implementation order, not dates, effort
-estimates or completed milestones. Capabilities can be delivered in small slices
-while their broader change remains open. The machine-readable dependency
+`typed-records`, `canonical-workspace`, `evidence-memory`, `memory-retention`,
+and `document-authoring` are implemented and archived; every other change
+remains a proposal. Phase numbers describe implementation order, not dates,
+effort estimates or completed milestones. Capabilities can be delivered in small
+slices while their broader change remains open. The machine-readable dependency
 inventory is [plan.json](plan.json).
 
 ## Change dependencies
@@ -16,7 +16,7 @@ inventory is [plan.json](plan.json).
 | [add-canonical-workspace](../openspec/changes/archive/2026-11-10-add-canonical-workspace/proposal.md) | `workspace-transactions` | `add-preserves-record-model` | 1 |
 | [add-evidence-memory](../openspec/changes/archive/2026-11-10-add-evidence-memory/proposal.md) | `evidence-memory` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
 | [add-retention-and-retraction](../openspec/changes/archive/2026-11-10-add-retention-and-retraction/proposal.md) | `memory-retention` | `add-canonical-workspace`, `add-evidence-memory` | 1 |
-| [add-asciidoc-documents](../openspec/changes/add-asciidoc-documents/proposal.md) | `document-authoring` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
+| [add-asciidoc-documents](../openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | `document-authoring` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
 | [add-datalog-views](../openspec/changes/add-datalog-views/proposal.md) | `datalog-views` | `add-canonical-workspace`, `add-evidence-memory` | 2 |
 | [add-hybrid-recall](../openspec/changes/add-hybrid-recall/proposal.md) | `memory-retrieval` | `add-evidence-memory`, `add-datalog-views` | 2 |
 | [add-agent-memory-api](../openspec/changes/add-agent-memory-api/proposal.md) | `agent-memory-api` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 3 |
