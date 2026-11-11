@@ -1456,6 +1456,32 @@ Next concrete action: implement task 3.1, proposal inspection and separate
 compare-and-swap acceptance/rejection commands with stale-base, changed-target,
 altered-source, and repeated-acceptance outcomes.
 
+## Consolidation proposal acceptance commands: 2026-11-11
+
+Implemented task 3.1:
+- added read-only `ProposalRegistry::inspect` with proposal revision, reviewed
+  precondition state, and current state;
+- added separate `accept`/`reject` commands with idempotency keys;
+- acceptance rechecks proposal revision, base revision, target revisions,
+  source digests, support-review outcome, and pending disposition;
+- stale base, changed target, altered source, stale revision, unsupported
+  support, and terminal decisions return explicit `Conflict` outcomes;
+- repeated acceptance/rejection with the same idempotency key returns a
+  `PriorOutcome` without changing the proposal revision;
+- a different acceptance key after a terminal decision returns `AlreadyDecided`.
+
+Executed evidence:
+
+- `cargo test -p mneme-consolidation` — 24 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 288 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 3.2, integrating retention/authorization
+barriers during generation and acceptance, including forget and source-pruning
+behavior.
+
 
 ## Evidence and handoff
 
