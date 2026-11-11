@@ -1,10 +1,10 @@
 # Implementation decisions
 
 Status: phase 1 of the twelve-change plan. The typed-record contract, canonical
-workspace coordinator, and evidence memory policy are implemented, verified, and
-archived; the evaluation harness scaffold is implemented. Every other capability
-remains open. This file records decisions and their rationale, not evidence that
-a capability is complete. Executable results live in
+workspace coordinator, evidence memory policy, and memory retention policy are
+implemented, verified, and archived; the evaluation harness scaffold is
+implemented. Every other capability remains open. This file records decisions and
+their rationale, not evidence that a capability is complete. Executable results live in
 [implementation-coverage.md](implementation-coverage.md) and the recurring
 [progress log](implementation-progress.md).
 
@@ -365,14 +365,91 @@ used by typed-record tests remains a distinct fixture-only version 2.
 - `mneme memory explain|beliefs|conflicts|corroboration|revisions` exposes the
   same policy through the CLI.
 
+## Memory retention decisions
+
+### Reuse assessment: memory-ir retention and recovery
+
+Reviewed the local `OnixResearch/memory-ir` checkout at commit
+`5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` (2026-11-09), especially
+`rust/memory-ir-core/src/retention/{model,locations,plans,decision}.rs`,
+`rust/memory-ir-core/src/recovery/{copies,model,decision}.rs`, and the repository
+license notes. The owner-authored crate is `AGPL-3.0-only`; the repository states
+that no public release is approved and has a pending third-party boundary.
+Mneme has no adopted license file or dependency decision for AGPL code.
+
+The inspected core has strong pure contracts that match several of Mneme's
+requirements: explicit retention/deletion/authority facts, separate withdrawal
+from purge, enumerated location classes, tombstones without a deletion claim,
+dependent/derivative remediation plans, bounded inventory, and backup/replica
+copy propagation with explicit uncertainty. Its `Decision` distinguishes
+retain, withdraw, redact, purge, deny, and remediation-required outcomes.
+
+The semantic gap is still material. It has no Mneme source/evidence/derivation
+graph selector, no assertion lifecycle or independent-proof policy, no current
+eligibility-generation barrier over workspace snapshots, no SQLite/blob cleanup
+executor, no suppression ledger for replay/restore, and no notion of working-file
+publication intents. Its identities and artifact envelopes differ from Mneme's
+Preserves record model. Reusing it directly would also make Mneme depend on or
+copy AGPL source before a licensing decision.
+
+Decision: independent implementation under Mneme's own policy, with the
+memory-ir vocabulary used only as a design cross-check. Revisit a narrow adapter
+if the license boundary and a shared fact model become explicit. No upstream
+source was copied.
+
+### Operation and barrier semantics
+
+- Four observed operation kinds share one request but separate effects:
+  valid-time expiry, assertion retraction, source-content pruning, and
+  forget/erasure. Source-support retraction is an assertion-retraction selector
+  that withdraws evidence rooted in a named source while keeping an independent
+  proof eligible.
+- Every accepted retention commit advances the eligibility generation in the
+  same SQLite transaction that writes lifecycle records, suppression rows, the
+  operation, and its managed-location inventory. A failed command writes none of
+  them. A committed barrier remains in force when cleanup fails.
+- A managed working file is removed only when its current bytes still match the
+  selected source digest exactly. A divergent external edit is preserved and
+  reported as unavailable with a bounded diagnostic code; retention never
+  overwrites or deletes newer user content.
+- `withdrawn` suppression keeps an evidence record inspectable but ineligible;
+  `forgotten` suppression removes the record and its revisions from snapshots and
+  direct revision reads. Historical manifests remain audit structure, but a
+  forgotten revision's blob need not remain.
+- Forgetting a source suppresses directly dependent evidence and episodes,
+  revises an assertion that retains independent evidence to cite only eligible
+  evidence, and suppresses unsupported assertions, derivations, checkpoints, and
+  proposals. A revised assertion's prior revisions are suppressed so historical
+  reads cannot expose the forgotten citation. Unregistered semantic copies are a
+  declared limitation, not guessed at by text matching.
+- Physical cleanup is separated from logical withdrawal. Source and record blobs
+  are removed only when no unsuppressed live/historical record or pending
+  publication requires the digest. Shared content-addressed bytes are reported
+  as retained without naming an unauthorized owner. Staging, temporary-export,
+  SQLite-payload, and working-file inventory entries are reported separately.
+- Retention operations, suppressions, and per-location progress persist in
+  SQLite. Retrying the same actor/scope/idempotency key resumes the existing
+  operation. New writes cannot recreate a forgotten record identity or, when
+  policy requests content matching, the forgotten raw content.
+- `Workspace::open_restored` fails closed until a canonical suppression-ledger
+  export is applied. Applying it inserts the minimal suppression identities and
+  advances the generation before any restored read or publication. The ledger
+  contains no source text. Its authenticity is the restoring application's
+  responsibility; an empty forged ledger remains a disclosed trust boundary.
+- A projection or future payload-bearing adapter must register invalidation,
+  purge, generation checks, and a storage inventory entry before
+  `register_projection` accepts it. This is the participation contract for
+  indexes, caches, summaries, vectors, and backups.
+
 ## Current mismatches and limits
 
 - Evidence policy is a bounded local implementation, not a universal ontology or
   calibrated truth model. Confidence values are retained but not combined into a
   belief score; conflict cardinality is a simple functional-value rule.
-- Retention and access policy are not implemented. Source availability overlays
-  historical citations for explanation, but no erasure barrier currently owns
-  which evidence is targeted, cached, exported, or replayed.
+- Retention covers direct records, source/record blobs, publication intents, and
+  declared inventory. Indexes, caches, vectors, summaries, and external backups
+  do not exist yet; their adapters must satisfy the registered participation
+  contract before persisting content. No forensic media-erasure claim is made.
 - Retrieval, Datalog, consolidation, documents, API/MCP, and the UI are not
   implemented. `mneme memory` inspects one committed snapshot; it is not the
   bounded context packer or agent transport.
@@ -383,8 +460,10 @@ used by typed-record tests remains a distinct fixture-only version 2.
   backup or replica recovery, and no multi-process coordinator beyond SQLite
   locking plus the base-revision CAS. `Workspace::open` does not auto-recover;
   recovery is an explicit operation whose report is the evidence.
-- Eligibility generations are fencing metadata only. Retention decides what a
-  barrier erases or hides; no erasure barrier implementation exists yet.
+- Retention barriers now own current eligibility for snapshots, direct revision
+  reads, explanation, and pending publication intents. In-memory query results
+  already materialized before a barrier are outside the guarantee; service calls
+  revalidate the generation, and published results are not cached.
 - Projection registration records revision/scope/generation envelopes but does
   not build lexical, vector, or Datalog indexes. Resolution returns explicit
   compatibility outcomes, and canonical record reads work with no projection.
@@ -392,5 +471,7 @@ used by typed-record tests remains a distinct fixture-only version 2.
   and evidence policy. The desktop UI and MCP service are not implemented, and no
   claim is made that the UI foundation compiles under this toolchain until the UI
   phase adds it.
-- No backup, replica or external-store erasure claim is made; those behaviours
-  are not implemented.
+- A restore must apply the current suppression ledger; the ledger's provenance
+  and authenticity are supplied by the restoring application. Shared payloads,
+  working files, inaccessible copies, and storage-media deletion remain explicit
+  limitations rather than complete-erasure claims.

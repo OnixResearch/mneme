@@ -3,9 +3,9 @@
 Status: partially implemented, 2026-11-10. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
 explains how the pieces fit together. The typed-record contract, SQLite/blob
-workspace coordinator, attributed evidence/belief policy, and evaluation harness
-scaffold exist in Rust; retention, retrieval, reasoning, documents, the API, and
-the desktop UI remain proposed.
+workspace coordinator, attributed evidence/belief policy, scoped retention
+barriers/cleanup, and evaluation harness scaffold exist in Rust; retrieval,
+reasoning, documents, the API, and the desktop UI remain proposed.
 
 ## Product boundary
 
@@ -240,6 +240,11 @@ caches, exports and managed replicas. Unavailable backups or copies are reported
 as incomplete cleanup. Historical reads obey current barriers. Reindexing,
 replaying an old command or restoring a backup must not resurrect erased content.
 Minimal replay-suppression metadata has its own retention and disclosure policy.
+The current local implementation covers canonical records, source/record blobs,
+pending publication intents, exact managed working copies, and declared inventory
+entries. Indexes, caches, summaries, vectors, and backup adapters are future
+participants and cannot enable projection registration until they declare
+invalidation, purge, generation checks, and a storage inventory entry.
 
 Consolidation creates proposed reusable memories and summaries with evidence
 lineage. It does not discard original episodes by default, self-approve its

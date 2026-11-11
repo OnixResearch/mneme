@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "retention/replay",
+  "cases": [
+    {
+      "id": "replay-under-new-identity-blocked",
+      "expect": "replay-under-new-identity-blocked"
+    }
+  ]
+}

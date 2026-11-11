@@ -98,6 +98,39 @@ pub(crate) enum MemoryCmd {
     Corroboration { root: PathBuf, assertion: String },
     /// Retained revisions of one record.
     Revisions { root: PathBuf, record: String },
+    /// Review or execute a scoped retention operation.
+    Retain {
+        root: PathBuf,
+        /// expire, retract, prune, or forget.
+        operation: String,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        idempotency_key: String,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        assertion: Option<String>,
+        /// Raw source-content digest in hexadecimal.
+        #[arg(long)]
+        digest: Option<String>,
+        /// Effective instant for valid-time expiry.
+        #[arg(long)]
+        effective: Option<String>,
+        /// Review the impact plan without committing a barrier.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Print safe progress for one retention operation.
+    RetentionStatus { root: PathBuf, operation: String },
+    /// Resume cleanup for one retention operation.
+    RetentionResume { root: PathBuf, operation: String },
+    /// Cancel outstanding cleanup while retaining the barrier.
+    RetentionCancel { root: PathBuf, operation: String },
+    /// Print minimal retention audit metadata.
+    RetentionAudit { root: PathBuf, operation: String },
 }
 
 #[derive(Subcommand)]

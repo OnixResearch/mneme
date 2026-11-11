@@ -43,7 +43,8 @@
         "retention/pruning",
         "retention/retraction",
         "retention/forget",
-        "retention/replay"
+        "retention/replay",
+        "retention/contracts"
       ]
     },
     {

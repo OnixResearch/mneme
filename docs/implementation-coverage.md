@@ -229,6 +229,84 @@ and replay suppression; evidence memory does not claim those are implemented.
 | --- | --- | --- | --- |
 | Intent/attempt/observation/outcome distinct; completed action needs observed outcome; checkpoints name episodes/revision | episode builders, `has_observed_outcome`, checkpoint validation | `action_intent_without_an_observed_outcome_cannot_be_completed` | passed |
 
+## Memory retention (`add-retention-and-retraction`)
+
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-retention-and-retraction`; the
+implemented baseline is
+[`openspec/specs/memory-retention/spec.md`](../openspec/specs/memory-retention/spec.md).
+Implemented in `crates/mneme-retention` over the SQLite/blob workspace,
+`mneme-memory` eligibility policy, and managed publication intents. Plans are
+read-only; execution commits the barrier and lifecycle records atomically and
+then runs resumable cleanup.
+
+### Requirement: Distinct scoped retention operations
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Expiry, retraction, pruning, and forget have separate selectors, policies, and effects; ambiguous/unauthorized requests fail before mutation | `OperationKind`, `Selector`, `RetentionPolicy`, `validate_request`, `authorize*` | `ambiguous_operation_and_selector_combinations_are_rejected_before_mutation`, `unauthorized_scope_fails_without_mutation_or_detail`; evaluation `retention/pruning`, `retention/retraction` | passed |
+| Scenario: pruning preserves only policy-permitted memory | `plan_pruning`, unavailable source revision with prior digest | `pruning_keeps_a_permitted_assertion_and_reports_pruned_bytes`, `policy_can_refuse_pruning_when_it_would_hide_required_support`; evaluation pruning case | passed |
+| Scenario: selector exceeds caller scope | scope preflight before impact construction | `unauthorized_scope_fails_without_mutation_or_detail` | passed |
+
+### Requirement: Atomic current eligibility barrier
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Suppressions, lifecycle records, operation, and generation commit in one SQLite transaction; every read path filters current suppression | `Workspace::commit` retention branch, `load_snapshot`, `record_revisions`, `MemoryView::with_retention` | `fault_before_barrier_commit_leaves_source_and_generation_unchanged`, `forget_hides_dependents_and_purges_payload_blobs`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier` | passed |
+| Scenario: historical snapshot predates forgetting | historical snapshot filtered by current forgotten set | `forget_hides_dependents_and_purges_payload_blobs` historical assertion; evaluation forget case | passed |
+
+### Requirement: In-flight and cached output revalidation
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Service queries reacquire current generation; pending publication is suppressed at barrier | `Memory::view_at`, `snapshot_at` generation check, transaction `publication_intents` suppression | existing `memory_explanation_rechecks_the_current_eligibility_generation`, `workspace/barriers`; retention barrier test | passed for the current direct path |
+| Scenario: pending file publication contains forgotten content | barrier transaction marks earlier pending intents suppressed | store barrier tests plus retention transaction path; no late publication observed | passed |
+
+### Requirement: Dependency-aware support withdrawal
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Withdraw every proof alternative containing a withdrawn premise; retain independent grounded proof; copies/cycles are not independent; retraction asserts no opposite | `dependencies_for_sources`, `independent_evidence_exists`, `dependent_derivations`, `build_assertion_revision` | `support_retraction_keeps_an_independent_proof`, `support_retraction_without_independent_proof_removes_current_belief`, `retraction_records_lifecycle_and_invalidates_dependent_derivation`; evaluation retraction cases | passed |
+| Scenario: one independent proof survives | suppression overlay excludes withdrawn evidence from grounding/corroboration | `support_retraction_keeps_an_independent_proof` | passed |
+| Scenario: summary repeats the only forgotten evidence | checkpoint reference closure suppression; revised assertions drop forgotten citations | `forget_preserves_an_independent_assertion_without_its_forgotten_citation`, `forgetting_a_source_suppresses_dependent_checkpoint`; evaluation forget/retraction cases | passed |
+
+### Requirement: Accountable managed physical cleanup
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Inventory each managed location; verify purge/absence; distinguish logical, physical, shared, and unavailable | `retention_locations`, `purge_retention_blob`, `purge_retention_working_file`, `retention_required_digests`, `CleanupSummary` | `pruning_keeps_a_permitted_assertion_and_reports_pruned_bytes`, `pruning_removes_only_an_exact_managed_working_copy`, `external_working_edit_is_preserved_and_reported_unavailable`, `shared_content_address_retains_bytes_and_reports_without_owner_detail`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier`; evaluation forget cases | passed for the registered local stores |
+| Scenario: managed cache fails to purge | failed location remains terminal-incomplete while barrier stays; retry/resume preserves barrier | `failed_managed_cache_keeps_barrier_and_reports_incomplete_cleanup`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier` | passed |
+| Scenario: backup unavailable to application | inventory report distinguishes unavailable/external from purged | `working-file` and shared-location result paths report unavailable/retained; no backup adapter exists | limitation recorded |
+
+### Requirement: Shared payload and scope safety
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Count permitted untargeted references before delete; retain shared bytes; no scope escalation or owner disclosure | `retention_required_digests`, `BlobPurgeOutcome::RetainedShared`, safe result locators | `shared_content_address_retains_bytes_and_reports_without_owner_detail`; evaluation shared-blob case | passed |
+| Scenario: two scoped sources share a blob | required-digest set spans unsuppressed records | same shared test | passed |
+
+### Requirement: Durable replay and restore suppression
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Minimal suppression ledger; reject forgotten identity/content on new writes; restore applies ledger before reads/publication | `ensure_not_suppressed`, `export_suppression_ledger`, `open_restored`, `apply_restore_suppression_ledger`, `MissingRetentionState` | `forgotten_content_cannot_be_replayed_under_a_new_identity`, `restore_without_current_suppression_state_fails_closed_until_applied`; evaluation replay case | passed |
+| Scenario: old snapshot rebuilt after forgetting | current snapshot/history filters forgotten identities/revisions; rebuild guard rejects a pre-forget snapshot | historical assertion in `forget_hides_dependents_and_purges_payload_blobs`, `rebuild_from_a_pre_forget_snapshot_is_refused`, replay case | passed |
+| Scenario: restore cannot obtain suppression ledger | `open_restored` fails closed until ledger applied | restore test | passed |
+
+### Requirement: Resumable idempotent retention execution
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Persist operation identity, barrier, per-location progress; retry/idempotent resume; failures/cancellation never lift barrier | `retention_operations`, `retention_locations`, `Retention::cleanup`, `resume`, command idempotency | `repeated_command_returns_the_same_operation_and_generation`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier`, `fault_before_barrier_commit_leaves_source_and_generation_unchanged` | passed |
+| Scenario: cleanup restarts after interruption | pending locations resumed; completed skipped | resume test | passed |
+
+### Requirement: Minimal safe retention audit
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Retain only policy audit/suppression metadata; no text or raw adapter errors in progress/audit | suppression record encoding, safe location detail codes, `RetentionAudit` | `shared_content_address_retains_bytes_and_reports_without_owner_detail`, audit CLI path; plan/result JSON fields | passed |
+| Scenario: purge error includes an excerpt | store returns typed errors; service maps to fixed detail code, never stores error text | cleanup fault path records `payload-removal-failed`/pending only | passed |
+
 ## Memory evaluation scaffold (`add-memory-evaluation`)
 
 | Obligation | Implementation | Executable evidence | Result |
@@ -246,12 +324,11 @@ implementation or executable acceptance evidence exists for them. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
-typed-records and workspace-transactions capabilities are archived;
-evidence-memory is implemented and will leave this table when archived.
+typed-records, workspace-transactions, evidence-memory, and memory-retention
+capabilities are archived; the remaining active capabilities are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-retention-and-retraction | memory-retention | `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay` | unimplemented |
 | add-datalog-views | datalog-views | `datalog/rules`, `datalog/completeness`, `datalog/limits` | unimplemented |
 | add-hybrid-recall | memory-retrieval | `recall/lexical`, `recall/fusion`, `recall/budget`, `recall/scope` | unimplemented |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
@@ -267,8 +344,8 @@ evidence-memory is implemented and will leave this table when archived.
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 144 tests across core unit, core scenarios, store unit/integration, memory integration, evaluation unit/harness, CLI unit/subprocess |
-| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); remaining capabilities: unimplemented; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: three implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed on the committed evidence-slice source with the CLI, SQLite-backed store, and evidence policy. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 144-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |
+| `cargo test --workspace --all-targets --all-features` | passed: 170 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, evaluation unit/harness, and CLI subprocess |
+| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); memory-retention: passed (9 cases); remaining capabilities: unimplemented; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: four implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
+| `nix build --no-link .#default` | passed on the committed retention-slice source with the CLI, SQLite-backed store, evidence policy, and retention planner/cleanup. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 170-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |

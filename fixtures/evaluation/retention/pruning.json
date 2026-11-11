@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "retention/pruning",
+  "cases": [
+    {
+      "id": "prune-keeps-permitted-assertion",
+      "expect": "prune-keeps-permitted-assertion"
+    }
+  ]
+}

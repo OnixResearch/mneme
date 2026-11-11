@@ -173,6 +173,7 @@ fn command(
         source_blobs,
         publications,
         import_candidates: Vec::<ImportCandidateDraft>::new(),
+        retention: None,
     }
 }
 
@@ -316,6 +317,16 @@ fn run_commit(root: &Path, case: &Case) -> Result<(), String> {
                 .map_err(store_text)?;
             let first = workspace.snapshot().map_err(store_text)?;
             let scope = ScopeId::new(ScopeClass::Project, "cedar").expect("scope");
+            workspace
+                .register_retention_participant(mneme_store::RetentionParticipant {
+                    name: "lexical".to_owned(),
+                    storage_role: "lexical-index".to_owned(),
+                    supports_invalidation: true,
+                    supports_purge: true,
+                    checks_generation: true,
+                    inventory_locator: "index/lexical".to_owned(),
+                })
+                .map_err(store_text)?;
             workspace
                 .register_projection(ProjectionRegistration {
                     name: "lexical".to_owned(),

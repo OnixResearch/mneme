@@ -5,10 +5,11 @@ context: |
   contract, the
   SQLite/immutable-blob workspace coordinator with CAS/idempotency/publication/
   recovery, attributed evidence/belief policy with decisions and bounded
-  explanations, and the staged evaluation-harness scaffold. Retention,
-  retrieval, reasoning, documents, API, MCP, UI, and full evaluation
-  capabilities remain active and unimplemented; strict acceptance fails while
-  their required suites are absent. There are no benchmark results.
+  explanations, scoped retention barriers with resumable managed cleanup, and
+  the staged evaluation-harness scaffold. Retrieval, reasoning, documents, API,
+  MCP, UI, and full evaluation capabilities remain active and unimplemented;
+  strict acceptance fails while their required suites are absent. There are no
+  benchmark results.
   Read README.md, docs/architecture.md, docs/roadmap.md, and AGENTS.md.
   Read docs/implementation-decisions.md and docs/implementation-coverage.md
   before changing implemented behavior.

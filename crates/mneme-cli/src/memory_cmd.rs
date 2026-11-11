@@ -2,8 +2,15 @@
 
 use std::process::ExitCode;
 
-use mneme_core::{RecordId, ScopeClass, ScopeId, Timestamp, ValidTime, base64, encode_value};
+use mneme_core::{
+    ContentDigest, EncodingProfile, HashAlgorithm, RecordId, ScopeClass, ScopeId, Timestamp,
+    ValidTime, ValueBoundary, base64, encode_value,
+};
 use mneme_memory::{AssertionView, BeliefView, Corroboration, EvidenceExplanation, Memory, Policy};
+use mneme_retention::{
+    OperationKind, Retention, RetentionAudit, RetentionPlan, RetentionRequest, RetentionResult,
+    Selector,
+};
 use mneme_store::{StoreError, Workspace, WorkspaceConfig};
 use serde_json::{Value as Json, json};
 
@@ -121,7 +128,266 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
             }
             print(&json!(entries))
         }
+        MemoryCmd::Retain {
+            root,
+            operation,
+            scope,
+            actor,
+            idempotency_key,
+            source,
+            assertion,
+            digest,
+            effective,
+            dry_run,
+        } => {
+            let mut workspace = open(&root)?;
+            let operation = parse_operation(&operation)?;
+            let scope = parse_scope(&scope)?;
+            let selector = parse_selector(operation, source, assertion, digest)?;
+            let effective = effective
+                .map(|text| Timestamp::parse(&text))
+                .transpose()
+                .map_err(|message| CliError::Message(message.to_owned()))?;
+            let request = RetentionRequest {
+                actor,
+                scope,
+                base_revision: workspace.current_revision().map_err(store_error)?,
+                idempotency_key,
+                operation,
+                selector,
+                effective,
+                policy: mneme_retention::RetentionPolicy::default(),
+            };
+            let mut retention = Retention::new(&mut workspace);
+            if dry_run {
+                let plan = retention.plan(request).map_err(retention_error)?;
+                print(&plan_json(&plan))
+            } else {
+                let result = retention.execute(request).map_err(retention_error)?;
+                print(&result_json(&result))
+            }
+        }
+        MemoryCmd::RetentionStatus { root, operation } => {
+            let workspace = open(&root)?;
+            let operation = workspace
+                .retention_operation(&operation)
+                .map_err(store_error)?
+                .ok_or_else(|| CliError::Message("retention operation is missing".to_owned()))?;
+            let locations = workspace
+                .retention_locations(&operation.operation_id)
+                .map_err(store_error)?;
+            print(&json!({
+                "operationId": operation.operation_id,
+                "operationKind": operation.operation_kind,
+                "state": operation.state.as_str(),
+                "generation": operation.generation,
+                "logicalWithdrawal": true,
+                "locations": locations.iter().map(location_json).collect::<Vec<_>>(),
+                "retainedMetadata": operation.retained_metadata,
+            }))
+        }
+        MemoryCmd::RetentionResume { root, operation } => {
+            let mut workspace = open(&root)?;
+            let mut retention = Retention::new(&mut workspace);
+            let result = retention.resume(&operation).map_err(retention_error)?;
+            print(&result_json(&result))
+        }
+        MemoryCmd::RetentionCancel { root, operation } => {
+            let mut workspace = open(&root)?;
+            let mut retention = Retention::new(&mut workspace);
+            let result = retention.cancel(&operation).map_err(retention_error)?;
+            print(&result_json(&result))
+        }
+        MemoryCmd::RetentionAudit { root, operation } => {
+            let mut workspace = open(&root)?;
+            let retention = Retention::new(&mut workspace);
+            let audit = retention.audit(&operation).map_err(retention_error)?;
+            print(&audit_json(&audit))
+        }
     }
+}
+
+fn parse_operation(text: &str) -> Result<OperationKind, CliError> {
+    match text {
+        "expire" | "valid-time-expiry" => Ok(OperationKind::ValidTimeExpiry),
+        "retract" | "retraction" => Ok(OperationKind::AssertionRetraction),
+        "prune" | "source-pruning" => Ok(OperationKind::SourcePruning),
+        "forget" | "erasure" => Ok(OperationKind::Forget),
+        other => Err(CliError::Message(format!(
+            "unknown retention operation {other:?}"
+        ))),
+    }
+}
+
+fn parse_scope(text: &str) -> Result<ScopeId, CliError> {
+    let (class, local) = text
+        .split_once(':')
+        .ok_or_else(|| CliError::Message("scope must be class:local".to_owned()))?;
+    let class = ScopeClass::parse(class)
+        .ok_or_else(|| CliError::Message(format!("unknown scope class {class}")))?;
+    ScopeId::new(class, local).map_err(|message| CliError::Message(message.to_owned()))
+}
+
+fn parse_selector(
+    operation: OperationKind,
+    source: Option<String>,
+    assertion: Option<String>,
+    digest: Option<String>,
+) -> Result<Selector, CliError> {
+    match operation {
+        OperationKind::ValidTimeExpiry => Ok(Selector::Assertion(parse_record(
+            assertion
+                .as_deref()
+                .ok_or_else(|| CliError::Message("expiry requires --assertion".to_owned()))?,
+        )?)),
+        OperationKind::AssertionRetraction => {
+            if let Some(assertion) = assertion {
+                Ok(Selector::Assertion(parse_record(&assertion)?))
+            } else if let Some(source) = source {
+                Ok(Selector::SourceSupport(parse_record(&source)?))
+            } else {
+                Err(CliError::Message(
+                    "retraction requires --assertion or --source".to_owned(),
+                ))
+            }
+        }
+        OperationKind::SourcePruning | OperationKind::Forget => {
+            if let Some(source) = source {
+                Ok(Selector::Source(parse_record(&source)?))
+            } else if let Some(digest) = digest {
+                Ok(Selector::Content(parse_content_digest(&digest)?))
+            } else {
+                Err(CliError::Message(
+                    "source operation requires --source or --digest".to_owned(),
+                ))
+            }
+        }
+    }
+}
+
+fn parse_content_digest(text: &str) -> Result<ContentDigest, CliError> {
+    let bytes = decode_hex(text)?;
+    let bytes: [u8; 32] = bytes
+        .try_into()
+        .map_err(|_| CliError::Message("content digest must be 32 bytes".to_owned()))?;
+    ContentDigest::from_parts(
+        HashAlgorithm::Sha256,
+        EncodingProfile::RawBytesV1,
+        ValueBoundary::SourceBytes,
+        bytes,
+    )
+    .map_err(|message| CliError::Message(message.to_owned()))
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, CliError> {
+    if !text.len().is_multiple_of(2) {
+        return Err(CliError::Message(
+            "hexadecimal input must contain an even number of digits".to_owned(),
+        ));
+    }
+    text.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let high = hex_nibble(pair[0])?;
+            let low = hex_nibble(pair[1])?;
+            Ok(high << 4 | low)
+        })
+        .collect()
+}
+
+fn hex_nibble(byte: u8) -> Result<u8, CliError> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(CliError::Message(
+            "hexadecimal input contains a non-hexadecimal character".to_owned(),
+        )),
+    }
+}
+
+fn plan_json(plan: &RetentionPlan) -> Json {
+    json!({
+        "operationId": plan.operation_id,
+        "operationKind": plan.commit.operation_kind,
+        "policyVersion": plan.request.policy.version,
+        "baseRevision": plan.request.base_revision.to_hex(),
+        "generation": plan.generation,
+        "sourceTargets": plan.source_targets.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
+        "retractedAssertions": plan.retracted_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
+        "expiredAssertions": plan.expired_assertions.iter().map(|(id, at)| json!({
+            "assertion": id.to_hex(),
+            "effective": at.to_rfc3339(),
+        })).collect::<Vec<_>>(),
+        "revisedAssertions": plan.revised_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
+        "survivingAssertions": plan.surviving_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
+        "withdrawnEvidence": plan.withdrawn_evidence.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
+        "suppressed": plan.suppressed.iter().map(|suppression| json!({
+            "record": suppression.target.to_hex(),
+            "revision": suppression.revision.map(|revision| revision.to_hex()),
+            "kind": suppression.kind.symbol(),
+            "mode": suppression.mode.as_str(),
+            "contentMatch": suppression.content_digest.is_some(),
+        })).collect::<Vec<_>>(),
+        "invalidatedDerivations": plan.invalidated_derivations.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
+        "locations": plan.locations.iter().map(|location| json!({
+            "id": location.location_id,
+            "kind": location.location_kind,
+            "locator": location.locator,
+        })).collect::<Vec<_>>(),
+        "retainedMetadata": plan.retained_metadata,
+        "limitations": plan.limitations,
+        "warnings": plan.warnings,
+    })
+}
+
+fn result_json(result: &RetentionResult) -> Json {
+    json!({
+        "operationId": result.operation_id,
+        "operationKind": result.operation_kind,
+        "state": result.state.as_str(),
+        "generation": result.generation,
+        "logicalWithdrawal": result.logical_withdrawal,
+        "physicalCleanupComplete": result.physical_cleanup_complete,
+        "cleanup": {
+            "purged": result.cleanup.purged,
+            "absent": result.cleanup.absent,
+            "retainedShared": result.cleanup.retained_shared,
+            "unavailable": result.cleanup.unavailable,
+            "failed": result.cleanup.failed,
+            "pending": result.cleanup.pending,
+        },
+        "locations": result.locations.iter().map(location_json).collect::<Vec<_>>(),
+        "limitations": result.limitations,
+        "retainedMetadata": result.retained_metadata,
+    })
+}
+
+fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> Json {
+    json!({
+        "id": location.location_id,
+        "kind": location.location_kind,
+        "locator": location.locator,
+        "state": location.state.as_str(),
+        "attempts": location.attempts,
+        "verified": location.verified,
+        "detail": location.detail_code,
+    })
+}
+
+fn audit_json(audit: &RetentionAudit) -> Json {
+    json!({
+        "operationId": audit.operation_id,
+        "operationKind": audit.operation_kind,
+        "policyVersion": audit.policy_version,
+        "generation": audit.generation,
+        "state": audit.state.as_str(),
+        "selectorKinds": audit.selector_kinds,
+        "suppressedRecords": audit.suppressed_records,
+        "retainedMetadata": audit.retained_metadata,
+    })
 }
 
 fn open(root: &std::path::Path) -> Result<Workspace, CliError> {
@@ -225,6 +491,10 @@ fn store_error(error: StoreError) -> CliError {
 }
 
 fn memory_error(error: mneme_memory::MemoryError) -> CliError {
+    CliError::Message(error.to_string())
+}
+
+fn retention_error(error: mneme_retention::RetentionError) -> CliError {
     CliError::Message(error.to_string())
 }
 

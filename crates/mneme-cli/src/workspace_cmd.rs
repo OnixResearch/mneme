@@ -196,6 +196,7 @@ fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
         source_blobs,
         publications,
         import_candidates,
+        retention: None,
     })
 }
 

@@ -303,4 +303,70 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
     let barriered: serde_json::Value =
         serde_json::from_str(&stdout(&barriered)).expect("barrier JSON");
     assert_eq!(barriered["eligibilityGeneration"], 2);
+
+    let source_id = records
+        .iter()
+        .find(|record| record["kind"] == "source-revision")
+        .and_then(|record| record["recordId"].as_str())
+        .expect("source id")
+        .to_owned();
+    let planned = run(&[
+        "memory",
+        "retain",
+        root_text,
+        "prune",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-author",
+        "--idempotency-key",
+        "cli-prune",
+        "--source",
+        &source_id,
+        "--dry-run",
+    ]);
+    assert!(planned.status.success(), "{}", stderr(&planned));
+    let planned: serde_json::Value = serde_json::from_str(&stdout(&planned)).expect("plan JSON");
+    assert_eq!(planned["operationKind"], "source-pruning");
+    assert!(
+        planned["survivingAssertions"]
+            .as_array()
+            .is_some_and(|assertions| !assertions.is_empty())
+    );
+
+    let pruned = run(&[
+        "memory",
+        "retain",
+        root_text,
+        "prune",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-author",
+        "--idempotency-key",
+        "cli-prune",
+        "--source",
+        &source_id,
+    ]);
+    assert!(pruned.status.success(), "{}", stderr(&pruned));
+    let pruned: serde_json::Value =
+        serde_json::from_str(&stdout(&pruned)).expect("prune result JSON");
+    assert_eq!(pruned["operationKind"], "source-pruning");
+    assert_eq!(pruned["logicalWithdrawal"], true);
+    let operation_id = pruned["operationId"]
+        .as_str()
+        .expect("operation id")
+        .to_owned();
+    let status = run(&["memory", "retention-status", root_text, &operation_id]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status: serde_json::Value =
+        serde_json::from_str(&stdout(&status)).expect("retention status JSON");
+    assert_eq!(status["operationId"], operation_id);
+
+    let explained = run(&["memory", "explain", root_text, &assertion_id]);
+    assert!(explained.status.success(), "{}", stderr(&explained));
+    let explained: serde_json::Value =
+        serde_json::from_str(&stdout(&explained)).expect("post-prune explanation");
+    assert_eq!(explained["evidence"][0]["availability"], "pruned");
+    assert!(explained["evidence"][0]["excerptBase64"].is_null());
 }

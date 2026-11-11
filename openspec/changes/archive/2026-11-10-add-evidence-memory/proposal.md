@@ -28,5 +28,5 @@ Extraction, reasoning, consolidation, retrieval, and agent commands will exchang
 ## Dependencies
 
 - Requires [typed records](../../archive/2026-11-10-add-preserves-record-model/proposal.md) and [workspace transactions](../../archive/2026-11-10-add-canonical-workspace/proposal.md).
-- Coordinates with [retention](../../add-retention-and-retraction/proposal.md), [Datalog views](../../add-datalog-views/proposal.md), [retrieval](../../add-hybrid-recall/proposal.md), and [consolidation](../../add-memory-consolidation/proposal.md).
+- Coordinates with [retention](../2026-11-10-add-retention-and-retraction/proposal.md), [Datalog views](../../add-datalog-views/proposal.md), [retrieval](../../add-hybrid-recall/proposal.md), and [consolidation](../../add-memory-consolidation/proposal.md).
 - Shared architecture: [architecture](../../../../docs/architecture.md).

@@ -1,0 +1,19 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "retention/contracts",
+  "cases": [
+    {
+      "id": "valid-time-expiry-removes-applicability",
+      "expect": "valid-time-expiry-removes-applicability"
+    },
+    {
+      "id": "ambiguous-selector-refused",
+      "expect": "ambiguous-selector-refused"
+    },
+    {
+      "id": "unauthorized-scope-refused",
+      "expect": "unauthorized-scope-refused"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "retention/retraction",
+  "cases": [
+    {
+      "id": "one-independent-proof-survives",
+      "expect": "one-independent-proof-survives"
+    },
+    {
+      "id": "retraction-does-not-assert-opposite",
+      "expect": "retraction-does-not-assert-opposite"
+    }
+  ]
+}

@@ -240,9 +240,81 @@ Archived: `add-evidence-memory` passed the final gates and is archived as
 `openspec/changes/archive/2026-11-10-add-evidence-memory`; the
 `evidence-memory` baseline is populated.
 
-Next concrete step: implement `add-retention-and-retraction`: pruning, support
-retraction, explicit forget, erasure generations, cache/index invalidation, and
-replay suppression over the committed workspace and evidence lineage.
+## Slice 4: memory retention — 2026-11-10
+
+Delivered `mneme-retention` and the store/evidence integration for
+`add-retention-and-retraction`:
+
+- Four operation kinds with separate selectors and policy effects: valid-time
+  expiry, assertion retraction (including source-support withdrawal), source
+  pruning, and forget/erasure. Plans are read-only; ambiguous or cross-scope
+  requests fail before mutation without naming unauthorized records.
+- One transactional retention commit advances the eligibility generation and
+  writes lifecycle records, suppression rows, operation identity, selectors,
+  managed-location inventory, and pending-publication suppression together.
+- `withdrawn` suppression keeps evidence inspectable but ineligible; `forgotten`
+  suppression removes an identity/revision from snapshots and direct revision
+  reads. Dependency planning invalidates derivations, revises independently
+  supported assertions to drop forgotten citations, and suppresses dependent
+  checkpoints/proposals.
+- Source/record blob cleanup checks all unsuppressed live/historical references
+  and pending publications before deletion. Shared content-addressed bytes are
+  retained with a safe limitation, never an owner identity. An exact managed
+  working copy is removed; a divergent external edit is preserved and reported
+  unavailable. Staging, temporary exports, and SQLite payload inventory entries
+  are verified separately.
+- Durable per-location progress, retry/resume, cancellation without lifting the
+  barrier, content/identity replay blocking, a rebuild-eligibility guard, and a
+  fail-closed `open_restored` path that requires the current canonical
+  suppression ledger before any read or publication.
+- Projection/payload-store registration now requires declared invalidation,
+  purge, generation checks, and a storage inventory entry.
+- CLI: `memory retain` (plan with `--dry-run`, execute expiry/retraction/pruning/
+  forget), `retention-status`, `retention-resume`, `retention-cancel`, and
+  `retention-audit`.
+- Evaluation suites `retention/contracts`, `retention/pruning`,
+  `retention/retraction`, `retention/forget`, and `retention/replay` exercise the
+  production workspace, store, and policy.
+
+Reuse assessment: inspected local `OnixResearch/memory-ir` at
+`5c1ee96c47aa574a4375af07ce91d59aa7d8b70c`. Its retention/recovery cores have
+strong pure plans, location/copy inventories, and no-deletion-claim tombstones,
+but they are AGPL-3.0-only with no approved public release and lack Mneme's
+record-graph selectors, eligibility-generation barrier, SQLite/blob cleanup,
+replay ledger, and restore overlay. Implemented independently; no upstream
+source copied. Decision recorded in
+[implementation decisions](implementation-decisions.md#reuse-assessment-memory-ir-retention-and-recovery).
+
+Executed evidence (this slice):
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` —
+  passed.
+- `cargo test --locked --workspace --all-targets --all-features` — passed with
+  core, store, evidence, retention, evaluation, and CLI subprocess tests.
+- `just acceptance-dev` — typed-records 36, workspace-transactions 11,
+  evidence-memory 15, memory-retention 9 cases across five suites; remaining
+  capabilities unimplemented; exit 0 under the explicit development flag.
+- `just acceptance` (strict) — exit 1 with the four implemented capabilities
+  passing and the remaining required capabilities unimplemented.
+- `npm run check` — passed.
+- Final Nix application build and flake check are rerun after this slice and
+  recorded in the verification log.
+
+Remaining limits: no forensic media-erasure claim; a divergent working-file edit
+and external or unregistered copies are outside the guarantee;
+indexes/caches/vectors/summaries/backup adapters do not exist yet and must
+satisfy the participant contract. Restore ledger authenticity is supplied by the
+restoring application. Strict acceptance remains intentionally incomplete.
+
+Archived: `add-retention-and-retraction` passed the final gates and is archived
+as `openspec/changes/archive/2026-11-10-add-retention-and-retraction`; the
+`memory-retention` baseline is populated.
+
+Next concrete step: implement `add-asciidoc-documents`: source-first
+editing/import, exact source revisions, stable anchors, include ancestry, safe
+preview, and explicit unsupported-syntax diagnostics through the committed
+workspace.
 
 ## Evidence and handoff
 

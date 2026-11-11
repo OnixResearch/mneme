@@ -86,7 +86,7 @@ The API reports logical withdrawal, managed cleanup, unresolved shared bytes, an
 
 ### 7. Assess reusable retention contracts before implementing an overlapping kernel
 
-Review the relevant `memory-ir` policy, retention, and store contracts and the schema/content-identity cores under the [repository reuse assessment](../../../docs/reuse.md). Compare their effects/planning boundary, lifecycle semantics, identifier representation, and license status with the Mneme barrier and cleanup requirements. Record whether reuse, an adapter, or an independent implementation is appropriate. This proposal makes no import, source-copying, licensing, or compatibility claim; application persistence and adapters remain Mneme responsibilities unless a later decision changes that boundary.
+Review the relevant `memory-ir` policy, retention, and store contracts and the schema/content-identity cores under the [repository reuse assessment](../../../../docs/reuse.md). Compare their effects/planning boundary, lifecycle semantics, identifier representation, and license status with the Mneme barrier and cleanup requirements. Record whether reuse, an adapter, or an independent implementation is appropriate. This proposal makes no import, source-copying, licensing, or compatibility claim; application persistence and adapters remain Mneme responsibilities unless a later decision changes that boundary.
 
 ## Risks / Trade-offs
 

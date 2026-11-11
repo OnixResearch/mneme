@@ -97,6 +97,36 @@
       "suite": "evidence/explanation",
       "path": "evidence/explanation.json",
       "description": "Pruned and corrupt support, and bounded explanations."
+    },
+    {
+      "id": "retention-pruning",
+      "suite": "retention/pruning",
+      "path": "retention/pruning.json",
+      "description": "Policy-permitted assertions survive source-byte pruning with unavailable-source explanations."
+    },
+    {
+      "id": "retention-retraction",
+      "suite": "retention/retraction",
+      "path": "retention/retraction.json",
+      "description": "Support withdrawal, independent proofs, and non-opposite retraction."
+    },
+    {
+      "id": "retention-forget",
+      "suite": "retention/forget",
+      "path": "retention/forget.json",
+      "description": "Dependency-aware suppression, managed cleanup, and shared-byte accounting."
+    },
+    {
+      "id": "retention-replay",
+      "suite": "retention/replay",
+      "path": "retention/replay.json",
+      "description": "Replay suppression for forgotten identities and exact content."
+    },
+    {
+      "id": "retention-contracts",
+      "suite": "retention/contracts",
+      "path": "retention/contracts.json",
+      "description": "Operation/selector separation, expiry, and scope preflight."
     }
   ]
 }

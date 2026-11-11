@@ -91,6 +91,15 @@ cargo run -p mneme-cli -- memory explain /tmp/mneme-workspace <assertion-id>
 cargo run -p mneme-cli -- memory beliefs /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
 cargo run -p mneme-cli -- memory conflicts /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
 cargo run -p mneme-cli -- memory revisions /tmp/mneme-workspace <record-id>
+cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune \
+  --scope project:cedar --actor author --idempotency-key prune-1 \
+  --source <source-id> --dry-run
+cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace forget \
+  --scope project:cedar --actor author --idempotency-key forget-1 \
+  --source <source-id>
+cargo run -p mneme-cli -- memory retention-status /tmp/mneme-workspace <operation-id>
+cargo run -p mneme-cli -- memory retention-resume /tmp/mneme-workspace <operation-id>
+cargo run -p mneme-cli -- memory retention-audit /tmp/mneme-workspace <operation-id>
 ```
 
 `command.json` is a versioned `mneme.workspace-command` document; its records
@@ -99,6 +108,11 @@ are tagged Preserves values and its source/publication bytes are strict Base64.
 derivation eligibility, and bounded excerpts. See
 [implementation decisions](docs/implementation-decisions.md#canonical-workspace-decisions)
 and [evidence decisions](docs/implementation-decisions.md#evidence-memory-decisions).
+`memory retain` supports `expire`, `retract`, `prune`, and `forget`. A dry run
+prints the authorized impact plan; execution commits the eligibility barrier
+before physical cleanup. Retention cleanup is separately resumable, and a
+divergent working-file edit is preserved rather than deleted. See
+[retention decisions](docs/implementation-decisions.md#memory-retention-decisions).
 
 Useful evaluation commands are:
 

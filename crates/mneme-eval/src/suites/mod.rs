@@ -12,6 +12,7 @@ use crate::fixture::{Case, FixtureFile, ResolvedFixture};
 use crate::report::SuiteOutcome;
 
 pub mod evidence;
+pub mod retention;
 pub mod typed_records;
 pub mod workspace;
 
@@ -36,6 +37,11 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("evidence/time", evidence::time),
     ("evidence/support", evidence::support),
     ("evidence/explanation", evidence::explanation),
+    ("retention/pruning", retention::pruning),
+    ("retention/retraction", retention::retraction),
+    ("retention/forget", retention::forget),
+    ("retention/replay", retention::replay),
+    ("retention/contracts", retention::contracts),
 ];
 
 /// Find a runner by suite id.

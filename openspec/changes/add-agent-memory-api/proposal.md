@@ -31,7 +31,7 @@ The Rust core will expose transport-neutral command handlers and structured resu
 
 - [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md) supplies episodes, assertions, evidence, and checkpoints.
 - [Memory retrieval](../add-hybrid-recall/proposal.md) supplies bounded, revisioned recall; the lexical path enables the first vertical slice.
-- [Memory retention](../add-retention-and-retraction/proposal.md) supplies forget operations, receipts, and replay suppression.
+- [Memory retention](../archive/2026-11-10-add-retention-and-retraction/proposal.md) supplies forget operations, receipts, and replay suppression.
 - [Typed records](../archive/2026-11-10-add-preserves-record-model/proposal.md) owns schema versions and the tagged JSON mapping.
 - [Workspace transactions](../archive/2026-11-10-add-canonical-workspace/proposal.md) owns mutations, idempotency, and conflict handling.
 - [Memory evaluation](../add-memory-evaluation/proposal.md) can add adapter tests incrementally without blocking API design on an implemented benchmark suite.

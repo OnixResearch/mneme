@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "retention/forget",
+  "cases": [
+    {
+      "id": "forget-hides-source-evidence-and-assertion",
+      "expect": "forget-hides-source-evidence-and-assertion"
+    },
+    {
+      "id": "shared-blob-retained",
+      "expect": "shared-blob-retained"
+    }
+  ]
+}
