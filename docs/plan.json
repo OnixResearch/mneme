@@ -151,6 +151,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-11-add-note-management"
+    },
+    {
+      "id": "add-desktop-visual-system",
+      "capability": "desktop-visual-system",
+      "phase": 6,
+      "dependencies": [
+        "add-workspace-ui",
+        "add-notes-vault",
+        "add-note-management"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-11-add-desktop-visual-system"
     }
   ]
 }

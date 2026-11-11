@@ -1951,6 +1951,48 @@ Archived:
 `openspec/changes/archive/2026-11-11-add-note-management` with the
 `note-management` baseline.
 
+## Desktop visual system: 2026-11-11
+
+Implemented `add-desktop-visual-system` to replace default Iced styling with a
+coherent visual language in the spirit of modern Rust desktop tooling.
+
+- `mneme-desktop::design`: custom `Mneme Dark`/`Mneme Light` themes, surface
+  and border tokens, spacing/radius/type scales, and style functions for
+  primary, secondary, ghost, and selectable buttons, text inputs, the source
+  editor, cards, badges, quotes, admonitions, rules, and scrollbars. Hover,
+pressed, focused, disabled, and selected states differ; the active note/tab
+keeps a `▸` marker.
+- Shell: a brand/status header bar above three rounded cards (notes, writing,
+  context) on a distinct canvas. The reading view uses the type scale and role
+  surfaces; the Memory tab opens a full-width workbench in the main pane so
+  bounded tables, graphs, evidence, checkpoints, and recall are no longer
+  clipped in the narrow context column.
+- Runtime light/dark switch in the header; presentation only. The open note,
+  draft, selection, and commands are unchanged.
+
+Executed evidence:
+
+- `cargo test --locked --workspace --all-targets --all-features` — 361 tests
+  passed, including token/contrast tests, button/input state tests, both-theme
+  shell renders, and a theme-toggle state-preservation test.
+- `ui/visual` acceptance suite (2 cases: token self-check, themed render);
+  strict acceptance total 189 passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -D warnings`
+  and `cargo fmt --all -- --check` — passed.
+- Xvfb visual review at 1400×920 in dark and light themes: header/cards,
+  active note row, rendered preview, note settings, submitted search results,
+  links panel, and the full-width Memory workbench.
+
+Remaining limitations: no icon font or image assets are added, so glyph
+markers are text; monospace falls back to the renderer's default family; the
+theme choice is session state, not persisted; the pinned Iced release still
+exposes no native accessibility tree, so focus/status cues remain textual; the
+Memory workbench replaces the note pane while selected.
+
+Archived:
+`openspec/changes/archive/2026-11-11-add-desktop-visual-system` with the
+`desktop-visual-system` baseline.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

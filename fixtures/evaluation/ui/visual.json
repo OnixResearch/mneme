@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/visual",
+  "cases": [
+    { "id": "theme-tokens", "expect": "theme-tokens" },
+    { "id": "themed-render", "expect": "themed-render" }
+  ]
+}

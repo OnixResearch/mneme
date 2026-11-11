@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod design;
 pub mod model;
 pub mod notes;
 pub mod preview;
@@ -39,4 +40,43 @@ pub fn headless_render_smoke() -> Result<String, String> {
         return Err("headless render produced no visible content".to_owned());
     }
     Ok(capture.blake3())
+}
+
+/// Render a styled panel in both application themes without a display server.
+///
+/// Returns `dark-digest,light-digest`. The digests must differ and both
+/// surfaces must contain visible pixels.
+pub fn themed_render_smoke() -> Result<String, String> {
+    use iced::Color;
+    use iced::widget::{button, column, container, text, text_input};
+    use iced_widgets::headless::HeadlessSurface;
+
+    let mut digests = Vec::new();
+    for dark in [true, false] {
+        let mut surface =
+            HeadlessSurface::new(520, 320, Color::WHITE).map_err(|error| format!("{error:?}"))?;
+        let tree = container(
+            column![
+                text("Mneme").size(24),
+                text_input("Filter notes", ""),
+                button("Save").style(design::primary_button),
+                button("Refresh").style(design::secondary_button),
+                design::badge("COMMITTED", design::Role::Success),
+            ]
+            .spacing(10),
+        )
+        .padding(16)
+        .style(design::card);
+        let capture = surface.render::<()>(tree, &design::theme(dark));
+        if !capture.rgba().iter().any(|byte| *byte != 255) {
+            return Err(format!(
+                "themed render produced no visible content (dark={dark})"
+            ));
+        }
+        digests.push(capture.blake3());
+    }
+    if digests[0] == digests[1] {
+        return Err("dark and light themes rendered identical surfaces".to_owned());
+    }
+    Ok(digests.join(","))
 }

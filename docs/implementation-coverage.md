@@ -605,6 +605,19 @@ Archived 2026-11-11 as
 | Reversible archive and restore | `archive/` path moves with identity/source preserved; archived hidden by default with count and toggle; destination collision refused | `archive_and_restore_are_reversible_path_moves`, `archive_collision_is_refused_without_overwriting`; `ui/note-management` cases `archive-restore-reversible`, `archive-collision-refused`; shell `shell_archive_and_restore_move_the_note_path` | passed |
 | Bounded committed-source search | title/path/source substring matching, strongest-field hit, match count, bounded snippet, 200-char query/500-note scan/20-result/512 KiB bounds, skipped and non-exhaustive labels, submit-only | `search_matches_title_path_and_committed_source_with_snippets`, `search_bounds_are_labeled_and_oversized_sources_are_skipped`; `ui/note-management` cases `search-title-path-source`, `search-bounds-labeled`, `search-scope-isolated`; shell `shell_content_search_opens_a_hit`; Xvfb submit review | passed with documented limits |
 
+## Desktop visual system (`add-desktop-visual-system`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-desktop-visual-system`; the baseline is
+[`openspec/specs/desktop-visual-system/spec.md`](../openspec/specs/desktop-visual-system/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Coherent application themes | custom dark/light palettes, derived canvas/card/raised surfaces, muted/faint text, runtime header switch; presentation-only | `both_themes_keep_primary_text_readable`; `ui/visual` case `theme-tokens`; `theme_toggle_preserves_note_draft_and_projection`; `notes_shell_renders_in_both_themes` | passed |
+| Component style variants | primary/secondary/ghost/selectable buttons, input/editor focus borders, cards, badges, quotes, admonitions, rules, thin scrollbars; hover/pressed/disabled differ and selected rows keep a marker | `button_variants_have_distinct_states`, `selected_rows_use_the_accent_surface`, `inputs_and_editor_show_focus`; `ui/visual` case `theme-tokens` | passed with documented limits |
+| Layered shell layout | header bar plus three rounded cards; Memory becomes a full-width workbench in the main pane; all controls/status/shortcut text retained | `notes_shell_renders_sidebar_editor_and_context`; `ui/visual` case `themed-render`; Xvfb dark/light review | passed with documented limits |
+| Reading-view typography | type scale for title/headings/body, monospace listings on a raised surface, accent quote rule, warning admonition surface | `parses_headings_paragraphs_lists_and_code`; `parses_quotes_admonitions_and_rules`; rendered preview review | passed with documented limits |
+
 ## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
@@ -633,7 +646,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All fourteen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All fifteen planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -642,8 +655,9 @@ No capability remains incomplete. Every capability listed in
 has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
-workspace-interface, notes-vault, note-management, memory-evaluation,
-memory-consolidation, and prolog-reasoning capabilities are archived.
+workspace-interface, notes-vault, note-management, desktop-visual-system,
+memory-evaluation, memory-consolidation, and prolog-reasoning capabilities are
+archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

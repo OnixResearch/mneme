@@ -12,6 +12,7 @@ use iced::widget::{
 };
 use iced::{Element, Font, Length, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
+use mneme_desktop::design;
 use mneme_desktop::model::{
     CheckpointInspection, CheckpointSummary, ClaimInspector, GRAPH_DEFAULT_DEPTH,
     GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery, PropertyControl, RecallRunner,
@@ -85,7 +86,8 @@ fn main() -> iced::Result {
     let config = Config::from_args();
     iced::application(move || State::new(config.clone()), update, view)
         .title("Mneme")
-        .window_size((1100.0, 760.0))
+        .theme(|state: &State| design::theme(state.dark))
+        .window_size((1360.0, 860.0))
         .subscription(subscription)
         .run()
 }
@@ -129,6 +131,7 @@ impl Config {
 }
 
 struct State {
+    dark: bool,
     vault: Option<Vault>,
     notes: Vec<NoteSummary>,
     notes_total: usize,
@@ -184,6 +187,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         State {
+            dark: true,
             vault: None,
             notes: Vec::new(),
             notes_total: 0,
@@ -456,6 +460,7 @@ enum Message {
     TogglePreview,
     SetContextTab(ContextTab),
     ToggleArchived,
+    ToggleTheme,
     SearchNotes,
     RenameTitle(String),
     RenamePath(String),
@@ -968,6 +973,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::SetContextTab(tab) => state.context_tab = tab,
         Message::ToggleArchived => state.show_archived = !state.show_archived,
+        Message::ToggleTheme => state.dark = !state.dark,
         Message::SearchNotes => {
             let Some(vault) = state.vault.clone() else {
                 state.search_message = "no workspace is open".to_owned();
@@ -1380,77 +1386,59 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
 }
 
 fn view(state: &State) -> Element<'_, Message> {
-    row![sidebar(state), main_pane(state), context_pane(state)]
-        .height(Length::Fill)
-        .width(Length::Fill)
-        .into()
+    container(
+        column![
+            header_bar(state),
+            row![sidebar(state), main_pane(state), context_pane(state)]
+                .spacing(design::SPACE_MD)
+                .height(Length::Fill),
+        ]
+        .spacing(design::SPACE_MD)
+        .padding(design::SPACE_MD),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(design::canvas)
+    .into()
 }
 
-fn sidebar_style(theme: &iced::Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weaker.color.into()),
-        text_color: Some(palette.background.weaker.text),
-        ..container::Style::default()
-    }
-}
-
-fn context_style(theme: &iced::Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.weakest.color.into()),
-        text_color: Some(palette.background.weakest.text),
-        ..container::Style::default()
-    }
-}
-
-fn code_style(theme: &iced::Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.strong.color.into()),
-        text_color: Some(palette.background.strong.text),
-        border: iced::Border {
-            color: palette.background.strong.color,
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn quote_style(theme: &iced::Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        text_color: Some(palette.background.base.text),
-        border: iced::Border {
-            color: palette.primary.base.color,
-            width: 3.0,
-            radius: 2.0.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn admonition_style(theme: &iced::Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.warning.weak.color.into()),
-        text_color: Some(palette.warning.weak.text),
-        border: iced::Border {
-            color: palette.warning.base.color,
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        ..container::Style::default()
-    }
-}
-
-fn rule_style(theme: &iced::Theme) -> container::Style {
-    let palette = theme.extended_palette();
-    container::Style {
-        background: Some(palette.background.strong.color.into()),
-        ..container::Style::default()
-    }
+fn header_bar(state: &State) -> Element<'_, Message> {
+    let scope = state
+        .vault
+        .as_ref()
+        .map(|vault| vault.scope().to_string())
+        .unwrap_or_default();
+    let theme_label = if state.dark {
+        "Light mode"
+    } else {
+        "Dark mode"
+    };
+    container(
+        row![
+            container(space())
+                .width(10)
+                .height(10)
+                .style(design::brand_dot),
+            text("Mneme").size(design::TEXT_LG).font(bold_font()),
+            text(scope).size(design::TEXT_SM).style(design::muted_text),
+            text(footer(state))
+                .size(design::TEXT_SM)
+                .width(Length::Fill)
+                .style(design::muted_text),
+            text("Ctrl+P filter · Ctrl+N note · Ctrl+S save · Ctrl+E preview")
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
+            button(text(theme_label).size(design::TEXT_SM))
+                .padding([5, 10])
+                .style(design::secondary_button)
+                .on_press(Message::ToggleTheme),
+        ]
+        .spacing(design::SPACE_MD)
+        .align_y(iced::Alignment::Center),
+    )
+    .padding([10, 14])
+    .style(design::header)
+    .into()
 }
 
 fn bold_font() -> Font {
@@ -1472,8 +1460,12 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     let mut note_rows = column![].spacing(2);
     let mut visible = 0;
     for note in &state.notes {
+        let active = state
+            .controller
+            .as_ref()
+            .is_some_and(|controller| controller.state().document == note.document);
         let archived = is_archived_path(&note.path);
-        if archived && !state.show_archived {
+        if archived && !state.show_archived && !active {
             continue;
         }
         if !filter.is_empty()
@@ -1483,10 +1475,6 @@ fn sidebar(state: &State) -> Element<'_, Message> {
             continue;
         }
         visible += 1;
-        let active = state
-            .controller
-            .as_ref()
-            .is_some_and(|controller| controller.state().document == note.document);
         let label = if active {
             format!("▸ {}", note.title)
         } else {
@@ -1503,15 +1491,19 @@ fn sidebar(state: &State) -> Element<'_, Message> {
             label
         };
         note_rows = note_rows.push(
-            button(text(label).size(14))
+            button(text(label).size(design::TEXT_BODY))
                 .width(Length::Fill)
-                .padding([5, 6])
-                .style(button::text)
+                .padding([6, 8])
+                .style(design::selectable(active))
                 .on_press(Message::OpenNote(note.document)),
         );
     }
     if visible == 0 {
-        note_rows = note_rows.push(text("No notes match.").size(12));
+        note_rows = note_rows.push(
+            text("No notes match.")
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
+        );
     }
     let mut listing = column![note_rows].spacing(6);
     if let Some(search) = state.search.as_ref() {
@@ -1529,11 +1521,6 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     } else {
         format!("{} notes", state.notes_total)
     };
-    let scope = state
-        .vault
-        .as_ref()
-        .map(|vault| vault.scope().to_string())
-        .unwrap_or_default();
     let archived_label = if state.show_archived {
         format!("Hide archived {}", state.archived_count)
     } else {
@@ -1541,145 +1528,254 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     };
     container(
         column![
-            text("Mneme").size(24),
-            text(scope).size(11),
+            text("Notes").size(design::TEXT_MD).font(bold_font()),
             text_input("Filter notes (Ctrl+P)", &state.note_filter)
                 .id(FOCUS_NOTE_FILTER)
                 .on_input(Message::NoteFilter)
-                .on_submit(Message::SearchNotes),
+                .on_submit(Message::SearchNotes)
+                .style(design::text_input_style),
             row![
-                button(text("Search").size(12))
-                    .style(button::text)
+                button(text("Search").size(design::TEXT_SM))
+                    .padding([5, 9])
+                    .style(design::ghost_button)
                     .on_press(Message::SearchNotes),
-                button(text(archived_label).size(12))
-                    .style(button::text)
+                button(text(archived_label).size(design::TEXT_SM))
+                    .padding([5, 9])
+                    .style(design::selectable(state.show_archived))
                     .on_press(Message::ToggleArchived),
             ]
-            .spacing(4),
-            scrollable(listing).height(Length::Fill),
-            text(summary).size(11),
+            .spacing(design::SPACE_XS),
+            scrollable(listing)
+                .style(design::scrollable_style)
+                .height(Length::Fill),
+            text(summary)
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
             text_input("New note title (Ctrl+N)", &state.new_note_title)
                 .id(FOCUS_NEW_NOTE)
                 .on_input(Message::NewNoteTitle)
-                .on_submit(Message::CreateNote),
-            button("Create note")
+                .on_submit(Message::CreateNote)
+                .style(design::text_input_style),
+            button(container(text("Create note")).center_x(Length::Fill))
                 .width(Length::Fill)
+                .padding([7, 12])
+                .style(design::primary_button)
                 .on_press(Message::CreateNote),
-            text(&state.notes_message).size(11),
+            text(&state.notes_message)
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
         ]
-        .spacing(8)
-        .padding(12),
+        .spacing(design::SPACE_SM)
+        .padding(design::SPACE_MD),
     )
-    .width(250)
+    .width(264)
     .height(Length::Fill)
-    .style(sidebar_style)
+    .style(design::card)
     .into()
 }
 
 fn search_results(search: &NoteSearch) -> Element<'_, Message> {
-    let mut results = column![text("Content search").size(12)].spacing(3);
+    let mut results = column![
+        text("Content search")
+            .size(design::TEXT_SM)
+            .style(design::muted_text)
+    ]
+    .spacing(design::SPACE_XS);
     if search.hits.is_empty() {
-        results = results.push(text("No matches under the search bounds.").size(11));
+        results = results.push(
+            text("No matches under the search bounds.")
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
+        );
     }
     for hit in &search.hits {
         let mut entry = column![
-            text(hit.note.title.clone()).size(13),
-            text(format!("{} · {} match(es)", hit.kind.label(), hit.matches)).size(10),
+            text(hit.note.title.clone()).size(design::TEXT_BODY),
+            text(format!("{} · {} match(es)", hit.kind.label(), hit.matches))
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
         ]
         .spacing(1);
         if let Some(snippet) = &hit.snippet {
-            entry = entry.push(text(snippet.clone()).size(10));
+            entry = entry.push(
+                text(snippet.clone())
+                    .size(design::TEXT_XS)
+                    .style(design::muted_text),
+            );
         }
         if is_archived_path(&hit.note.path) {
-            entry = entry.push(text(hit.note.path.clone()).size(10));
+            entry = entry.push(
+                text(hit.note.path.clone())
+                    .size(design::TEXT_XS)
+                    .style(design::faint_text),
+            );
         }
         results = results.push(
             button(entry)
                 .width(Length::Fill)
-                .padding([3, 5])
-                .style(button::text)
+                .padding([5, 7])
+                .style(design::selectable(false))
                 .on_press(Message::OpenNote(hit.note.document)),
         );
     }
     if !search.exhaustive {
-        results = results.push(text("Bounded search: results may be incomplete.").size(10));
+        results = results.push(
+            text("Bounded search: results may be incomplete.")
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
+        );
     }
     for skipped in &search.skipped {
-        results = results.push(text(skipped.clone()).size(10));
+        results = results.push(
+            text(skipped.clone())
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
+        );
     }
     results.into()
 }
 
 fn main_pane(state: &State) -> Element<'_, Message> {
+    if state.context_tab == ContextTab::Memory {
+        return container(
+            column![
+                row![
+                    column![
+                        text("Memory workbench")
+                            .size(design::TEXT_XL)
+                            .font(bold_font()),
+                        text("Bounded tables, graphs, evidence, checkpoints, and recall")
+                            .size(design::TEXT_SM)
+                            .style(design::muted_text),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    button("Back to note")
+                        .padding([5, 10])
+                        .style(design::secondary_button)
+                        .on_press(Message::SetContextTab(ContextTab::Links)),
+                ]
+                .spacing(design::SPACE_MD)
+                .align_y(iced::Alignment::Center),
+                scrollable(memory_section(state))
+                    .style(design::scrollable_style)
+                    .height(Length::Fill),
+            ]
+            .spacing(design::SPACE_MD)
+            .padding(design::SPACE_LG),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(design::card)
+        .into();
+    }
     let mut content = column![].spacing(10);
     match state.controller.as_ref() {
         Some(controller) => {
             let document = controller.state();
             content = content.push(
                 row![
-                    text(document.path.clone()).size(12),
-                    text(format!("· revision {}", document.revision)).size(12),
+                    text(document.path.clone())
+                        .size(design::TEXT_SM)
+                        .style(design::muted_text),
+                    text(format!("· revision {}", document.revision))
+                        .size(design::TEXT_SM)
+                        .style(design::faint_text),
                 ]
-                .spacing(6),
+                .spacing(design::SPACE_XS + 2.0),
             );
-            content = content.push(text(document.title.clone()).size(30));
             content = content.push(
-                row![
-                    button("Save (Ctrl+S)").on_press(Message::Save),
-                    button(if state.show_preview {
-                        "Hide preview (Ctrl+E)"
-                    } else {
-                        "Show preview (Ctrl+E)"
-                    })
-                    .on_press(Message::TogglePreview),
-                    button("Refresh (Ctrl+Shift+R)").on_press(Message::Refresh),
-                    text(if document.draft.is_some() {
+                text(document.title.clone())
+                    .size(design::TEXT_TITLE)
+                    .font(bold_font()),
+            );
+            let mut actions = row![
+                button("Save")
+                    .padding([6, 14])
+                    .style(design::primary_button)
+                    .on_press(Message::Save),
+                button(if state.show_preview {
+                    "Hide preview"
+                } else {
+                    "Show preview"
+                })
+                .padding([6, 12])
+                .style(design::secondary_button)
+                .on_press(Message::TogglePreview),
+                button("Refresh")
+                    .padding([6, 12])
+                    .style(design::secondary_button)
+                    .on_press(Message::Refresh),
+                design::badge(
+                    if document.draft.is_some() {
                         "DRAFT"
                     } else {
                         "COMMITTED"
-                    })
-                    .size(12),
-                    text(if is_archived_path(&document.path) {
-                        "ARCHIVED"
+                    },
+                    if document.draft.is_some() {
+                        design::Role::Warning
                     } else {
-                        ""
-                    })
-                    .size(12),
-                ]
-                .spacing(8),
-            );
+                        design::Role::Success
+                    },
+                ),
+            ]
+            .spacing(design::SPACE_SM)
+            .align_y(iced::Alignment::Center);
+            if is_archived_path(&document.path) {
+                actions = actions.push(design::badge("ARCHIVED", design::Role::Neutral));
+            }
+            content = content.push(actions);
             if let Some(reason) = &document.unavailable {
                 content = content.push(
                     text("Unavailable · current access and erasure policy suppress this view")
-                        .size(14),
+                        .size(design::TEXT_MD)
+                        .style(design::danger_text),
                 );
-                content = content.push(text(reason.clone()).size(12));
-                content = content.push(button("Refresh canonical").on_press(Message::Refresh));
+                content = content.push(
+                    text(reason.clone())
+                        .size(design::TEXT_BASE)
+                        .style(design::muted_text),
+                );
+                content = content.push(
+                    button("Refresh canonical")
+                        .style(design::secondary_button)
+                        .on_press(Message::Refresh),
+                );
             } else {
                 let editor = column![
-                    text("Source").size(12),
+                    text("Source")
+                        .size(design::TEXT_SM)
+                        .style(design::muted_text),
                     text_editor(&state.editor)
                         .id(FOCUS_EDITOR)
                         .placeholder("AsciiDoc source")
                         .on_action(Message::Edit)
+                        .style(design::editor_style)
+                        .padding(10)
                         .height(Length::Fill),
                 ]
-                .spacing(4)
+                .spacing(design::SPACE_XS)
                 .height(Length::Fill);
                 let body = if state.show_preview {
                     row![
                         editor.width(Length::FillPortion(1)),
                         column![
-                            text("Preview").size(12),
-                            container(scrollable(preview_content(state)))
-                                .height(Length::Fill)
-                                .width(Length::Fill),
+                            text("Preview")
+                                .size(design::TEXT_SM)
+                                .style(design::muted_text),
+                            container(
+                                scrollable(preview_content(state)).style(design::scrollable_style)
+                            )
+                            .padding(design::SPACE_SM)
+                            .height(Length::Fill)
+                            .width(Length::Fill)
+                            .style(design::raised_surface),
                         ]
-                        .spacing(4)
+                        .spacing(design::SPACE_XS)
                         .height(Length::Fill)
                         .width(Length::FillPortion(1)),
                     ]
-                    .spacing(14)
+                    .spacing(design::SPACE_MD)
                     .height(Length::Fill)
                 } else {
                     row![editor.width(Length::Fill)].height(Length::Fill)
@@ -1687,22 +1783,36 @@ fn main_pane(state: &State) -> Element<'_, Message> {
                 content = content.push(body);
                 if !document.diagnostics.is_empty() {
                     content = content.push(
-                        text(format!("Diagnostics: {}", document.diagnostics.join("; "))).size(12),
+                        text(format!("Diagnostics: {}", document.diagnostics.join("; ")))
+                            .size(design::TEXT_SM)
+                            .style(design::danger_text),
                     );
                 }
             }
         }
         None => {
-            content = content.push(text("No note is open").size(24));
-            content = content.push(text(state.message.clone()));
-            content = content
-                .push(text("Choose a note from the sidebar, or create one with a title.").size(12));
+            content = content.push(
+                text("No note is open")
+                    .size(design::TEXT_XL)
+                    .font(bold_font()),
+            );
+            content = content.push(
+                text(state.message.clone())
+                    .size(design::TEXT_BASE)
+                    .style(design::muted_text),
+            );
+            content = content.push(
+                text("Choose a note from the sidebar, or create one with a title.")
+                    .size(design::TEXT_SM)
+                    .style(design::faint_text),
+            );
         }
     }
     content = content.push(text(footer(state)).size(11));
-    container(content.padding(16))
+    container(content.padding(design::SPACE_LG))
         .width(Length::Fill)
         .height(Length::Fill)
+        .style(design::card)
         .into()
 }
 
@@ -1721,13 +1831,9 @@ fn tab_button(
     current: ContextTab,
 ) -> Element<'static, Message> {
     let marker = if tab == current { "▸ " } else { "" };
-    button(text(format!("{marker}{label}")).size(12))
-        .padding([4, 8])
-        .style(if tab == current {
-            button::primary
-        } else {
-            button::text
-        })
+    button(text(format!("{marker}{label}")).size(design::TEXT_SM))
+        .padding([5, 10])
+        .style(design::selectable(tab == current))
         .on_press(Message::SetContextTab(tab))
         .into()
 }
@@ -1736,7 +1842,7 @@ fn context_pane(state: &State) -> Element<'_, Message> {
     let content = match state.context_tab {
         ContextTab::Links => links_section(state),
         ContextTab::Properties => properties_section(state),
-        ContextTab::Memory => memory_section(state),
+        ContextTab::Memory => memory_hint(state),
     };
     container(
         column![
@@ -1747,18 +1853,45 @@ fn context_pane(state: &State) -> Element<'_, Message> {
             ]
             .spacing(4),
             scrollable(content)
-                .direction(scrollable::Direction::Both {
-                    vertical: scrollable::Scrollbar::default(),
-                    horizontal: scrollable::Scrollbar::default(),
-                })
+                .style(design::scrollable_style)
                 .height(Length::Fill),
         ]
-        .spacing(10)
-        .padding(12),
+        .spacing(design::SPACE_SM)
+        .padding(design::SPACE_MD),
     )
     .width(380)
     .height(Length::Fill)
-    .style(context_style)
+    .style(design::card)
+    .into()
+}
+
+fn memory_hint(state: &State) -> Element<'_, Message> {
+    column![
+        text("Memory workbench")
+            .size(design::TEXT_MD)
+            .font(bold_font()),
+        text(
+            "The bounded table, graph, claim/evidence inspector, checkpoint context, and recall execution open in the main pane at full width."
+        )
+        .size(design::TEXT_SM)
+        .style(design::muted_text),
+        text(format!(
+            "Scope {} · revision {}",
+            state
+                .vault
+                .as_ref()
+                .map(|vault| vault.scope().to_string())
+                .unwrap_or_default(),
+            state
+                .controller
+                .as_ref()
+                .map(|controller| controller.state().revision.to_string())
+                .unwrap_or_else(|| "none".to_owned()),
+        ))
+        .size(design::TEXT_XS)
+        .style(design::faint_text),
+    ]
+    .spacing(design::SPACE_SM)
     .into()
 }
 
@@ -1781,14 +1914,16 @@ fn links_section(state: &State) -> Element<'_, Message> {
                 content = content.push(
                     button(
                         column![
-                            text(note.title.clone()).size(13),
-                            text(note.path.clone()).size(11),
+                            text(note.title.clone()).size(design::TEXT_BODY),
+                            text(note.path.clone())
+                                .size(design::TEXT_XS)
+                                .style(design::faint_text),
                         ]
                         .spacing(1),
                     )
                     .width(Length::Fill)
-                    .padding([4, 6])
-                    .style(button::text)
+                    .padding([5, 7])
+                    .style(design::selectable(false))
                     .on_press(Message::OpenNote(note.document)),
                 );
             }
@@ -1818,14 +1953,14 @@ fn link_row(link: &NoteLink) -> Element<'_, Message> {
     };
     let mut entry = button(
         column![
-            text(format!("[[{}]]", link.target)).size(13),
-            text(status).size(11),
+            text(format!("[[{}]]", link.target)).size(design::TEXT_BODY),
+            text(status).size(design::TEXT_XS).style(design::faint_text),
         ]
         .spacing(1),
     )
     .width(Length::Fill)
-    .padding([4, 6])
-    .style(button::text);
+    .padding([5, 7])
+    .style(design::selectable(false));
     if let Some(document) = link.resolved {
         entry = entry.on_press(Message::OpenNote(document));
     }
@@ -1838,37 +1973,63 @@ fn properties_section(state: &State) -> Element<'_, Message> {
         return content.push(text("No note is open.").size(12)).into();
     };
     let document = controller.state();
-    content = content.push(text("Note settings").size(14));
-    content = content.push(text("Title").size(11));
+    content = content.push(
+        text("Note settings")
+            .size(design::TEXT_MD)
+            .font(bold_font()),
+    );
+    content = content.push(
+        text("Title")
+            .size(design::TEXT_SM)
+            .style(design::muted_text),
+    );
     content = content.push(
         text_input("note title", &state.rename_title)
             .on_input(Message::RenameTitle)
+            .style(design::text_input_style)
             .width(Length::Fill),
     );
-    content = content.push(text("Path").size(11));
+    content = content.push(text("Path").size(design::TEXT_SM).style(design::muted_text));
     content = content.push(
         text_input("notes/name.adoc", &state.rename_path)
             .on_input(Message::RenamePath)
+            .style(design::text_input_style)
             .width(Length::Fill),
     );
     let archived = is_archived_path(&document.path);
     content = content.push(
         row![
-            button("Rename").on_press(Message::RenameNote),
+            button("Rename")
+                .padding([5, 10])
+                .style(design::primary_button)
+                .on_press(Message::RenameNote),
             if archived {
-                button("Restore").on_press(Message::RestoreNote)
+                button("Restore")
+                    .padding([5, 10])
+                    .style(design::primary_button)
+                    .on_press(Message::RestoreNote)
             } else {
-                button("Archive").on_press(Message::ArchiveNote)
+                button("Archive")
+                    .padding([5, 10])
+                    .style(design::secondary_button)
+                    .on_press(Message::ArchiveNote)
             },
         ]
-        .spacing(6),
+        .spacing(design::SPACE_XS),
     );
     if document.draft.is_some() {
-        content =
-            content.push(text("Save or discard the draft before renaming or archiving.").size(11));
+        content = content.push(
+            text("Save or discard the draft before renaming or archiving.")
+                .size(design::TEXT_SM)
+                .style(design::danger_text),
+        );
     }
     if !state.settings_message.is_empty() {
-        content = content.push(text(&state.settings_message).size(11));
+        content = content.push(
+            text(&state.settings_message)
+                .size(design::TEXT_SM)
+                .style(design::muted_text),
+        );
     }
     let source_title = document
         .source
@@ -1882,11 +2043,16 @@ fn properties_section(state: &State) -> Element<'_, Message> {
             text(format!(
                 "Source title line is \"= {source_title}\"; rename changes the note title, not source bytes."
             ))
-            .size(11),
+            .size(design::TEXT_SM)
+            .style(design::faint_text),
         );
     }
     if let Some(entity) = document.entity {
-        content = content.push(text(format!("Bound entity: {entity}")).size(12));
+        content = content.push(
+            text(format!("Bound entity: {entity}"))
+                .size(design::TEXT_SM)
+                .style(design::muted_text),
+        );
     }
     if let Some(entity) = document
         .cached_rows
@@ -1897,22 +2063,48 @@ fn properties_section(state: &State) -> Element<'_, Message> {
             content = content.push(property_row(property));
         }
     }
-    content = content.push(text("Property name").size(12));
+    content = content.push(
+        text("Property name")
+            .size(design::TEXT_SM)
+            .style(design::muted_text),
+    );
     content = content.push(
         text_input("property name", &state.property_name)
             .id(FOCUS_PROPERTY_NAME)
-            .on_input(Message::PropertyName),
+            .on_input(Message::PropertyName)
+            .style(design::text_input_style),
     );
-    content = content.push(text("Property value").size(12));
+    content = content.push(
+        text("Property value")
+            .size(design::TEXT_SM)
+            .style(design::muted_text),
+    );
     content = content.push(
         text_input("typed string value", &state.property_value)
             .id(FOCUS_PROPERTY_VALUE)
-            .on_input(Message::PropertyValue),
+            .on_input(Message::PropertyValue)
+            .style(design::text_input_style),
     );
-    content = content.push(button("Commit string property").on_press(Message::CommitProperty));
-    content = content.push(button("Clear binding").on_press(Message::ClearBinding));
+    content = content.push(
+        button(container(text("Commit string property")).center_x(Length::Fill))
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(design::primary_button)
+            .on_press(Message::CommitProperty),
+    );
+    content = content.push(
+        button(container(text("Clear binding")).center_x(Length::Fill))
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(design::secondary_button)
+            .on_press(Message::ClearBinding),
+    );
     if let Some(selection) = state.selection() {
-        content = content.push(text(selection_label(&selection)).size(11));
+        content = content.push(
+            text(selection_label(&selection))
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
+        );
     }
     content.into()
 }
@@ -1936,10 +2128,15 @@ fn preview_content(state: &State) -> Element<'_, Message> {
             text(format!(
                 "Preview disabled: source exceeds {PREVIEW_SOURCE_LIMIT} bytes"
             ))
-            .size(12),
+            .size(design::TEXT_SM)
+            .style(design::danger_text),
         );
     } else if state.preview.is_empty() {
-        content = content.push(text("Nothing to render yet.").size(12));
+        content = content.push(
+            text("Nothing to render yet.")
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
+        );
     } else {
         // The note title is already the pane heading; a leading AsciiDoc
         // document title would duplicate it.
@@ -1961,10 +2158,10 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
             text: heading,
         } => text(heading.clone())
             .size(match level {
-                1 => 26,
-                2 => 20,
-                3 => 17,
-                _ => 15,
+                1 => design::TEXT_XL,
+                2 => design::TEXT_LG,
+                3 => design::TEXT_MD,
+                _ => design::TEXT_BODY,
             })
             .font(if *level <= 3 {
                 bold_font()
@@ -1974,7 +2171,7 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
             .into(),
         Block::Paragraph(spans) => rich_spans(spans),
         Block::List { kind, items } => {
-            let mut list = column![].spacing(3);
+            let mut list = column![].spacing(design::SPACE_XS);
             for (index, item) in items.iter().enumerate() {
                 let marker = match kind {
                     ListKind::Bullets => "•".to_owned(),
@@ -1983,10 +2180,12 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
                 list = list.push(
                     row![
                         space().width(Length::Fixed(item.depth as f32 * 18.0)),
-                        text(marker).size(13),
+                        text(marker)
+                            .size(design::TEXT_BODY)
+                            .style(design::muted_text),
                         rich_spans(&item.spans),
                     ]
-                    .spacing(6),
+                    .spacing(design::SPACE_XS + 2.0),
                 );
             }
             list.into()
@@ -1994,13 +2193,21 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
         Block::Code { language, lines } => {
             let mut body = column![].spacing(2);
             if let Some(language) = language {
-                body = body.push(text(language.clone()).size(10));
+                body = body.push(
+                    text(language.clone())
+                        .size(design::TEXT_XS)
+                        .style(design::faint_text),
+                );
             }
-            body = body.push(text(lines.join("\n")).size(13).font(Font::MONOSPACE));
+            body = body.push(
+                text(lines.join("\n"))
+                    .size(design::TEXT_BODY)
+                    .font(Font::MONOSPACE),
+            );
             container(body)
-                .padding(8)
+                .padding(design::SPACE_SM)
                 .width(Length::Fill)
-                .style(code_style)
+                .style(design::raised_surface)
                 .into()
         }
         Block::Quote(lines) => {
@@ -2009,26 +2216,29 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
                 body = body.push(rich_spans(line));
             }
             container(body)
-                .padding([4, 12])
+                .padding([design::SPACE_XS, design::SPACE_MD])
                 .width(Length::Fill)
-                .style(quote_style)
+                .style(design::quote)
                 .into()
         }
         Block::Admonition { kind, spans } => container(
             column![
-                text(admonition_label(*kind)).size(11).font(bold_font()),
+                text(admonition_label(*kind))
+                    .size(design::TEXT_SM)
+                    .font(bold_font())
+                    .style(design::accent_text),
                 rich_spans(spans),
             ]
             .spacing(2),
         )
-        .padding(8)
+        .padding(design::SPACE_SM)
         .width(Length::Fill)
-        .style(admonition_style)
+        .style(design::admonition)
         .into(),
         Block::Rule => container(space())
             .height(Length::Fixed(1.0))
             .width(Length::Fill)
-            .style(rule_style)
+            .style(design::rule)
             .into(),
     }
 }
@@ -2062,16 +2272,23 @@ fn rich_spans(spans: &[Span]) -> Element<'static, Message> {
 
 fn table_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
-        text("Entity table").size(18),
+        text("Entity table").size(design::TEXT_MD).font(bold_font()),
         text("Bounded typed table; authored cells map to explicit property commands."),
         row![
             text("Table filter"),
             text_input("filter label or cell text", &state.table_filter)
                 .id(FOCUS_TABLE_FILTER)
                 .on_input(Message::TableFilter)
+                .style(design::text_input_style)
                 .width(320.0),
-            button("Previous").on_press(Message::TablePrev),
-            button("Next").on_press(Message::TableNext),
+            button("Previous")
+                .padding([4, 8])
+                .style(design::secondary_button)
+                .on_press(Message::TablePrev),
+            button("Next")
+                .padding([4, 8])
+                .style(design::secondary_button)
+                .on_press(Message::TableNext),
         ]
         .spacing(8),
     ]
@@ -2101,7 +2318,9 @@ fn table_section(state: &State) -> Element<'_, Message> {
             _ => "",
         };
         header = header.push(
-            button(text(format!("{}{marker}", column.label)))
+            button(text(format!("{}{marker}", column.label)).size(design::TEXT_SM))
+                .padding([3, 6])
+                .style(design::ghost_button)
                 .on_press(Message::TableSort(column.id.clone())),
         );
     }
@@ -2120,10 +2339,15 @@ fn table_section(state: &State) -> Element<'_, Message> {
             } else {
                 format!("{column_label}: {} [read-only]", cell.display)
             };
-            line = line.push(button(text(label)).on_press(Message::TableCell {
-                row: table_row.canonical,
-                column: cell.column.clone(),
-            }));
+            line = line.push(
+                button(text(label).size(design::TEXT_SM))
+                    .padding([3, 6])
+                    .style(design::selectable(false))
+                    .on_press(Message::TableCell {
+                        row: table_row.canonical,
+                        column: cell.column.clone(),
+                    }),
+            );
         }
         section = section.push(line);
     }
@@ -2139,8 +2363,12 @@ fn table_section(state: &State) -> Element<'_, Message> {
                 row![
                     text_input("typed string cell value", &state.table_value)
                         .on_input(Message::TableValue)
+                        .style(design::text_input_style)
                         .width(320.0),
-                    button("Commit cell").on_press(Message::CommitTableCell),
+                    button("Commit cell")
+                        .padding([4, 8])
+                        .style(design::primary_button)
+                        .on_press(Message::CommitTableCell),
                 ]
                 .spacing(8),
             );
@@ -2154,7 +2382,9 @@ fn table_section(state: &State) -> Element<'_, Message> {
 
 fn graph_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
-        text("Bounded graph").size(18),
+        text("Bounded graph")
+            .size(design::TEXT_MD)
+            .font(bold_font()),
         text("Entity-only canonical relation view; omitted nodes or edges are not negative facts."),
     ]
     .spacing(6);
@@ -2180,6 +2410,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
         text_input("filter node or edge labels", &state.graph_filter)
             .id(FOCUS_GRAPH_FILTER)
             .on_input(Message::GraphFilter)
+            .style(design::text_input_style)
             .width(320.0),
     );
     let graph_filter = state.graph_filter.trim().to_lowercase();
@@ -2193,10 +2424,16 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             continue;
         }
         section = section.push(
-            button(text(format!(
-                "{} · {} · depth {}",
-                node.label, node.canonical, node.depth
-            )))
+            button(
+                text(format!(
+                    "{} · {} · depth {}",
+                    node.label, node.canonical, node.depth
+                ))
+                .size(design::TEXT_SM),
+            )
+            .width(Length::Fill)
+            .padding([3, 6])
+            .style(design::selectable(false))
             .on_press(Message::GraphNode(node.canonical)),
         );
     }
@@ -2223,10 +2460,16 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             .find(|node| node.canonical == edge.to)
             .map_or_else(|| edge.to.to_string(), |node| node.label.clone());
         section = section.push(
-            button(text(format!(
-                "{from} --{}--> {to} · {}",
-                edge.provenance.relation_type, edge.canonical
-            )))
+            button(
+                text(format!(
+                    "{from} --{}--> {to} · {}",
+                    edge.provenance.relation_type, edge.canonical
+                ))
+                .size(design::TEXT_SM),
+            )
+            .width(Length::Fill)
+            .padding([3, 6])
+            .style(design::selectable(false))
             .on_press(Message::GraphEdge(edge.canonical)),
         );
     }
@@ -2258,7 +2501,8 @@ fn graph_section(state: &State) -> Element<'_, Message> {
                 }
                 for assertion in &node.assertions {
                     section = section.push(
-                        button(text(format!("Inspect claim {assertion}")))
+                        button(text(format!("Inspect claim {assertion}")).size(design::TEXT_SM))
+                            .style(design::secondary_button)
                             .on_press(Message::InspectClaim(*assertion)),
                     );
                 }
@@ -2268,7 +2512,8 @@ fn graph_section(state: &State) -> Element<'_, Message> {
                 }
                 for evidence in &node.evidence {
                     section = section.push(
-                        button(text(format!("Inspect evidence {evidence}")))
+                        button(text(format!("Inspect evidence {evidence}")).size(design::TEXT_SM))
+                            .style(design::secondary_button)
                             .on_press(Message::InspectEvidence(*evidence)),
                     );
                 }
@@ -2303,7 +2548,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
 
 fn inspector_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
-        text("Claim and evidence inspector").size(18),
+        text("Claim and evidence inspector").size(design::TEXT_MD).font(bold_font()),
         text(
             "Valid time and recorded time are distinct. Exact bytes appear only when retained; unavailable sources are stated explicitly."
         ),
@@ -2320,7 +2565,9 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
     };
     section = section.push(
         row![
-            button("Return to result (Alt+Left)").on_press(Message::ReturnToResult),
+            button("Return to result (Alt+Left)")
+                .style(design::secondary_button)
+                .on_press(Message::ReturnToResult),
             text("Focus returns to the graph filter that opened this inspector."),
         ]
         .spacing(8),
@@ -2415,12 +2662,17 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
                 section = section.push(
                     text_input("decision rationale", &state.proposal_rationale)
                         .on_input(Message::ProposalRationale)
-                        .width(420.0),
+                        .style(design::text_input_style)
+                        .width(Length::Fill),
                 );
                 section = section.push(
                     row![
-                        button("Accept proposal").on_press(Message::AcceptProposal),
-                        button("Reject proposal").on_press(Message::RejectProposal),
+                        button("Accept proposal")
+                            .style(design::primary_button)
+                            .on_press(Message::AcceptProposal),
+                        button("Reject proposal")
+                            .style(design::secondary_button)
+                            .on_press(Message::RejectProposal),
                     ]
                     .spacing(8),
                 );
@@ -2540,7 +2792,9 @@ fn valid_time_label(valid: &ValidTime) -> String {
 
 fn checkpoint_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
-        text("Checkpoint / resume context").size(18),
+        text("Checkpoint / resume context")
+            .size(design::TEXT_MD)
+            .font(bold_font()),
         text("Opening a checkpoint is read-only; resume never executes an action."),
     ]
     .spacing(6);
@@ -2549,10 +2803,16 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
     }
     for summary in &state.checkpoints {
         section = section.push(
-            button(text(format!(
-                "{} · {} · {}",
-                summary.goal, summary.state, summary.checkpoint
-            )))
+            button(
+                text(format!(
+                    "{} · {} · {}",
+                    summary.goal, summary.state, summary.checkpoint
+                ))
+                .size(design::TEXT_SM),
+            )
+            .width(Length::Fill)
+            .padding([3, 6])
+            .style(design::selectable(false))
             .on_press(Message::InspectCheckpoint(summary.checkpoint)),
         );
     }
@@ -2650,7 +2910,7 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
 
 fn recall_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
-        text("Recall execution").size(18),
+        text("Recall execution").size(design::TEXT_MD).font(bold_font()),
         text("Execution status is separate from ranked result coverage; a top-k result never establishes absence."),
         row![
             text("Recall query"),
@@ -2658,9 +2918,14 @@ fn recall_section(state: &State) -> Element<'_, Message> {
                 .id(FOCUS_RECALL_QUERY)
                 .on_input(Message::RecallQuery)
                 .on_submit(Message::RunRecall)
-                .width(420.0),
-            button("Run recall").on_press(Message::RunRecall),
-            button("Cancel").on_press(Message::CancelRecall),
+                .style(design::text_input_style)
+                .width(Length::Fill),
+            button("Run recall")
+                .style(design::primary_button)
+                .on_press(Message::RunRecall),
+            button("Cancel")
+                .style(design::secondary_button)
+                .on_press(Message::CancelRecall),
         ]
         .spacing(8),
     ]
@@ -3337,11 +3602,58 @@ mod tests {
     fn notes_shell_renders_sidebar_editor_and_context() {
         let (_temp, state) = demo_state();
         let mut surface = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
-        let capture = surface.render::<()>(view(&state).map(|_| ()), &iced::Theme::Light);
+        let capture = surface.render::<()>(view(&state).map(|_| ()), &design::theme(state.dark));
         assert_eq!(capture.width(), 1200);
         assert_eq!(capture.height(), 800);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
+    }
+
+    #[test]
+    fn notes_shell_renders_in_both_themes() {
+        let (_temp, state) = demo_state();
+        let mut dark = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
+        let dark_capture = dark.render::<()>(view(&state).map(|_| ()), &design::theme(true));
+        let mut light = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
+        let light_capture = light.render::<()>(view(&state).map(|_| ()), &design::theme(false));
+        assert!(dark_capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(light_capture.rgba().iter().any(|byte| *byte != 255));
+        assert_ne!(dark_capture.blake3(), light_capture.blake3());
+    }
+
+    #[test]
+    fn theme_toggle_preserves_note_draft_and_projection() {
+        let (_temp, mut state) = demo_state();
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(alpha));
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Alpha\n\nunsaved theme draft\n")
+            .expect("draft");
+        state.editor = text_editor::Content::with_text("= Alpha\n\nunsaved theme draft\n");
+        state.refresh_preview();
+        let before = state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .clone();
+        let _ = update(&mut state, Message::ToggleTheme);
+        assert!(!state.dark);
+        let after = state.controller.as_ref().expect("controller").state();
+        assert_eq!(after.document, before.document);
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.draft, before.draft);
+        assert_eq!(state.editor.text(), "= Alpha\n\nunsaved theme draft\n");
+        let _ = update(&mut state, Message::ToggleTheme);
+        assert!(state.dark);
     }
 
     #[test]

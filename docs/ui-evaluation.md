@@ -1,11 +1,11 @@
 # Desktop UI evaluation
 
-Status: 2026-11-11. `add-workspace-ui`, `add-notes-vault`, and
-`add-note-management` are implemented, their `ui/*`, `ui/notes`, and
-`ui/note-management` acceptance suites pass, and all are archived. This document
-records the evaluated foundation, all implemented slices, and the remaining
-explicit limitations (notably the pinned Iced release's lack of a native
-accessibility tree).
+Status: 2026-11-11. `add-workspace-ui`, `add-notes-vault`,
+`add-note-management`, and `add-desktop-visual-system` are implemented, their
+`ui/*`, `ui/notes`, `ui/note-management`, and `ui/visual` acceptance suites
+pass, and all are archived. This document records the evaluated foundation, all
+implemented slices, and the remaining explicit limitations (notably the pinned
+Iced release's lack of a native accessibility tree).
 
 ## Foundation choice
 
@@ -447,6 +447,35 @@ wiki links; archive is a recoverable path convention, not a trash store; no
 delete/forget control is exposed because retention lacks a document-record
 selector. Content search is bounded substring matching, not ranked/semantic
 recall, and only runs on submit.
+
+## Desktop visual system (`add-desktop-visual-system`)
+
+Archived 2026-11-11. The application now uses one visual language across all
+panes:
+
+- **Themes:** custom `Mneme Dark` and `Mneme Light` palettes, a header
+  light/dark switch, canvas versus card surfaces, 1 px borders, and rounded
+  cards. Theme switching changes presentation only.
+- **Components:** primary accent actions (Save, Create, Rename, Run recall,
+  Accept), secondary bordered actions (Preview, Refresh, Archive, Reject), quiet
+  ghost/selectable controls (tabs, note rows, search, archived toggle), role
+  badges (DRAFT/COMMITTED/ARCHIVED), focused input/editor borders, and thin
+  scrollbars.
+- **Layout:** brand/scope/status header and three cards. The Memory tab opens a
+  full-width workbench in the main pane instead of squeezing bounded panels into
+  the context column.
+- **Reading view:** 28 px title, bold section hierarchy, body text, monospace
+  listings on a raised surface, accent quote rule, and warning admonition
+  surfaces.
+
+Executed evidence: 361 workspace tests including contrast, variant, both-theme
+render, and theme-state tests; `ui/visual` acceptance cases `theme-tokens` and
+`themed-render`; strict acceptance 189 passed; Xvfb review in both themes.
+
+Known limits: no icon assets, so markers are text; monospace uses the renderer's
+fallback family; theme choice is not persisted; the accessibility tree
+limitation is unchanged; the Memory workbench replaces the note pane while
+selected.
 
 ## Known limitations and next work
 

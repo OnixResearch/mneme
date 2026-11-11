@@ -896,3 +896,29 @@ fn run_note_management(case: &Case) -> Result<(), String> {
         other => Err(format!("unknown note-management acceptance case {other}")),
     }
 }
+
+/// The desktop visual system tokens and themed rendering.
+pub fn visual(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+    load_and_run_as(
+        root,
+        fixtures,
+        "ui/visual",
+        "desktop-visual-system",
+        |_, case| run_visual(case),
+    )
+}
+
+fn run_visual(case: &Case) -> Result<(), String> {
+    match case.id.as_str() {
+        "theme-tokens" => mneme_desktop::design::token_self_check(),
+        "themed-render" => {
+            let digests = mneme_desktop::themed_render_smoke()?;
+            let parts: Vec<&str> = digests.split(',').collect();
+            if parts.len() != 2 || parts.iter().any(|digest| digest.is_empty()) {
+                return Err(format!("unexpected themed render digests {digests}"));
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown visual acceptance case {other}")),
+    }
+}
