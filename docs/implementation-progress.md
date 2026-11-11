@@ -2127,6 +2127,10 @@ Executed evidence:
   workspace targets compiled under the pinned Octet toolchain.
 - `cargo clippy --workspace --all-targets --all-features -D warnings` and the
   full workspace tests remain green after the typed-interface changes.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed fingerprint, including the full-workspace `octet` check, `nix
+  build`, and `nix flake check` (remote builder `leviathan`). Status recorded
+  `complete`.
 
 Remaining limits: the all-72 lint catalog is not clean and is not claimed; the
 disabled list is reviewed rollout debt. Octet's toolchain is older than Rust
