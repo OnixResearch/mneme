@@ -617,12 +617,11 @@ and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
-workspace-interface, and memory-evaluation capabilities are archived. The
-remaining unimplemented capabilities are listed below.
+workspace-interface, memory-evaluation, and memory-consolidation capabilities
+are archived. The remaining unimplemented capability is listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
 
 ## Verification log (2026-11-11)
@@ -872,7 +871,7 @@ the unimplemented `ui/*` acceptance suites.
 | `nix flake check --no-build --no-write-lock-file` | passed |
 | Full `nix build` / `nix flake check` | blocked: shared pool ~500 MiB available; daemon `No space left on device` |
 
-## Memory consolidation (tasks 1.1–3.3)
+## Memory consolidation (`add-memory-consolidation`, archived)
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -885,3 +884,4 @@ the unimplemented `ui/*` acceptance suites.
 | 3.1 | Read-only proposal inspection plus separate acceptance/rejection commands recheck proposal revision, base revision, target revisions, source digests, support review, and terminal disposition; stale, changed, altered, repeated, and already-decided commands return explicit conflicts or prior outcomes | `ProposalRegistry`, `AcceptanceCommand`, `RejectionCommand`, `CommandOutcome`; tests `inspection_is_read_only`, `stale_base_changed_target_and_altered_source_conflict`, `repeated_acceptance_returns_prior_outcome_without_duplication`, `different_key_after_acceptance_conflicts`, `rejection_is_separate_and_idempotent` | passed |
 | 3.2 | Generation rejects forgotten inputs and pruned-byte quotations while allowing retained claim envelopes; acceptance checks scope, eligibility generation, forgotten evidence, source digests, and pruned-byte requirements, returning explicit conflicts | `InputAvailability::{Forgotten,Pruned}`, generator validation, `AcceptanceState`, `SourceState`, `ConflictKind`; tests `forgotten_or_quoted_pruned_inputs_are_rejected`, `forgotten_evidence_blocks_acceptance_and_replay`, `pruned_bytes_block_quotation_but_allow_claim_envelope`, `generation_and_scope_changes_conflict` | passed |
 | 3.3 | Procedural proposals require a separate typed validator and acceptance command; normal assertion acceptance refuses them; validators inspect content as data, cannot claim execution, and do not change worker privileges or canonical procedure content | `ProcedureValidator`, `validate_procedure`, `ProcedureAcceptanceCommand`, `ProposalRegistry::accept_procedure`; tests `normal_acceptance_requires_the_procedure_validator`, `procedure_validation_does_not_execute_or_change_privileges`, `rejected_or_executing_validators_cannot_accept_procedure` | passed |
+| 4.1 | Real consolidation suites cover supported/unsupported extraction, evidence preservation, partial-run retry, promotion/stale/idempotent acceptance, later-ingestion supersession refusal, forget, and pruning boundaries; evaluation reports stage usefulness separately with downstream usefulness unscored | `consolidation/summary` 3, `consolidation/promotion` 4, `consolidation/invalidation` 2; [evaluation note](consolidation-evaluation.md) | passed |

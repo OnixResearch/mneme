@@ -13,6 +13,7 @@ use crate::report::SuiteOutcome;
 
 pub mod api;
 pub mod baselines;
+pub mod consolidation;
 pub mod continuation;
 pub mod datalog;
 pub mod documents;
@@ -55,6 +56,9 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("documents/anchors", documents::anchors),
     ("documents/preview", documents::preview),
     ("documents/conflicts", documents::conflicts),
+    ("consolidation/summary", consolidation::summary),
+    ("consolidation/promotion", consolidation::promotion),
+    ("consolidation/invalidation", consolidation::invalidation),
     ("evaluation/harness", evaluation::harness),
     ("evaluation/continuation", continuation::continuation),
     ("evaluation/baselines", baselines::baselines),

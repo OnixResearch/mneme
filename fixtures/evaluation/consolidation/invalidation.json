@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "consolidation/invalidation",
+  "cases": [
+    {"id": "explicit-forget-blocks-acceptance", "expect": "explicit-forget-blocks-acceptance"},
+    {"id": "pruned-bytes-preserve-claim-envelope", "expect": "pruned-bytes-preserve-claim-envelope"}
+  ]
+}

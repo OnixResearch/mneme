@@ -2,8 +2,8 @@
 
 `typed-records`, `canonical-workspace`, `evidence-memory`, `memory-retention`,
 `datalog-views`, `memory-retrieval`, `agent-memory-api`, `document-authoring`,
-`workspace-interface`, and `memory-evaluation` are implemented and archived;
-consolidation and Prolog reasoning remain proposals. Phase numbers describe implementation order, not dates,
+`workspace-interface`, `memory-evaluation`, and `memory-consolidation` are
+implemented and archived; Prolog reasoning remains a proposal. Phase numbers describe implementation order, not dates,
 effort estimates or completed milestones. Capabilities can be delivered in small
 slices while their broader change remains open. The machine-readable dependency
 inventory is [plan.json](plan.json).
@@ -22,7 +22,7 @@ inventory is [plan.json](plan.json).
 | [add-hybrid-recall](../openspec/changes/archive/2026-11-10-add-hybrid-recall/proposal.md) | `memory-retrieval` | `add-evidence-memory`, `add-datalog-views` | 2 |
 | [add-agent-memory-api](../openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | `agent-memory-api` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 3 |
 | [add-workspace-ui](../openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | `workspace-interface` | `add-asciidoc-documents`, `add-datalog-views`, `add-hybrid-recall` | 3 |
-| [add-memory-consolidation](../openspec/changes/add-memory-consolidation/proposal.md) | `memory-consolidation` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 4 |
+| [add-memory-consolidation](../openspec/changes/archive/2026-11-11-add-memory-consolidation/proposal.md) | `memory-consolidation` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 4 |
 | [add-prolog-reasoning](../openspec/changes/add-prolog-reasoning/proposal.md) | `prolog-reasoning` | `add-datalog-views`, `add-agent-memory-api` | 5, optional |
 
 ## Phase 0: settle contracts and establish the harness

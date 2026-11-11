@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "consolidation/promotion",
+  "cases": [
+    {"id": "supported-proposal-acceptance", "expect": "supported-proposal-acceptance"},
+    {"id": "stale-acceptance-conflict", "expect": "stale-acceptance-conflict"},
+    {"id": "repeated-acceptance-is-idempotent", "expect": "repeated-acceptance-is-idempotent"},
+    {"id": "later-ingestion-does-not-supersede-authored", "expect": "later-ingestion-does-not-supersede-authored"}
+  ]
+}

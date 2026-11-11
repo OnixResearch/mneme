@@ -21,7 +21,7 @@ No runtime implementation exists. Consolidation organizes durable external memor
 
 ## 1. Assess reuse before implementing policy
 
-Follow the [repository reuse boundaries](../../../docs/reuse.md). Before implementing overlapping planner, query, summary, or policy behavior, assess the existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) contracts against this change. Record reusable interfaces, semantic mismatches, scope/epoch/completeness obligations, and licensing boundaries. This proposal mandates neither an import nor source copying and makes no compatibility or license-grant claim. The assessment must precede kernel-policy implementation.
+Follow the [repository reuse boundaries](../../../../docs/reuse.md). Before implementing overlapping planner, query, summary, or policy behavior, assess the existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) contracts against this change. Record reusable interfaces, semantic mismatches, scope/epoch/completeness obligations, and licensing boundaries. This proposal mandates neither an import nor source copying and makes no compatibility or license-grant claim. The assessment must precede kernel-policy implementation.
 
 ## 2. Pin a batch and preserve its coverage
 

@@ -201,6 +201,24 @@
       "description": "Separated extraction, retrieval, reading, citations, and oracle-evidence runs."
     },
     {
+      "id": "consolidation-summary",
+      "suite": "consolidation/summary",
+      "path": "consolidation/summary.json",
+      "description": "Supported and unsupported extraction, evidence preservation, and partial runs."
+    },
+    {
+      "id": "consolidation-promotion",
+      "suite": "consolidation/promotion",
+      "path": "consolidation/promotion.json",
+      "description": "Acceptance, stale conflicts, idempotency, and supersession boundaries."
+    },
+    {
+      "id": "consolidation-invalidation",
+      "suite": "consolidation/invalidation",
+      "path": "consolidation/invalidation.json",
+      "description": "Forget and pruning barriers during consolidation acceptance."
+    },
+    {
       "id": "datalog-rules",
       "suite": "datalog/rules",
       "path": "datalog/rules.json",

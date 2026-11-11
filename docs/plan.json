@@ -73,7 +73,8 @@
         "add-hybrid-recall",
         "add-retention-and-retraction"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-11-add-memory-consolidation"
     },
     {
       "id": "add-prolog-reasoning",

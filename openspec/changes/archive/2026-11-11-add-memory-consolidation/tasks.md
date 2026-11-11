@@ -20,4 +20,4 @@
 
 ## 4. Evaluate the consolidation slice
 
-- [ ] 4.1 Exercise supported, unsupported, disputed, superseded, partial-run, and stale-acceptance fixtures; report extraction validity, evidence preservation, and downstream task usefulness separately before enabling any scheduler or model-based generator.
+- [x] 4.1 Exercise supported, unsupported, disputed, superseded, partial-run, and stale-acceptance fixtures; report extraction validity, evidence preservation, and downstream task usefulness separately before enabling any scheduler or model-based generator.

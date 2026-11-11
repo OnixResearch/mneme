@@ -18,8 +18,8 @@ durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
 `memory-retrieval`, `agent-memory-api`, `document-authoring`,
-`add-workspace-ui`, and `add-memory-evaluation` changes are implemented and
-archived; consolidation and Prolog reasoning remain unimplemented.
+`add-workspace-ui`, `add-memory-evaluation`, and `add-memory-consolidation`
+changes are implemented and archived; Prolog reasoning remains unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -81,7 +81,7 @@ open.
 | [add-retention-and-retraction](openspec/changes/archive/2026-11-10-add-retention-and-retraction/proposal.md) | Retraction, forgetting, erasure, replay suppression |
 | [add-datalog-views](openspec/changes/archive/2026-11-10-add-datalog-views/proposal.md) | Versioned rules, relational views, query completeness |
 | [add-hybrid-recall](openspec/changes/archive/2026-11-10-add-hybrid-recall/proposal.md) | Scoped lexical, structured and optional local vector retrieval |
-| [add-memory-consolidation](openspec/changes/add-memory-consolidation/proposal.md) | Evidence-linked summaries and reusable memory candidates |
+| [add-memory-consolidation](openspec/changes/archive/2026-11-11-add-memory-consolidation/proposal.md) | Evidence-linked summaries and reusable memory candidates |
 | [add-prolog-reasoning](openspec/changes/add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
 | [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
 | [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
@@ -98,7 +98,8 @@ Implemented baselines are
 [`openspec/specs/agent-memory-api`](openspec/specs/agent-memory-api/spec.md),
 and
 [`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md), and
-[`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md);
+[`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md), and
+[`openspec/specs/memory-consolidation`](openspec/specs/memory-consolidation/spec.md);
 their proposals live under `openspec/changes/archive/`. The other capabilities
 remain active under `openspec/changes/` and are not treated as shipped.
 

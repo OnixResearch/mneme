@@ -1528,9 +1528,34 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Next concrete action: implement task 4.1, exercising supported, unsupported,
-disputed, superseded, partial-run, and stale-acceptance fixtures and reporting
-extraction validity, evidence preservation, and downstream task usefulness.
+## Consolidation evaluation fixtures: 2026-11-11
+
+Implemented task 4.1:
+- registered `consolidation/summary`, `consolidation/promotion`, and
+  `consolidation/invalidation` on the real consolidation proposal and
+  acceptance types;
+- summary covers supported/unsupported extraction, exact evidence preservation,
+  and partial-run retry without duplicate proposals;
+- promotion covers accepted proposals, stale acceptance, idempotent repeat, and
+  later ingestion not superseding an authored fact;
+- invalidation covers explicit forget and pruned-byte quotation versus a retained
+  claim envelope;
+- added `docs/consolidation-evaluation.md` to report extraction validity,
+  evidence preservation, and downstream usefulness separately (downstream
+  usefulness remains unscored without a task adapter).
+
+Executed evidence:
+
+- consolidation/summary 3, consolidation/promotion 4, consolidation/invalidation
+  2 passed; totals 160 passed, 0 failed; `memory-consolidation` capability passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 295 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+The consolidation change is archived as
+`openspec/changes/archive/2026-11-11-add-memory-consolidation` with baseline
+`openspec/specs/memory-consolidation/`.
 
 
 ## Evidence and handoff
