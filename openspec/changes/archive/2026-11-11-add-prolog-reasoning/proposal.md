@@ -27,9 +27,9 @@ The Rust core may later host an isolated optional adapter. The agent API gains c
 
 # Dependencies
 
-- [Datalog views](../archive/2026-11-10-add-datalog-views/proposal.md): immutable selected relations with exact revision, scope, completeness, and provenance metadata.
-- [Agent memory API](../archive/2026-11-10-add-agent-memory-api/proposal.md): capability discovery, bounded query transport, proposal acceptance, and error semantics.
-- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md): assertion status, premise identity, and conditional derivation records.
-- [Retention and retraction](../archive/2026-11-10-add-retention-and-retraction/proposal.md): current source eligibility and erasure barriers for optional projections.
-- [Canonical workspace](../archive/2026-11-10-add-canonical-workspace/proposal.md): acceptance through serialized revision-checked transactions.
-- [Shared architecture](../../../docs/architecture.md): optional engine evaluation and one-way logic boundaries.
+- [Datalog views](../2026-11-10-add-datalog-views/proposal.md): immutable selected relations with exact revision, scope, completeness, and provenance metadata.
+- [Agent memory API](../2026-11-10-add-agent-memory-api/proposal.md): capability discovery, bounded query transport, proposal acceptance, and error semantics.
+- [Evidence memory](../2026-11-10-add-evidence-memory/proposal.md): assertion status, premise identity, and conditional derivation records.
+- [Retention and retraction](../2026-11-10-add-retention-and-retraction/proposal.md): current source eligibility and erasure barriers for optional projections.
+- [Canonical workspace](../2026-11-10-add-canonical-workspace/proposal.md): acceptance through serialized revision-checked transactions.
+- [Shared architecture](../../../../docs/architecture.md): optional engine evaluation and one-way logic boundaries.

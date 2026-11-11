@@ -201,6 +201,24 @@
       "description": "Separated extraction, retrieval, reading, citations, and oracle-evidence runs."
     },
     {
+      "id": "prolog-bounds",
+      "suite": "prolog/bounds",
+      "path": "prolog/bounds.json",
+      "description": "Disabled capability, allowlists, finite terms, pinned inputs, and callback refusal."
+    },
+    {
+      "id": "prolog-cancellation",
+      "suite": "prolog/cancellation",
+      "path": "prolog/cancellation.json",
+      "description": "Timeout, cancellation, and baseline responsiveness."
+    },
+    {
+      "id": "prolog-proposals",
+      "suite": "prolog/proposals",
+      "path": "prolog/proposals.json",
+      "description": "Plan acceptance conflicts, idempotency, no effects, and rollback."
+    },
+    {
       "id": "consolidation-summary",
       "suite": "consolidation/summary",
       "path": "consolidation/summary.json",

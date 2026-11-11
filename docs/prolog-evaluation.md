@@ -121,3 +121,12 @@ compare-and-swap command that rechecks plan revision, base, preconditions, sourc
 digests, forgotten evidence, pruned quotation requirements, and idempotency. It
 records only an acceptance decision; no action is executed and no canonical
 effect is applied. Repeated acceptance returns the prior outcome.
+
+## Conformance suites
+
+`prolog/bounds`, `prolog/cancellation`, and `prolog/proposals` exercise the
+disabled and enabled boundaries. They cover baseline availability while Prolog
+is disabled, predicate/term limits, mixed-revision images, denied cross-engine
+callbacks, worker timeout/cancellation without blocking workspace operations,
+plan acceptance conflicts and idempotency, transient output not being reinserted,
+and rollback leaving canonical records and baseline operations usable.

@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "prolog/bounds",
+  "cases": [
+    {"id": "disabled-capability-preserves-baseline", "expect": "disabled-capability-preserves-baseline"},
+    {"id": "allowlist-and-finite-terms-enforced", "expect": "allowlist-and-finite-terms-enforced"},
+    {"id": "mixed-revision-image-rejected", "expect": "mixed-revision-image-rejected"},
+    {"id": "cross-engine-callback-denied", "expect": "cross-engine-callback-denied"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "prolog/cancellation",
+  "cases": [
+    {"id": "worker-timeout-is-qualified", "expect": "worker-timeout-is-qualified"},
+    {"id": "worker-cancellation-is-qualified", "expect": "worker-cancellation-is-qualified"},
+    {"id": "timeout-leaves-baseline-workspace-usable", "expect": "timeout-leaves-baseline-workspace-usable"}
+  ]
+}

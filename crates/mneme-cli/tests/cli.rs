@@ -99,7 +99,7 @@ fn record_digest_reports_explicit_metadata_and_lifecycle() {
 }
 
 #[test]
-fn eval_reports_typed_records_and_refuses_to_claim_completion() {
+fn eval_reports_typed_records_and_complete_plan() {
     let report = repository().join("target/acceptance/cli-test-report.json");
     let output = run(&[
         "eval",
@@ -117,12 +117,12 @@ fn eval_reports_typed_records_and_refuses_to_claim_completion() {
     assert!(output.status.success(), "{}", stderr(&output));
     let rendered = stdout(&output);
     assert!(rendered.contains("typed-records (add-preserves-record-model): passed"));
-    assert!(rendered.contains("result: incomplete"));
+    assert!(rendered.contains("result: satisfied"));
     let report_json: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&report).expect("machine report"))
             .expect("report JSON");
     assert_eq!(report_json["format"], "mneme.evaluation-report");
-    assert_eq!(report_json["satisfied"], false);
+    assert_eq!(report_json["satisfied"], true);
     let typed = report_json["capabilities"]
         .as_array()
         .expect("capabilities")
@@ -134,7 +134,7 @@ fn eval_reports_typed_records_and_refuses_to_claim_completion() {
     assert_eq!(totals["failed"], 0);
     assert!(totals["passed"].as_u64().unwrap_or(0) >= 1);
 
-    // Strict mode must not pretend the full plan is complete.
+    // Strict mode accepts the completed plan without the development override.
     let strict = run(&[
         "eval",
         "run",
@@ -145,8 +145,8 @@ fn eval_reports_typed_records_and_refuses_to_claim_completion() {
         "--report",
         report.to_str().expect("utf8 path"),
     ]);
-    assert_eq!(strict.status.code(), Some(1), "{}", stderr(&strict));
-    assert!(stdout(&strict).contains("result: incomplete"));
+    assert!(strict.status.success(), "{}", stderr(&strict));
+    assert!(stdout(&strict).contains("result: satisfied"));
 }
 
 #[test]

@@ -18,8 +18,9 @@ durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
 `memory-retrieval`, `agent-memory-api`, `document-authoring`,
-`add-workspace-ui`, `add-memory-evaluation`, and `add-memory-consolidation`
-changes are implemented and archived; Prolog reasoning remains unimplemented.
+`add-workspace-ui`, `add-memory-evaluation`, `add-memory-consolidation`, and
+`add-prolog-reasoning` changes are implemented and archived; all twelve planned
+capabilities are complete.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -82,7 +83,7 @@ open.
 | [add-datalog-views](openspec/changes/archive/2026-11-10-add-datalog-views/proposal.md) | Versioned rules, relational views, query completeness |
 | [add-hybrid-recall](openspec/changes/archive/2026-11-10-add-hybrid-recall/proposal.md) | Scoped lexical, structured and optional local vector retrieval |
 | [add-memory-consolidation](openspec/changes/archive/2026-11-11-add-memory-consolidation/proposal.md) | Evidence-linked summaries and reusable memory candidates |
-| [add-prolog-reasoning](openspec/changes/add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
+| [add-prolog-reasoning](openspec/changes/archive/2026-11-11-add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
 | [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
 | [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
 | [add-workspace-ui](openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
@@ -97,9 +98,10 @@ Implemented baselines are
 [`openspec/specs/memory-retrieval`](openspec/specs/memory-retrieval/spec.md),
 [`openspec/specs/agent-memory-api`](openspec/specs/agent-memory-api/spec.md),
 and
-[`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md), and
-[`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md), and
-[`openspec/specs/memory-consolidation`](openspec/specs/memory-consolidation/spec.md);
+[`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md),
+[`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md),
+[`openspec/specs/memory-consolidation`](openspec/specs/memory-consolidation/spec.md), and
+[`openspec/specs/prolog-reasoning`](openspec/specs/prolog-reasoning/spec.md);
 their proposals live under `openspec/changes/archive/`. The other capabilities
 remain active under `openspec/changes/` and are not treated as shipped.
 

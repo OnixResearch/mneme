@@ -606,8 +606,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. The remaining active changes are
-consolidation and Prolog reasoning.
+`openspec/specs/memory-evaluation/`. All twelve planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -617,12 +616,11 @@ and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
-workspace-interface, memory-evaluation, and memory-consolidation capabilities
-are archived. The remaining unimplemented capability is listed below.
+workspace-interface, memory-evaluation, memory-consolidation, and prolog-reasoning
+capabilities are archived. No unimplemented capability remains.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
 
 ## Verification log (2026-11-11)
 
@@ -892,7 +890,7 @@ the unimplemented `ui/*` acceptance suites.
 | --- | --- | --- | --- |
 | 1.1 | Prolog-specific memory-ir reuse/license assessment maps immutable context, restriction/effects, completeness, negative reasoning, evidence/proposals, and the no-cross-engine-callback boundary; no engine selection or source import is assumed | [reuse assessment](reuse.md#prolog-reasoning-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |
 
-## Prolog reasoning (`add-prolog-reasoning`, tasks 1.1–3.2)
+## Prolog reasoning (`add-prolog-reasoning`, archived)
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -904,3 +902,4 @@ the unimplemented `ui/*` acceptance suites.
 | 2.4 | Premise ancestry roots and independent-support counting; certified solutions require complete premise chains and no assumptions; request-local assumptions must be declared and keep solutions uncertified; pruned sources with spans are rejected, pruned no-span envelopes are disclosed as unavailable; uncertified fallback requires a reason and cannot claim certification | `Solution::{independent_support_count, unavailable_premises, validate}`, `PrologResult::validate_for_request`; tests `copied_premises_share_one_independent_root`, `certified_solution_needs_a_complete_premise_chain`, `hypothetical_assumptions_remain_uncertified_and_must_be_declared`, `pruned_premises_disclose_unavailable_bytes_without_quotes`, `uncertified_fallback_requires_a_reason` | passed |
 | 3.1 | Guarded negation and aggregation are explicitly disabled in the initial profile; any advertised or requested feature is rejected; the negative-condition evaluator returns Established only for complete, ground, completed, unpruned, within-limit searches and Unknown otherwise | `evaluate_negative_guard`, `NegativeConditions`, `Feature::{GuardedNegation,Aggregation}` validation; tests `guarded_negation_and_aggregation_are_disabled`, `incomplete_or_pruned_conditions_never_establish_negative` | passed |
 | 3.2 | Plan proposals carry pinned base/scope/evidence and are accepted only through a separate compare-and-swap command; acceptance rechecks plan revision, base, preconditions, source digests, forgotten/pruned support, and idempotency; acceptance records a decision and never executes actions or applies effects | `mneme_prolog::plan::{PlanRegistry, PlanAcceptanceCommand, PlanOutcome}`; tests `acceptance_records_decision_without_executing_action`, `stale_base_and_changed_preconditions_conflict`, `erased_source_is_a_conflict`, `repeated_acceptance_returns_prior_outcome` | passed |
+| 4.1 | Conformance suites cover disabled capability while baseline workspace remains usable, allowlists/finite terms, mixed-revision images, denied cross-engine callbacks, timeout/cancellation with baseline responsiveness, plan conflicts/idempotency/no effects, transient output not reinserted, and rollback to baseline | `prolog/bounds` 4, `prolog/cancellation` 3, `prolog/proposals` 6 cases | passed |

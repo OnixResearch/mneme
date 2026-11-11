@@ -21,7 +21,7 @@ No runtime implementation exists. Prolog is an optional later experiment. Its va
 
 ## 1. Assess reuse and candidates before implementing
 
-Follow the [repository reuse boundaries](../../../docs/reuse.md). Assess existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) planner/query/policy contracts before adding overlapping kernel behavior. Record compatible boundaries, mismatches, epoch/completeness obligations, and licensing restrictions. No source copying, import, license grant, or compatibility is implied.
+Follow the [repository reuse boundaries](../../../../docs/reuse.md). Assess existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) planner/query/policy contracts before adding overlapping kernel behavior. Record compatible boundaries, mismatches, epoch/completeness obligations, and licensing restrictions. No source copying, import, license grant, or compatibility is implied.
 
 Then evaluate Scryer and SWI against the same fixtures: host integration, deployability, process isolation, deadlines/cancellation, finite term serialization, rule restriction, supported proof instrumentation, and reset between requests. Engine-specific optimizations such as tabling require explicit capability tests and separate profile metadata. Neither engine is selected by this change.
 

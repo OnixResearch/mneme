@@ -1,0 +1,13 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "prolog/proposals",
+  "cases": [
+    {"id": "plan-acceptance-does-not-execute", "expect": "plan-acceptance-does-not-execute"},
+    {"id": "stale-preconditions-conflict", "expect": "stale-preconditions-conflict"},
+    {"id": "forgotten-support-conflict", "expect": "forgotten-support-conflict"},
+    {"id": "repeated-acceptance-returns-prior", "expect": "repeated-acceptance-returns-prior"},
+    {"id": "transient-output-is-not-reinserted", "expect": "transient-output-is-not-reinserted"},
+    {"id": "rollback-preserves-baseline", "expect": "rollback-preserves-baseline"}
+  ]
+}

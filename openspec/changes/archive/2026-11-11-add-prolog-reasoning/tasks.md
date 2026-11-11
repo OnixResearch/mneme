@@ -20,4 +20,4 @@
 
 ## 4. Verify the one-way optional boundary
 
-- [ ] 4.1 Exercise all conformance scenarios, including denied cross-engine callbacks and transient output reinsertion; verify disabling or rolling back the adapter leaves canonical records and baseline operations usable.
+- [x] 4.1 Exercise all conformance scenarios, including denied cross-engine callbacks and transient output reinsertion; verify disabling or rolling back the adapter leaves canonical records and baseline operations usable.

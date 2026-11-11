@@ -1791,6 +1791,31 @@ scenarios, denied callbacks, transient reinsertion, and rollback to baseline
 without canonical effects.
 
 
+## Prolog evaluation and completion: 2026-11-11
+
+Implemented task 4.1:
+- registered `prolog/bounds`, `prolog/cancellation`, and `prolog/proposals`;
+- exercised disabled capability with baseline workspace usability, allowlists,
+  finite terms, mixed-revision images, denied cross-engine callbacks, timeout,
+  cancellation, plan conflicts/idempotency, transient output non-reinsertion, and
+  rollback;
+- acceptance now reports all twelve capabilities passed and `result: satisfied`.
+
+Executed evidence:
+
+- Acceptance: prolog/bounds 4, prolog/cancellation 3, prolog/proposals 6; totals
+  173 passed, 0 failed; all required capabilities passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 321 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+The Prolog change is archived as
+`openspec/changes/archive/2026-11-11-add-prolog-reasoning` with baseline
+`openspec/specs/prolog-reasoning/`. All twelve planned capabilities are archived
+and the plan state is complete.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
