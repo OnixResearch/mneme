@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, Symbol, Timestamp, Value};
 use mneme_desktop::model::{
-    DraftStore, OrderingCoverage, ProjectionId, Selection, TableFilter, TableQuery, TableSort,
-    UiError, UiIntent, WorkspaceController, preview_label, property_text,
+    DraftStore, GraphQuery, OrderingCoverage, ProjectionId, Selection, TableFilter, TableQuery,
+    TableSort, UiError, UiIntent, WorkspaceController, preview_label, property_text,
 };
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
@@ -156,6 +156,62 @@ fn add_entity(root: &Path, byte: u8, label: &str, owner: &str, score: i64) -> Re
             retention: None,
         })
         .expect("table entity");
+    id
+}
+
+fn add_relation(
+    root: &Path,
+    byte: u8,
+    from: RecordId,
+    to: RecordId,
+    relation_type: &str,
+) -> RecordId {
+    let mut workspace = Workspace::open(root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    let id = RecordId::from_bytes([byte; 16]);
+    workspace
+        .commit(CommitCommand {
+            base,
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: format!("graph-relation-{byte}"),
+            records: vec![mneme_store::RecordDraft {
+                schema_version: 1,
+                kind: mneme_core::RecordKind::Relation,
+                record_id: id,
+                revision_id: rev(byte),
+                predecessor: None,
+                scope: scope(),
+                payload: {
+                    let mut payload = mneme_core::Payload::new([
+                        (
+                            Symbol::from("relation-type"),
+                            Value::symbol(relation_type.to_owned()),
+                        ),
+                        (
+                            Symbol::from("from"),
+                            mneme_core::Reference::local(from, mneme_core::RecordKind::Entity)
+                                .to_value(),
+                        ),
+                        (
+                            Symbol::from("to"),
+                            mneme_core::Reference::local(to, mneme_core::RecordKind::Entity)
+                                .to_value(),
+                        ),
+                    ]);
+                    payload.insert(
+                        Symbol::from("properties"),
+                        Value::symbol_dictionary([(Symbol::from("weight"), Value::integer(1))]),
+                    );
+                    payload
+                },
+            }],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("graph relation");
     id
 }
 
@@ -678,4 +734,79 @@ fn table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping() 
         .clone();
     assert!(unsupported.mapping.is_none());
     assert!(unsupported.explanation.is_some());
+}
+
+#[test]
+fn graph_bounds_nodes_and_depth_without_claiming_absent_edges() {
+    let harness = Harness::new();
+    let root = mneme_core::fixtures::entity_id();
+    let beta = add_entity(&harness.root, 0x21, "Beta", "bob", 2);
+    let gamma = add_entity(&harness.root, 0x22, "Gamma", "alice", 10);
+    let delta = add_entity(&harness.root, 0x23, "Delta", "carol", 4);
+    let first = add_relation(&harness.root, 0x31, root, beta, "depends-on");
+    let second = add_relation(&harness.root, 0x32, beta, gamma, "supports");
+    let third = add_relation(&harness.root, 0x33, gamma, delta, "mentions");
+    let controller = harness.open();
+
+    let bounded = controller
+        .graph(&GraphQuery::new(root, 2, 10, 4))
+        .expect("bounded graph");
+    assert_eq!(bounded.nodes.len(), 2);
+    assert_eq!(bounded.edges.len(), 1);
+    assert!(bounded.coverage.node_limit_reached);
+    assert!(!bounded.coverage.depth_limit_reached);
+    assert!(bounded.coverage_label().contains("node limit reached"));
+    assert!(bounded.coverage_label().contains("not evidence of absence"));
+    assert!(bounded.nodes.iter().all(|node| node.canonical != gamma));
+    assert_eq!(bounded.edges[0].canonical, first);
+    assert_eq!(bounded.edges[0].from, root);
+    assert_eq!(bounded.edges[0].to, beta);
+    assert_eq!(bounded.edges[0].provenance.relation_type, "depends-on");
+    assert!(
+        bounded.edges[0]
+            .provenance
+            .explanation
+            .contains("canonical relation")
+    );
+
+    let edge_bounded = controller
+        .graph(&GraphQuery::new(root, 10, 1, 5))
+        .expect("edge graph");
+    assert_eq!(edge_bounded.nodes.len(), 2);
+    assert_eq!(edge_bounded.edges.len(), 1);
+    assert!(edge_bounded.coverage.edge_limit_reached);
+    assert!(
+        edge_bounded
+            .nodes
+            .iter()
+            .all(|node| node.canonical != gamma)
+    );
+
+    let shallow = controller
+        .graph(&GraphQuery::new(root, 10, 10, 1))
+        .expect("depth graph");
+    assert_eq!(shallow.nodes.len(), 2);
+    assert_eq!(shallow.edges.len(), 1);
+    assert!(shallow.coverage.depth_limit_reached);
+    assert!(shallow.nodes.iter().all(|node| node.canonical != gamma));
+    assert!(shallow.edges.iter().all(|edge| edge.canonical != second));
+
+    let full = controller
+        .graph(&GraphQuery::new(root, 10, 10, 5))
+        .expect("full graph");
+    assert_eq!(full.nodes.len(), 4);
+    assert_eq!(full.edges.len(), 3);
+    assert!(!full.coverage.node_limit_reached);
+    assert!(!full.coverage.edge_limit_reached);
+    assert!(!full.coverage.depth_limit_reached);
+    assert!(full.nodes.iter().any(|node| node.canonical == delta));
+    assert_eq!(
+        full.nodes
+            .iter()
+            .find(|node| node.canonical == root)
+            .expect("root node")
+            .documents,
+        vec![harness.document]
+    );
+    assert!(full.edges.iter().any(|edge| edge.canonical == third));
 }

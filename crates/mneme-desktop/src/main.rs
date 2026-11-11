@@ -10,6 +10,7 @@ use iced::widget::{button, column, row, scrollable, text, text_editor, text_inpu
 use iced::{Element, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, Value, text as value_text};
 use mneme_desktop::model::{
+    GRAPH_DEFAULT_DEPTH, GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery,
     PropertyControl, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort,
     UiIntent, WorkspaceController, preview_label, property_text, selection_label,
 };
@@ -71,6 +72,9 @@ struct State {
     table_selection: Option<(RecordId, String)>,
     table_value: String,
     table_message: String,
+    graph: Option<GraphPage>,
+    graph_selection: Option<GraphSelection>,
+    graph_message: String,
     message: String,
     themes: usize,
 }
@@ -133,10 +137,13 @@ impl State {
             table_selection: None,
             table_value: String::new(),
             table_message: String::new(),
+            graph: None,
+            graph_selection: None,
+            graph_message: String::new(),
             message,
             themes,
         };
-        reload_table(&mut state);
+        reload_panels(&mut state);
         state
     }
 
@@ -157,6 +164,12 @@ impl State {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GraphSelection {
+    Node(RecordId),
+    Edge(RecordId),
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     Edit(text_editor::Action),
@@ -174,6 +187,8 @@ enum Message {
     TableCell { row: RecordId, column: String },
     TableValue(String),
     CommitTableCell,
+    GraphNode(RecordId),
+    GraphEdge(RecordId),
 }
 
 fn reload_table(state: &mut State) {
@@ -212,6 +227,53 @@ fn reload_table(state: &mut State) {
     }
 }
 
+fn reload_graph(state: &mut State) {
+    let Some(controller) = state.controller.as_ref() else {
+        state.graph = None;
+        return;
+    };
+    let Some(root) = controller.state().entity else {
+        state.graph = None;
+        state.graph_message = "Bind a document entity to open its bounded graph.".to_owned();
+        return;
+    };
+    let query = GraphQuery::new(
+        root,
+        GRAPH_DEFAULT_NODES,
+        GRAPH_DEFAULT_EDGES,
+        GRAPH_DEFAULT_DEPTH,
+    );
+    match controller.graph(&query) {
+        Ok(graph) => {
+            let selection_is_present = match &state.graph_selection {
+                Some(GraphSelection::Node(node)) => graph
+                    .nodes
+                    .iter()
+                    .any(|candidate| candidate.canonical == *node),
+                Some(GraphSelection::Edge(edge)) => graph
+                    .edges
+                    .iter()
+                    .any(|candidate| candidate.canonical == *edge),
+                None => true,
+            };
+            if !selection_is_present {
+                state.graph_selection = None;
+            }
+            state.graph = Some(graph);
+            state.graph_message.clear();
+        }
+        Err(error) => {
+            state.graph = None;
+            state.graph_message = error.to_string();
+        }
+    }
+}
+
+fn reload_panels(state: &mut State) {
+    reload_table(state);
+    reload_graph(state);
+}
+
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Edit(action) => {
@@ -244,7 +306,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             if reload {
-                reload_table(state);
+                reload_panels(state);
             }
         }
         Message::Refresh => {
@@ -265,7 +327,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             if reload {
-                reload_table(state);
+                reload_panels(state);
             }
         }
         Message::Revalidate => {
@@ -299,7 +361,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 }
             }
             if reload {
-                reload_table(state);
+                reload_panels(state);
             }
         }
         Message::PropertyName(name) => state.property_name = name,
@@ -346,7 +408,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Err(error) => state.message = error.to_string(),
             }
             if reload {
-                reload_table(state);
+                reload_panels(state);
             }
         }
         Message::ClearBinding => {
@@ -371,7 +433,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Err(error) => state.message = error.to_string(),
             }
             if reload {
-                reload_table(state);
+                reload_panels(state);
             }
         }
         Message::TableFilter(text) => {
@@ -461,10 +523,20 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         "{} at revision {} generation {}",
                         outcome.status, outcome.revision, outcome.generation
                     );
-                    reload_table(state);
+                    reload_panels(state);
                 }
                 Err(error) => state.table_message = error.to_string(),
             }
+        }
+        Message::GraphNode(node) => {
+            state.graph_selection = Some(GraphSelection::Node(node));
+            state.graph_message =
+                "entity selected; associated documents and evidence are shown below".to_owned();
+        }
+        Message::GraphEdge(edge) => {
+            state.graph_selection = Some(GraphSelection::Edge(edge));
+            state.graph_message =
+                "edge selected; available canonical relation provenance is shown below".to_owned();
         }
     }
     Task::none()
@@ -570,6 +642,7 @@ fn view(state: &State) -> Element<'_, Message> {
                 content = content.push(text(selection_label(&selection)));
             }
             content = content.push(table_section(state));
+            content = content.push(graph_section(state));
         }
         let _ = UiIntent::SaveDraft;
     } else {
@@ -665,6 +738,134 @@ fn table_section(state: &State) -> Element<'_, Message> {
     section.into()
 }
 
+fn graph_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![
+        text("Bounded graph").size(18),
+        text("Entity-only canonical relation view; omitted nodes or edges are not negative facts."),
+    ]
+    .spacing(6);
+    let Some(graph) = state.graph.as_ref() else {
+        section = section.push(text(if state.graph_message.is_empty() {
+            "No graph page loaded."
+        } else {
+            &state.graph_message
+        }));
+        return section.into();
+    };
+    section = section.push(text(graph.coverage_label()));
+    section = section.push(text(format!(
+        "graph revision {} · scope {} · schema {} · rules {} · index {}",
+        graph.metadata.revision,
+        graph.metadata.scope,
+        graph.metadata.schema_version,
+        graph.metadata.rule_version,
+        graph.metadata.index_version
+    )));
+    section = section.push(text("Nodes (select to inspect entity and evidence)"));
+    for node in &graph.nodes {
+        section = section.push(
+            button(text(format!(
+                "{} · {} · depth {}",
+                node.label, node.canonical, node.depth
+            )))
+            .on_press(Message::GraphNode(node.canonical)),
+        );
+    }
+    section = section.push(text("Edges (select to inspect provenance)"));
+    for edge in &graph.edges {
+        let from = graph
+            .nodes
+            .iter()
+            .find(|node| node.canonical == edge.from)
+            .map_or_else(|| edge.from.to_string(), |node| node.label.clone());
+        let to = graph
+            .nodes
+            .iter()
+            .find(|node| node.canonical == edge.to)
+            .map_or_else(|| edge.to.to_string(), |node| node.label.clone());
+        section = section.push(
+            button(text(format!(
+                "{from} --{}--> {to} · {}",
+                edge.provenance.relation_type, edge.canonical
+            )))
+            .on_press(Message::GraphEdge(edge.canonical)),
+        );
+    }
+    match &state.graph_selection {
+        Some(GraphSelection::Node(id)) => {
+            if let Some(node) = graph.nodes.iter().find(|node| node.canonical == *id) {
+                section = section.push(text(format!(
+                    "Entity {} · {} · depth {}",
+                    node.label, node.canonical, node.depth
+                )));
+                for property in &node.properties {
+                    section = section.push(property_row(property));
+                }
+                section = section.push(text(format!(
+                    "Bound documents: {}",
+                    if node.documents.is_empty() {
+                        "none in this bounded view".to_owned()
+                    } else {
+                        node.documents
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                )));
+                section = section.push(text(format!(
+                    "Assertions: {}",
+                    if node.assertions.is_empty() {
+                        "none in this bounded view".to_owned()
+                    } else {
+                        node.assertions
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                )));
+                section = section.push(text(format!(
+                    "Evidence: {}",
+                    if node.evidence.is_empty() {
+                        "none in this bounded view".to_owned()
+                    } else {
+                        node.evidence
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                )));
+            }
+        }
+        Some(GraphSelection::Edge(id)) => {
+            if let Some(edge) = graph.edges.iter().find(|edge| edge.canonical == *id) {
+                section = section.push(text(format!(
+                    "Relation {} · {} · revision {}",
+                    edge.canonical, edge.provenance.relation_type, edge.provenance.revision
+                )));
+                section = section.push(text(format!(
+                    "Recorded {} order {} · scope {}",
+                    edge.provenance.recorded.at(),
+                    edge.provenance.recorded.revision_order(),
+                    edge.provenance.scope
+                )));
+                section = section.push(text(format!(
+                    "Properties: {}",
+                    value_text::render(&edge.provenance.properties)
+                )));
+                section = section.push(text(&edge.provenance.explanation));
+            }
+        }
+        None => {}
+    }
+    if !state.graph_message.is_empty() {
+        section = section.push(text(&state.graph_message));
+    }
+    section.into()
+}
+
 fn property_row(property: &PropertyControl) -> Element<'static, Message> {
     let status = if property.editable {
         "editable"
@@ -704,9 +905,10 @@ mod tests {
     use super::*;
     use iced::Color;
     use iced_widgets::headless::HeadlessSurface;
+    use mneme_core::{Symbol, Timestamp};
     use mneme_desktop::model::{
-        OrderingCoverage, ProjectionId, TableCell, TableCellMapping, TableColumn, TableColumnKind,
-        TableRow, ViewMetadata,
+        GraphCoverage, GraphEdge, GraphEdgeProvenance, GraphNode, OrderingCoverage, ProjectionId,
+        TableCell, TableCellMapping, TableColumn, TableColumnKind, TableRow, ViewMetadata,
     };
 
     #[test]
@@ -779,6 +981,9 @@ mod tests {
             table_selection: Some((row_id, "property:owner".to_owned())),
             table_value: "alice".to_owned(),
             table_message: "authored cell selected".to_owned(),
+            graph: None,
+            graph_selection: None,
+            graph_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -786,6 +991,99 @@ mod tests {
         let capture = surface.render::<()>(table_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 500);
+        assert!(capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(!capture.blake3().is_empty());
+    }
+
+    #[test]
+    fn graph_panel_renders_nodes_edges_and_coverage() {
+        let scope = parse_scope("project:cedar").expect("scope");
+        let root = RecordId::from_bytes([7; 16]);
+        let beta = RecordId::from_bytes([8; 16]);
+        let relation = RecordId::from_bytes([9; 16]);
+        let metadata = ViewMetadata {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            generation: 2,
+            scope: scope.clone(),
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "direct-workspace".to_owned(),
+        };
+        let graph = GraphPage {
+            metadata,
+            nodes: vec![
+                GraphNode {
+                    projection: ProjectionId("component.7".to_owned()),
+                    canonical: root,
+                    label: "Cedar".to_owned(),
+                    depth: 0,
+                    properties: Vec::new(),
+                    documents: vec![RecordId::from_bytes([0x30; 16])],
+                    assertions: Vec::new(),
+                    evidence: Vec::new(),
+                },
+                GraphNode {
+                    projection: ProjectionId("component.8".to_owned()),
+                    canonical: beta,
+                    label: "Beta".to_owned(),
+                    depth: 1,
+                    properties: Vec::new(),
+                    documents: Vec::new(),
+                    assertions: Vec::new(),
+                    evidence: Vec::new(),
+                },
+            ],
+            edges: vec![GraphEdge {
+                projection: ProjectionId("edge.9".to_owned()),
+                canonical: relation,
+                from: root,
+                to: beta,
+                provenance: GraphEdgeProvenance {
+                    relation,
+                    revision: mneme_core::RevisionId::from_bytes([9; 16]),
+                    recorded: mneme_core::RecordedTime::new(Timestamp::from_nanos(9), 9),
+                    scope,
+                    relation_type: "depends-on".to_owned(),
+                    properties: Value::symbol_dictionary([(
+                        Symbol::from("weight"),
+                        Value::integer(1),
+                    )]),
+                    explanation: "canonical relation provenance".to_owned(),
+                },
+            }],
+            max_nodes: 2,
+            max_edges: 4,
+            max_depth: 2,
+            coverage: GraphCoverage {
+                node_limit_reached: true,
+                edge_limit_reached: false,
+                depth_limit_reached: false,
+                ignored_non_entity_relations: 0,
+            },
+        };
+        let state = State {
+            controller: None,
+            editor: text_editor::Content::new(),
+            property_name: String::new(),
+            property_value: String::new(),
+            table: None,
+            table_filter: String::new(),
+            table_sort: None,
+            table_offset: 0,
+            table_limit: 10,
+            table_selection: None,
+            table_value: String::new(),
+            table_message: String::new(),
+            graph: Some(graph),
+            graph_selection: Some(GraphSelection::Edge(relation)),
+            graph_message: "edge selected".to_owned(),
+            message: "ready".to_owned(),
+            themes: 0,
+        };
+        let mut surface = HeadlessSurface::new(900, 600, Color::WHITE).expect("headless surface");
+        let capture = surface.render::<()>(graph_section(&state).map(|_| ()), &iced::Theme::Light);
+        assert_eq!(capture.width(), 900);
+        assert_eq!(capture.height(), 600);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
     }

@@ -1,9 +1,11 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use mneme_core::{ContentDigest, RecordId, ScopeId, Value, WorkspaceRevisionId, text};
+use mneme_core::{
+    ContentDigest, RecordId, RecordedTime, RevisionId, ScopeId, Value, WorkspaceRevisionId, text,
+};
 use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_memory::MemoryError;
 use mneme_store::{
@@ -229,6 +231,127 @@ impl TablePage {
             .iter()
             .find(|candidate| candidate.canonical == row)
             .and_then(|row| row.cells.iter().find(|cell| cell.column == column))
+    }
+}
+
+/// Default graph node bound.
+pub const GRAPH_DEFAULT_NODES: usize = 25;
+/// Maximum graph nodes returned by one query.
+pub const GRAPH_MAX_NODES: usize = 100;
+/// Default graph edge bound.
+pub const GRAPH_DEFAULT_EDGES: usize = 50;
+/// Maximum graph edges returned by one query.
+pub const GRAPH_MAX_EDGES: usize = 200;
+/// Default graph traversal depth.
+pub const GRAPH_DEFAULT_DEPTH: usize = 3;
+/// Maximum graph traversal depth.
+pub const GRAPH_MAX_DEPTH: usize = 8;
+
+/// One bounded graph request rooted at an entity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphQuery {
+    pub root: RecordId,
+    pub max_nodes: usize,
+    pub max_edges: usize,
+    pub max_depth: usize,
+}
+
+impl GraphQuery {
+    /// A query with explicit node, edge, and depth bounds.
+    pub fn new(root: RecordId, max_nodes: usize, max_edges: usize, max_depth: usize) -> Self {
+        GraphQuery {
+            root,
+            max_nodes,
+            max_edges,
+            max_depth,
+        }
+    }
+}
+
+/// A canonical entity in the bounded graph, plus directly associated provenance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphNode {
+    pub projection: ProjectionId,
+    pub canonical: RecordId,
+    pub label: String,
+    pub depth: usize,
+    pub properties: Vec<PropertyControl>,
+    pub documents: Vec<RecordId>,
+    pub assertions: Vec<RecordId>,
+    pub evidence: Vec<RecordId>,
+}
+
+/// Available provenance for one canonical relation edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEdgeProvenance {
+    pub relation: RecordId,
+    pub revision: RevisionId,
+    pub recorded: RecordedTime,
+    pub scope: ScopeId,
+    pub relation_type: String,
+    pub properties: Value,
+    pub explanation: String,
+}
+
+/// One canonical relation edge between two included entity nodes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphEdge {
+    pub projection: ProjectionId,
+    pub canonical: RecordId,
+    pub from: RecordId,
+    pub to: RecordId,
+    pub provenance: GraphEdgeProvenance,
+}
+
+/// Explicit bounds and truncation evidence for a graph result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphCoverage {
+    pub node_limit_reached: bool,
+    pub edge_limit_reached: bool,
+    pub depth_limit_reached: bool,
+    pub ignored_non_entity_relations: usize,
+}
+
+/// One bounded graph result. Absence never establishes a negative relation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphPage {
+    pub metadata: ViewMetadata,
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    pub max_nodes: usize,
+    pub max_edges: usize,
+    pub max_depth: usize,
+    pub coverage: GraphCoverage,
+}
+
+impl GraphPage {
+    /// Human-readable coverage and an explicit non-existence disclaimer.
+    pub fn coverage_label(&self) -> String {
+        let mut reasons = Vec::new();
+        if self.coverage.node_limit_reached {
+            reasons.push("node limit reached");
+        }
+        if self.coverage.edge_limit_reached {
+            reasons.push("edge limit reached");
+        }
+        if self.coverage.depth_limit_reached {
+            reasons.push("depth limit reached");
+        }
+        if reasons.is_empty() {
+            reasons.push("within declared limits");
+        }
+        if self.coverage.ignored_non_entity_relations > 0 {
+            reasons.push("non-entity relations omitted");
+        }
+        format!(
+            "{} nodes · {} edges · depth ≤ {} · node limit {} · edge limit {} · {} · omitted nodes/edges are not evidence of absence",
+            self.nodes.len(),
+            self.edges.len(),
+            self.max_depth,
+            self.max_nodes,
+            self.max_edges,
+            reasons.join(", ")
+        )
     }
 }
 
@@ -902,6 +1025,12 @@ impl WorkspaceController {
         build_table_page(&workspace, &self.scope, query)
     }
 
+    /// Read one bounded entity graph from the current authorized snapshot.
+    pub fn graph(&self, query: &GraphQuery) -> Result<GraphPage, UiError> {
+        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        build_graph_page(&workspace, &self.scope, query)
+    }
+
     /// Edit one authored table cell through its explicit property mapping.
     pub fn edit_table_cell(
         &mut self,
@@ -1303,6 +1432,260 @@ fn build_table_page(
         offset: query.offset,
         limit,
         ordering: OrderingCoverage::LoadedPage,
+    })
+}
+
+fn reference_target(value: &Value) -> Option<RecordId> {
+    match mneme_core::Reference::from_value(value, &mneme_core::Path::root()).ok()? {
+        mneme_core::Reference::Local { target, .. }
+        | mneme_core::Reference::Pinned { target, .. } => Some(target),
+        _ => None,
+    }
+}
+
+fn entity_property_controls(record: &mneme_core::RecordEnvelope) -> Vec<PropertyControl> {
+    record
+        .payload
+        .get("properties")
+        .and_then(Value::as_dictionary)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|(key, value)| {
+                    key.as_symbol().map(|name| {
+                        PropertyControl::from_value(name.as_str().to_owned(), value.clone())
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn build_graph_page(
+    workspace: &Workspace,
+    scope: &ScopeId,
+    query: &GraphQuery,
+) -> Result<GraphPage, UiError> {
+    if query.max_nodes == 0 {
+        return Err(UiError::State(
+            "graph node limit must be positive".to_owned(),
+        ));
+    }
+    let max_nodes = query.max_nodes.min(GRAPH_MAX_NODES);
+    let max_edges = query.max_edges.min(GRAPH_MAX_EDGES);
+    let max_depth = query.max_depth.min(GRAPH_MAX_DEPTH);
+    let snapshot = workspace.snapshot()?;
+    let root = snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == query.root)
+        .ok_or(DocumentError::Missing(query.root))?;
+    if root.scope != *scope {
+        return Err(UiError::Denied);
+    }
+    if root.kind != mneme_core::RecordKind::Entity {
+        return Err(UiError::State(
+            "graph root is not an entity record".to_owned(),
+        ));
+    }
+    let metadata = ViewMetadata::from_snapshot(&snapshot, scope);
+    let entities = snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
+        .map(|record| (record.record_id, record))
+        .collect::<std::collections::BTreeMap<_, _>>();
+
+    let mut documents_by_entity: std::collections::BTreeMap<RecordId, Vec<RecordId>> =
+        std::collections::BTreeMap::new();
+    let mut assertions_by_subject: std::collections::BTreeMap<RecordId, Vec<RecordId>> =
+        std::collections::BTreeMap::new();
+    let mut evidence_by_assertion: std::collections::BTreeMap<RecordId, Vec<RecordId>> =
+        std::collections::BTreeMap::new();
+    for record in snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *scope)
+    {
+        match record.kind {
+            mneme_core::RecordKind::Document => {
+                if let Ok(document) = mneme_doc::DocumentView::parse(record.clone())
+                    && let Some(entity) = document.entity
+                {
+                    documents_by_entity
+                        .entry(entity)
+                        .or_default()
+                        .push(record.record_id);
+                }
+            }
+            mneme_core::RecordKind::Assertion => {
+                if let Some(subject) = record.payload.get("subject").and_then(reference_target) {
+                    assertions_by_subject
+                        .entry(subject)
+                        .or_default()
+                        .push(record.record_id);
+                }
+            }
+            mneme_core::RecordKind::Evidence => {
+                if let Some(assertion) = record.payload.get("assertion").and_then(reference_target)
+                {
+                    evidence_by_assertion
+                        .entry(assertion)
+                        .or_default()
+                        .push(record.record_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut relations = Vec::new();
+    let mut adjacency: std::collections::BTreeMap<RecordId, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let mut ignored_non_entity_relations = 0;
+    for record in snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Relation)
+    {
+        let from = record.payload.get("from").and_then(reference_target);
+        let to = record.payload.get("to").and_then(reference_target);
+        let (Some(from), Some(to)) = (from, to) else {
+            ignored_non_entity_relations += 1;
+            continue;
+        };
+        if !entities.contains_key(&from) || !entities.contains_key(&to) {
+            ignored_non_entity_relations += 1;
+            continue;
+        }
+        let index = relations.len();
+        relations.push((record.clone(), from, to));
+        adjacency.entry(from).or_default().push(index);
+        adjacency.entry(to).or_default().push(index);
+    }
+
+    let mut included = BTreeSet::from([root.record_id]);
+    let mut depths = std::collections::BTreeMap::from([(root.record_id, 0usize)]);
+    let mut queue = VecDeque::from([(root.record_id, 0usize)]);
+    let mut edges: std::collections::BTreeMap<RecordId, GraphEdge> =
+        std::collections::BTreeMap::new();
+    let mut node_limit_reached = false;
+    let mut edge_limit_reached = false;
+    let mut depth_limit_reached = false;
+    while let Some((node, depth)) = queue.pop_front() {
+        let Some(indices) = adjacency.get(&node) else {
+            continue;
+        };
+        for index in indices {
+            let (relation, from, to) = &relations[*index];
+            if edges.contains_key(&relation.record_id) {
+                continue;
+            }
+            let other = if *from == node { *to } else { *from };
+            if edges.len() >= max_edges {
+                edge_limit_reached = true;
+                continue;
+            }
+            if !included.contains(&other) {
+                if depth >= max_depth {
+                    depth_limit_reached = true;
+                    continue;
+                }
+                if included.len() >= max_nodes {
+                    node_limit_reached = true;
+                    continue;
+                }
+                included.insert(other);
+                depths.insert(other, depth + 1);
+                queue.push_back((other, depth + 1));
+            }
+            let relation_type = relation
+                .payload
+                .get("relation-type")
+                .and_then(Value::as_symbol)
+                .map_or("<untyped>", |symbol| symbol.as_str())
+                .to_owned();
+            let properties = relation
+                .payload
+                .get("properties")
+                .cloned()
+                .unwrap_or_else(|| Value::dictionary([]));
+            edges.insert(
+                relation.record_id,
+                GraphEdge {
+                    projection: ProjectionId(format!("edge.{}", relation.record_id)),
+                    canonical: relation.record_id,
+                    from: *from,
+                    to: *to,
+                    provenance: GraphEdgeProvenance {
+                        relation: relation.record_id,
+                        revision: relation.revision_id,
+                        recorded: relation.recorded,
+                        scope: relation.scope.clone(),
+                        relation_type,
+                        properties,
+                        explanation: format!(
+                            "canonical relation record {} at revision {}; this is available edge provenance, not a derived-rule claim",
+                            relation.record_id, relation.revision_id
+                        ),
+                    },
+                },
+            );
+        }
+    }
+
+    let mut nodes = included
+        .into_iter()
+        .map(|id| {
+            let record = entities
+                .get(&id)
+                .copied()
+                .ok_or(DocumentError::Missing(id))?;
+            let assertions = assertions_by_subject.get(&id).cloned().unwrap_or_default();
+            let evidence = assertions
+                .iter()
+                .flat_map(|assertion| {
+                    evidence_by_assertion
+                        .get(assertion)
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            Ok(GraphNode {
+                projection: ProjectionId(format!("component.{}", id)),
+                canonical: id,
+                label: record
+                    .payload
+                    .get("label")
+                    .and_then(Value::as_string)
+                    .unwrap_or("<unlabelled>")
+                    .to_owned(),
+                depth: depths.get(&id).copied().unwrap_or(0),
+                properties: entity_property_controls(record),
+                documents: documents_by_entity.get(&id).cloned().unwrap_or_default(),
+                assertions,
+                evidence,
+            })
+        })
+        .collect::<Result<Vec<_>, UiError>>()?;
+    nodes.sort_by_key(|node| node.canonical.to_hex());
+    let mut edges = edges.into_values().collect::<Vec<_>>();
+    edges.sort_by_key(|edge| edge.canonical.to_hex());
+    Ok(GraphPage {
+        metadata,
+        nodes,
+        edges,
+        max_nodes,
+        max_edges,
+        max_depth,
+        coverage: GraphCoverage {
+            node_limit_reached,
+            edge_limit_reached,
+            depth_limit_reached,
+            ignored_non_entity_relations,
+        },
     })
 }
 

@@ -167,6 +167,38 @@ changes. The computed `Bound documents` cell has an explanatory route rather
 than a dedicated document inspector, which belongs with the later evidence
 panels.
 
+## Bounded entity graph (task 2.3)
+
+The graph is a bounded, entity-only traversal of canonical `Relation` records
+from the document-bound root entity. `GraphQuery` carries a root, node limit,
+edge limit, and depth limit; defaults are 25 nodes, 50 edges, and depth 3, with
+hard caps of 100 nodes, 200 edges, and depth 8. Breadth-first traversal is
+stable by canonical relation ID. Nodes and edges use separate projection IDs
+from their canonical record IDs.
+
+Each edge carries available provenance: relation record ID, immutable revision,
+recorded time/order, scope, relation type, properties, and an explicit
+explanation that it is a canonical relation record rather than a derived-rule
+claim. Relations whose endpoints are not both in-scope entities are counted as
+omitted rather than shown. Each node carries its authored properties, bound
+document IDs, and associated assertion/evidence IDs; the node inspector shows
+these and marks absent linked records as "none in this bounded view".
+
+Coverage reports node/edge/depth truncation flags and the declared limits. Its
+label always states that omitted nodes and edges are not evidence of absence,
+including when the traversal is within limits. The native panel lists stable
+node and edge buttons, opens node/edge details, and displays the coverage and
+scope/revision metadata.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 2.3 | Bounded BFS graph, stable node/edge IDs, canonical edge provenance, node entity/evidence details, node/edge/depth coverage and non-existence disclaimer | `graph_bounds_nodes_and_depth_without_claiming_absent_edges`; `graph_panel_renders_nodes_edges_and_coverage` | passed |
+
+Known graph limits: this slice renders canonical entity relations, not optional
+Datalog-derived edges; derived-edge explanations remain tied to the Datalog
+evaluation surface. The node inspector lists associated evidence IDs but the
+full claim/evidence inspector with spans is task 2.4.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
@@ -174,7 +206,7 @@ panels.
 - Native Iced accessibility metadata is not available in this pinned fork; the
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
-- Bounded graph navigation, claim/evidence inspectors, proposal
+- Claim/evidence inspectors, proposal
   accept/reject, checkpoint/resume, execution coverage, and complete
   public-screen effects are tasks 2 and 3. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are

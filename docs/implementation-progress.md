@@ -712,6 +712,48 @@ dedicated document inspector. `add-workspace-ui` remains `in_progress`; task
 Next concrete action: implement task 2.3, bounded graph navigation with stable
 IDs, edge provenance, and explicit coverage.
 
+## Workspace UI bounded entity graph: 2026-11-11
+
+Implemented task 2.3. `GraphQuery`, `GraphPage`, `GraphNode`, `GraphEdge`,
+`GraphEdgeProvenance`, and `GraphCoverage` model a bounded entity-only BFS over
+canonical `Relation` records. Defaults are 25 nodes, 50 edges, and depth 3 with
+hard caps of 100/200/8. Nodes and edges retain stable canonical identities
+separate from projection IDs.
+
+Edge provenance carries the relation record ID, immutable revision, recorded
+time/order, scope, relation type, properties, and an explanation; non-entity
+relations are counted as omitted. Nodes carry authored properties, bound
+document IDs, assertion IDs, and associated evidence IDs. Coverage flags report
+node, edge, and depth truncation, and every label states that omitted nodes or
+edges are not evidence of absence.
+
+The native UI adds a bounded graph panel reachable from the document-bound
+entity. It lists stable nodes and edges, opens node entity/document/evidence
+details, and shows edge provenance and the non-existence disclaimer. Graph
+selection is cleared when a reload no longer contains it; document revision and
+erasure revalidation reload both table and graph panels.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 14 model tests, one
+  headless library render test, and two headless panel tests (table and graph),
+  including:
+  - `graph_bounds_nodes_and_depth_without_claiming_absent_edges`
+  - `graph_panel_renders_nodes_edges_and_coverage`
+- `cargo test --locked --workspace --all-targets --all-features` — 245
+  passed, 0 failed.
+- `cargo clippy --locked -p mneme-desktop --all-targets --all-features -- -D
+  warnings` — passed.
+
+Limitations: the graph contains canonical entity relations only; optional
+Datalog-derived edges are not merged into this view, and the full evidence
+inspector with spans remains task 2.4. `add-workspace-ui` remains `in_progress`;
+task 2.3 is checked.
+
+Next concrete action: implement task 2.4, claim/evidence inspectors with valid
+time, recorded time, exact spans, ancestry deduplication, and distinct pruning,
+retraction, and forget states.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
