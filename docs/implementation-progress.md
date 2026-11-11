@@ -1662,6 +1662,32 @@ encoding, rejecting effectful directives, dynamic mutations, cyclic terms, and
 oversized outputs without host effects.
 
 
+## Prolog allowlists and finite-term encoding: 2026-11-11
+
+Implemented task 2.2:
+- capability metadata advertises an explicit predicate allowlist;
+- goals, rule heads, and rule-body atoms outside the allowlist fail with
+  `DisallowedPredicate`;
+- file/process/network, consult/load, dynamic mutation, meta-call, and Prolog
+  flag predicates are explicitly forbidden;
+- finite typed terms reject variables, excessive depth/collection, disallowed
+  references, and unsupported values; cyclic/rational terms are not representable;
+- `encode_term`, `encode_atom`, and `serialize_solution` enforce output-byte
+  budgets; no host effects are performed by validation or encoding.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 11 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 306 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.3, worker isolation, limits,
+cancellation, and reset, with nontermination/budget outcomes not blocking
+coordinator or recall operations.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

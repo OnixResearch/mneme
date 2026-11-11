@@ -69,3 +69,14 @@ engine-neutral request/result/proposal boundary:
 
 The adapter remains disabled. No request is routed to Scryer until the bounded
 input image, allowlists, worker isolation, and proof/fallback fixtures exist.
+
+## Allowlist and finite-term profile
+
+The initial contract advertises an explicit predicate allowlist. Goals, rule
+heads, and rule-body atoms outside that set fail with `DisallowedPredicate`;
+file, process, network, consult/load, dynamic mutation, meta-call, and flag
+predicates are explicitly forbidden. Input terms are the finite typed `Term`
+subset: cyclic/rational terms are not representable, variables are invalid input,
+and depth/collection/reference rules are checked. Encoding and solution
+serialization enforce an output-byte budget. These checks are host-side and do
+not claim that the engine is sandboxed.
