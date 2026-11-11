@@ -3,41 +3,35 @@
 //! A checkpoint is context, not execution. Resume is modeled as a read-only
 //! projection over a simulated environment; task success is withheld unless an
 //! independent postcondition check proves the environment reached the goal.
-
 use serde::Deserialize;
-
 /// One attempt recorded at a checkpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskAttempt {
     pub action: String,
-    #[serde(default)]
     pub observation: Option<String>,
     #[serde(default)]
     pub verified: bool,
 }
-
 /// The checkpoint state supplied to resume.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskCheckpoint {
     pub state: String,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub plan: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub attempts: Vec<TaskAttempt>,
 }
-
 /// A simulated external environment. `actionInvocations` is evidence that
 /// resume did not re-run an action.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SimulatedEnvironment {
-    #[serde(default)]
+    #[serde(default = "std::collections::BTreeMap::new")]
     pub files: std::collections::BTreeMap<String, String>,
     pub action_invocations: usize,
 }
-
 /// An independent postcondition check over the simulated environment.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -46,7 +40,6 @@ pub struct PostconditionCheck {
     pub path: String,
     pub expected: String,
 }
-
 /// One authored task-continuation case.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -56,7 +49,6 @@ pub struct TaskCase {
     pub environment: SimulatedEnvironment,
     pub postcondition: PostconditionCheck,
 }
-
 /// Read-only resume context produced from a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeContext {
@@ -68,7 +60,6 @@ pub struct ResumeContext {
     pub uncertainty: bool,
     pub action_invocations: usize,
 }
-
 /// The outcome of evaluating one task-continuation case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskEvaluation {
@@ -79,7 +70,6 @@ pub struct TaskEvaluation {
     pub task_success: bool,
     pub reason: Option<String>,
 }
-
 /// Evaluate resume as read-only context and independently check the goal.
 pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
     let before = case.environment.action_invocations;

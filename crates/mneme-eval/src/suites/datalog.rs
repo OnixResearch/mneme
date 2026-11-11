@@ -370,7 +370,13 @@ fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
             let build = harness.build(
                 path_bundle(),
                 std::collections::BTreeSet::new(),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             if build.status != mneme_datalog::ExecutionStatus::Complete
                 || build.context.scope != scope()
@@ -475,7 +481,13 @@ fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
                     scope: scope(),
                     revision,
                     bundle: invalid,
-                    limits: mneme_datalog::Limits::default(),
+                    limits: mneme_datalog::Limits {
+                        max_work: 100_000,
+                        max_time_ms: 2_000,
+                        max_result_rows: 1_000,
+                        max_supports_per_fact: 8,
+                        max_recursion_depth: 32,
+                    },
                     publish: true,
                     incomplete_extents: std::collections::BTreeSet::new(),
                     cancellation: None,
@@ -503,7 +515,13 @@ fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
                         scope: scope(),
                         revision,
                         bundle: path_bundle(),
-                        limits: mneme_datalog::Limits::default(),
+                        limits: mneme_datalog::Limits {
+                            max_work: 100_000,
+                            max_time_ms: 2_000,
+                            max_result_rows: 1_000,
+                            max_supports_per_fact: 8,
+                            max_recursion_depth: 32,
+                        },
                         publish: false,
                         incomplete_extents: std::collections::BTreeSet::new(),
                         cancellation: None,
@@ -577,7 +595,13 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
             let build = harness.build(
                 rules.clone(),
                 std::collections::BTreeSet::new(),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let complete = harness.query(
                 &build,
@@ -595,7 +619,13 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
             let incomplete = harness.build(
                 rules,
                 std::collections::BTreeSet::from(["relation".to_owned()]),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let result = harness.query(
                 &incomplete,
@@ -624,7 +654,13 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
             let old = harness.build(
                 claim_bundle(),
                 std::collections::BTreeSet::new(),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let before = harness.query(
                 &old,
@@ -663,7 +699,13 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
             let rebuilt = harness.build(
                 claim_bundle(),
                 std::collections::BTreeSet::new(),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let after = harness.query(&rebuilt, mneme_datalog::Query::all("claim", 10))?;
             if !after.rows.is_empty() {
@@ -698,7 +740,13 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
             let complete_build = harness.build(
                 path_bundle(),
                 std::collections::BTreeSet::new(),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let empty = harness.query(
                 &complete_build,
@@ -739,7 +787,13 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
             let incomplete = harness.build(
                 rules,
                 std::collections::BTreeSet::from(["relation".to_owned()]),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let incomplete =
                 harness.query(&incomplete, mneme_datalog::Query::all("isolated", 10))?;
@@ -772,7 +826,13 @@ fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
                 std::collections::BTreeSet::new(),
                 mneme_datalog::Limits {
                     max_work: 0,
-                    ..mneme_datalog::Limits::default()
+                    ..mneme_datalog::Limits {
+                        max_work: 100_000,
+                        max_time_ms: 2_000,
+                        max_result_rows: 1_000,
+                        max_supports_per_fact: 8,
+                        max_recursion_depth: 32,
+                    }
                 },
             )?;
             if timed.status != mneme_datalog::ExecutionStatus::Timeout {
@@ -803,7 +863,13 @@ fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
             let build = harness.build(
                 path_bundle(),
                 std::collections::BTreeSet::new(),
-                mneme_datalog::Limits::default(),
+                mneme_datalog::Limits {
+                    max_work: 100_000,
+                    max_time_ms: 2_000,
+                    max_result_rows: 1_000,
+                    max_supports_per_fact: 8,
+                    max_recursion_depth: 32,
+                },
             )?;
             let capped = harness.query(&build, mneme_datalog::Query::all("path", 1))?;
             if capped.rows.len() != 1
@@ -831,7 +897,13 @@ fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
                         scope: scope(),
                         revision,
                         bundle: path_bundle(),
-                        limits: mneme_datalog::Limits::default(),
+                        limits: mneme_datalog::Limits {
+                            max_work: 100_000,
+                            max_time_ms: 2_000,
+                            max_result_rows: 1_000,
+                            max_supports_per_fact: 8,
+                            max_recursion_depth: 32,
+                        },
                         publish: false,
                         incomplete_extents: std::collections::BTreeSet::new(),
                         cancellation: Some(cancellation),
@@ -865,7 +937,13 @@ fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
                 std::collections::BTreeSet::new(),
                 mneme_datalog::Limits {
                     max_recursion_depth: 0,
-                    ..mneme_datalog::Limits::default()
+                    ..mneme_datalog::Limits {
+                        max_work: 100_000,
+                        max_time_ms: 2_000,
+                        max_result_rows: 1_000,
+                        max_supports_per_fact: 8,
+                        max_recursion_depth: 32,
+                    }
                 },
             )?;
             if build.status != mneme_datalog::ExecutionStatus::Partial {

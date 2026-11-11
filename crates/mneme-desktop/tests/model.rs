@@ -481,7 +481,13 @@ fn recall_response(status: mneme_recall::RecallExecution) -> mneme_recall::Recal
         truncated: !matches!(status, mneme_recall::RecallExecution::Complete),
         omissions: Vec::new(),
         reason: Some(format!("synthetic {}", status.name())),
-        boundary: mneme_recall::DataBoundary::default(),
+        boundary: mneme_recall::DataBoundary {
+            kind: "untrusted-retrieved-data".to_owned(),
+            instructions_are_data: true,
+            may_change_scope: false,
+            may_execute_code: false,
+            may_register_rules: false,
+        },
     }
 }
 

@@ -3,9 +3,7 @@
 //! The CLI is an imperative adapter: it parses a versioned command document,
 //! converts typed values into store drafts, and prints outcomes. All validation,
 //! credential/scope checks, transactions, and recovery remain in `mneme-store`.
-
-use std::process::ExitCode;
-
+use crate::{CliError, WorkspaceCmd, diagnostic_error, read_input};
 use mneme_core::{
     ContentDigest, EncodingProfile, HashAlgorithm, RecordEnvelope, ScopeClass, ScopeId, Symbol,
     ValueBoundary, WorkspaceRevisionId, base64, decode_value,
@@ -16,12 +14,9 @@ use mneme_store::{
 };
 use serde::Deserialize;
 use serde_json::json;
-
-use crate::{CliError, WorkspaceCmd, diagnostic_error, read_input};
-
+use std::process::ExitCode;
 const COMMAND_FORMAT: &str = "mneme.workspace-command";
 const COMMAND_VERSION: u32 = 1;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CommandDocument {
@@ -31,44 +26,38 @@ struct CommandDocument {
     actor: String,
     scope: ScopeDocument,
     idempotency_key: String,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     records: Vec<serde_json::Value>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     source_blobs: Vec<BlobDocument>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     publications: Vec<PublicationDocument>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     import_candidates: Vec<CandidateDocument>,
 }
-
 #[derive(Deserialize)]
 struct ScopeDocument {
     class: String,
     local: String,
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BlobDocument {
     bytes: String,
     media_type: String,
 }
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationDocument {
     path: String,
-    #[serde(default)]
     expected_previous: Option<String>,
     bytes: String,
 }
-
 #[derive(Deserialize)]
 struct CandidateDocument {
     path: String,
     bytes: String,
 }
-
 /// Execute one workspace command.
 pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
     match command {
@@ -173,7 +162,6 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
         }
     }
 }
-
 fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
     let document: CommandDocument =
         serde_json::from_str(text).map_err(|error| CliError::Message(error.to_string()))?;
@@ -189,7 +177,6 @@ fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
         .map_err(|message| CliError::Message(message.to_owned()))?;
     let base = WorkspaceRevisionId::from_hex(&document.base_revision)
         .map_err(|message| CliError::Message(message.to_owned()))?;
-
     let mut records = Vec::with_capacity(document.records.len());
     for record in document.records {
         let value = decode_value(&record, &mneme_core::Path::root()).map_err(diagnostic_error)?;
@@ -241,11 +228,9 @@ fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
         retention: None,
     })
 }
-
 fn decode_base64(text: &str, label: &str) -> Result<Vec<u8>, CliError> {
     base64::decode(text).map_err(|message| CliError::Message(format!("{label}: {message}")))
 }
-
 fn parse_raw_digest(text: &str) -> Result<ContentDigest, CliError> {
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(CliError::Message(
@@ -264,7 +249,6 @@ fn parse_raw_digest(text: &str) -> Result<ContentDigest, CliError> {
     )
     .map_err(|message| CliError::Message(message.to_owned()))
 }
-
 fn nibble(byte: u8) -> Result<u8, CliError> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
@@ -275,14 +259,12 @@ fn nibble(byte: u8) -> Result<u8, CliError> {
         )),
     }
 }
-
 fn store_error(error: StoreError) -> CliError {
     match error {
         StoreError::Validation(diagnostics) => CliError::Diagnostics(diagnostics),
         other => CliError::Message(other.to_string()),
     }
 }
-
 fn status_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
     let status = workspace.status().map_err(store_error)?;
     Ok(json!({
@@ -294,7 +276,6 @@ fn status_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
         "pendingPublications": status.pending_publications,
     }))
 }
-
 fn snapshot_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
     let snapshot = workspace.snapshot().map_err(store_error)?;
     let records: Vec<serde_json::Value> = snapshot
@@ -323,7 +304,6 @@ fn snapshot_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
         "records": records,
     }))
 }
-
 fn publication_json(outcome: &PublicationOutcome) -> serde_json::Value {
     json!({
         "intentId": outcome.intent_id,
@@ -333,7 +313,6 @@ fn publication_json(outcome: &PublicationOutcome) -> serde_json::Value {
         "detail": outcome.detail,
     })
 }
-
 fn print_json(value: &serde_json::Value) -> Result<ExitCode, CliError> {
     let rendered = serde_json::to_string_pretty(value)
         .map_err(|error| CliError::Message(error.to_string()))?;

@@ -4,29 +4,21 @@
 //! coordinator: commits, snapshots, idempotent retries, injected faults,
 //! recovery, publication divergence, and eligibility barriers. A case failure
 //! reports the concrete store error; nothing is simulated in place of the store.
-
 // The suite constructs its evaluation scope from a compile-time constant. A
 // failure here is a harness defect that every workspace case would expose.
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
-
 use mneme_store::FaultInjector;
 use serde::Deserialize;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationSpec {
     path: String,
-    #[serde(default)]
     text: Option<String>,
-    #[serde(default)]
     bytes_file: Option<String>,
-    #[serde(default)]
     expected_previous_text: Option<String>,
-    #[serde(default)]
     expected_previous_hex: Option<String>,
 }
-
 fn config(faults: Box<dyn FaultInjector>) -> mneme_store::WorkspaceConfig {
     mneme_store::WorkspaceConfig {
         clock: Box::new(mneme_store::FixedClock::new(
@@ -35,7 +27,6 @@ fn config(faults: Box<dyn FaultInjector>) -> mneme_store::WorkspaceConfig {
         faults,
     }
 }
-
 fn fresh(
     faults: Box<dyn FaultInjector>,
 ) -> Result<(tempfile::TempDir, mneme_store::Workspace), String> {
@@ -44,11 +35,9 @@ fn fresh(
         mneme_store::Workspace::create(temp.path(), config(faults)).map_err(store_text)?;
     Ok((temp, workspace))
 }
-
 fn reopen(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
     mneme_store::Workspace::open(root, config(Box::new(mneme_store::NoFaults))).map_err(store_text)
 }
-
 fn drafts(
     root: &std::path::Path,
     case: &crate::fixture::Case,
@@ -62,7 +51,6 @@ fn drafts(
     )?;
     Ok(envelopes.iter().map(draft).collect())
 }
-
 fn draft(envelope: &mneme_core::RecordEnvelope) -> mneme_store::RecordDraft {
     mneme_store::RecordDraft {
         schema_version: envelope.schema_version,
@@ -74,7 +62,6 @@ fn draft(envelope: &mneme_core::RecordEnvelope) -> mneme_store::RecordDraft {
         payload: envelope.payload.clone(),
     }
 }
-
 fn source_blobs(
     root: &std::path::Path,
     case: &crate::fixture::Case,
@@ -92,7 +79,6 @@ fn source_blobs(
         })
         .collect()
 }
-
 fn publications(
     root: &std::path::Path,
     case: &crate::fixture::Case,
@@ -127,7 +113,6 @@ fn publications(
         })
         .collect()
 }
-
 fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, String> {
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("digest must be 64 hexadecimal digits".to_owned());
@@ -146,7 +131,6 @@ fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, String> {
     )
     .map_err(str::to_owned)
 }
-
 fn nibble(byte: u8) -> Result<u8, String> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
@@ -155,7 +139,6 @@ fn nibble(byte: u8) -> Result<u8, String> {
         _ => Err("non-hexadecimal digest character".to_owned()),
     }
 }
-
 fn command(
     base: mneme_core::WorkspaceRevisionId,
     key: &str,
@@ -175,11 +158,9 @@ fn command(
         retention: None,
     }
 }
-
 fn store_text(error: mneme_store::StoreError) -> String {
     format!("{} [{}]", error, store_code(&error))
 }
-
 fn store_code(error: &mneme_store::StoreError) -> &'static str {
     match error {
         mneme_store::StoreError::StaleBase { .. } => "stale-base",
@@ -200,7 +181,6 @@ fn store_code(error: &mneme_store::StoreError) -> &'static str {
         _ => "store-error",
     }
 }
-
 fn expect_error<T>(
     result: Result<T, mneme_store::StoreError>,
     expected: &str,
@@ -211,7 +191,6 @@ fn expect_error<T>(
         Ok(_) => Err(format!("expected {expected}, but the operation succeeded")),
     }
 }
-
 fn check_lifecycle(
     case: &crate::fixture::Case,
     workspace: &mneme_store::Workspace,
@@ -239,7 +218,6 @@ fn check_lifecycle(
     }
     Ok(())
 }
-
 fn run_commit(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "commits-batch" => {
@@ -352,7 +330,6 @@ fn run_commit(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
                 mneme_store::ProjectionResolution::Compatible(_) => {}
                 other => return Err(format!("expected a compatible projection, found {other:?}")),
             }
-
             let mut entity = drafts(root, case)?
                 .into_iter()
                 .next()
@@ -415,7 +392,6 @@ fn run_commit(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
         other => Err(format!("unknown workspace/commit expectation {other:?}")),
     }
 }
-
 fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "retry-returns-original" => {
@@ -468,7 +444,6 @@ fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
         )),
     }
 }
-
 fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "crash-before-commit" => {
@@ -571,7 +546,6 @@ fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
         other => Err(format!("unknown workspace/recovery expectation {other:?}")),
     }
 }
-
 fn run_publication(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "external-edit-diverges" => {
@@ -645,7 +619,6 @@ fn run_publication(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
         )),
     }
 }
-
 fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "barrier-suppresses-publication" => {
@@ -703,7 +676,6 @@ fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
         other => Err(format!("unknown workspace/barriers expectation {other:?}")),
     }
 }
-
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],
@@ -721,7 +693,6 @@ fn load_and_run(
         suite, capability, outcomes,
     ))
 }
-
 /// Commit contract suite.
 pub fn commit(
     root: &std::path::Path,
@@ -735,7 +706,6 @@ pub fn commit(
         run_commit,
     )
 }
-
 /// Idempotency suite.
 pub fn idempotency(
     root: &std::path::Path,
@@ -749,7 +719,6 @@ pub fn idempotency(
         run_idempotency,
     )
 }
-
 /// Recovery suite.
 pub fn recovery(
     root: &std::path::Path,
@@ -763,7 +732,6 @@ pub fn recovery(
         run_recovery,
     )
 }
-
 /// Publication suite.
 pub fn publication(
     root: &std::path::Path,
@@ -777,7 +745,6 @@ pub fn publication(
         run_publication,
     )
 }
-
 /// Eligibility barrier suite.
 pub fn barriers(
     root: &std::path::Path,

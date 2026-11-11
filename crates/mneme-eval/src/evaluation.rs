@@ -5,9 +5,7 @@
 //! reader failure, while an oracle-evidence run exposes reader failures without
 //! changing retrieval. Citations are checked byte-for-byte against exact event
 //! spans; a plausible quote or unrelated span never counts as support.
-
 use serde::Deserialize;
-
 /// The result of one independently scored evaluation stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageStatus {
@@ -15,14 +13,12 @@ pub enum StageStatus {
     Failed,
     Unscored,
 }
-
 /// A stage result with an optional concrete reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageResult {
     pub status: StageStatus,
     pub reason: Option<String>,
 }
-
 impl StageResult {
     fn passed() -> Self {
         StageResult {
@@ -30,14 +26,12 @@ impl StageResult {
             reason: None,
         }
     }
-
     fn failed(reason: impl Into<String>) -> Self {
         StageResult {
             status: StageStatus::Failed,
             reason: Some(reason.into()),
         }
     }
-
     fn unscored(reason: impl Into<String>) -> Self {
         StageResult {
             status: StageStatus::Unscored,
@@ -45,7 +39,6 @@ impl StageResult {
         }
     }
 }
-
 /// One evidence-bearing citation in a fixture or reader answer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,7 +51,6 @@ pub struct EvidenceCitation {
     pub end: u64,
     pub quote: String,
 }
-
 /// One extraction candidate and the value it attributes.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -70,31 +62,27 @@ pub struct ExtractionCandidate {
     pub end: u64,
     pub quote: String,
 }
-
 /// A reader answer and its citations.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReaderAnswer {
     pub claim_id: String,
     pub value: Option<String>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub citations: Vec<EvidenceCitation>,
 }
-
 /// One authored stage-evaluation case.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StageCase {
     pub history_file: String,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub extraction: Vec<ExtractionCandidate>,
-    #[serde(default)]
+    #[serde(default = "Vec::new")]
     pub retrieval: Vec<EvidenceCitation>,
     pub answer: ReaderAnswer,
-    #[serde(default)]
     pub oracle_answer: Option<ReaderAnswer>,
 }
-
 /// Extraction quality over known labels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtractionEvaluation {
@@ -102,14 +90,12 @@ pub struct ExtractionEvaluation {
     pub missing: std::collections::BTreeSet<String>,
     pub invalid: Vec<String>,
 }
-
 /// Retrieval coverage of required evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetrievalEvaluation {
     pub stage: StageResult,
     pub missed: std::collections::BTreeSet<String>,
 }
-
 /// Reading quality under the supplied retrieval context or oracle evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingEvaluation {
@@ -118,7 +104,6 @@ pub struct ReadingEvaluation {
     pub answer_correct: bool,
     pub citations_valid: bool,
 }
-
 /// All independently attributed stage results for one fixture case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CaseEvaluation {
@@ -128,7 +113,6 @@ pub struct CaseEvaluation {
     pub oracle_context: Vec<EvidenceCitation>,
     pub oracle_reading: Option<ReadingEvaluation>,
 }
-
 /// Evaluate one staged case against its authored history.
 pub fn evaluate_case(
     history: &crate::history::SyntheticHistory,
@@ -152,7 +136,6 @@ pub fn evaluate_case(
         oracle_reading,
     })
 }
-
 fn evaluate_extraction(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -215,7 +198,6 @@ fn evaluate_extraction(
         invalid,
     }
 }
-
 fn evaluate_retrieval(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -255,7 +237,6 @@ fn evaluate_retrieval(
     };
     RetrievalEvaluation { stage, missed }
 }
-
 fn evaluate_reading(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -357,7 +338,6 @@ fn evaluate_reading(
         }
     }
 }
-
 fn oracle_context(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -394,7 +374,6 @@ fn oracle_context(
     }
     Ok(context)
 }
-
 fn event_bytes(
     history: &crate::history::SyntheticHistory,
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
@@ -408,7 +387,6 @@ fn event_bytes(
         })
         .collect()
 }
-
 fn validate_citation(
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     event_id: &str,
@@ -435,7 +413,6 @@ fn validate_citation(
     }
     Ok(())
 }
-
 #[allow(clippy::too_many_arguments)]
 fn citation_supports_claim(
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,

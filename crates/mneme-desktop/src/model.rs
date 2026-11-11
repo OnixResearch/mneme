@@ -482,6 +482,16 @@ pub struct RecallSession {
 }
 
 impl RecallSession {
+    /// Construct an empty recall slot.
+    pub fn new() -> Self {
+        RecallSession {
+            next_id: 0,
+            active: None,
+            current: None,
+            superseded: Vec::new(),
+        }
+    }
+
     /// Start a new query, cancel any previous worker, and return its id/token.
     pub fn begin(
         &mut self,

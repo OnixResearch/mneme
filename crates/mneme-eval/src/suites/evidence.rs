@@ -288,7 +288,13 @@ fn run_sources(root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
             )?;
             let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let explanation = memory
-                .explain(assertion, mneme_memory::Policy::default())
+                .explain(
+                    assertion,
+                    mneme_memory::Policy {
+                        max_explanation_nodes: 64,
+                        max_excerpt_bytes: 4096,
+                    },
+                )
                 .map_err(|error| error.to_string())?;
             let excerpt = explanation.evidence[0]
                 .excerpt
@@ -361,7 +367,13 @@ fn run_sources(root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
             harness.commit("source-v2", vec![source], vec![blob])?;
             let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let explanation = memory
-                .explain(assertion, mneme_memory::Policy::default())
+                .explain(
+                    assertion,
+                    mneme_memory::Policy {
+                        max_explanation_nodes: 64,
+                        max_excerpt_bytes: 4096,
+                    },
+                )
                 .map_err(|error| error.to_string())?;
             let excerpt = explanation.evidence[0]
                 .excerpt
@@ -403,7 +415,13 @@ fn run_lifecycle(root: &std::path::Path, case: &crate::fixture::Case) -> Result<
             }
             for _ in 0..3 {
                 let explanation = memory
-                    .explain(assertion, mneme_memory::Policy::default())
+                    .explain(
+                        assertion,
+                        mneme_memory::Policy {
+                            max_explanation_nodes: 64,
+                            max_excerpt_bytes: 4096,
+                        },
+                    )
                     .map_err(|e| e.to_string())?;
                 if explanation.assertion.lifecycle != mneme_core::Lifecycle::Proposed {
                     return Err("retrieval promoted the proposed claim".to_owned());
@@ -532,7 +550,13 @@ fn run_lifecycle(root: &std::path::Path, case: &crate::fixture::Case) -> Result<
                 return Err("correction ignored its bounded validity".to_owned());
             }
             let explanation = memory
-                .explain(assertion, mneme_memory::Policy::default())
+                .explain(
+                    assertion,
+                    mneme_memory::Policy {
+                        max_explanation_nodes: 64,
+                        max_excerpt_bytes: 4096,
+                    },
+                )
                 .map_err(|e| e.to_string())?;
             if explanation.decisions.len() < 2
                 || explanation.evidence[0].availability
@@ -1069,7 +1093,13 @@ fn run_explanation(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
             harness.commit("prune", vec![pruned], Vec::new())?;
             let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let explanation = memory
-                .explain(assertion, mneme_memory::Policy::default())
+                .explain(
+                    assertion,
+                    mneme_memory::Policy {
+                        max_explanation_nodes: 64,
+                        max_excerpt_bytes: 4096,
+                    },
+                )
                 .map_err(|e| e.to_string())?;
             if explanation.evidence[0].excerpt.is_some() {
                 return Err("a pruned source produced an excerpt".to_owned());
@@ -1104,7 +1134,13 @@ fn run_explanation(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
             std::fs::remove_file(&path).map_err(|error| error.to_string())?;
             let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let error = memory
-                .explain(assertion, mneme_memory::Policy::default())
+                .explain(
+                    assertion,
+                    mneme_memory::Policy {
+                        max_explanation_nodes: 64,
+                        max_excerpt_bytes: 4096,
+                    },
+                )
                 .expect_err("corrupt source must fail explicitly");
             let message = error.to_string();
             if !message.contains("integrity") && !message.contains("missing committed blob") {

@@ -282,7 +282,7 @@ impl Default for State {
             checkpoints: Vec::new(),
             checkpoint: None,
             checkpoint_message: String::new(),
-            recall: RecallSession::default(),
+            recall: RecallSession::new(),
             recall_runner: None,
             recall_query: String::new(),
             recall_message: String::new(),
@@ -3446,7 +3446,7 @@ mod tests {
             reason: Some("synthetic timeout".to_owned()),
             boundary: DataBoundary::default(),
         };
-        let mut session = RecallSession::default();
+        let mut session = RecallSession::new();
         let (query_id, _) = session.begin("timeout query");
         assert!(session.finish(query_id, "timeout query", Ok(response)));
         let state = State {

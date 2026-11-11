@@ -319,7 +319,13 @@ fn run_retraction(_root: &std::path::Path, case: &crate::fixture::Case) -> Resul
                 return Err("independent proof did not sustain the conclusion".to_owned());
             }
             let explanation = view
-                .explain(assertion, Default::default())
+                .explain(
+                    assertion,
+                    mneme_memory::Policy {
+                        max_explanation_nodes: 64,
+                        max_excerpt_bytes: 4096,
+                    },
+                )
                 .map_err(|error| error.to_string())?;
             if explanation
                 .evidence

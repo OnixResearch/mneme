@@ -6,6 +6,7 @@
 //! readable.
 
 #![forbid(unsafe_code)]
+#![allow(unknown_lints, explicit_defaults)] // Iced style structs provide framework defaults for unspecified fields
 
 use iced::theme::Palette;
 use iced::widget::{button, container, scrollable, text, text_editor, text_input};

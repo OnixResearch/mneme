@@ -4,17 +4,12 @@
 //! tools, seed, time bound, and context budget constant. Runs with a changed
 //! condition form a separate group; they are never presented as an isolated
 //! memory gain. Missing or unavailable baselines remain explicit.
-
-use std::collections::{BTreeMap, BTreeSet};
-
-use serde::{Deserialize, Serialize};
-
 use crate::report::Status;
 use crate::runmanifest::{BackendAvailability, RUN_SCHEMA_VERSION, ReaderDescriptor, RunManifest};
-
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 /// External benchmark adapter document format.
 pub const EXTERNAL_ADAPTER_FORMAT: &str = "mneme.external-benchmark-adapter";
-
 /// One baseline family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -24,7 +19,6 @@ pub enum BaselineFamily {
     Vector,
     StructuredPlusSearch,
 }
-
 impl BaselineFamily {
     /// Stable label.
     pub const fn name(self) -> &'static str {
@@ -36,7 +30,6 @@ impl BaselineFamily {
         }
     }
 }
-
 /// One controlled ablation of a baseline family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -45,7 +38,6 @@ pub enum Ablation {
     RemoveRules,
     RemoveVector,
 }
-
 impl Ablation {
     /// Stable label.
     pub const fn name(self) -> &'static str {
@@ -56,7 +48,6 @@ impl Ablation {
         }
     }
 }
-
 /// One run's deterministic quality and resource observations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +57,6 @@ pub struct BaselineMetrics {
     pub context_bytes: usize,
     pub elapsed_ms: u128,
 }
-
 impl BaselineMetrics {
     /// Fraction of scored cases with a correct answer. This is an observation,
     /// not a benchmark claim.
@@ -74,7 +64,6 @@ impl BaselineMetrics {
         self.correct as f64 / self.cases as f64
     }
 }
-
 /// Conditions that must be identical before two runs may be compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonCondition {
@@ -89,13 +78,11 @@ pub struct ComparisonCondition {
     pub seed: u64,
     pub max_time_ms: u128,
 }
-
 /// One baseline or ablation run under a controlled condition.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BaselineRun {
     pub family: BaselineFamily,
-    #[serde(default)]
     pub ablation: Option<Ablation>,
     pub manifest: RunManifest,
     pub task_input_digest: String,
@@ -106,7 +93,6 @@ pub struct BaselineRun {
     pub permitted_tools: Vec<String>,
     pub metrics: BaselineMetrics,
 }
-
 impl BaselineRun {
     fn validate(&self) -> Result<(), String> {
         self.manifest.validate()?;
@@ -148,7 +134,6 @@ impl BaselineRun {
         }
         Ok(())
     }
-
     fn condition(&self) -> ComparisonCondition {
         let mut tools = self.permitted_tools.clone();
         tools.sort();
@@ -166,7 +151,6 @@ impl BaselineRun {
             max_time_ms: self.manifest.max_time_ms,
         }
     }
-
     fn label(&self) -> String {
         match self.ablation {
             Some(ablation) => format!("{}/{}", self.family.name(), ablation.name()),
@@ -174,7 +158,6 @@ impl BaselineRun {
         }
     }
 }
-
 /// One scored baseline in a comparison group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BaselineScore {
@@ -187,7 +170,6 @@ pub struct BaselineScore {
     pub context_bytes: usize,
     pub elapsed_ms: u128,
 }
-
 /// A comparable group with explicit missing baselines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BaselineGroup {
@@ -196,14 +178,12 @@ pub struct BaselineGroup {
     /// Expected families with no available run and the concrete reason.
     pub missing: BTreeMap<BaselineFamily, String>,
 }
-
 /// All comparison groups for a set of runs. Multiple groups mean the
 /// conditions changed and the runs cannot be compared directly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BaselineComparison {
     pub groups: Vec<BaselineGroup>,
 }
-
 /// Build controlled comparison groups and report missing baselines.
 pub fn compare_baselines(
     runs: &[BaselineRun],
@@ -286,7 +266,6 @@ pub fn compare_baselines(
     }
     Ok(BaselineComparison { groups })
 }
-
 /// Supported optional external benchmark families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -296,7 +275,6 @@ pub enum ExternalBenchmark {
     #[serde(rename = "longmemeval-v2")]
     LongMemEvalV2,
 }
-
 /// A pinned external benchmark adapter declaration. It records data-use
 /// constraints; it never downloads a dataset or invokes a model by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,7 +289,6 @@ pub struct ExternalBenchmarkAdapter {
     pub data_use_constraints: Vec<String>,
     pub availability: BackendAvailability,
 }
-
 impl ExternalBenchmarkAdapter {
     /// Validate pins, preprocessing, data-use constraints, and availability.
     pub fn validate(&self) -> Result<(), String> {
@@ -352,7 +329,6 @@ impl ExternalBenchmarkAdapter {
         }
         Ok(())
     }
-
     /// Report status when this optional adapter cannot be run.
     pub fn non_pass_status(&self) -> Option<Status> {
         self.availability.non_pass_status()
