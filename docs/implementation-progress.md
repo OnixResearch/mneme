@@ -1075,10 +1075,37 @@ Executed evidence:
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
   — passed.
 
-Tasks 2.3–3.4 remain open; `evaluation/*` acceptance suites are still
-unimplemented. Next concrete action: implement task 2.3, document/evidence
-cases for exact spans, included-source ancestry, generated metadata, safe
-preview, and non-independent copied evidence.
+## Document and evidence coverage: 2026-11-11
+
+Implemented task 2.3 by verifying the existing behavioral suites against each
+required claim; no new duplicate cases were needed:
+
+- exact source spans and pinned citations: `evidence/sources` `exact-span`,
+  `source-change`; `evidence/explanation` cases;
+- included-source ancestry: `documents/anchors`
+  `repeated-include-single-provenance`; `documents/preview`
+  `historical-include-uses-pinned-source`;
+- generated metadata: `documents/preview` `sanitized-active-content` requires
+  `data-projection="entity-metadata"`;
+- safe preview: the same case rejects scripts, JavaScript URLs, and event
+  handlers and diagnoses unfetched external assets;
+- copied displays are not independent evidence: `evidence/support`
+  `corroboration` and `recall/fusion` `shared-ancestry-is-not-independent`;
+- instruction text remains data: `recall/budget` `instruction-text-remains-data`
+  requires `instructions_are_data` and denies scope change, code execution, and
+  rule registration.
+
+Executed evidence:
+
+- Acceptance development run: `documents/*` 7, `evidence/*` 15, and relevant
+  `recall/*` 16 cases passed; totals 122 passed, 0 failed.
+- Full workspace, clippy, format, npm, and Nix checks were not rerun because this
+  slice changed only task/coverage documentation after the acceptance run.
+
+Tasks 2.4–3.4 remain open; `evaluation/*` acceptance suites are still
+unimplemented. Next concrete action: implement task 2.4, temporal corrections,
+contradictions, same-name scope isolation, raw pruning, support retraction,
+explicit forget, and access/erasure-generation conformance.
 
 ## Evidence and handoff
 
