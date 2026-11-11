@@ -1,7 +1,7 @@
 # Roadmap and dependency plan
 
 `typed-records`, `canonical-workspace`, `evidence-memory`, `memory-retention`,
-`datalog-views`, and `document-authoring` are implemented and archived; every other change
+`datalog-views`, `memory-retrieval`, and `document-authoring` are implemented and archived; every other change
 remains a proposal. Phase numbers describe implementation order, not dates,
 effort estimates or completed milestones. Capabilities can be delivered in small
 slices while their broader change remains open. The machine-readable dependency
@@ -18,7 +18,7 @@ inventory is [plan.json](plan.json).
 | [add-retention-and-retraction](../openspec/changes/archive/2026-11-10-add-retention-and-retraction/proposal.md) | `memory-retention` | `add-canonical-workspace`, `add-evidence-memory` | 1 |
 | [add-asciidoc-documents](../openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | `document-authoring` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
 | [add-datalog-views](../openspec/changes/archive/2026-11-10-add-datalog-views/proposal.md) | `datalog-views` | `add-canonical-workspace`, `add-evidence-memory` | 2 |
-| [add-hybrid-recall](../openspec/changes/add-hybrid-recall/proposal.md) | `memory-retrieval` | `add-evidence-memory`, `add-datalog-views` | 2 |
+| [add-hybrid-recall](../openspec/changes/archive/2026-11-10-add-hybrid-recall/proposal.md) | `memory-retrieval` | `add-evidence-memory`, `add-datalog-views` | 2 |
 | [add-agent-memory-api](../openspec/changes/add-agent-memory-api/proposal.md) | `agent-memory-api` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 3 |
 | [add-workspace-ui](../openspec/changes/add-workspace-ui/proposal.md) | `workspace-interface` | `add-asciidoc-documents`, `add-datalog-views`, `add-hybrid-recall` | 3 |
 | [add-memory-consolidation](../openspec/changes/add-memory-consolidation/proposal.md) | `memory-consolidation` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 4 |

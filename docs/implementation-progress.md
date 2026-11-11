@@ -443,9 +443,74 @@ iterations; aggregates and negation require complete lower strata. Archived:
 `openspec/changes/archive/2026-11-10-add-datalog-views`, with the populated
 `openspec/specs/datalog-views` baseline.
 
-Next concrete step: implement `add-hybrid-recall`: scoped lexical and structured
-retrieval, deterministic fusion, budgets, and evidence projection over committed
-snapshots.
+Next concrete step at that point was `add-hybrid-recall`: scoped lexical and
+structured retrieval, deterministic fusion, budgets, and evidence projection over
+committed snapshots.
+
+## Slice 7: Bounded hybrid recall — 2026-11-11
+
+Delivered `mneme-recall` and the `memory-retrieval` baseline:
+
+- One scoped revision and eligibility generation per request. Lexical, structured,
+  and optional local token-vector candidates are never fused across revisions.
+  Requested/served revisions, index versions, mode coverage, execution status,
+  and non-exhaustiveness are returned separately.
+- Lexical/raw-episode recall indexes eligible claims, accepted source text,
+  source path hints, episodes, and entity labels without embeddings. Source matches
+  return exact UTF-8 bytes and inclusive source spans. Empty ranked results are
+  reported as no matches, never factual absence.
+- Structured candidates use the existing Datalog profile, preserving relation
+  coverage, derivations, and its independent relation-exhaustiveness flag while
+  keeping overall recall non-exhaustive. Unavailable structured mode and fallback
+  are reported in degradation metadata.
+- Optional local vector mode uses `mneme-trigram-hash-v1`, a sparse
+  character-trigram cosine projection. It is not a learned semantic model and is
+  explicit opt-in. `docs/recall-evaluation.md` records the comparison: lexical
+  misses `SQlitee`, while the token vector returns the SQLite source; both run
+  under the same context/item budgets.
+- Fusion is versioned reciprocal-rank fusion (`k=60`) with candidate-ID ties.
+  Packing promotes one candidate per independent evidence-root cluster, then
+  labels copied descendants `independent_support=false`; independent contradictory
+  sources survive copied-summary pressure.
+- Context, item, and excerpt budgets are enforced with explicit truncation and
+  omissions. A source-span end is adjusted to the exact returned bytes. If
+  attribution cannot fit, the candidate is omitted.
+- Current/historical/inspection modes preserve lifecycle, stance, valid time,
+  recorded time, supersession, and unknown validity. Retrieved material carries a
+  data-only boundary with no scope, tool, execution, or rule-registration effects.
+- The index cache key includes revision, scope, generation, temporal filters, and
+  time. A generation change clears it; delivery rechecks the barrier and retries
+  once. Explicit forget removes warm-index candidates. Source pruning retains the
+  eligible claim envelope with pruned-evidence metadata and no source quote.
+- Evaluation suites `recall/lexical`, `recall/fusion`, `recall/budget`, and
+  `recall/scope` exercise real workspaces, 16 cases total.
+
+Executed evidence for this slice:
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `cargo test --locked --workspace --all-targets --all-features` — passed, 219
+  tests, including 13 `mneme-recall` integration tests.
+- `just acceptance-dev` — memory-retrieval passed 16 cases; seven implemented
+  capabilities passed in total (103 cases, 0 failed); remaining capabilities are
+  reported unimplemented; exit 0 under the development flag.
+- `just acceptance` (strict) — exit 1 with seven implemented capabilities passing
+  and the remaining required capabilities unimplemented.
+- `nix build --no-link .#default` — passed on the recall source.
+- `nix flake check --no-write-lock-file` — passed: documentation, loop-control,
+  format, and the locked 219-test workspace gate.
+
+Remaining limits: the local vector is a lexical/trigram approximation, not an
+embedding model; lexical analysis has no stemming or phrase syntax; wall time is
+checked around index/structured/packing work rather than inside a single large
+SQLite read; no durable lexical/vector index is published.
+Archived: `openspec/changes/archive/2026-11-10-add-hybrid-recall`, with the
+populated `openspec/specs/memory-retrieval` baseline.
+
+Next concrete step: implement `add-agent-memory-api` after `add-hybrid-recall`
+and retention are available; preserve recall coverage/status fields in the CLI
+and stdio MCP envelopes.
 
 ## Evidence and handoff
 

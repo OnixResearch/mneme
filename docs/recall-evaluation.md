@@ -1,0 +1,92 @@
+# Recall evaluation
+
+Reviewed 2026-11-11 for `add-hybrid-recall`. This records the selected retrieval
+plan, the local vector comparison, and the memory-ir reuse boundary. It does not
+establish general retrieval quality or reader-task improvement.
+
+## Selected plan
+
+`mneme-recall` selects one scoped workspace revision and one eligibility
+generation before candidate generation. The default plan is lexical only. Modes
+are explicit:
+
+- **Lexical:** in-memory token index over eligible claims, accepted source text,
+  raw episodes, and entity labels. Source matches return exact source bytes and
+  an inclusive byte span. A source whose bytes are pruned, erased, corrupt, or
+  not UTF-8 text is not indexed; eligible claim envelopes remain retrievable with
+  an unavailable-evidence label.
+- **Structured:** an optional caller-supplied Datalog bundle and query over the
+  same revision and scope. Rows retain Datalog coverage and their conditional
+  derivations. A structured relation can be exhaustive in its own result, but the
+  recall response as a whole remains non-exhaustive.
+- **Vector:** an optional local sparse character-trigram hash projection. It is
+  not a learned embedding and does not claim semantic equivalence. Query and
+  document vectors are compared by cosine similarity. The projection is built
+  from the same eligible documents as the lexical index and is discarded with
+  that index.
+
+Ranking uses deterministic reciprocal-rank fusion with `k = 60` and candidate
+ID as the stable tie-breaker. Scores are ranking evidence, not probabilities of
+truth. Ancestry-aware packing promotes one candidate per independent source-root
+cluster before copied descendants; a candidate sharing a selected root is marked
+`independent_support = false`. A candidate without evidence roots is treated as
+independently identified rather than as shared ancestry.
+
+## Local vector comparison
+
+The vector adapter uses `mneme-trigram-hash-v1`, a pinned, dependency-free
+projection. It is explicitly opt-in; lexical remains the default. The
+`recall/fusion` case `lexical-versus-token-vector-comparison` runs both modes over
+the same committed snapshot, query (`SQlitee`), item budget, and context budget:
+
+| Mode | Observed result |
+| --- | --- |
+| Lexical | no candidate: the exact token `sqlitee` is absent |
+| Local token vector | candidate returned from the SQLite source/claim trigram overlap |
+
+This demonstrates approximate character matching, not semantic retrieval.
+No embedding model, remote provider, or vector database is activated. Since the
+vector projection is rebuilt in memory from the same generation-fenced snapshot
+rather than published separately, there is no delayed embedding job that could
+resurrect a deleted source. A future durable vector index must add a pinned model
+and an independently verified erasure/publication path before activation.
+
+## memory-ir reuse mapping
+
+`brittonr/memory-ir` is AGPL-3.0-only. Its `memory-ir-query-core` provides a pure
+epoch-bound query plan, authority facts, continuation binding, filter/ordering
+identity in cache keys, and provenance/accelerator checks. Those principles
+inform Mneme's requested/served revision and generation fields. It is not a
+lexical, vector, or hybrid recall implementation and has no Datalog candidate
+adapter; no source is imported, linked, or copied. Mneme implements its own
+retrieval contract, and its licensing boundary is unchanged.
+
+## Bounds and failure behavior
+
+- `max_items`, `max_context_bytes`, `max_quote_bytes`, and `max_time_ms` are
+  enforced during packing. Any text cut is marked; source-span end is adjusted
+  to the exact returned bytes. If attribution cannot fit, the item is omitted
+  with a reason.
+- Cancellation and time exhaustion produce `cancelled` or `timeout` status and
+  never an exhaustive empty or absence result. A failed or unavailable requested
+  mode is reported; `allow_fallback` and `allow_partial` determine whether other
+  requested results are qualified and returned.
+- The index cache key includes revision, scope, generation, temporal mode,
+  evaluation time, and status/hypothesis filters. Any generation change clears
+  the cache. Immediately before delivery the generation is rechecked; a change
+  triggers one retry and then an explicit barrier error rather than stale output.
+- The response always reports `exhaustive = false` and
+  `absence_established = false`. Ranked omissions are not factual absence.
+- Retrieved material carries a data-only boundary. Instructions in source text
+  cannot change scope, tools, execution, or rule registration.
+
+## Residual limits
+
+- The local vector is a lexical/trigram approximation, not an embedding model.
+- Lexical tokenization is Unicode alphanumeric but does not provide stemming,
+  language-specific analyzers, phrase syntax, or relevance learning.
+- Time is checked around index/structured/packing steps; an individual large
+  source excerpt or SQLite read can exceed the requested wall time.
+- Source spans for non-UTF-8 bytes are not invented; those sources are skipped.
+- No durable lexical/vector index is published. Every request builds or reuses
+  an immutable in-memory index for its exact context.

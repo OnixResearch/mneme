@@ -28,7 +28,7 @@ The Rust core will gain a consolidation job boundary and proposal review data. E
 # Dependencies
 
 - [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md): episodes, assertion status, temporal fields, source revisions, and derivation ancestry.
-- [Memory retrieval](../add-hybrid-recall/proposal.md): bounded candidate collection with explicit coverage and non-exhaustiveness.
+- [Memory retrieval](../archive/2026-11-10-add-hybrid-recall/proposal.md): bounded candidate collection with explicit coverage and non-exhaustiveness.
 - [Retention and retraction](../archive/2026-11-10-add-retention-and-retraction/proposal.md): eligible source policy, deletion barriers, and replay suppression.
 - [Canonical workspace](../archive/2026-11-10-add-canonical-workspace/proposal.md): compare-and-swap acceptance and idempotent transactions.
 - [Shared architecture](../../../docs/architecture.md): interpretation, authority, and local-first boundaries.

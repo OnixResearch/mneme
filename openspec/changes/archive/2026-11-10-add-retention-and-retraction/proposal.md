@@ -30,5 +30,5 @@ The proposal specifies future behavior; it introduces no runtime implementation 
 
 - Requires [`add-canonical-workspace`](../../archive/2026-11-10-add-canonical-workspace/proposal.md) for atomic ledger commits, current eligibility checks, and recovery.
 - Requires [`add-evidence-memory`](../../archive/2026-11-10-add-evidence-memory/proposal.md) for source identity, assertion lifecycle, evidence ancestry, and alternative derivations.
-- Coordinates with [`add-datalog-views`](../2026-11-10-add-datalog-views/proposal.md), [`add-hybrid-recall`](../../add-hybrid-recall/proposal.md), and [`add-memory-consolidation`](../../add-memory-consolidation/proposal.md) as those projections and derived copies are added; their absence does not block the initial direct-read retention path.
+- Coordinates with [`add-datalog-views`](../2026-11-10-add-datalog-views/proposal.md), [`add-hybrid-recall`](../2026-11-10-add-hybrid-recall/proposal.md), and [`add-memory-consolidation`](../../add-memory-consolidation/proposal.md) as those projections and derived copies are added; their absence does not block the initial direct-read retention path.
 - Follows the [shared architecture](../../../../docs/architecture.md) and the [reuse assessment boundary](../../../../docs/reuse.md).

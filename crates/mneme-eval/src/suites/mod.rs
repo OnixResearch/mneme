@@ -14,6 +14,7 @@ use crate::report::SuiteOutcome;
 pub mod datalog;
 pub mod documents;
 pub mod evidence;
+pub mod recall;
 pub mod retention;
 pub mod typed_records;
 pub mod workspace;
@@ -51,6 +52,10 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("datalog/rules", datalog::rules),
     ("datalog/completeness", datalog::completeness),
     ("datalog/limits", datalog::limits),
+    ("recall/lexical", recall::lexical),
+    ("recall/fusion", recall::fusion),
+    ("recall/budget", recall::budget),
+    ("recall/scope", recall::scope_suite),
 ];
 
 /// Find a runner by suite id.

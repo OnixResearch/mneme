@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "recall/budget",
+  "cases": [
+    {"id": "quote-truncation-and-explicit-omission", "expect": "quote-truncation-and-explicit-omission"},
+    {"id": "instruction-text-remains-data", "expect": "instruction-text-remains-data"},
+    {"id": "cancelled-or-timed-out-is-not-success", "expect": "cancelled-or-timed-out-is-not-success"}
+  ]
+}

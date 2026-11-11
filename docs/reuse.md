@@ -47,6 +47,12 @@ result types, but no source is imported or linked. The selected profile is a
 narrow native Rust rule evaluator; Cozo was exercised as a comparison engine and
 is not a dependency.
 
+The [recall evaluation](recall-evaluation.md) makes the same boundary explicit
+for retrieval: memory-ir query plans contribute principles for epoch-bound
+context, authority and cache identity, not lexical/vector ranking or fusion.
+`mneme-recall` implements its own retrieval contract and token-trigram projection;
+no memory-ir source is imported or linked.
+
 ## Identity and schema cores
 
 [schema-identity-core](https://github.com/OnixResearch/schema-identity-core)

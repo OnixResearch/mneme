@@ -32,6 +32,6 @@ The application will need a local window, UI state management, source editing an
 
 - [Document authoring](../archive/2026-11-10-add-asciidoc-documents/proposal.md) supplies exact source editing, binding, includes, safe preview, and diagnostics.
 - [Datalog views](../archive/2026-11-10-add-datalog-views/proposal.md) supplies relational and derived views as they become available.
-- [Memory retrieval](../add-hybrid-recall/proposal.md) supplies bounded scoped search and query envelopes.
+- [Memory retrieval](../archive/2026-11-10-add-hybrid-recall/proposal.md) supplies bounded scoped search and query envelopes.
 - [Workspace transactions](../archive/2026-11-10-add-canonical-workspace/proposal.md) supplies conflicts and commit receipts.
 - [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md) and [agent memory API](../add-agent-memory-api/proposal.md) enable later evidence, proposal, and task views; they do not block the first source-editing slice.

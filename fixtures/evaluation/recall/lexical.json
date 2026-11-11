@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "recall/lexical",
+  "cases": [
+    {"id": "lexical-highlighted-source-and-claim", "expect": "lexical-highlighted-source-and-claim"},
+    {"id": "empty-task-is-not-factual-absence", "expect": "empty-task-is-not-factual-absence"},
+    {"id": "vector-mode-without-embeddings", "expect": "vector-mode-without-embeddings"}
+  ]
+}

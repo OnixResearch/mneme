@@ -169,6 +169,30 @@
       "suite": "datalog/limits",
       "path": "datalog/limits.json",
       "description": "Timeout and row caps that never establish absence."
+    },
+    {
+      "id": "recall-lexical",
+      "suite": "recall/lexical",
+      "path": "recall/lexical.json",
+      "description": "Exact lexical source/claim provenance, empty non-absence, and local vector recall."
+    },
+    {
+      "id": "recall-fusion",
+      "suite": "recall/fusion",
+      "path": "recall/fusion.json",
+      "description": "Structured coverage, ancestry-aware support, and lexical/vector comparison."
+    },
+    {
+      "id": "recall-budget",
+      "suite": "recall/budget",
+      "path": "recall/budget.json",
+      "description": "Bounded excerpt packing, data-only boundaries, and interruption."
+    },
+    {
+      "id": "recall-scope",
+      "suite": "recall/scope",
+      "path": "recall/scope.json",
+      "description": "Scope exclusion, stale disclosure, forget invalidation, and historical status."
     }
   ]
 }

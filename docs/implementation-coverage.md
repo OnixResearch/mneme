@@ -449,6 +449,77 @@ the Cozo and memory-ir boundary decisions.
 | --- | --- | --- | --- |
 | Selected profile passes snapshot, scope, bounds, completeness, provenance, and retraction suites; unsupported features fail explicitly | native profile documented in `docs/datalog-evaluation.md` | `datalog/rules` 4/4, `datalog/completeness` 3/3, `datalog/limits` 2/2 | passed |
 
+## Memory retrieval (`add-hybrid-recall`)
+
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-hybrid-recall`; the implemented baseline
+is [`openspec/specs/memory-retrieval/spec.md`](../openspec/specs/memory-retrieval/spec.md).
+Implemented in `crates/mneme-recall` over committed scoped snapshots. The
+[recall evaluation](recall-evaluation.md) records the selected lexical plan,
+local token-vector comparison, fusion policy, and memory-ir boundary.
+
+### Requirement: Authorized coherent recall context
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Serve one authorized revision/scope/generation; disclose requested and served revisions and index versions | `RecallService`, `RecallContext`, generation-fenced `IndexKey` | `scope_and_empty_search_do_not_claim_absence`, `stale_revision_disclosure_is_explicit`; evaluation `recall/scope` | passed |
+| Excluded sources cannot enter candidates or ranking | scoped index over snapshot records | `scope_and_empty_search_do_not_claim_absence`; evaluation `excluded-scope-is-not-ranked` | passed |
+
+### Requirement: Usable lexical baseline and optional modes
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Lexical/raw-episode recall works without embeddings | `index::build_index`, `lexical_rank` | `lexical_source_quote_and_claim_keep_exact_provenance`; evaluation `recall/lexical` | passed |
+| Structured/vector use and unavailability are explicit; fallback follows caller options | mode reports, `allow_fallback`, `allow_partial`, structured degradation | `structured_unavailable_uses_declared_lexical_fallback`; evaluation fallback case | passed |
+
+### Requirement: Versioned index coverage and freshness
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Index declares revision/version/coverage; revisions are never mixed; stale serving needs permission | index version constants, `IndexCoverage`, one-snapshot service, stale check | `stale_revision_disclosure_is_explicit`; evaluation `recall/scope` | passed |
+
+### Requirement: Search omission is not factual absence
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Execution, coverage, and exhaustiveness remain separate; empty top-k is not absence | `RecallExecution`, `ModeReport`, always-false recall absence | empty/cancellation tests; evaluation `empty-task-is-not-factual-absence`, `cancelled-or-timed-out-is-not-success` | passed |
+
+### Requirement: Inspectable ranking and independent evidence
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Record origins/policy/versions, stable ties, and deduplicate shared ancestry | `FUSION_POLICY_VERSION` RRF k60, candidate ID ties, `independent_support` packing | `shared_ancestry_is_not_counted_as_independent_claims`, `independent_contradiction_survives_copied_descendants`; evaluation fusion cases | passed |
+
+### Requirement: Bounded attributed context packing
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Enforce context/item/quote budgets; preserve exact source references; mark truncation/omission | `pack`, `source_excerpt`, span adjustment | `budget_truncation_keeps_source_span_and_reports_omissions`; evaluation budget case | passed |
+
+### Requirement: Preserve assertion and temporal status
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Current/historical/inspection semantics retain lifecycle and separate time fields | `TemporalMode`, `ClaimStatus`, `selected_assertions` | `historical_inspection_preserves_superseded_unknown_time`; evaluation historical case | passed |
+
+### Requirement: Explicit interruption and mode failure
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Time/result budgets, cancellation, and qualified partial results without absence | `max_time_ms`, cancellation flag, packing omissions, partial status | `cancellation_and_time_budget_never_look_successful`; evaluation budget cases | passed |
+
+### Requirement: Erasure-aware serving and rebuilds
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Recheck generation before delivery; clear warm caches; forget blocks replay; pruning removes quotes but retains eligible claims | generation retry/cache clear, snapshot rebuild, evidence availability | `forget_invalidates_warm_index_and_removes_source_candidates`, `source_pruning_keeps_claim_envelope_without_a_quote`; evaluation scope cases | passed |
+
+### Requirement: Retrieved material remains data
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Retrieved text cannot change scope, tools, execution, or rule registration | `DataBoundary`, no execution path | `lexical_source_quote_and_claim_keep_exact_provenance`; evaluation instruction case | passed |
+
 ## Capabilities not yet implemented
 
 The remaining capabilities are not mapped scenario by scenario because no
@@ -457,12 +528,12 @@ suites are listed in [`acceptance/required-capabilities.json`](../acceptance/req
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
-datalog-views, and document-authoring capabilities are archived; the remaining active capabilities
+datalog-views, memory-retrieval, and document-authoring capabilities are archived;
+the remaining active capabilities
 are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
-| add-hybrid-recall | memory-retrieval | `recall/lexical`, `recall/fusion`, `recall/budget`, `recall/scope` | unimplemented |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
 | add-agent-memory-api | agent-memory-api | `api/cli`, `api/mcp`, `api/errors` | unimplemented |
@@ -475,8 +546,8 @@ are listed below.
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 206 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, Datalog integration, document integration, evaluation unit/harness, and CLI subprocess |
-| `just acceptance-dev` | typed-records: passed (36 cases); workspace-transactions: passed (11 cases); evidence-memory: passed (15 cases); memory-retention: passed (9 cases); datalog-views: passed (9 cases); document-authoring: passed (7 cases); remaining capabilities: unimplemented; 87 passed, 0 failed; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: six implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed on the Datalog source with the CLI, record/workspace/evidence/retention policy, document adapter, Datalog service, SQLite/blob store, and evaluation runner. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 206-test workspace run inside the Nix build). Same auto-GC overrides and remote-builder note as above. |
+| `cargo test --workspace --all-targets --all-features` | passed: 219 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, Datalog integration, recall integration, document integration, evaluation unit/harness, and CLI subprocess |
+| `just acceptance-dev` | typed-records 36, workspace-transactions 11, evidence-memory 15, memory-retention 9, datalog-views 9, memory-retrieval 16, document-authoring 7; 103 passed, 0 failed; remaining capabilities unimplemented; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: seven implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
+| `nix build --no-link .#default` | passed on the recall source with the CLI, record/workspace/evidence/retention policy, document adapter, Datalog and recall services, SQLite/blob store, and evaluation runner. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 219-test workspace run inside the Nix build). |

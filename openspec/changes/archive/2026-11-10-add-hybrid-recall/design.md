@@ -23,7 +23,7 @@ Useful first-party references are [Graphiti](https://github.com/getzep/graphiti)
 
 ## 0. Assess reuse before implementing retrieval policy
 
-Follow the [repository reuse boundaries](../../../docs/reuse.md) and compare the existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) recall/planner/policy contracts before implementing overlapping policy. Record revision/epoch mapping, completeness witnesses, ranking and context-budget boundaries, semantic differences, and licensing restrictions. No imports, copied source, compatibility, or license grants are assumed.
+Follow the [repository reuse boundaries](../../../../docs/reuse.md) and compare the existing [OnixResearch/memory-ir](https://github.com/OnixResearch/memory-ir) recall/planner/policy contracts before implementing overlapping policy. Record revision/epoch mapping, completeness witnesses, ranking and context-budget boundaries, semantic differences, and licensing restrictions. No imports, copied source, compatibility, or license grants are assumed. The completed [recall evaluation](../../../../docs/recall-evaluation.md) records the selected profile and the memory-ir boundary.
 
 ## 1. Use the common pinned-context contract
 
