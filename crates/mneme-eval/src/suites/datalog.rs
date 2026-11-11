@@ -736,6 +736,12 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
             if timed.status != ExecutionStatus::Timeout {
                 return Err(format!("expected timeout build, got {:?}", timed.status));
             }
+            if timed.limits.max_work != 0 || timed.work == 0 {
+                return Err(format!(
+                    "timeout envelope is not truthful: work {} limit {}",
+                    timed.work, timed.limits.max_work
+                ));
+            }
             let absent = harness.query(
                 &timed,
                 Query {
@@ -749,6 +755,9 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
             if !absent.rows.is_empty() || absent.absence_established || absent.exhaustive {
                 return Err("timed-out query established absence".to_owned());
             }
+            if absent.work != timed.work {
+                return Err("timed-out query reported different work than its build".to_owned());
+            }
             let build = harness.build(path_bundle(), BTreeSet::new(), Limits::default())?;
             let capped = harness.query(&build, Query::all("path", 1))?;
             if capped.rows.len() != 1
@@ -757,6 +766,46 @@ fn run_limits(_root: &Path, case: &Case) -> Result<(), String> {
                 || capped.absence_established
             {
                 return Err("row cap did not remain non-exhaustive".to_owned());
+            }
+            if capped.work != build.work || capped.work > build.limits.max_work {
+                return Err("row-cap query work escaped its build envelope".to_owned());
+            }
+            Ok(())
+        }
+        "cancellation-is-not-completion" => {
+            let mut harness = Harness::new()?;
+            add_graph(&mut harness)?;
+            let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let revision = harness.workspace.current_revision().map_err(store_text)?;
+            let build = {
+                let mut service = DatalogService::new(&mut harness.workspace);
+                service
+                    .build(BuildRequest {
+                        actor: "evaluation-runner".to_owned(),
+                        scope: scope(),
+                        revision,
+                        bundle: path_bundle(),
+                        limits: Limits::default(),
+                        publish: false,
+                        incomplete_extents: BTreeSet::new(),
+                        cancellation: Some(cancellation),
+                    })
+                    .map_err(datalog_text)?
+            };
+            if build.status != ExecutionStatus::Cancelled || build.work > build.limits.max_work {
+                return Err(format!(
+                    "cancelled build was not bounded: status {:?}, work {}",
+                    build.status, build.work
+                ));
+            }
+            let result = harness.query(&build, Query::all("path", 10))?;
+            if result.status != ExecutionStatus::Cancelled
+                || !result.rows.is_empty()
+                || result.exhaustive
+                || result.absence_established
+                || result.work != build.work
+            {
+                return Err("cancelled build produced a successful query".to_owned());
             }
             Ok(())
         }

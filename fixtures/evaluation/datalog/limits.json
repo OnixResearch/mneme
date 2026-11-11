@@ -4,6 +4,7 @@
   "suite": "datalog/limits",
   "cases": [
     {"id": "timeout-and-row-cap-no-absence", "expect": "timeout-and-row-cap-no-absence"},
+    {"id": "cancellation-is-not-completion", "expect": "cancellation-is-not-completion"},
     {"id": "recursion-depth-exhaustion-no-absence", "expect": "recursion-depth-exhaustion-no-absence"}
   ]
 }

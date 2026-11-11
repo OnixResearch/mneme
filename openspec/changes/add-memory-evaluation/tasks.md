@@ -10,7 +10,7 @@
 - [x] 2.2 Add stale-writer, idempotent retry, and fault-injected publication/recovery cases; verify one logical commit per intent and no visible revision with missing required blobs.
 - [x] 2.3 Add document and evidence cases for exact spans, included-source ancestry, generated metadata, and safe preview; verify copied displays do not become independent evidence or executable instructions.
 - [x] 2.4 Add temporal corrections, contradictions, same-name scope isolation, raw pruning, support retraction, and explicit-forget cases; verify current and historical views, cache invalidation, restart, replay, and rebuild obey the current access/erasure generation.
-- [ ] 2.5 Add bounded Datalog/retrieval cases for complete relations, top-k subsets, timeouts, cancellation, and partial results; verify unsupported absence claims fail the suite and resource envelopes remain truthful.
+- [x] 2.5 Add bounded Datalog/retrieval cases for complete relations, top-k subsets, timeouts, cancellation, and partial results; verify unsupported absence claims fail the suite and resource envelopes remain truthful.
 
 ## 3. Quality, continuation, and reporting
 

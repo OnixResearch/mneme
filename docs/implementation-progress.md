@@ -1138,10 +1138,40 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Tasks 2.5–3.4 remain open; `evaluation/*` acceptance suites are still
-unimplemented. Next concrete action: implement task 2.5, bounded
-Datalog/retrieval conformance for complete relations, top-k subsets, timeouts,
-cancellation, partial results, absence claims, and resource envelopes.
+## Bounded Datalog and retrieval coverage: 2026-11-11
+
+Implemented task 2.5 by extending the Datalog limit suite and verifying the
+existing completeness and retrieval budget cases:
+
+- `datalog/limits` `cancellation-is-not-completion` cancels a build before rule
+  evaluation, then verifies the build/query remain cancelled, return no rows,
+  establish no absence or exhaustiveness, and report work within the build
+  envelope;
+- `datalog/limits` `timeout-and-row-cap-no-absence` now also verifies the
+  timeout limit/work values, that a terminal query reports its build's work,
+  and that a row-capped query stays within its build envelope;
+- existing cases cover complete-relation negative extents, empty/incomplete/
+  truncated summary distinction, recursion-depth partial results, retrieval
+  top-k/quote budgets with explicit omissions, and recall cancellation.
+
+Every incomplete, timed-out, cancelled, or truncated result asserts
+`exhaustive = false` and `absence_established = false`; a production regression
+that claimed unsupported absence would fail these cases and the suite.
+
+Executed evidence:
+
+- Acceptance development run: `datalog/completeness` 3, `datalog/limits` 3,
+  `datalog/rules` 4, `recall/budget` 3 passed; totals 126 passed, 0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Tasks 3.1–3.4 remain open; `evaluation/*` acceptance suites are still
+unimplemented. Next concrete action: implement task 3.1, separate extraction,
+retrieval, and reading evaluation with oracle-evidence runs, distinguishable
+retrieval misses and reader failures, and citation-span verification.
 
 ## Evidence and handoff
 

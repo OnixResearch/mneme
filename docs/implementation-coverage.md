@@ -594,8 +594,9 @@ shapes and boundaries.
 | 2.2 | Stale-writer rejection, idempotent retry/one logical commit, fault-injected pre/post-commit recovery, publication divergence, and a committed revision with a removed required blob remaining invisible | workspace suites `commit`, `idempotency`, `recovery`, `publication`, `barriers`; recovery case `missing-required-blob-is-not-visible` | passed |
 | 2.3 | Exact source spans, repeated-include single provenance, pinned historical includes, labelled generated metadata, sanitized preview, copied-claim non-independence, and instruction text bounded as data | `evidence/sources` case `exact-span`; `documents/anchors` cases `explicit-anchor-exact-span`, `repeated-include-single-provenance`; `documents/preview` cases `sanitized-active-content`, `historical-include-uses-pinned-source`; `evidence/support` case `corroboration`; `recall/fusion` case `shared-ancestry-is-not-independent`; `recall/budget` case `instruction-text-remains-data` | passed |
 | 2.4 | Temporal correction with retained lineage, independent contradictions, same-name cross-scope isolation, source pruning without quote fabrication, independent-support retraction, explicit forget, historical views, warm-index invalidation, restart/rebuild, and persisted erasure-generation fencing | `evidence/lifecycle` case `temporal-correction-preserves-lineage`; `evidence/support` case `conflicts`; `recall/fusion` case `independent-contradiction-survives-copies`; `recall/scope` cases `same-name-other-scope-is-isolated`, `historical-superseded-unknown-time`, `forget-invalidates-warm-index`, `forget-survives-restart-and-rebuild`, `source-pruning-keeps-claim-without-quote`; `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay`, `retention/contracts` | passed |
+| 2.5 | Complete-relation negative extents, row/top-k caps, work/depth timeouts, build and query cancellation, partial depth results, no absence from incomplete/terminal results, and truthful work/limit envelopes | `datalog/completeness` cases `negative-requires-complete-extent`, `serialization-distinguishes-empty-incomplete-truncated`; `datalog/limits` cases `timeout-and-row-cap-no-absence`, `cancellation-is-not-completion`, `recursion-depth-exhaustion-no-absence`; `recall/budget` cases `quote-truncation-and-explicit-omission`, `cancelled-or-timed-out-is-not-success`; `recall/lexical` case `empty-task-is-not-factual-absence` | passed |
 
-Tasks 2.5–3.4 remain open. The `evaluation/*` acceptance suites are
+Tasks 3.1–3.4 remain open. The `evaluation/*` acceptance suites are
 still unimplemented; this partial schema/history/interface work does not make
 the capability complete.
 
@@ -803,6 +804,17 @@ the unimplemented `ui/*` acceptance suites.
 | Command | Observed result |
 | --- | --- |
 | Acceptance development run | evidence/lifecycle 4, recall/scope 7, retention/* 9 passed; totals 125 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `npm run check` | passed |
+| `nix flake check --no-write-lock-file` | passed |
+| `nix build --no-link .#default` | passed |
+
+## Verification log (2026-11-11 bounded Datalog/retrieval coverage)
+
+| Command | Observed result |
+| --- | --- |
+| Acceptance development run | datalog/completeness 3, datalog/limits 3, datalog/rules 4, recall/budget 3 passed; totals 126 passed, 0 failed |
 | `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
 | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
 | `npm run check` | passed |
