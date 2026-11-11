@@ -4,6 +4,7 @@
 //! state remain in the Mneme workspace coordinator.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use iced::widget::{button, column, row, scrollable, text, text_editor, text_input};
 use iced::{Element, Task};
@@ -18,7 +19,12 @@ fn main() -> iced::Result {
     iced::application(move || State::new(config.clone()), update, view)
         .title("Mneme")
         .window_size((1100.0, 760.0))
+        .subscription(subscription)
         .run()
+}
+
+fn subscription(_state: &State) -> iced::Subscription<Message> {
+    iced::time::every(Duration::from_secs(2)).map(|_| Message::Revalidate)
 }
 
 #[derive(Clone, Debug)]
@@ -80,25 +86,16 @@ impl State {
             Some(controller) => {
                 let source = controller.draft_source();
                 let property = controller
-                    .projection()
-                    .ok()
-                    .and_then(|projection| {
-                        projection
-                            .entities
-                            .into_iter()
-                            .find(|entity| {
-                                entity.canonical
-                                    == controller.state().entity.unwrap_or(entity.canonical)
-                            })
-                            .and_then(|entity| {
-                                entity
-                                    .editable_properties
-                                    .into_iter()
-                                    .next()
-                                    .map(|property| {
-                                        (property.name, value_text::render(&property.value))
-                                    })
-                            })
+                    .state()
+                    .cached_rows
+                    .iter()
+                    .find(|entity| {
+                        entity.canonical == controller.state().entity.unwrap_or(entity.canonical)
+                    })
+                    .and_then(|entity| {
+                        entity.editable_properties.first().map(|property| {
+                            (property.name.clone(), value_text::render(&property.value))
+                        })
                     })
                     .unwrap_or_else(|| (String::new(), String::new()));
                 (
@@ -147,6 +144,7 @@ enum Message {
     Edit(text_editor::Action),
     Save,
     Refresh,
+    Revalidate,
     PropertyName(String),
     PropertyValue(String),
     CommitProperty,
@@ -174,14 +172,56 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         state.editor = text_editor::Content::with_text(&controller.state().source);
                     }
                     Ok(None) => state.message = "save returned no outcome".to_owned(),
-                    Err(error) => state.message = error.to_string(),
+                    Err(error) => {
+                        state.message = error.to_string();
+                        if controller.state().unavailable.is_some() {
+                            state.editor = text_editor::Content::new();
+                        }
+                    }
                 }
             }
         }
         Message::Refresh => {
             if let Some(controller) = state.controller.as_mut() {
                 match controller.apply(UiIntent::Refresh) {
-                    Ok(_) => state.message = "refreshed canonical state".to_owned(),
+                    Ok(_) => {
+                        state.message = "refreshed canonical state".to_owned();
+                        state.editor = text_editor::Content::with_text(controller.draft_source());
+                    }
+                    Err(error) => {
+                        state.message = error.to_string();
+                        if controller.state().unavailable.is_some() {
+                            state.editor = text_editor::Content::new();
+                        }
+                    }
+                }
+            }
+        }
+        Message::Revalidate => {
+            if let Some(controller) = state.controller.as_mut() {
+                let state_generation = controller.state().generation;
+                let state_revision = controller.state().revision;
+                match controller.view_metadata() {
+                    Ok(metadata)
+                        if metadata.generation != state_generation
+                            || metadata.revision != state_revision =>
+                    {
+                        match controller.refresh() {
+                            Ok(()) => {
+                                state.message =
+                                    "refreshed after revision/erasure policy change".to_owned();
+                                state.editor =
+                                    text_editor::Content::with_text(controller.draft_source());
+                            }
+                            Err(error) => {
+                                state.message = error.to_string();
+                                if controller.state().unavailable.is_some() {
+                                    state.editor = text_editor::Content::new();
+                                }
+                            }
+                        }
+                    }
+                    Ok(_) => {}
                     Err(error) => state.message = error.to_string(),
                 }
             }
@@ -213,11 +253,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         outcome.status, outcome.revision, outcome.generation
                     );
                     let entity_id = controller.state().entity;
-                    if let Ok(projection) = controller.projection()
-                        && let Some(entity) = projection
-                            .entities
-                            .iter()
-                            .find(|entity| Some(entity.canonical) == entity_id)
+                    if let Some(entity) = controller
+                        .state()
+                        .cached_rows
+                        .iter()
+                        .find(|entity| Some(entity.canonical) == entity_id)
                         && let Some(property) = entity.editable_properties.first()
                     {
                         state.property_name = property.name.clone();
@@ -266,81 +306,91 @@ fn view(state: &State) -> Element<'_, Message> {
     if let Some(controller) = state.controller.as_ref() {
         let document = controller.state();
         content = content.push(text(format!(
-            "{} · document {} · source bytes {} · workspace {} · generation {} · scope {}",
+            "{} · document {} · source bytes {} · workspace {} · generation {} · scope {} · schema {} · rules {} · index {}",
             document.title,
             document.document,
             document.source.len(),
             document.revision,
             document.generation,
-            document.scope
+            document.scope,
+            document.schema_version,
+            document.rule_version,
+            document.index_version
         )));
-        if let Some(entity) = document.entity {
-            content = content.push(text(format!("Bound entity: {entity}")));
-        }
-        if !document.diagnostics.is_empty() {
-            content = content.push(text(format!(
-                "Diagnostics: {}",
-                document.diagnostics.join("; ")
-            )));
-        }
-        content = content.push(
-            row![
-                button("Save draft").on_press(Message::Save),
-                button("Refresh canonical").on_press(Message::Refresh),
-                button("Clear binding").on_press(Message::ClearBinding),
-                text(if document.draft.is_some() {
-                    "DRAFT"
-                } else {
-                    "COMMITTED"
-                }),
-            ]
-            .spacing(8),
-        );
-        content = content.push(
-            row![
-                column![
-                    text("Source editor").size(18),
-                    text_editor(&state.editor)
-                        .placeholder("AsciiDoc source")
-                        .on_action(Message::Edit)
-                        .height(260.0),
+        if let Some(reason) = &document.unavailable {
+            content = content.push(text(
+                "Unavailable · current access and erasure policy suppress this view",
+            ));
+            content = content.push(text(reason));
+            content = content.push(button("Refresh canonical").on_press(Message::Refresh));
+        } else {
+            if let Some(entity) = document.entity {
+                content = content.push(text(format!("Bound entity: {entity}")));
+            }
+            if !document.diagnostics.is_empty() {
+                content = content.push(text(format!(
+                    "Diagnostics: {}",
+                    document.diagnostics.join("; ")
+                )));
+            }
+            content = content.push(
+                row![
+                    button("Save draft").on_press(Message::Save),
+                    button("Refresh canonical").on_press(Message::Refresh),
+                    button("Clear binding").on_press(Message::ClearBinding),
+                    text(if document.draft.is_some() {
+                        "DRAFT"
+                    } else {
+                        "COMMITTED"
+                    }),
                 ]
-                .spacing(6)
-                .width(iced::Length::FillPortion(1)),
-                column![
-                    text("Sanitized preview (plain text)").size(18),
-                    scrollable(text(preview_label(document))).height(260.0),
+                .spacing(8),
+            );
+            content = content.push(
+                row![
+                    column![
+                        text("Source editor").size(18),
+                        text_editor(&state.editor)
+                            .placeholder("AsciiDoc source")
+                            .on_action(Message::Edit)
+                            .height(260.0),
+                    ]
+                    .spacing(6)
+                    .width(iced::Length::FillPortion(1)),
+                    column![
+                        text("Sanitized preview (plain text)").size(18),
+                        scrollable(text(preview_label(document))).height(260.0),
+                    ]
+                    .spacing(6)
+                    .width(iced::Length::FillPortion(1)),
                 ]
-                .spacing(6)
-                .width(iced::Length::FillPortion(1)),
-            ]
-            .spacing(12),
-        );
-        content = content.push(text("Typed properties").size(18));
-        if let Ok(projection) = controller.projection()
-            && let Some(entity) = projection
-                .entities
+                .spacing(12),
+            );
+            content = content.push(text("Typed properties").size(18));
+            if let Some(entity) = document
+                .cached_rows
                 .iter()
                 .find(|entity| Some(entity.canonical) == document.entity)
-        {
-            for property in &entity.editable_properties {
-                content = content.push(property_row(property));
+            {
+                for property in &entity.editable_properties {
+                    content = content.push(property_row(property));
+                }
             }
-        }
-        content = content.push(
-            row![
-                text_input("property name", &state.property_name)
-                    .on_input(Message::PropertyName)
-                    .width(180.0),
-                text_input("typed string value", &state.property_value)
-                    .on_input(Message::PropertyValue)
-                    .width(280.0),
-                button("Commit string property").on_press(Message::CommitProperty),
-            ]
-            .spacing(8),
-        );
-        if let Some(selection) = state.selection() {
-            content = content.push(text(selection_label(&selection)));
+            content = content.push(
+                row![
+                    text_input("property name", &state.property_name)
+                        .on_input(Message::PropertyName)
+                        .width(180.0),
+                    text_input("typed string value", &state.property_value)
+                        .on_input(Message::PropertyValue)
+                        .width(280.0),
+                    button("Commit string property").on_press(Message::CommitProperty),
+                ]
+                .spacing(8),
+            );
+            if let Some(selection) = state.selection() {
+                content = content.push(text(selection_label(&selection)));
+            }
         }
         let _ = UiIntent::SaveDraft;
     } else {

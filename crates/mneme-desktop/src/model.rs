@@ -10,6 +10,11 @@ use mneme_store::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Rule version for a direct workspace view (no derived rule bundle is used).
+pub const VIEW_RULE_VERSION: &str = "none";
+/// Index version for direct canonical reads (no persisted search index is used).
+pub const VIEW_INDEX_VERSION: &str = "direct-workspace";
+
 /// Stable projection/component identity. It is intentionally not a canonical ID.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ProjectionId(pub String);
@@ -66,7 +71,38 @@ pub struct WorkspaceProjection {
     pub revision: WorkspaceRevisionId,
     pub generation: u64,
     pub scope: ScopeId,
+    pub schema_version: u32,
+    pub rule_version: String,
+    pub index_version: String,
     pub entities: Vec<ProjectedEntity>,
+}
+
+/// Shared state identifying one authorized view of canonical data.
+///
+/// A panel may be cached only with this exact metadata. A revision, scope,
+/// schema/rule/index version, or eligibility-generation difference makes the
+/// cached panel unavailable until it is rebuilt from the current workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewMetadata {
+    pub revision: WorkspaceRevisionId,
+    pub generation: u64,
+    pub scope: ScopeId,
+    pub schema_version: u32,
+    pub rule_version: String,
+    pub index_version: String,
+}
+
+impl ViewMetadata {
+    pub fn capture(workspace: &Workspace, scope: &ScopeId) -> Result<Self, UiError> {
+        Ok(ViewMetadata {
+            revision: workspace.current_revision()?,
+            generation: workspace.eligibility_generation()?,
+            scope: scope.clone(),
+            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            rule_version: VIEW_RULE_VERSION.to_owned(),
+            index_version: VIEW_INDEX_VERSION.to_owned(),
+        })
+    }
 }
 
 /// A persisted draft; canonical workspace records are never stored here.
@@ -164,6 +200,15 @@ pub struct DocumentState {
     pub revision: WorkspaceRevisionId,
     pub generation: u64,
     pub scope: ScopeId,
+    pub schema_version: u32,
+    pub rule_version: String,
+    pub index_version: String,
+    /// Current panel cache. It is populated only for the metadata above.
+    pub cached_rows: Vec<ProjectedEntity>,
+    /// Bounded, plain-text source snippets for the shared view cache.
+    pub cached_snippets: Vec<String>,
+    /// Set when current access or erasure policy prevents redisplay.
+    pub unavailable: Option<String>,
     pub draft: Option<Draft>,
     pub diagnostics: Vec<String>,
     pub status: String,
@@ -290,25 +335,31 @@ impl WorkspaceController {
     ) -> Result<Self, UiError> {
         let root = workspace_root.as_ref().to_path_buf();
         let mut workspace = Workspace::open(&root, config)?;
-        let documents = Documents::new(&mut workspace);
-        let view = documents.document(document)?;
-        let source = String::from_utf8(documents.source_bytes(document)?)
-            .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
-        let revision = workspace.current_revision()?;
-        let generation = workspace.eligibility_generation()?;
+        let loaded = load_document(&mut workspace, document, &scope)?;
         let drafts = DraftStore::new(&root);
         let draft = drafts.load(document)?;
+        let cached_snippets = source_snippets(
+            draft
+                .as_ref()
+                .map_or(loaded.source.as_str(), |draft| draft.source.as_str()),
+        );
         let mut state = DocumentState {
             document,
-            path: view.path.clone().unwrap_or_else(|| "<document>".to_owned()),
-            title: view.title,
-            entity: view.entity,
-            source: source.clone(),
-            revision,
-            generation,
+            path: loaded.path,
+            title: loaded.title,
+            entity: loaded.entity,
+            source: loaded.source.clone(),
+            revision: loaded.revision,
+            generation: loaded.generation,
             scope: scope.clone(),
+            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            rule_version: VIEW_RULE_VERSION.to_owned(),
+            index_version: VIEW_INDEX_VERSION.to_owned(),
+            cached_rows: loaded.rows,
+            cached_snippets,
+            unavailable: None,
             draft,
-            diagnostics: diagnostics(&source),
+            diagnostics: diagnostics(&loaded.source),
             status: "ready".to_owned(),
             publication: "not-applicable".to_owned(),
         };
@@ -327,7 +378,16 @@ impl WorkspaceController {
         &self.state
     }
 
+    /// Read metadata for a fresh view of the current workspace revision.
+    pub fn view_metadata(&self) -> Result<ViewMetadata, UiError> {
+        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        ViewMetadata::capture(&workspace, &self.scope)
+    }
+
     pub fn draft_source(&self) -> &str {
+        if self.state.unavailable.is_some() {
+            return "";
+        }
         self.state
             .draft
             .as_ref()
@@ -338,6 +398,9 @@ impl WorkspaceController {
     /// Set or replace the local draft. The base revision is preserved until a
     /// successful save or an explicit refresh.
     pub fn set_draft(&mut self, source: impl Into<String>) -> Result<(), UiError> {
+        if self.state.unavailable.is_some() {
+            return Err(UiError::Denied);
+        }
         let source = source.into();
         let base_revision = self
             .state
@@ -358,6 +421,7 @@ impl WorkspaceController {
         self.drafts.save(&draft)?;
         self.state.draft = Some(draft);
         self.state.diagnostics = diagnostics(&source);
+        self.state.cached_snippets = source_snippets(&source);
         self.state.status = "draft".to_owned();
         Ok(())
     }
@@ -387,29 +451,66 @@ impl WorkspaceController {
         let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
-        let documents = Documents::new(&mut workspace);
-        let view = documents.document(self.document)?;
-        let source = String::from_utf8(documents.source_bytes(self.document)?)
-            .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
-        self.state.path = view.path.clone().unwrap_or_else(|| "<document>".to_owned());
-        self.state.title = view.title;
-        self.state.entity = view.entity;
-        self.state.source = source;
-        self.state.revision = revision;
-        self.state.generation = generation;
-        self.state.scope = self.scope.clone();
-        if self.state.draft.is_none() {
-            self.state.diagnostics = diagnostics(&self.state.source);
-            self.state.status = "ready".to_owned();
-        } else {
-            self.state.status = "draft (base revision changed)".to_owned();
+        self.state.cached_rows.clear();
+        self.state.cached_snippets.clear();
+        let loaded = load_document(&mut workspace, self.document, &self.scope);
+        match loaded {
+            Ok(loaded) => {
+                self.state.path = loaded.path;
+                self.state.title = loaded.title;
+                self.state.entity = loaded.entity;
+                self.state.source = loaded.source;
+                self.state.revision = loaded.revision;
+                self.state.generation = loaded.generation;
+                self.state.scope = self.scope.clone();
+                self.state.schema_version = mneme_core::envelope::PRODUCTION_SCHEMA_VERSION;
+                self.state.rule_version = VIEW_RULE_VERSION.to_owned();
+                self.state.index_version = VIEW_INDEX_VERSION.to_owned();
+                self.state.cached_rows = loaded.rows;
+                self.state.cached_snippets = source_snippets(
+                    self.state
+                        .draft
+                        .as_ref()
+                        .map_or(self.state.source.as_str(), |draft| draft.source.as_str()),
+                );
+                self.state.unavailable = None;
+                if self.state.draft.is_none() {
+                    self.state.diagnostics = diagnostics(&self.state.source);
+                    self.state.status = "ready".to_owned();
+                } else {
+                    self.state.status = "draft (base revision changed)".to_owned();
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.state.path = "<unavailable>".to_owned();
+                self.state.title = "Unavailable".to_owned();
+                self.state.entity = None;
+                self.state.source.clear();
+                self.state.diagnostics.clear();
+                self.state.cached_rows.clear();
+                self.state.cached_snippets.clear();
+                self.state.revision = revision;
+                self.state.generation = generation;
+                self.state.scope = self.scope.clone();
+                self.state.schema_version = mneme_core::envelope::PRODUCTION_SCHEMA_VERSION;
+                self.state.rule_version = VIEW_RULE_VERSION.to_owned();
+                self.state.index_version = VIEW_INDEX_VERSION.to_owned();
+                self.state.unavailable = Some(
+                    "content is unavailable under current access and erasure policy".to_owned(),
+                );
+                self.state.status = "unavailable".to_owned();
+                Err(error)
+            }
         }
-        Ok(())
     }
 
     /// Save the current draft through the document coordinator. The draft is
     /// retained on any validation, conflict, or publication-race failure.
     pub fn save_draft(&mut self) -> Result<UiOutcome, UiError> {
+        if self.state.unavailable.is_some() {
+            return Err(UiError::Denied);
+        }
         let draft = self
             .state
             .draft
@@ -466,6 +567,7 @@ impl WorkspaceController {
                 self.state.publication = outcome.publication.clone();
                 self.drafts.remove(self.document)?;
                 self.state.diagnostics = diagnostics(&self.state.source);
+                self.cache_committed_view(&workspace);
                 Ok(outcome)
             }
             Err(error) => {
@@ -498,6 +600,7 @@ impl WorkspaceController {
                     self.state.publication = outcome.publication.clone();
                     self.drafts.remove(self.document)?;
                     self.state.diagnostics = diagnostics(&self.state.source);
+                    self.cache_committed_view(&workspace);
                     return Ok(outcome);
                 }
                 self.state.status = format!("save failed: {error}");
@@ -552,6 +655,7 @@ impl WorkspaceController {
         self.state.revision = revision;
         self.state.generation = generation;
         self.state.status = format!("property {name} committed");
+        self.cache_committed_view(&workspace);
         Ok(UiOutcome {
             revision,
             generation,
@@ -599,6 +703,7 @@ impl WorkspaceController {
         self.state.revision = revision.workspace_revision;
         self.state.generation = generation;
         self.state.status = "binding committed".to_owned();
+        self.cache_committed_view(&workspace);
         Ok(UiOutcome {
             revision: revision.workspace_revision,
             generation,
@@ -614,44 +719,26 @@ impl WorkspaceController {
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
         let snapshot = workspace.snapshot()?;
-        let mut entities = Vec::new();
-        for record in snapshot.records.iter().filter(|record| {
-            record.scope == self.scope && record.kind == mneme_core::RecordKind::Entity
-        }) {
-            let label = record
-                .payload
-                .get("label")
-                .and_then(Value::as_string)
-                .unwrap_or("<unlabelled>")
-                .to_owned();
-            let properties = record
-                .payload
-                .get("properties")
-                .and_then(Value::as_dictionary)
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter_map(|(key, value)| {
-                            key.as_symbol().map(|name| {
-                                PropertyControl::from_value(name.as_str().to_owned(), value.clone())
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            entities.push(ProjectedEntity {
-                projection: ProjectionId(format!("component.{}", record.record_id)),
-                canonical: record.record_id,
-                label,
-                editable_properties: properties,
-            });
-        }
         Ok(WorkspaceProjection {
             revision,
             generation,
             scope: self.scope.clone(),
-            entities,
+            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            rule_version: VIEW_RULE_VERSION.to_owned(),
+            index_version: VIEW_INDEX_VERSION.to_owned(),
+            entities: project_entities(&snapshot, &self.scope),
         })
+    }
+
+    fn cache_committed_view(&mut self, workspace: &Workspace) {
+        if let Ok(snapshot) = workspace.snapshot() {
+            self.state.cached_rows = project_entities(&snapshot, &self.scope);
+        }
+        self.state.cached_snippets = source_snippets(&self.state.source);
+        self.state.schema_version = mneme_core::envelope::PRODUCTION_SCHEMA_VERSION;
+        self.state.rule_version = VIEW_RULE_VERSION.to_owned();
+        self.state.index_version = VIEW_INDEX_VERSION.to_owned();
+        self.state.unavailable = None;
     }
 
     fn revalidate_selection(&mut self, selection: &Selection) -> Result<(), UiError> {
@@ -674,6 +761,120 @@ impl WorkspaceController {
         self.state.generation = generation;
         Ok(())
     }
+}
+
+struct LoadedDocument {
+    revision: WorkspaceRevisionId,
+    generation: u64,
+    path: String,
+    title: String,
+    entity: Option<RecordId>,
+    source: String,
+    rows: Vec<ProjectedEntity>,
+}
+
+fn load_document(
+    workspace: &mut Workspace,
+    document: RecordId,
+    scope: &ScopeId,
+) -> Result<LoadedDocument, UiError> {
+    let snapshot = require_document_scope(workspace, document, scope)?;
+    let documents = Documents::new(workspace);
+    let view = documents.document(document)?;
+    if let Some(source) = snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == view.source.source)
+        && source.scope != *scope
+    {
+        return Err(UiError::Denied);
+    }
+    let source = String::from_utf8(documents.source_bytes(document)?)
+        .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
+    Ok(LoadedDocument {
+        revision: snapshot.revision,
+        generation: snapshot.eligibility_generation,
+        path: view.path.unwrap_or_else(|| "<document>".to_owned()),
+        title: view.title,
+        entity: view.entity,
+        source,
+        rows: project_entities(&snapshot, scope),
+    })
+}
+
+fn require_document_scope(
+    workspace: &Workspace,
+    document: RecordId,
+    scope: &ScopeId,
+) -> Result<mneme_store::Snapshot, UiError> {
+    let snapshot = workspace.snapshot()?;
+    let record = snapshot
+        .records
+        .iter()
+        .find(|record| {
+            record.record_id == document && record.kind == mneme_core::RecordKind::Document
+        })
+        .ok_or(DocumentError::Missing(document))?;
+    if record.scope != *scope {
+        return Err(UiError::Denied);
+    }
+    Ok(snapshot)
+}
+
+fn project_entities(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Vec<ProjectedEntity> {
+    let mut entities = Vec::new();
+    for record in snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
+    {
+        let label = record
+            .payload
+            .get("label")
+            .and_then(Value::as_string)
+            .unwrap_or("<unlabelled>")
+            .to_owned();
+        let properties = record
+            .payload
+            .get("properties")
+            .and_then(Value::as_dictionary)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(key, value)| {
+                        key.as_symbol().map(|name| {
+                            PropertyControl::from_value(name.as_str().to_owned(), value.clone())
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        entities.push(ProjectedEntity {
+            projection: ProjectionId(format!("component.{}", record.record_id)),
+            canonical: record.record_id,
+            label,
+            editable_properties: properties,
+        });
+    }
+    entities
+}
+
+fn source_snippets(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .take(8)
+        .map(|(index, line)| {
+            let bounded = line.chars().take(160).collect::<String>();
+            let suffix = if line.chars().count() > 160 {
+                "…"
+            } else {
+                ""
+            };
+            format!("line {}: {bounded}{suffix}", index + 1)
+        })
+        .collect()
 }
 
 fn diagnostics(source: &str) -> Vec<String> {
@@ -709,6 +910,18 @@ impl DocumentState {
 
 /// Compose a preview label without invoking HTML or a network fetch.
 pub fn preview_label(state: &DocumentState) -> String {
+    if let Some(reason) = &state.unavailable {
+        return format!(
+            "UNAVAILABLE · document {} · revision {} · generation {} · scope {} · schema {} · rules {} · index {}\n\n{reason}",
+            state.document,
+            state.revision,
+            state.generation,
+            state.scope,
+            state.schema_version,
+            state.rule_version,
+            state.index_version
+        );
+    }
     let source = state
         .draft
         .as_ref()
@@ -719,8 +932,15 @@ pub fn preview_label(state: &DocumentState) -> String {
         "COMMITTED"
     };
     format!(
-        "{status} · {} · revision {} · generation {}\n\n{}",
-        state.path, state.revision, state.generation, source
+        "{status} · {} · revision {} · generation {} · scope {} · schema {} · rules {} · index {}\n\n{}",
+        state.path,
+        state.revision,
+        state.generation,
+        state.scope,
+        state.schema_version,
+        state.rule_version,
+        state.index_version,
+        source
     )
 }
 

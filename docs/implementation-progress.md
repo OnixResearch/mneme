@@ -592,7 +592,7 @@ Executed evidence for this slice:
 - `cargo test --locked -p mneme-desktop --all-targets` — passed: 9 model tests
   and 1 headless Rats/Iced render test.
 - Xvfb smoke — the compiled binary opened a mapped
-  `Mneme — local workspace` window against a real temporary workspace; the
+  `Mneme` window against a real temporary workspace; the
   process was stopped after `xwininfo` evidence.
 - `nix flake check --no-write-lock-file` — passed: documentation,
   loop-control, rust-format, and the locked 238-test Rust checks.
@@ -614,6 +614,57 @@ the pinned repository, and changing the pin requires a fresh Nix build.
 Next concrete action: implement task 2.1, then 2.2/2.3/2.4, preserving the
 canonical/projection split and current generation invalidation already used by
 the local editor.
+
+## Workspace UI revision/scope erasure invalidation: 2026-11-11
+
+Implemented task 2.1. `DocumentState` and `WorkspaceProjection` now carry the
+workspace revision, scope, erasure/authorization generation, serialized-record
+schema version, rule version, and index version; `ViewMetadata` exposes the
+same identity for callers. Document loading checks both the document record and
+its pinned source revision against the authorized scope before returning bytes.
+Projection rows are scope-filtered.
+
+The controller caches bounded projected rows and plain-text source snippets
+with the current document preview. Refresh invalidates rows and snippets,
+reloads through the scoped loader, and rebuilds only on success. If a forgotten
+source/document or a scope denial prevents reload, the preview, rows, snippets,
+path, title, entity, and diagnostics are cleared and the state becomes
+`UNAVAILABLE`; the native view hides the editor, preview, and property panels
+and rejects draft/save actions. The application also polls view metadata every
+two seconds and invalidates when revision or erasure generation changes.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 11 model tests plus
+  one headless render test, including:
+  - `opening_a_document_outside_the_view_scope_is_denied`
+  - `erasure_invalidates_cached_preview_rows_and_snippets` (uses the real
+    retention coordinator to forget the document source)
+  - `generation_change_invalidates_a_live_projection_selection`
+- `cargo clippy --locked -p mneme-desktop --all-targets --all-features -- -D
+  warnings` — passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 240
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- Xvfb smoke with the host Wayland display unset — the compiled application
+  opened a mapped `Mneme` window with the revalidation subscription running;
+  it was stopped after capture.
+- `nix flake check --no-write-lock-file` — passed: documentation, loop-control,
+  rust-format, and locked Rust checks.
+- `nix build --no-link .#default` — passed; rebuilt the native package with
+  the view invalidation changes.
+- The Iced dependency now enables the `tokio` feature so the two-second
+  subscription is available; Cargo.lock records iced_futures' tokio edge.
+
+Limitations: the shared metadata currently drives one document panel. Tables,
+graphs, and evidence/snippet panels still have to consume the same metadata in
+tasks 2.2–2.4. The native timer is a bounded revalidation aid, not a push
+notification from the core. `add-workspace-ui` remains `in_progress`; task 2.1
+is checked, and the `ui/*` acceptance suites remain unimplemented.
+
+Next concrete action: implement task 2.2, bounded table filtering, sorting, and
+paging with explicit authored-cell mappings and coverage labels.
 
 ## Evidence and handoff
 

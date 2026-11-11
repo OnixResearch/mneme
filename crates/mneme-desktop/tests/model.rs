@@ -5,9 +5,11 @@ use std::path::PathBuf;
 
 use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, Timestamp, Value};
 use mneme_desktop::model::{
-    DraftStore, ProjectionId, Selection, UiIntent, WorkspaceController, property_text,
+    DraftStore, ProjectionId, Selection, UiError, UiIntent, WorkspaceController, preview_label,
+    property_text,
 };
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
+use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
 use mneme_store::{
     CommitCommand, FaultAt, FaultPoint, FixedClock, NoFaults, Workspace, WorkspaceConfig, blob,
 };
@@ -348,4 +350,89 @@ fn generation_change_invalidates_a_live_projection_selection() {
             .is_err()
     );
     assert!(controller.state().generation > selection.generation);
+}
+
+#[test]
+fn opening_a_document_outside_the_view_scope_is_denied() {
+    let harness = Harness::new();
+    let other_scope = ScopeId::new(ScopeClass::Project, "other").expect("scope");
+    let Err(error) =
+        WorkspaceController::open(&harness.root, "ui-test", other_scope, harness.document)
+    else {
+        panic!("cross-scope document must not load");
+    };
+    assert!(matches!(error, UiError::Denied));
+}
+
+#[test]
+fn erasure_invalidates_cached_preview_rows_and_snippets() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let before = controller.state().clone();
+    assert!(
+        before
+            .cached_rows
+            .iter()
+            .any(|row| !row.editable_properties.is_empty())
+    );
+    assert!(
+        before
+            .cached_snippets
+            .iter()
+            .any(|snippet| snippet.contains("Exact source bytes."))
+    );
+    assert!(preview_label(&before).contains("Exact source bytes."));
+    assert_eq!(
+        before.schema_version,
+        mneme_core::envelope::PRODUCTION_SCHEMA_VERSION
+    );
+    assert_eq!(before.rule_version, "none");
+    assert_eq!(before.index_version, "direct-workspace");
+    let metadata = controller.view_metadata().expect("view metadata");
+    assert_eq!(metadata.revision, before.revision);
+    assert_eq!(metadata.generation, before.generation);
+    assert_eq!(metadata.scope, scope());
+
+    let source = {
+        let mut workspace =
+            Workspace::open(&harness.root, WorkspaceConfig::default()).expect("workspace");
+        Documents::new(&mut workspace)
+            .document(harness.document)
+            .expect("document")
+            .source
+            .source
+    };
+    let mut workspace =
+        Workspace::open(&harness.root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    Retention::new(&mut workspace)
+        .execute(RetentionRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "ui-forget-source".to_owned(),
+            operation: OperationKind::Forget,
+            selector: Selector::Source(source),
+            effective: None,
+            policy: RetentionPolicy::default(),
+        })
+        .expect("forget source");
+
+    controller
+        .refresh()
+        .expect_err("suppressed view is unavailable");
+    let after = controller.state();
+    assert!(after.unavailable.is_some());
+    assert!(after.source.is_empty());
+    assert!(after.cached_rows.is_empty());
+    assert!(after.cached_snippets.is_empty());
+    assert!(after.generation > before.generation);
+    let preview = preview_label(after);
+    assert!(preview.contains("UNAVAILABLE"));
+    assert!(!preview.contains("Exact source bytes."));
+    assert_eq!(controller.draft_source(), "");
+    assert!(matches!(
+        controller.set_draft("must not become visible"),
+        Err(UiError::Denied)
+    ));
 }

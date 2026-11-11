@@ -15,7 +15,7 @@ mneme-core.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
 mneme-store.workspace = true
-iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "fira-sans", "tiny-skia", "thread-pool", "wayland", "x11"] }
+iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "fira-sans", "tiny-skia", "thread-pool", "tokio", "wayland", "x11"] }
 iced-widgets = { path = "../../vendor/rats/iced/crates/iced-widgets" }
 ratcore = { path = "../../vendor/rats/ratcore" }
 serde.workspace = true
@@ -23,4 +23,5 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+mneme-retention.workspace = true
 tempfile.workspace = true

@@ -543,10 +543,11 @@ transport, reuse, and operation limits.
 
 ## Workspace interface (`add-workspace-ui`, partial)
 
-The change remains active; only the local editing slice (tasks 1.1–1.5) is
-implemented. The [desktop UI evaluation](ui-evaluation.md) records the Rats
+The change remains active; the local editing slice (tasks 1.1–1.5) and shared
+revision/scope/erasure state (task 2.1) are implemented. The
+[desktop UI evaluation](ui-evaluation.md) records the Rats
 foundation, Nix source pin, native smoke, draft storage, and limitations. No
-task 2 or task 3 behavior is claimed here.
+other task 2 or task 3 behavior is claimed here.
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -554,11 +555,12 @@ task 2 or task 3 behavior is claimed here.
 | Properties have explicit editing authority | typed edit/remove controls; unsupported values read-only | `property_edit_preserves_source_and_revalidates_stale_selection`, `unsupported_values_are_read_only_and_render_as_typed_data` | partial |
 | Mutations preserve intent and surface conflicts | persistent idempotency keys, external-edit refusal, post-commit outcome recovery | `save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit`, `accepted_revision_survives_post_commit_fault` | partial |
 | UI intents revalidate canonical authority | canonical/component IDs remain distinct; stale revision/generation rejected before intents | `generation_change_invalidates_a_live_projection_selection`, `binding_change_is_an_explicit_source_edit_not_a_property_edit` | partial |
+| Views respect revision and current access policy | revision/scope/schema/rule/index/generation metadata; scoped document/source loading; preview/row/snippet invalidation and unavailable state | `opening_a_document_outside_the_view_scope_is_denied`, `erasure_invalidates_cached_preview_rows_and_snippets`, `view_metadata` assertions | partial: one document panel; table/graph/evidence panels remain task 2 |
 
 The native package builds with `nix build --no-link .#default`. Tables, graphs,
 evidence/claim inspection, proposals, checkpoints, execution coverage,
-historical cache invalidation, and complete accessibility behavior remain
-unimplemented. The change is not archived, and strict acceptance still reports
+and complete accessibility behavior remain unimplemented. The change is not
+archived, and strict acceptance still reports
 the `ui/*` suites unimplemented.
 
 ## Capabilities not yet implemented
@@ -600,10 +602,21 @@ implemented above, so its `ui/*` suites are still absent from this table.
 | `nix build --no-link .#default` | passed; native `mneme-0.1.0` package built from the pinned Rats source copied into the Nix build tree |
 | `cargo test --locked -p mneme-desktop --all-targets` | passed: 9 model tests plus 1 headless Iced/Rats render test (10 total) |
 | `cargo test --locked --workspace --all-targets --all-features` | passed: 238 tests |
-| Xvfb application smoke | compiled binary opened a mapped `Mneme — local workspace` window against a real temporary workspace; the process was stopped after evidence capture |
+| Xvfb application smoke | compiled binary opened a mapped `Mneme` window against a real temporary workspace; the process was stopped after evidence capture |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked 238-test Rust checks |
 | `cargo fmt --all -- --check` (with the private vendor symlink temporarily absent) | passed |
 
 The Nix package build is desktop build evidence only. It does not make strict
 acceptance pass, does not exercise the full workspace UI, and does not replace
 the unimplemented `ui/*` acceptance suites.
+
+## Verification log (2026-11-11 UI revision/scope invalidation)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-desktop --all-targets` | passed: 11 model tests plus 1 headless render test |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 240 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped window titled `Mneme`; the compiled application started with the two-second revalidation subscription and was stopped after capture |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and the locked Rust checks |
+| `nix build --no-link .#default` | passed: native `mneme-0.1.0` package built with the revision/scope invalidation slice |

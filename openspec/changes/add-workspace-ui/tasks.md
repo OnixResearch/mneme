@@ -9,7 +9,7 @@
 
 ## 2. Revisioned browsing and evidence
 
-- [ ] 2.1 Implement shared revision/scope/version state and current authorization/erasure invalidation; verify historical cached previews, rows, and snippets cannot reveal newly suppressed content.
+- [x] 2.1 Implement shared revision/scope/version state and current authorization/erasure invalidation; verify historical cached previews, rows, and snippets cannot reveal newly suppressed content.
 - [ ] 2.2 Implement bounded table filtering, sorting, and paging with explicit editable-cell mappings; verify computed cells are read-only and loaded-page ordering is not labeled global.
 - [ ] 2.3 Implement bounded graph navigation with stable IDs, edge provenance, and coverage labels; verify omitted edges do not appear as negative facts and selecting an edge opens its explanation.
 - [ ] 2.4 Implement claim/evidence inspectors with valid-time and recorded-time views; verify exact spans, ancestry deduplication, scoped expansion, and distinct raw-pruning, retraction, and explicit-forget states.

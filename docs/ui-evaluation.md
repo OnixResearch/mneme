@@ -79,8 +79,49 @@ a display server, and checks non-white pixels and a content digest. The source
 preview itself is the `text` widget over `preview_label`, so hostile
 `<script>`, HTML, and URL text remains plain text. The external smoke test
 launched the compiled binary under `Xvfb` against a real temporary workspace and
-`xwininfo` reported a mapped window titled `Mneme — local workspace`. The smoke
+`xwininfo` reported a mapped window titled `Mneme`. The smoke
 process was then stopped; no interactive window remained.
+The smoke explicitly unsets the host `WAYLAND_DISPLAY` so winit selects the
+Xvfb X11 display rather than the user's Wayland session.
+
+## Revision, scope, and erasure invalidation (task 2.1)
+
+`ViewMetadata` is the shared identity of an authorized view: workspace
+revision, scope, eligibility/erasure generation, serialized-record schema
+version, rule version, and index version. `DocumentState` and
+`WorkspaceProjection` expose the same fields, and the desktop status line shows
+them. A direct document view uses `PRODUCTION_SCHEMA_VERSION`,
+`rule_version = "none"`, and `index_version = "direct-workspace"` because it
+reads canonical records directly rather than a stored rule/index projection.
+
+Scope is checked before any document bytes are returned. Opening a document
+whose document record or pinned source revision belongs to a different scope
+returns `Denied`; projection rows are filtered to the authorized scope.
+`WorkspaceController::view_metadata()` reports the fresh current metadata
+without using the cached state.
+
+The controller caches three panel values with the view: the committed source
+preview, bounded projected rows, and bounded plain-text source snippets.
+`refresh()` invalidates rows and snippets, reloads the document through the
+scoped loader, and rebuilds the cache only on success. If a forgotten source or
+document, a scope denial, or another current-authorization failure prevents the
+reload, it clears the source, rows, snippets, diagnostics, path, title, and
+entity, marks the view `UNAVAILABLE`, and exposes only the reason. The preview
+renderer refuses to include the draft or source in that state, the editor and
+property panels are not rendered, and draft/save/property actions are rejected.
+The native application also polls fresh view metadata every two seconds and
+performs the same invalidation when the revision or erasure generation changes;
+the explicit Refresh action remains available.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 2.1 | Shared revision/scope/schema/rule/index/generation metadata; scoped document/source loading; cache invalidation and unavailable presentation | `opening_a_document_outside_the_view_scope_is_denied`; `erasure_invalidates_cached_preview_rows_and_snippets`; `generation_change_invalidates_a_live_projection_selection`; `view_metadata` assertions | passed |
+
+The erasure scenario uses the real retention coordinator to forget the
+document's source, then verifies that the previously cached preview, rows, and
+snippets no longer contain the source text, that the generation advanced, and
+that a new draft is denied. This is current-authorization invalidation, not a
+claim that a later panel can safely migrate a historical cache.
 
 ## Known limitations and next work
 
@@ -90,8 +131,8 @@ process was then stopped; no interactive window remained.
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
 - Tables, bounded graph navigation, claim/evidence inspectors, proposal
-  accept/reject, checkpoint/resume, execution coverage, historical cache
-  invalidation, and complete public-screen effects are tasks 2 and 3. Do not
+  accept/reject, checkpoint/resume, execution coverage, and complete
+  public-screen effects are tasks 2 and 3. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are
   implemented and evidenced.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault
