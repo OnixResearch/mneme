@@ -16,5 +16,5 @@
 
 - [x] 3.1 Implement separate extraction, retrieval, and reading evaluation with oracle-evidence runs; verify a retrieval miss is distinguishable from a reader failure and citations are checked against actual supporting spans.
 - [x] 3.2 Add task-checkpoint and simulated-action interruption cases; verify resume never treats a plan or unknown attempt as success, reruns no action by itself, and task success requires independent postcondition evidence.
-- [ ] 3.3 Implement controlled baseline and ablation runners plus optional pinned LongMemEval/V2 adapters; verify identical reader/context conditions, held-out histories, declared missing baselines, and documented external data-use constraints.
+- [x] 3.3 Implement controlled baseline and ablation runners plus optional pinned LongMemEval/V2 adapters; verify identical reader/context conditions, held-out histories, declared missing baselines, and documented external data-use constraints.
 - [ ] 3.4 Produce machine-readable and human reports with correctness gates, per-case failures, quality metrics, budget/cost use, and sampled latency; verify incomplete runs and unimplemented capabilities cannot appear as passing milestones or claimed benchmark wins.

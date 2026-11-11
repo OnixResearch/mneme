@@ -177,6 +177,12 @@
       "description": "Binding conflicts and stale-base document updates."
     },
     {
+      "id": "evaluation-baselines",
+      "suite": "evaluation/baselines",
+      "path": "evaluation/baselines.json",
+      "description": "Controlled baseline/ablation groups, missing baselines, and pinned external adapters."
+    },
+    {
       "id": "evaluation-continuation",
       "suite": "evaluation/continuation",
       "path": "evaluation/continuation.json",

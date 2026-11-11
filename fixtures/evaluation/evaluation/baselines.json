@@ -1,0 +1,441 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evaluation/baselines",
+  "cases": [
+    {
+      "id": "identical-reader-and-context-conditions",
+      "expect": "identical-condition-comparison",
+      "value": {
+        "expected": ["no-memory", "lexical-raw-episode", "vector", "structured-plus-search"],
+        "runs": [
+          {
+            "family": "no-memory",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "baseline-no-memory",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "none", "sourceRevision": "fixture-v1", "license": "CC0-1.0", "availability": { "state": "available" }, "capabilities": [], "maxItems": 1, "maxContextBytes": 1, "maxTimeMs": 100 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 1, "contextBytes": 0, "elapsedMs": 5 }
+          },
+          {
+            "family": "lexical-raw-episode",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "baseline-lexical",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-lexical", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["lexical"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 2048, "elapsedMs": 10 }
+          },
+          {
+            "family": "vector",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "baseline-vector",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-token-vector", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["vector"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 2048, "elapsedMs": 12 }
+          },
+          {
+            "family": "structured-plus-search",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "baseline-structured",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 4, "contextBytes": 4096, "elapsedMs": 14 }
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing-vector-and-structured-baselines-are-declared",
+      "expect": "missing-baseline-declared",
+      "value": {
+        "expected": ["no-memory", "lexical-raw-episode", "vector", "structured-plus-search"],
+        "runs": [
+          {
+            "family": "no-memory",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "missing-no-memory",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "none", "sourceRevision": "fixture-v1", "license": "CC0-1.0", "availability": { "state": "available" }, "capabilities": [], "maxItems": 1, "maxContextBytes": 1, "maxTimeMs": 100 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 1, "contextBytes": 0, "elapsedMs": 5 }
+          },
+          {
+            "family": "lexical-raw-episode",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "missing-lexical",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-lexical", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["lexical"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 2048, "elapsedMs": 10 }
+          },
+          {
+            "family": "vector",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "missing-vector",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-token-vector", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "unavailable", "reason": "dataset not downloaded" }, "capabilities": ["vector"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 0, "contextBytes": 0, "elapsedMs": 0 }
+          }
+        ]
+      }
+    },
+    {
+      "id": "reader-or-context-change-is-a-new-group",
+      "expect": "reader-or-context-change-separates-groups",
+      "value": {
+        "expected": ["lexical-raw-episode", "structured-plus-search"],
+        "runs": [
+          {
+            "family": "lexical-raw-episode",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "group-lexical-reader-v1",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-lexical", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["lexical"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 2048, "elapsedMs": 10 }
+          },
+          {
+            "family": "structured-plus-search",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "group-structured-reader-v2",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v2", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 4, "contextBytes": 4096, "elapsedMs": 14 }
+          },
+          {
+            "family": "structured-plus-search",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "group-structured-context-2048",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 2048, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 2, "contextBytes": 2048, "elapsedMs": 9 }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ablations-keep-reader-and-context",
+      "expect": "ablation-keeps-reader-condition",
+      "value": {
+        "expected": ["structured-plus-search"],
+        "runs": [
+          {
+            "family": "structured-plus-search",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "ablation-base",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical", "vector"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 4, "contextBytes": 4096, "elapsedMs": 14 }
+          },
+          {
+            "family": "structured-plus-search",
+            "ablation": "remove-extraction",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "ablation-no-extraction",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical", "vector"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 4096, "elapsedMs": 13 }
+          },
+          {
+            "family": "structured-plus-search",
+            "ablation": "remove-rules",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "ablation-no-rules",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical", "vector"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 4096, "elapsedMs": 13 }
+          },
+          {
+            "family": "structured-plus-search",
+            "ablation": "remove-vector",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "ablation-no-vector",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "mneme-structured", "sourceRevision": "fixture-v1", "license": "AGPL-3.0-or-later", "availability": { "state": "available" }, "capabilities": ["structured", "lexical", "vector"], "maxItems": 8, "maxContextBytes": 4096, "maxTimeMs": 500 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "held-out",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:heldout-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 3, "contextBytes": 3072, "elapsedMs": 12 }
+          }
+        ]
+      }
+    },
+    {
+      "id": "tuning-split-is-not-a-held-out-comparison",
+      "expect": "non-held-out-split-rejected",
+      "value": {
+        "expected": ["no-memory"],
+        "runs": [
+          {
+            "family": "no-memory",
+            "manifest": {
+              "format": "mneme.run-manifest",
+              "version": 1,
+              "runId": "tuning-no-memory",
+              "fixtureManifestDigest": "sha256:fixtures",
+              "backend": { "format": "mneme.backend-adapter", "version": 1, "adapter": "none", "sourceRevision": "fixture-v1", "license": "CC0-1.0", "availability": { "state": "available" }, "capabilities": [], "maxItems": 1, "maxContextBytes": 1, "maxTimeMs": 100 },
+              "reader": { "identity": "deterministic-reader", "sourceRevision": "reader-v1", "instructionsDigest": "sha256:instructions", "contextBudgetBytes": 4096, "temperature": "0" },
+              "split": "tuning",
+              "seed": 7,
+              "maxTimeMs": 1000,
+              "notes": null
+            },
+            "taskInputDigest": "sha256:task",
+            "authorizedCorpusDigest": "sha256:tuning-corpus",
+            "contextBuilder": "fixture-context/v1",
+            "tokenizer": "bytes/v1",
+            "scoringProtocol": "exact-match/v1",
+            "permittedTools": ["recall"],
+            "metrics": { "cases": 4, "correct": 1, "contextBytes": 0, "elapsedMs": 5 }
+          }
+        ]
+      }
+    },
+    {
+      "id": "external-unavailable-is-not-run",
+      "expect": "external-adapter-unavailable-not-pass",
+      "value": {
+        "format": "mneme.external-benchmark-adapter",
+        "version": 1,
+        "benchmark": "longmemeval-v2",
+        "datasetRevision": "longmemeval-v2@sha256:dataset",
+        "harnessRevision": "github.com/xiaowu0162/LongMemEval-V2@sha256:harness",
+        "preprocessing": "official-qwen-tokenizer/v1",
+        "dataUseConstraints": ["no redistribution", "no online calls in local checks"],
+        "availability": { "state": "unavailable", "reason": "dataset not downloaded" }
+      }
+    },
+    {
+      "id": "external-unlicensed-is-unimplemented",
+      "expect": "external-adapter-unlicensed-is-unimplemented",
+      "value": {
+        "format": "mneme.external-benchmark-adapter",
+        "version": 1,
+        "benchmark": "longmemeval",
+        "datasetRevision": "longmemeval@sha256:dataset",
+        "harnessRevision": "github.com/xiaowu0162/LongMemEval@sha256:harness",
+        "preprocessing": "official-tokenizer/v1",
+        "dataUseConstraints": ["research evaluation only"],
+        "availability": { "state": "unlicensed", "reason": "data-use terms unresolved" }
+      }
+    },
+    {
+      "id": "external-adapter-requires-pins-and-data-use",
+      "expect": "external-adapter-requires-pins-and-data-use",
+      "value": {
+        "format": "mneme.external-benchmark-adapter",
+        "version": 1,
+        "benchmark": "longmemeval-v2",
+        "datasetRevision": "longmemeval-v2@sha256:dataset",
+        "harnessRevision": "github.com/xiaowu0162/LongMemEval-V2@sha256:harness",
+        "preprocessing": "official-qwen-tokenizer/v1",
+        "dataUseConstraints": [],
+        "availability": { "state": "available" }
+      }
+    },
+    {
+      "id": "external-available-is-not-a-result",
+      "expect": "external-adapter-available-is-not-a-result",
+      "value": {
+        "format": "mneme.external-benchmark-adapter",
+        "version": 1,
+        "benchmark": "longmemeval-v2",
+        "datasetRevision": "longmemeval-v2@sha256:dataset",
+        "harnessRevision": "github.com/xiaowu0162/LongMemEval-V2@sha256:harness",
+        "preprocessing": "official-qwen-tokenizer/v1",
+        "dataUseConstraints": ["no redistribution", "no online calls in local checks"],
+        "availability": { "state": "available" }
+      }
+    }
+  ]
+}

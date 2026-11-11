@@ -156,3 +156,33 @@ Task success is granted only when the postcondition was checked and the
 simulated environment contains the expected value. A plan, self-reported
 observation, or unverified attempt is never sufficient; a failed independent
 postcondition overrides a claimed success and names the failing path.
+
+## Baseline, ablation, and external-adapter contracts
+
+`mneme-eval::baselines` compares deterministic observations only after its
+condition key matches: reader identity/revision/instructions/context budget/
+temperature, task-input digest, authorized-corpus digest, context builder,
+tokenizer, scoring protocol, permitted-tool set, split, seed, and time bound.
+A changed reader or context limit creates a separate `BaselineGroup`; its scores
+are never presented as an isolated memory gain.
+
+Families are `no-memory`, `lexical-raw-episode`, `vector`, and
+`structured-plus-search`. A run records its `RunManifest`, task/corpus digests,
+builder/tokenizer/scoring versions, permitted tools, and `cases`/`correct`/
+`contextBytes`/`elapsedMs`. Runs must use split `held-out`.
+
+Ablations `remove-extraction`, `remove-rules`, and `remove-vector` are only
+defined for `structured-plus-search` and retain the same reader/context
+condition. Each baseline label (family plus optional ablation) is distinct.
+
+`compare_baselines` reports available scores and an explicit `missing` map for
+each expected family. An unavailable adapter contributes a skip-like reason,
+an unlicensed adapter an unimplemented-like reason, and an absent family
+`baseline not configured`; no missing baseline can be counted as a win.
+
+`mneme.external-benchmark-adapter` version `1` declares LongMemEval or
+LongMemEval-V2 with pinned dataset and harness revisions, preprocessing, at
+least one data-use constraint, and availability. Availability `available` only
+means the adapter may be invoked; it is not a result. Unavailable maps to
+skipped and unlicensed to unimplemented. These declarations do not download
+external data, invoke online models, or make a benchmark claim.

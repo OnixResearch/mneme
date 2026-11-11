@@ -1227,10 +1227,44 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Tasks 3.3–3.4 remain open; `evaluation/baselines` and `evaluation/reporting`
-still have no runners. Next concrete action: implement task 3.3, controlled
-baseline/ablation runners with pinned optional LongMemEval/V2 adapters and
-declared missing-baseline behavior.
+## Controlled baselines, ablations, and external adapters: 2026-11-11
+
+Implemented task 3.3:
+
+- added `mneme-eval::baselines::compare_baselines` with a condition key over
+  reader identity/revision/instructions/context budget/temperature, task and
+  corpus digests, context builder, tokenizer, scoring protocol, permitted tool
+  set, split, seed, and time bound;
+- runs with a changed reader or context budget form separate groups, so metrics
+  from different conditions are not compared;
+- baseline families are no-memory, lexical-raw-episode, vector, and
+  structured-plus-search, with remove-extraction/remove-rules/remove-vector
+  ablations defined for structured-plus-search;
+- only held-out runs are accepted; missing or unavailable baselines are
+  reported by family with concrete reasons and never counted as a win;
+- added pinned external LongMemEval/V2 adapter declarations requiring dataset
+  and harness revisions, preprocessing, and data-use constraints; unavailable
+  maps to skipped, unlicensed to unimplemented, and available is not a result;
+- registered `evaluation/baselines` with nine cases covering identical
+  conditions, missing baselines, reader/context group separation, ablations,
+  held-out refusal, and external-adapter availability/pins.
+
+Documented the contracts in `docs/evaluation-schema.md`.
+
+Executed evidence:
+
+- Acceptance development run: `evaluation/baselines` 9 cases passed; totals 146
+  passed, 0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Task 3.4 remains open: `evaluation/reporting` has no runner. Next concrete
+action: implement machine-readable and human reports with correctness gates,
+per-case failures, quality metrics, budgets/costs, sampled latency, and honest
+incomplete/unimplemented statuses.
 
 ## Evidence and handoff
 

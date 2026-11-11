@@ -12,6 +12,7 @@ use crate::fixture::{Case, FixtureFile, ResolvedFixture};
 use crate::report::SuiteOutcome;
 
 pub mod api;
+pub mod baselines;
 pub mod continuation;
 pub mod datalog;
 pub mod documents;
@@ -55,6 +56,7 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("documents/conflicts", documents::conflicts),
     ("evaluation/harness", evaluation::harness),
     ("evaluation/continuation", continuation::continuation),
+    ("evaluation/baselines", baselines::baselines),
     ("datalog/rules", datalog::rules),
     ("datalog/completeness", datalog::completeness),
     ("datalog/limits", datalog::limits),
