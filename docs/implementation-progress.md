@@ -1609,6 +1609,33 @@ Next concrete action: implement task 1.3, disabled/enabled capability metadata
 and engine-neutral request/result/proposal types.
 
 
+## Prolog capability and result contracts: 2026-11-11
+
+Implemented task 1.3:
+- added `mneme-prolog` with disabled-by-default capability metadata, exact
+  engine/profile identity, advertised features, and enforced profile limits;
+- defined finite engine-neutral terms, goals, allowlisted rules, assumptions,
+  and request limits;
+- defined qualified result envelopes with status, exhaustiveness, coverage,
+  context, consumed limits, premises, availability, certification, and
+  assumptions;
+- defined reviewable plan and fact-change proposals that search does not execute;
+- capability validation rejects unavailable profiles, unadvertised features,
+  oversized inputs, invalid terms, and exceeding request limits.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 6 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 301 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.1, constructing authorized immutable input
+images from one canonical/Datalog context and rejecting mixed revisions, stale
+barriers, and hidden-scope premises.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

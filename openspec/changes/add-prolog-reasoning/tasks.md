@@ -4,7 +4,7 @@
 
 - [x] 1.1 Assess memory-ir planner/query/policy reuse and licensing boundaries; verify a written mapping identifies semantic obligations and does not assume code imports or compatibility.
 - [x] 1.2 Compare Scryer and SWI against bounded query, cancellation, finite-term, isolation, and provenance fixtures; record engine/profile selection or defer the feature if no candidate meets the contract.
-- [ ] 1.3 Define disabled/enabled capability metadata and engine-neutral request/result/proposal types; verify clients can use baseline memory while Prolog is unavailable and cannot request unadvertised features.
+- [x] 1.3 Define disabled/enabled capability metadata and engine-neutral request/result/proposal types; verify clients can use baseline memory while Prolog is unavailable and cannot request unadvertised features.
 
 ## 2. Implement an isolated bounded positive profile
 

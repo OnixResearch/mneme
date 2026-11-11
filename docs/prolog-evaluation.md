@@ -51,3 +51,21 @@ solutions, and both can construct cyclic terms. Those are explicit adapter
 obligations, not properties granted by the engine. The feature remains disabled
 until the engine-neutral types, allowlists, worker isolation, and proof/fallback
 fixtures are implemented.
+
+## Engine-neutral contract
+
+`mneme-prolog` defines the disabled-by-default capability metadata and the
+engine-neutral request/result/proposal boundary:
+
+- advertised profile identity, engine version/source revision, feature set,
+  limits, and finite-term profile;
+- positive goals, allowlisted rules, request-local assumptions, and explicit
+  limits;
+- status, exhaustiveness, input coverage, consumed limits, exact search context,
+  premise availability, certification state, and assumptions;
+- reviewable plan and fact-change proposals that search never executes;
+- errors for unavailable capabilities, unadvertised features, invalid terms, and
+  exceeded limits.
+
+The adapter remains disabled. No request is routed to Scryer until the bounded
+input image, allowlists, worker isolation, and proof/fallback fixtures exist.
