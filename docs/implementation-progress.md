@@ -872,6 +872,42 @@ suppression, and the accessibility pass.
 Next concrete action: implement task 3.3, execution/coverage feedback,
 cancellation, and stale-response suppression.
 
+## Workspace UI recall execution and cancellation: 2026-11-11
+
+Implemented task 3.3. Added a cloneable `RecallRunner` that opens its own
+workspace and executes a 500 ms lexical recall request with an
+`Arc<AtomicBool>` cancellation token. A `RecallSession` assigns monotonic query
+ids, cancels previous workers, accepts only the active query id, and retains
+superseded outcomes with their own status/coverage/revision labels.
+
+The recall panel runs work through an Iced `Task::perform` background future.
+It displays execution status separately from result coverage: complete,
+partial, timeout, cancelled, or failed; served revision; exhaustive and
+absence-established flags; truncation; omission count; mode statuses; and
+ranked candidates. Ranked top-k results are explicitly labeled as not
+enumerating all matching facts. Cancel requests set the core cancellation flag;
+a late response from a replaced query is retained as superseded and cannot
+replace the newer current view.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 22 model tests, one
+  headless library render test, and five panel render tests, including:
+  - `recall_session_suppresses_stale_responses_and_cancels_active_work`
+  - `recall_panel_renders_timeout_and_coverage_separately`
+- `cargo test --locked --workspace --all-targets --all-features` — 256
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Limitations: the recall panel uses a fixed lexical budget and keeps results in
+UI-session state rather than durable query records. The worker runs against the
+local workspace; no network cancellation semantics are implied.
+`add-workspace-ui` remains `in_progress` only for the accessibility pass.
+
+Next concrete action: implement task 3.4, keyboard navigation, focus return
+from evidence, meaningful labels, and non-color status cues across panels.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

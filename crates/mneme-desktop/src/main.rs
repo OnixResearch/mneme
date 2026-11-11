@@ -11,10 +11,11 @@ use iced::{Element, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
 use mneme_desktop::model::{
     CheckpointInspection, CheckpointSummary, ClaimInspector, GRAPH_DEFAULT_DEPTH,
-    GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery, PropertyControl, Selection,
-    TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort, UiIntent,
-    WorkspaceController, preview_label, property_text, selection_label,
+    GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery, PropertyControl, RecallRunner,
+    RecallSession, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort,
+    UiError, UiIntent, WorkspaceController, preview_label, property_text, selection_label,
 };
+use mneme_recall::RecallResponse;
 
 fn main() -> iced::Result {
     let config = Config::from_args();
@@ -83,6 +84,10 @@ struct State {
     checkpoints: Vec<CheckpointSummary>,
     checkpoint: Option<CheckpointInspection>,
     checkpoint_message: String,
+    recall: RecallSession,
+    recall_runner: Option<RecallRunner>,
+    recall_query: String,
+    recall_message: String,
     message: String,
     themes: usize,
 }
@@ -132,6 +137,7 @@ impl State {
                 "Open with --workspace DIR --document RECORD_ID --scope project:cedar".to_owned(),
             ),
         };
+        let recall_runner = controller.as_ref().map(WorkspaceController::recall_runner);
         let mut state = State {
             controller,
             editor,
@@ -155,6 +161,10 @@ impl State {
             checkpoints: Vec::new(),
             checkpoint: None,
             checkpoint_message: String::new(),
+            recall: RecallSession::default(),
+            recall_runner,
+            recall_query: String::new(),
+            recall_message: String::new(),
             message,
             themes,
         };
@@ -199,7 +209,10 @@ enum Message {
     TableSort(String),
     TablePrev,
     TableNext,
-    TableCell { row: RecordId, column: String },
+    TableCell {
+        row: RecordId,
+        column: String,
+    },
     TableValue(String),
     CommitTableCell,
     GraphNode(RecordId),
@@ -207,6 +220,14 @@ enum Message {
     InspectClaim(RecordId),
     InspectEvidence(RecordId),
     InspectCheckpoint(RecordId),
+    RecallQuery(String),
+    RunRecall,
+    CancelRecall,
+    RecallFinished {
+        query_id: u64,
+        query: String,
+        result: Box<Result<RecallResponse, String>>,
+    },
     ProposalRationale(String),
     AcceptProposal,
     RejectProposal,
@@ -687,6 +708,55 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 None => state.checkpoint_message = "no workspace is open".to_owned(),
             }
         }
+        Message::RecallQuery(query) => state.recall_query = query,
+        Message::RunRecall => {
+            let Some(runner) = state.recall_runner.clone() else {
+                state.recall_message = "no workspace is open".to_owned();
+                return Task::none();
+            };
+            let query = state.recall_query.trim().to_owned();
+            if query.is_empty() {
+                state.recall_message = "enter a recall query".to_owned();
+                return Task::none();
+            }
+            let (query_id, cancellation) = state.recall.begin(query.clone());
+            state.recall_message = format!("query {query_id} running");
+            let task_query = query.clone();
+            return Task::perform(
+                async move {
+                    runner
+                        .recall(&task_query, 500, cancellation)
+                        .map_err(|error| error.to_string())
+                },
+                move |result| Message::RecallFinished {
+                    query_id,
+                    query,
+                    result: Box::new(result),
+                },
+            );
+        }
+        Message::CancelRecall => {
+            if state.recall.cancel() {
+                state.recall_message = "cancellation requested".to_owned();
+            } else {
+                state.recall_message = "no recall query is running".to_owned();
+            }
+        }
+        Message::RecallFinished {
+            query_id,
+            query,
+            result,
+        } => {
+            let accepted = state
+                .recall
+                .finish(query_id, query, (*result).map_err(UiError::State));
+            if accepted {
+                state.recall_message = format!("query {query_id} finished");
+            } else {
+                state.recall_message =
+                    format!("query {query_id} was superseded and did not replace the active view");
+            }
+        }
         Message::ProposalRationale(rationale) => state.proposal_rationale = rationale,
         Message::AcceptProposal => decide_proposal(state, true),
         Message::RejectProposal => decide_proposal(state, false),
@@ -797,6 +867,7 @@ fn view(state: &State) -> Element<'_, Message> {
             content = content.push(graph_section(state));
             content = content.push(inspector_section(state));
             content = content.push(checkpoint_section(state));
+            content = content.push(recall_section(state));
         }
         let _ = UiIntent::SaveDraft;
     } else {
@@ -1356,6 +1427,102 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
     section.into()
 }
 
+fn recall_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![
+        text("Recall execution").size(18),
+        text("Execution status is separate from ranked result coverage; a top-k result never establishes absence."),
+        row![
+            text_input("recall query", &state.recall_query)
+                .on_input(Message::RecallQuery)
+                .on_submit(Message::RunRecall)
+                .width(420.0),
+            button("Run recall").on_press(Message::RunRecall),
+            button("Cancel").on_press(Message::CancelRecall),
+        ]
+        .spacing(8),
+    ]
+    .spacing(6);
+    if let Some((query_id, query)) = state.recall.active_query() {
+        section = section.push(text(format!(
+            "Execution: running · query {query_id} · {query} · cancellation available"
+        )));
+    }
+    if let Some(outcome) = state.recall.current() {
+        section = section.push(text(format!(
+            "Execution status: {} · query {} · {}",
+            outcome.status.name(),
+            outcome.query_id,
+            outcome.query
+        )));
+        if let Some(error) = &outcome.error {
+            section = section.push(text(format!("Failure: {error}")));
+        }
+        if let Some(response) = &outcome.response {
+            section = section.push(text(format!(
+                "Coverage: served revision {} · exhaustive {} · absence established {} · truncated {} · omissions {}",
+                response.context.served_revision,
+                response.exhaustive,
+                response.absence_established,
+                response.truncated,
+                response.omissions.len()
+            )));
+            let modes = response
+                .modes
+                .iter()
+                .map(|mode| format!("{}:{}", mode.mode.name(), mode.status.name()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !modes.is_empty() {
+                section = section.push(text(format!("Modes: {modes}")));
+            }
+            for candidate in response.candidates.iter().take(5) {
+                let text_value = candidate.text.chars().take(240).collect::<String>();
+                section = section.push(text(format!(
+                    "{} · score {:.3} · independent {} · truncated {} · {}",
+                    candidate.content_kind.name(),
+                    candidate.score,
+                    candidate.independent_support,
+                    candidate.text_truncated,
+                    text_value
+                )));
+            }
+            if response.exhaustive {
+                section = section.push(text(
+                    "The query reports exhaustive results; this is still a ranked recall response.",
+                ));
+            } else {
+                section = section.push(text("Coverage is ranked top-k, not all matching facts."));
+            }
+        }
+    }
+    if !state.recall.superseded().is_empty() {
+        section = section.push(text(
+            "Superseded responses retained (not displayed as current)",
+        ));
+        for outcome in state.recall.superseded() {
+            let coverage = outcome.response.as_ref().map_or_else(
+                || "no response".to_owned(),
+                |response| {
+                    format!(
+                        "revision {} · exhaustive {} · truncated {}",
+                        response.context.served_revision, response.exhaustive, response.truncated
+                    )
+                },
+            );
+            section = section.push(text(format!(
+                "query {} · {} · status {} · {coverage}",
+                outcome.query_id,
+                outcome.query,
+                outcome.status.name()
+            )));
+        }
+    }
+    if !state.recall_message.is_empty() {
+        section = section.push(text(&state.recall_message));
+    }
+    section.into()
+}
+
 fn property_row(property: &PropertyControl) -> Element<'static, Message> {
     let status = if property.editable {
         "editable"
@@ -1402,6 +1569,9 @@ mod tests {
         TableCellMapping, TableColumn, TableColumnKind, TableRow, ViewMetadata,
     };
     use mneme_memory::{AssertionView, Corroboration, Explanation};
+    use mneme_recall::{
+        DataBoundary, RecallContext, RecallExecution, RecallResponse, TemporalMode,
+    };
 
     #[test]
     fn table_panel_renders_bounded_rows_and_computed_cells() {
@@ -1483,6 +1653,10 @@ mod tests {
             checkpoints: Vec::new(),
             checkpoint: None,
             checkpoint_message: String::new(),
+            recall: RecallSession::default(),
+            recall_runner: None,
+            recall_query: String::new(),
+            recall_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1583,6 +1757,10 @@ mod tests {
             checkpoints: Vec::new(),
             checkpoint: None,
             checkpoint_message: String::new(),
+            recall: RecallSession::default(),
+            recall_runner: None,
+            recall_query: String::new(),
+            recall_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1648,6 +1826,10 @@ mod tests {
             checkpoints: Vec::new(),
             checkpoint: None,
             checkpoint_message: String::new(),
+            recall: RecallSession::default(),
+            recall_runner: None,
+            recall_query: String::new(),
+            recall_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1727,6 +1909,10 @@ mod tests {
             }],
             checkpoint: Some(inspection),
             checkpoint_message: String::new(),
+            recall: RecallSession::default(),
+            recall_runner: None,
+            recall_query: String::new(),
+            recall_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1735,6 +1921,72 @@ mod tests {
             surface.render::<()>(checkpoint_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 600);
+        assert!(capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(!capture.blake3().is_empty());
+    }
+
+    #[test]
+    fn recall_panel_renders_timeout_and_coverage_separately() {
+        let scope = parse_scope("project:cedar").expect("scope");
+        let revision = mneme_core::WorkspaceRevisionId::from_bytes([1; 16]);
+        let response = RecallResponse {
+            context: RecallContext {
+                schema_version: 1,
+                scope,
+                requested_revision: revision,
+                served_revision: revision,
+                eligibility_generation: 1,
+                temporal: TemporalMode::Current,
+                index_versions: std::collections::BTreeMap::new(),
+                fusion_policy: "synthetic".to_owned(),
+            },
+            status: RecallExecution::Timeout,
+            modes: Vec::new(),
+            candidates: Vec::new(),
+            exhaustive: false,
+            absence_established: false,
+            truncated: true,
+            omissions: Vec::new(),
+            reason: Some("synthetic timeout".to_owned()),
+            boundary: DataBoundary::default(),
+        };
+        let mut session = RecallSession::default();
+        let (query_id, _) = session.begin("timeout query");
+        assert!(session.finish(query_id, "timeout query", Ok(response)));
+        let state = State {
+            controller: None,
+            editor: text_editor::Content::new(),
+            property_name: String::new(),
+            property_value: String::new(),
+            table: None,
+            table_filter: String::new(),
+            table_sort: None,
+            table_offset: 0,
+            table_limit: 10,
+            table_selection: None,
+            table_value: String::new(),
+            table_message: String::new(),
+            graph: None,
+            graph_selection: None,
+            graph_message: String::new(),
+            claim_inspector: None,
+            claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
+            checkpoints: Vec::new(),
+            checkpoint: None,
+            checkpoint_message: String::new(),
+            recall: session,
+            recall_runner: None,
+            recall_query: "timeout query".to_owned(),
+            recall_message: String::new(),
+            message: "ready".to_owned(),
+            themes: 0,
+        };
+        let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
+        let capture = surface.render::<()>(recall_section(&state).map(|_| ()), &iced::Theme::Light);
+        assert_eq!(capture.width(), 900);
+        assert_eq!(capture.height(), 500);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
     }

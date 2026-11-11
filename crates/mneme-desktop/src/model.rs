@@ -1,17 +1,23 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use mneme_core::{
-    ContentDigest, Lifecycle, RecordId, RecordedTime, Reference, RevisionId, ScopeId, ValidTime,
-    Value, WorkspaceRevisionId, text,
+    ContentDigest, Lifecycle, RecordId, RecordedTime, Reference, RevisionId, ScopeId, Timestamp,
+    ValidTime, Value, WorkspaceRevisionId, text,
 };
 use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_memory::{
     DecisionKind, EvidenceExplanation, Explanation, Memory, MemoryBatch, MemoryError, Policy,
     build_assertion_revision, build_decision,
 };
+use mneme_recall::{RecallExecution, RecallRequest, RecallResponse, RecallService};
 use mneme_store::{
     PublicationOutcome, PublicationState, StoreError, SuppressionMode, Workspace, WorkspaceConfig,
     blob,
@@ -460,6 +466,185 @@ impl CheckpointInspection {
     }
 }
 
+/// Number of superseded recall outcomes retained for audit/display.
+pub const RECALL_SUPERSEDED_LIMIT: usize = 8;
+
+/// One recall result with execution status kept separate from coverage.
+#[derive(Clone, Debug)]
+pub struct RecallOutcome {
+    pub query_id: u64,
+    pub query: String,
+    pub status: RecallExecution,
+    pub response: Option<RecallResponse>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveRecall {
+    query_id: u64,
+    query: String,
+    cancellation: Arc<AtomicBool>,
+}
+
+/// UI-side recall operation slot. A response is accepted only for the currently
+/// active query; superseded responses are retained with their own status.
+#[derive(Clone, Debug, Default)]
+pub struct RecallSession {
+    next_id: u64,
+    active: Option<ActiveRecall>,
+    current: Option<RecallOutcome>,
+    superseded: Vec<RecallOutcome>,
+}
+
+impl RecallSession {
+    /// Start a new query, cancel any previous worker, and return its id/token.
+    pub fn begin(&mut self, query: impl Into<String>) -> (u64, Arc<AtomicBool>) {
+        if let Some(active) = &self.active {
+            active.cancellation.store(true, Ordering::Relaxed);
+        }
+        if let Some(previous) = self.current.take() {
+            self.superseded.push(previous);
+            let excess = self
+                .superseded
+                .len()
+                .saturating_sub(RECALL_SUPERSEDED_LIMIT);
+            if excess > 0 {
+                self.superseded.drain(0..excess);
+            }
+        }
+        self.next_id = self.next_id.saturating_add(1);
+        let query = query.into();
+        let cancellation = Arc::new(AtomicBool::new(false));
+        self.active = Some(ActiveRecall {
+            query_id: self.next_id,
+            query,
+            cancellation: cancellation.clone(),
+        });
+        (self.next_id, cancellation)
+    }
+
+    /// Request cancellation of the active worker. The eventual response still
+    /// carries its own cancelled/timeout status.
+    pub fn cancel(&mut self) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
+        active.cancellation.store(true, Ordering::Relaxed);
+        let query_id = active.query_id;
+        let query = active.query.clone();
+        self.current = Some(RecallOutcome {
+            query_id,
+            query,
+            status: RecallExecution::Cancelled,
+            response: None,
+            error: None,
+        });
+        true
+    }
+
+    /// Accept a response only when it belongs to the active query.
+    pub fn finish(
+        &mut self,
+        query_id: u64,
+        query: impl Into<String>,
+        result: Result<RecallResponse, UiError>,
+    ) -> bool {
+        let query = query.into();
+        let outcome = match result {
+            Ok(response) => RecallOutcome {
+                query_id,
+                query: query.clone(),
+                status: response.status,
+                response: Some(response),
+                error: None,
+            },
+            Err(error) => RecallOutcome {
+                query_id,
+                query,
+                status: RecallExecution::Failed,
+                response: None,
+                error: Some(error.to_string()),
+            },
+        };
+        let accepted = self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.query_id == query_id);
+        if accepted {
+            self.active = None;
+            self.current = Some(outcome);
+        } else {
+            self.superseded.push(outcome);
+            let excess = self
+                .superseded
+                .len()
+                .saturating_sub(RECALL_SUPERSEDED_LIMIT);
+            if excess > 0 {
+                self.superseded.drain(0..excess);
+            }
+        }
+        accepted
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn active_query(&self) -> Option<(u64, &str)> {
+        self.active
+            .as_ref()
+            .map(|active| (active.query_id, active.query.as_str()))
+    }
+
+    pub fn current(&self) -> Option<&RecallOutcome> {
+        self.current.as_ref()
+    }
+
+    pub fn superseded(&self) -> &[RecallOutcome] {
+        &self.superseded
+    }
+}
+
+/// Cloneable recall runner for background UI tasks; it opens its own workspace.
+#[derive(Clone, Debug)]
+pub struct RecallRunner {
+    workspace_root: PathBuf,
+    actor: String,
+    scope: ScopeId,
+}
+
+impl RecallRunner {
+    pub fn recall(
+        &self,
+        query: &str,
+        max_time_ms: u128,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<RecallResponse, UiError> {
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let revision = workspace.current_revision()?;
+        let mut request = RecallRequest::lexical(
+            &self.actor,
+            self.scope.clone(),
+            revision,
+            current_timestamp(),
+            query,
+        );
+        request.max_time_ms = max_time_ms;
+        request.cancellation = Some(cancellation);
+        RecallService::new(&mut workspace)
+            .recall(request)
+            .map_err(|error| UiError::State(error.to_string()))
+    }
+}
+
+fn current_timestamp() -> Timestamp {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    Timestamp::from_nanos(nanos)
+}
+
 /// Shared state identifying one authorized view of canonical data.
 ///
 /// A panel may be cached only with this exact metadata. A revision, scope,
@@ -770,6 +955,15 @@ impl WorkspaceController {
 
     pub fn state(&self) -> &DocumentState {
         &self.state
+    }
+
+    /// A cloneable runner for an off-thread recall query.
+    pub fn recall_runner(&self) -> RecallRunner {
+        RecallRunner {
+            workspace_root: self.workspace_root.clone(),
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+        }
     }
 
     /// Read metadata for a fresh view of the current workspace revision.

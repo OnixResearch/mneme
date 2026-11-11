@@ -300,6 +300,36 @@ the UI reports preconditions and unresolved attempts for a person or agent to
 verify separately. The checkpoint view does not automatically reconstruct an
 external tool's environment.
 
+## Recall execution, cancellation, and stale responses (task 3.3)
+
+The native UI has an off-thread lexical recall panel with an explicit query,
+Run, Cancel, and a 500 ms candidate-generation budget. `RecallRunner` opens its
+own workspace handle; `RecallSession` assigns a monotonically increasing query
+id and an `Arc<AtomicBool>` cancellation token. The recall request gives the
+same token to the core `RecallService`, which can return complete, partial,
+timeout, cancelled, or failed execution status.
+
+Execution status is displayed separately from result coverage. The panel shows
+the served revision, exhaustive flag, absence-established flag, truncation,
+omission count, mode statuses, and ranked candidates. A ranked top-k result is
+labeled as not enumerating all matching facts; a successful result does not
+become an absence claim.
+
+Cancellation is available while a query is active. Starting a new query
+cancels the previous token, retains the previous outcome in the bounded
+superseded list, and accepts only a response whose query id is still active.
+A late response from a replaced query is stored as superseded with its own
+status/coverage/revision and cannot replace the newer current view.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 3.3 | Async recall runner, bounded execution status, separate coverage, cancellation token, active-query acceptance, superseded response retention | `recall_session_suppresses_stale_responses_and_cancels_active_work`; `recall_panel_renders_timeout_and_coverage_separately` | passed |
+
+Known limits: the current panel runs a lexical query with a fixed 500 ms budget
+and shows the first five ranked candidates; query results are UI-session state,
+not durable records. The background runner uses the local workspace and does
+not provide network cancellation semantics.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
@@ -307,8 +337,7 @@ external tool's environment.
 - Native Iced accessibility metadata is not available in this pinned fork; the
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
-- Execution coverage and complete
-  public-screen effects are task 3. Do not
+- Complete accessibility and public-screen effects remain task 3.4. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are
   implemented and evidenced.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault

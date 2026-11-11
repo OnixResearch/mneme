@@ -5,17 +5,19 @@ use std::path::{Path, PathBuf};
 
 use mneme_core::{
     RecordId, Reference, RevisionId, ScopeClass, ScopeId, SourceSpan, Symbol, Timestamp, ValidTime,
-    Value,
+    Value, WorkspaceRevisionId,
 };
 use mneme_desktop::model::{
-    ClaimInspector, DraftStore, GraphQuery, OrderingCoverage, ProjectionId, Selection, TableFilter,
-    TableQuery, TableSort, UiError, UiIntent, WorkspaceController, preview_label, property_text,
+    ClaimInspector, DraftStore, GraphQuery, OrderingCoverage, ProjectionId, RecallSession,
+    Selection, TableFilter, TableQuery, TableSort, UiError, UiIntent, WorkspaceController,
+    preview_label, property_text,
 };
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_memory::{
     Memory, MemoryBatch, Origin, Stance, SupportRelation, build_checkpoint, build_episode,
     build_evidence, build_proposed_assertion,
 };
+use mneme_recall::{DataBoundary, RecallContext, RecallExecution, RecallResponse, TemporalMode};
 use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
 use mneme_store::{
     CommitCommand, FaultAt, FaultPoint, FixedClock, NoFaults, Workspace, WorkspaceConfig, blob,
@@ -404,6 +406,30 @@ fn add_claim(root: &Path, document: RecordId) -> ClaimFixture {
         source: source.source,
         source_revision: source.revision,
         excerpt,
+    }
+}
+
+fn recall_response(status: RecallExecution) -> RecallResponse {
+    RecallResponse {
+        context: RecallContext {
+            schema_version: 1,
+            scope: scope(),
+            requested_revision: WorkspaceRevisionId::from_bytes([1; 16]),
+            served_revision: WorkspaceRevisionId::from_bytes([1; 16]),
+            eligibility_generation: 1,
+            temporal: TemporalMode::Current,
+            index_versions: std::collections::BTreeMap::new(),
+            fusion_policy: "synthetic".to_owned(),
+        },
+        status,
+        modes: Vec::new(),
+        candidates: Vec::new(),
+        exhaustive: false,
+        absence_established: false,
+        truncated: !matches!(status, RecallExecution::Complete),
+        omissions: Vec::new(),
+        reason: Some(format!("synthetic {}", status.name())),
+        boundary: DataBoundary::default(),
     }
 }
 
@@ -1299,4 +1325,53 @@ fn checkpoint_resume_separates_states_and_never_executes_an_attempt() {
     assert!(after.revision_changed);
     assert_eq!(after.unresolved_attempts, vec![fixture.attempt]);
     assert_eq!(controller.state().revision, before);
+}
+
+#[test]
+fn recall_session_suppresses_stale_responses_and_cancels_active_work() {
+    let mut session = RecallSession::default();
+    let (old_id, old_token) = session.begin("old query");
+    let (new_id, _new_token) = session.begin("new query");
+    assert!(old_token.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!session.finish(
+        old_id,
+        "old query",
+        Ok(recall_response(RecallExecution::Timeout)),
+    ));
+    assert!(session.current().is_none());
+    assert_eq!(session.superseded().len(), 1);
+    assert_eq!(session.superseded()[0].status, RecallExecution::Timeout);
+    assert!(session.finish(
+        new_id,
+        "new query",
+        Ok(recall_response(RecallExecution::Partial)),
+    ));
+    assert_eq!(
+        session.current().expect("current").status,
+        RecallExecution::Partial
+    );
+    assert_eq!(session.current().expect("current").query, "new query");
+
+    let (cancel_id, cancel_token) = session.begin("cancel me");
+    assert!(session.cancel());
+    assert!(cancel_token.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        session.current().expect("cancelled view").status,
+        RecallExecution::Cancelled
+    );
+    let (newer_id, _newer_token) = session.begin("newer query");
+    assert!(!session.finish(
+        cancel_id,
+        "cancel me",
+        Err(UiError::State("late cancelled worker".to_owned())),
+    ));
+    assert!(session.finish(
+        newer_id,
+        "newer query",
+        Ok(recall_response(RecallExecution::Complete)),
+    ));
+    assert_eq!(
+        session.current().expect("newer current").query,
+        "newer query"
+    );
 }
