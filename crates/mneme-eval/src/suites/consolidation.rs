@@ -1,40 +1,22 @@
 //! Consolidation evaluation suites over the real proposal/acceptance types.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use mneme_consolidation::generator::Extractor;
 
-use mneme_consolidation::commands::{
-    AcceptanceCommand, AcceptanceState, ConflictKind, ProposalRegistry, SourceState,
-};
-use mneme_consolidation::generator::{
-    DeterministicGenerator, ExtractedClaim, Extractor, GeneratorInput, generate_extracted,
-    record_support_review,
-};
-use mneme_consolidation::job::{JobControl, JobRunner};
-use mneme_consolidation::{
-    ConsolidationFixture, InputKey, JobStatus, ProposalAuthority, ProposalDisposition,
-    ProposalOperation, SupersessionBasis, SupersessionProposal, SupportOutcome, SupportReview,
-    validate_proposal_against_batch,
-};
-use mneme_core::{RecordId, RevisionId, SourceSpan, Value};
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-
-fn fixture() -> Result<ConsolidationFixture, String> {
+fn fixture() -> Result<mneme_consolidation::ConsolidationFixture, String> {
     mneme_consolidation::fixture()
 }
 
-fn source_key() -> InputKey {
-    InputKey {
-        record_id: RecordId::from_bytes([0x20; 16]),
-        revision_id: RevisionId::from_bytes([0x21; 16]),
+fn source_key() -> mneme_consolidation::InputKey {
+    mneme_consolidation::InputKey {
+        record_id: mneme_core::RecordId::from_bytes([0x20; 16]),
+        revision_id: mneme_core::RevisionId::from_bytes([0x21; 16]),
     }
 }
 
-fn state(fixture: &ConsolidationFixture, pruned: bool) -> AcceptanceState {
+fn state(
+    fixture: &mneme_consolidation::ConsolidationFixture,
+    pruned: bool,
+) -> mneme_consolidation::commands::AcceptanceState {
     let sources = fixture
         .job
         .batch
@@ -43,61 +25,69 @@ fn state(fixture: &ConsolidationFixture, pruned: bool) -> AcceptanceState {
         .map(|unit| {
             let digest = format!("sha256:{}", unit.key.record_id.to_hex());
             let status = if pruned && unit.key == source_key() {
-                SourceState::Pruned { digest }
+                mneme_consolidation::commands::SourceState::Pruned { digest }
             } else {
-                SourceState::Retained { digest }
+                mneme_consolidation::commands::SourceState::Retained { digest }
             };
             (unit.key, status)
         })
         .collect();
-    AcceptanceState {
+    mneme_consolidation::commands::AcceptanceState {
         scope: fixture.job.scope.clone(),
         base_revision: fixture.job.base_revision,
         eligibility_generation: fixture.job.batch.eligibility_generation,
-        forgotten: BTreeSet::new(),
-        targets: BTreeMap::new(),
+        forgotten: std::collections::BTreeSet::new(),
+        targets: std::collections::BTreeMap::new(),
         sources,
     }
 }
 
 fn registry(
-    fixture: &ConsolidationFixture,
+    fixture: &mneme_consolidation::ConsolidationFixture,
     proposal: &mneme_consolidation::ConsolidationProposal,
     pruned: bool,
-) -> Result<ProposalRegistry, String> {
+) -> Result<mneme_consolidation::commands::ProposalRegistry, String> {
     let state = state(fixture, pruned);
-    let mut registry = ProposalRegistry::new(state.clone());
+    let mut registry = mneme_consolidation::commands::ProposalRegistry::new(state.clone());
     registry.register(proposal.clone(), 1, state)?;
     Ok(registry)
 }
 
-fn acceptance(registry: &ProposalRegistry, id: &str) -> Result<AcceptanceCommand, String> {
+fn acceptance(
+    registry: &mneme_consolidation::commands::ProposalRegistry,
+    id: &str,
+) -> Result<mneme_consolidation::commands::AcceptanceCommand, String> {
     let inspection = registry
         .inspect("proposal-summary")
         .map_err(|error| error.to_string())?;
-    Ok(AcceptanceCommand {
+    Ok(mneme_consolidation::commands::AcceptanceCommand {
         idempotency_key: id.to_owned(),
         proposal_id: "proposal-summary".to_owned(),
         proposal_revision: 1,
         expected: inspection.expected,
-        decision: RecordId::from_bytes([0x50; 16]),
+        decision: mneme_core::RecordId::from_bytes([0x50; 16]),
     })
 }
 
-fn summary_proposal(fixture: &ConsolidationFixture) -> mneme_consolidation::ConsolidationProposal {
+fn summary_proposal(
+    fixture: &mneme_consolidation::ConsolidationFixture,
+) -> mneme_consolidation::ConsolidationProposal {
     fixture.proposals[0].clone()
 }
 
 struct UnsupportedExtractor;
 
 impl Extractor for UnsupportedExtractor {
-    fn extract(&self, _input: &GeneratorInput) -> Result<Vec<ExtractedClaim>, String> {
-        Ok(vec![ExtractedClaim {
+    fn extract(
+        &self,
+        _input: &mneme_consolidation::generator::GeneratorInput,
+    ) -> Result<Vec<mneme_consolidation::generator::ExtractedClaim>, String> {
+        Ok(vec![mneme_consolidation::generator::ExtractedClaim {
             claim_id: "unsupported-storage".to_owned(),
-            subject: RecordId::from_bytes([0x10; 16]),
+            subject: mneme_core::RecordId::from_bytes([0x10; 16]),
             predicate: "storage-engine".to_owned(),
-            value: Value::string("PostgreSQL"),
-            span: match SourceSpan::new(23, 28) {
+            value: mneme_core::Value::string("PostgreSQL"),
+            span: match mneme_core::SourceSpan::new(23, 28) {
                 Ok(span) => span,
                 Err(error) => return Err(error.to_owned()),
             },
@@ -106,61 +96,71 @@ impl Extractor for UnsupportedExtractor {
     }
 }
 
-fn run_summary(case: &Case) -> Result<(), String> {
+fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     match case.expect.as_str() {
         "supported-extraction-preserves-evidence" => {
-            let input = GeneratorInput {
+            let input = mneme_consolidation::generator::GeneratorInput {
                 key: source_key(),
                 text: "The Cedar project uses SQLite.".to_owned(),
-                span: SourceSpan::new(0, 29).ok(),
+                span: mneme_core::SourceSpan::new(0, 29).ok(),
             };
-            let proposals = DeterministicGenerator.generate(
+            let proposals = mneme_consolidation::generator::DeterministicGenerator.generate(
                 &fixture.job,
                 &fixture.job.batch,
                 std::slice::from_ref(&input),
             )?;
             let proposal = proposals.first().ok_or("missing summary")?;
-            validate_proposal_against_batch(proposal, &fixture.job.batch)?;
+            mneme_consolidation::validate_proposal_against_batch(proposal, &fixture.job.batch)?;
             let premise = proposal.premises.first().ok_or("missing premise")?;
             if premise.record_id != input.key.record_id
                 || premise.revision_id != input.key.revision_id
                 || !premise.ancestry_roots.contains(&input.key)
-                || !matches!(proposal.operation, ProposalOperation::Summary(_))
+                || !matches!(
+                    proposal.operation,
+                    mneme_consolidation::ProposalOperation::Summary(_)
+                )
             {
                 return Err("summary lost exact source ancestry".to_owned());
             }
-            if proposal.support.outcome != SupportOutcome::UnsupportedHypothesis
-                || !matches!(proposal.disposition, ProposalDisposition::Pending)
+            if proposal.support.outcome
+                != mneme_consolidation::SupportOutcome::UnsupportedHypothesis
+                || !matches!(
+                    proposal.disposition,
+                    mneme_consolidation::ProposalDisposition::Pending
+                )
             {
                 return Err("deterministic extraction was treated as reviewed".to_owned());
             }
             Ok(())
         }
         "unsupported-detail-cannot-be-certified" => {
-            let input = GeneratorInput {
+            let input = mneme_consolidation::generator::GeneratorInput {
                 key: source_key(),
                 text: "The Cedar project uses SQLite.".to_owned(),
-                span: SourceSpan::new(0, 29).ok(),
+                span: mneme_core::SourceSpan::new(0, 29).ok(),
             };
-            let mut proposal = generate_extracted(
+            let mut proposal = mneme_consolidation::generator::generate_extracted(
                 &fixture.job,
                 &fixture.job.batch,
                 std::slice::from_ref(&input),
                 &UnsupportedExtractor,
             )?
             .remove(0);
-            record_support_review(
+            mneme_consolidation::generator::record_support_review(
                 &mut proposal,
-                SupportReview {
+                mneme_consolidation::SupportReview {
                     actor: "evaluation-reviewer".to_owned(),
                     policy: "semantic-support/v1".to_owned(),
-                    outcome: SupportOutcome::Rejected,
+                    outcome: mneme_consolidation::SupportOutcome::Rejected,
                     detail: "cited bytes say SQLite, not PostgreSQL".to_owned(),
                 },
             )?;
-            if proposal.support.outcome != SupportOutcome::Rejected
-                || !matches!(proposal.disposition, ProposalDisposition::Pending)
+            if proposal.support.outcome != mneme_consolidation::SupportOutcome::Rejected
+                || !matches!(
+                    proposal.disposition,
+                    mneme_consolidation::ProposalDisposition::Pending
+                )
             {
                 return Err("unsupported detail was promoted".to_owned());
             }
@@ -175,20 +175,23 @@ fn run_summary(case: &Case) -> Result<(), String> {
                 .batch
                 .units
                 .iter()
-                .map(|unit| GeneratorInput {
+                .map(|unit| mneme_consolidation::generator::GeneratorInput {
                     key: unit.key,
                     text: format!("reviewed evidence {}", unit.key.record_id.to_hex()),
                     span: None,
                 })
                 .collect::<Vec<_>>();
-            let control = JobControl::new();
-            let mut runner = JobRunner::start(fixture.job.clone())?;
+            let control = mneme_consolidation::job::JobControl::new();
+            let mut runner = mneme_consolidation::job::JobRunner::start(fixture.job.clone())?;
             let first = runner.process_summary(&inputs[0], &control, 10)?;
-            if first.is_empty() || runner.progress().status != JobStatus::Partial {
+            if first.is_empty()
+                || runner.progress().status != mneme_consolidation::JobStatus::Partial
+            {
                 return Err("partial run did not retain a proposal".to_owned());
             }
             let progress = runner.progress().clone();
-            let mut resumed = JobRunner::resume(fixture.job.clone(), progress)?;
+            let mut resumed =
+                mneme_consolidation::job::JobRunner::resume(fixture.job.clone(), progress)?;
             if !resumed
                 .process_summary(&inputs[0], &control, 10)?
                 .is_empty()
@@ -196,7 +199,7 @@ fn run_summary(case: &Case) -> Result<(), String> {
                 return Err("retry duplicated a partial-run proposal".to_owned());
             }
             resumed.process_summary(&inputs[1], &control, 10)?;
-            if resumed.progress().status != JobStatus::Complete
+            if resumed.progress().status != mneme_consolidation::JobStatus::Complete
                 || resumed.progress().completed.len() != inputs.len()
                 || resumed.progress().proposal_ids.len() != inputs.len()
             {
@@ -210,7 +213,7 @@ fn run_summary(case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_promotion(case: &Case) -> Result<(), String> {
+fn run_promotion(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     let proposal = summary_proposal(&fixture);
     match case.expect.as_str() {
@@ -226,7 +229,7 @@ fn run_promotion(case: &Case) -> Result<(), String> {
             let inspection = registry.inspect("proposal-summary")?;
             if !matches!(
                 inspection.proposal.disposition,
-                ProposalDisposition::Accepted { .. }
+                mneme_consolidation::ProposalDisposition::Accepted { .. }
             ) || inspection.proposal_revision != 2
             {
                 return Err("acceptance did not update the proposal exactly once".to_owned());
@@ -241,7 +244,7 @@ fn run_promotion(case: &Case) -> Result<(), String> {
             if !matches!(
                 outcome,
                 mneme_consolidation::commands::CommandOutcome::Conflict {
-                    kind: ConflictKind::StaleBase,
+                    kind: mneme_consolidation::commands::ConflictKind::StaleBase,
                     ..
                 }
             ) {
@@ -266,13 +269,15 @@ fn run_promotion(case: &Case) -> Result<(), String> {
         }
         "later-ingestion-does-not-supersede-authored" => {
             let mut proposal = proposal;
-            proposal.operation = ProposalOperation::Supersession(SupersessionProposal {
-                prior: RecordId::from_bytes([0x40; 16]),
-                prior_authority: ProposalAuthority::Authored,
-                replacement: Value::string("PostgreSQL"),
-                reason: "newer import".to_owned(),
-                basis: SupersessionBasis::LaterIngestion,
-            });
+            proposal.operation = mneme_consolidation::ProposalOperation::Supersession(
+                mneme_consolidation::SupersessionProposal {
+                    prior: mneme_core::RecordId::from_bytes([0x40; 16]),
+                    prior_authority: mneme_consolidation::ProposalAuthority::Authored,
+                    replacement: mneme_core::Value::string("PostgreSQL"),
+                    reason: "newer import".to_owned(),
+                    basis: mneme_consolidation::SupersessionBasis::LaterIngestion,
+                },
+            );
             if proposal.validate().is_ok() {
                 return Err("later ingestion superseded an authored assertion".to_owned());
             }
@@ -284,7 +289,7 @@ fn run_promotion(case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_invalidation(case: &Case) -> Result<(), String> {
+fn run_invalidation(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     let proposal = summary_proposal(&fixture);
     match case.expect.as_str() {
@@ -295,7 +300,7 @@ fn run_invalidation(case: &Case) -> Result<(), String> {
             if !matches!(
                 outcome,
                 mneme_consolidation::commands::CommandOutcome::Conflict {
-                    kind: ConflictKind::ForgottenSource,
+                    kind: mneme_consolidation::commands::ConflictKind::ForgottenSource,
                     ..
                 }
             ) {
@@ -309,7 +314,7 @@ fn run_invalidation(case: &Case) -> Result<(), String> {
             if !matches!(
                 outcome,
                 mneme_consolidation::commands::CommandOutcome::Conflict {
-                    kind: ConflictKind::PrunedSource,
+                    kind: mneme_consolidation::commands::ConflictKind::PrunedSource,
                     ..
                 }
             ) {
@@ -334,43 +339,49 @@ fn run_invalidation(case: &Case) -> Result<(), String> {
 }
 
 fn load_and_run(
-    _root: &Path,
-    fixtures: &[ResolvedFixture],
-    run: fn(&Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    _root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+    run: fn(&crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run(&case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run(&case)));
         }
     }
-    Ok(SuiteOutcome::from_cases("", "", outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases("", "", outcomes))
 }
 
 fn run_suite(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
-    run: fn(&Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    run: fn(&crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcome = load_and_run(root, fixtures, run)?;
     outcome.id = suite.to_owned();
     outcome.capability = "memory-consolidation".to_owned();
     Ok(outcome)
 }
 
-pub fn summary(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn summary(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "consolidation/summary", run_summary)
 }
 
-pub fn promotion(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn promotion(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "consolidation/promotion", run_promotion)
 }
 
 pub fn invalidation(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
-) -> Result<SuiteOutcome, HarnessError> {
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     run_suite(
         root,
         fixtures,

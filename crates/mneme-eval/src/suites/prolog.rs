@@ -3,68 +3,48 @@
 
 //! Prolog capability, cancellation, and proposal conformance suites.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-
-use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, WorkspaceRevisionId};
-use mneme_datalog::{BuildContext, Coverage, CoverageStatus, ExecutionStatus, QueryResult};
-use mneme_memory::MemoryView;
-use mneme_prolog::image::build_input_image;
-use mneme_prolog::plan::{
-    PlanAcceptanceCommand, PlanConflictKind, PlanOutcome, PlanRegistry, PlanSourceState, PlanState,
-};
-use mneme_prolog::worker::{WorkerControl, WorkerLimits, WorkerStatus, run_worker};
-use mneme_prolog::{
-    Atom, CapabilityError, CapabilityMetadata, CapabilityState, EngineIdentity, Feature,
-    PlanAction, PlanProposal, Premise, PremiseAvailability, ProfileLimits, PrologRequest,
-    RequestLimits, Term, TermProfile,
-};
-use mneme_store::{Workspace, WorkspaceConfig};
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-
-fn scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
+fn scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn other_scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "birch").expect("scope")
+fn other_scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
 }
 
-fn revision() -> WorkspaceRevisionId {
-    WorkspaceRevisionId::from_bytes([0xb0; 16])
+fn revision() -> mneme_core::WorkspaceRevisionId {
+    mneme_core::WorkspaceRevisionId::from_bytes([0xb0; 16])
 }
 
-fn source() -> (RecordId, RevisionId) {
+fn source() -> (mneme_core::RecordId, mneme_core::RevisionId) {
     (
-        RecordId::from_bytes([0x20; 16]),
-        RevisionId::from_bytes([0x21; 16]),
+        mneme_core::RecordId::from_bytes([0x20; 16]),
+        mneme_core::RevisionId::from_bytes([0x21; 16]),
     )
 }
 
-fn metadata() -> CapabilityMetadata {
-    CapabilityMetadata {
+fn metadata() -> mneme_prolog::CapabilityMetadata {
+    mneme_prolog::CapabilityMetadata {
         adapter_version: "1".to_owned(),
         profile: "positive-minimal/v1".to_owned(),
-        engine: Some(EngineIdentity {
+        engine: Some(mneme_prolog::EngineIdentity {
             name: "fake".to_owned(),
             version: "1".to_owned(),
             source_revision: "test".to_owned(),
         }),
-        state: CapabilityState::Enabled,
-        features: BTreeSet::from([Feature::PositiveQuery]),
-        allowed_predicates: BTreeSet::from(["path".to_owned(), "member".to_owned()]),
-        limits: ProfileLimits {
+        state: mneme_prolog::CapabilityState::Enabled,
+        features: std::collections::BTreeSet::from([mneme_prolog::Feature::PositiveQuery]),
+        allowed_predicates: std::collections::BTreeSet::from([
+            "path".to_owned(),
+            "member".to_owned(),
+        ]),
+        limits: mneme_prolog::ProfileLimits {
             max_time_ms: 1000,
             max_solutions: 8,
             max_output_bytes: 128,
             max_term_depth: 4,
             max_rule_count: 4,
         },
-        terms: TermProfile {
+        terms: mneme_prolog::TermProfile {
             max_depth: 4,
             max_collection: 8,
             references_allowed: false,
@@ -72,21 +52,23 @@ fn metadata() -> CapabilityMetadata {
     }
 }
 
-fn request(features: BTreeSet<Feature>) -> PrologRequest {
-    PrologRequest {
+fn request(
+    features: std::collections::BTreeSet<mneme_prolog::Feature>,
+) -> mneme_prolog::PrologRequest {
+    mneme_prolog::PrologRequest {
         actor: "agent".to_owned(),
         scope: scope(),
         revision: revision(),
         eligibility_generation: 0,
         image_digest: "sha256:image".to_owned(),
-        goal: Atom {
+        goal: mneme_prolog::Atom {
             predicate: "path".to_owned(),
-            terms: vec![Term::String("a".to_owned())],
+            terms: vec![mneme_prolog::Term::String("a".to_owned())],
         },
         rules: Vec::new(),
         assumptions: Vec::new(),
         features,
-        limits: RequestLimits {
+        limits: mneme_prolog::RequestLimits {
             max_time_ms: 100,
             max_solutions: 2,
             max_output_bytes: 64,
@@ -94,7 +76,7 @@ fn request(features: BTreeSet<Feature>) -> PrologRequest {
     }
 }
 
-fn fake_engine(body: &str) -> Result<(tempfile::TempDir, PathBuf), String> {
+fn fake_engine(body: &str) -> Result<(tempfile::TempDir, std::path::PathBuf), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = temp.path().join("fake-engine");
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).map_err(|error| error.to_string())?;
@@ -107,20 +89,21 @@ fn fake_engine(body: &str) -> Result<(tempfile::TempDir, PathBuf), String> {
     Ok((temp, path))
 }
 
-fn baseline_workspace() -> Result<(tempfile::TempDir, Workspace), String> {
+fn baseline_workspace() -> Result<(tempfile::TempDir, mneme_store::Workspace), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let workspace = Workspace::create(temp.path(), WorkspaceConfig::default())
-        .map_err(|error| error.to_string())?;
+    let workspace =
+        mneme_store::Workspace::create(temp.path(), mneme_store::WorkspaceConfig::default())
+            .map_err(|error| error.to_string())?;
     Ok((temp, workspace))
 }
 
 fn query_result(
-    requested: WorkspaceRevisionId,
-    served: WorkspaceRevisionId,
+    requested: mneme_core::WorkspaceRevisionId,
+    served: mneme_core::WorkspaceRevisionId,
     generation: u64,
-) -> QueryResult {
-    QueryResult {
-        context: BuildContext {
+) -> mneme_datalog::QueryResult {
+    mneme_datalog::QueryResult {
+        context: mneme_datalog::BuildContext {
             requested_revision: requested,
             served_revision: served,
             scope: scope(),
@@ -130,10 +113,10 @@ fn query_result(
             projection_build_id: "build-1".to_owned(),
             eligibility_generation: generation,
         },
-        status: ExecutionStatus::Complete,
-        coverage: vec![Coverage {
+        status: mneme_datalog::ExecutionStatus::Complete,
+        coverage: vec![mneme_datalog::Coverage {
             predicate: "path".to_owned(),
-            status: CoverageStatus::Complete,
+            status: mneme_datalog::CoverageStatus::Complete,
             reason: None,
         }],
         rows: Vec::new(),
@@ -147,69 +130,73 @@ fn query_result(
     }
 }
 
-fn plan() -> PlanProposal {
+fn plan() -> mneme_prolog::PlanProposal {
     let (record, source_revision) = source();
-    PlanProposal {
+    mneme_prolog::PlanProposal {
         id: "plan-1".to_owned(),
         base_revision: revision(),
         scope: scope(),
-        actions: vec![PlanAction {
+        actions: vec![mneme_prolog::PlanAction {
             action: "write-file".to_owned(),
-            parameters: BTreeMap::new(),
+            parameters: std::collections::BTreeMap::new(),
         }],
         preconditions: Vec::new(),
-        assumptions: BTreeSet::new(),
-        evidence: vec![Premise {
+        assumptions: std::collections::BTreeSet::new(),
+        evidence: vec![mneme_prolog::Premise {
             record_id: record,
             revision_id: source_revision,
             span: None,
             derivation: None,
-            ancestry_roots: BTreeSet::from([(record, source_revision)]),
-            availability: PremiseAvailability::Retained,
+            ancestry_roots: std::collections::BTreeSet::from([(record, source_revision)]),
+            availability: mneme_prolog::PremiseAvailability::Retained,
         }],
         expected_effects: vec!["file-created".to_owned()],
     }
 }
 
-fn plan_state() -> PlanState {
+fn plan_state() -> mneme_prolog::plan::PlanState {
     let (record, source_revision) = source();
-    PlanState {
+    mneme_prolog::plan::PlanState {
         scope: scope(),
         base_revision: revision(),
-        preconditions: BTreeSet::from(["workspace-clean".to_owned()]),
-        sources: BTreeMap::from([(
+        preconditions: std::collections::BTreeSet::from(["workspace-clean".to_owned()]),
+        sources: std::collections::BTreeMap::from([(
             (record, source_revision),
-            PlanSourceState::Retained {
+            mneme_prolog::plan::PlanSourceState::Retained {
                 digest: "sha256:source".to_owned(),
             },
         )]),
-        forgotten: BTreeSet::new(),
+        forgotten: std::collections::BTreeSet::new(),
     }
 }
 
-fn plan_command() -> PlanAcceptanceCommand {
-    PlanAcceptanceCommand {
+fn plan_command() -> mneme_prolog::plan::PlanAcceptanceCommand {
+    mneme_prolog::plan::PlanAcceptanceCommand {
         idempotency_key: "accept-plan".to_owned(),
         plan_id: "plan-1".to_owned(),
         plan_revision: 1,
         expected: plan_state(),
-        decision: RecordId::from_bytes([0x60; 16]),
+        decision: mneme_core::RecordId::from_bytes([0x60; 16]),
     }
 }
 
-fn plan_registry() -> PlanRegistry {
-    let mut registry = PlanRegistry::new(plan_state());
+fn plan_registry() -> mneme_prolog::plan::PlanRegistry {
+    let mut registry = mneme_prolog::plan::PlanRegistry::new(plan_state());
     registry
         .register(plan(), 1, plan_state())
         .expect("register");
     registry
 }
 
-fn run_bounds(case: &Case) -> Result<(), String> {
+fn run_bounds(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "disabled-capability-preserves-baseline" => {
-            let metadata = CapabilityMetadata::disabled("Prolog disabled");
-            assert!(metadata.ensure_request(&request(BTreeSet::new())).is_err());
+            let metadata = mneme_prolog::CapabilityMetadata::disabled("Prolog disabled");
+            assert!(
+                metadata
+                    .ensure_request(&request(std::collections::BTreeSet::new()))
+                    .is_err()
+            );
             let (_temp, workspace) = baseline_workspace()?;
             if workspace.status().is_err() || workspace.snapshot().is_err() {
                 return Err("baseline workspace failed while Prolog was disabled".to_owned());
@@ -218,21 +205,25 @@ fn run_bounds(case: &Case) -> Result<(), String> {
         }
         "allowlist-and-finite-terms-enforced" => {
             let metadata = metadata();
-            let mut request = request(BTreeSet::from([Feature::PositiveQuery]));
+            let mut request = request(std::collections::BTreeSet::from([
+                mneme_prolog::Feature::PositiveQuery,
+            ]));
             request.goal.predicate = "open".to_owned();
             if !matches!(
                 metadata.ensure_request(&request),
-                Err(CapabilityError::DisallowedPredicate(_))
+                Err(mneme_prolog::CapabilityError::DisallowedPredicate(_))
             ) {
                 return Err("effectful goal was allowed".to_owned());
             }
             request.goal.predicate = "path".to_owned();
-            request.goal.terms = vec![Term::List(vec![Term::List(vec![Term::List(vec![
-                Term::List(vec![Term::Integer(1)]),
-            ])])])];
+            request.goal.terms = vec![mneme_prolog::Term::List(vec![mneme_prolog::Term::List(
+                vec![mneme_prolog::Term::List(vec![mneme_prolog::Term::List(
+                    vec![mneme_prolog::Term::Integer(1)],
+                )])],
+            )])];
             if !matches!(
                 metadata.ensure_request(&request),
-                Err(CapabilityError::LimitExceeded(_))
+                Err(mneme_prolog::CapabilityError::LimitExceeded(_))
             ) {
                 return Err("oversized term was allowed".to_owned());
             }
@@ -244,17 +235,23 @@ fn run_bounds(case: &Case) -> Result<(), String> {
             let generation = workspace
                 .eligibility_generation()
                 .map_err(|e| e.to_string())?;
-            let view = MemoryView::new(
+            let view = mneme_memory::MemoryView::new(
                 workspace.snapshot().map_err(|e| e.to_string())?,
                 workspace.root(),
             );
             let mixed = query_result(
                 current,
-                WorkspaceRevisionId::from_bytes([0x99; 16]),
+                mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]),
                 generation,
             );
             if !matches!(
-                build_input_image(&view, &scope(), current, generation, vec![mixed]),
+                mneme_prolog::image::build_input_image(
+                    &view,
+                    &scope(),
+                    current,
+                    generation,
+                    vec![mixed]
+                ),
                 Err(mneme_prolog::image::ImageError::ContextMismatch(_))
             ) {
                 return Err("mixed-revision image was admitted".to_owned());
@@ -263,11 +260,13 @@ fn run_bounds(case: &Case) -> Result<(), String> {
         }
         "cross-engine-callback-denied" => {
             let metadata = metadata();
-            let mut request = request(BTreeSet::from([Feature::PositiveQuery]));
+            let mut request = request(std::collections::BTreeSet::from([
+                mneme_prolog::Feature::PositiveQuery,
+            ]));
             request.goal.predicate = "datalog".to_owned();
             if !matches!(
                 metadata.ensure_request(&request),
-                Err(CapabilityError::DisallowedPredicate(_))
+                Err(mneme_prolog::CapabilityError::DisallowedPredicate(_))
             ) {
                 return Err("cross-engine callback predicate was allowed".to_owned());
             }
@@ -278,60 +277,66 @@ fn run_bounds(case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_cancellation(case: &Case) -> Result<(), String> {
+fn run_cancellation(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "worker-timeout-is-qualified" => {
             let (_temp, engine) = fake_engine("sleep 10")?;
-            let outcome = run_worker(
+            let outcome = mneme_prolog::worker::run_worker(
                 &engine,
                 &metadata(),
-                &request(BTreeSet::from([Feature::PositiveQuery])),
-                &WorkerControl::new(),
-                WorkerLimits {
+                &request(std::collections::BTreeSet::from([
+                    mneme_prolog::Feature::PositiveQuery,
+                ])),
+                &mneme_prolog::worker::WorkerControl::new(),
+                mneme_prolog::worker::WorkerLimits {
                     max_wall_ms: 20,
                     max_output_bytes: 8,
                 },
             )
             .map_err(|error| error.to_string())?;
-            if outcome.status != WorkerStatus::Timeout {
+            if outcome.status != mneme_prolog::worker::WorkerStatus::Timeout {
                 return Err(format!("unexpected timeout status: {outcome:?}"));
             }
             Ok(())
         }
         "worker-cancellation-is-qualified" => {
             let (_temp, engine) = fake_engine("sleep 10")?;
-            let control = WorkerControl::new();
+            let control = mneme_prolog::worker::WorkerControl::new();
             control.cancel();
-            let outcome = run_worker(
+            let outcome = mneme_prolog::worker::run_worker(
                 &engine,
                 &metadata(),
-                &request(BTreeSet::from([Feature::PositiveQuery])),
+                &request(std::collections::BTreeSet::from([
+                    mneme_prolog::Feature::PositiveQuery,
+                ])),
                 &control,
-                WorkerLimits {
+                mneme_prolog::worker::WorkerLimits {
                     max_wall_ms: 1000,
                     max_output_bytes: 8,
                 },
             )
             .map_err(|error| error.to_string())?;
-            if outcome.status != WorkerStatus::Cancelled {
+            if outcome.status != mneme_prolog::worker::WorkerStatus::Cancelled {
                 return Err(format!("unexpected cancellation status: {outcome:?}"));
             }
             Ok(())
         }
         "timeout-leaves-baseline-workspace-usable" => {
             let (_engine_temp, engine) = fake_engine("sleep 10")?;
-            let timeout = run_worker(
+            let timeout = mneme_prolog::worker::run_worker(
                 &engine,
                 &metadata(),
-                &request(BTreeSet::from([Feature::PositiveQuery])),
-                &WorkerControl::new(),
-                WorkerLimits {
+                &request(std::collections::BTreeSet::from([
+                    mneme_prolog::Feature::PositiveQuery,
+                ])),
+                &mneme_prolog::worker::WorkerControl::new(),
+                mneme_prolog::worker::WorkerLimits {
                     max_wall_ms: 20,
                     max_output_bytes: 8,
                 },
             )
             .map_err(|error| error.to_string())?;
-            if timeout.status != WorkerStatus::Timeout {
+            if timeout.status != mneme_prolog::worker::WorkerStatus::Timeout {
                 return Err("worker did not time out".to_owned());
             }
             let (_temp, workspace) = baseline_workspace()?;
@@ -344,17 +349,18 @@ fn run_cancellation(case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_proposals(case: &Case) -> Result<(), String> {
+fn run_proposals(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "plan-acceptance-does-not-execute" => {
             let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
             let path = temp.path().join("must-not-exist");
             let mut plan = plan();
             plan.actions[0].action = format!("write-file:{}", path.display());
-            let mut registry = PlanRegistry::new(plan_state());
+            let mut registry = mneme_prolog::plan::PlanRegistry::new(plan_state());
             registry.register(plan, 1, plan_state())?;
             let outcome = registry.accept(plan_command());
-            if !matches!(outcome, PlanOutcome::Accepted { .. }) || path.exists() {
+            if !matches!(outcome, mneme_prolog::plan::PlanOutcome::Accepted { .. }) || path.exists()
+            {
                 return Err(format!("plan acceptance had an effect: {outcome:?}"));
             }
             Ok(())
@@ -364,8 +370,8 @@ fn run_proposals(case: &Case) -> Result<(), String> {
             registry.current.preconditions.insert("changed".to_owned());
             if !matches!(
                 registry.accept(plan_command()),
-                PlanOutcome::Conflict {
-                    kind: PlanConflictKind::ChangedPreconditions,
+                mneme_prolog::plan::PlanOutcome::Conflict {
+                    kind: mneme_prolog::plan::PlanConflictKind::ChangedPreconditions,
                     ..
                 }
             ) {
@@ -378,8 +384,8 @@ fn run_proposals(case: &Case) -> Result<(), String> {
             registry.current.forgotten.insert(source().0);
             if !matches!(
                 registry.accept(plan_command()),
-                PlanOutcome::Conflict {
-                    kind: PlanConflictKind::ForgottenSource,
+                mneme_prolog::plan::PlanOutcome::Conflict {
+                    kind: mneme_prolog::plan::PlanConflictKind::ForgottenSource,
                     ..
                 }
             ) {
@@ -391,13 +397,13 @@ fn run_proposals(case: &Case) -> Result<(), String> {
             let mut registry = plan_registry();
             if !matches!(
                 registry.accept(plan_command()),
-                PlanOutcome::Accepted { .. }
+                mneme_prolog::plan::PlanOutcome::Accepted { .. }
             ) {
                 return Err("initial plan acceptance failed".to_owned());
             }
             if !matches!(
                 registry.accept(plan_command()),
-                PlanOutcome::PriorOutcome { .. }
+                mneme_prolog::plan::PlanOutcome::PriorOutcome { .. }
             ) {
                 return Err("repeated plan acceptance was not idempotent".to_owned());
             }
@@ -409,7 +415,7 @@ fn run_proposals(case: &Case) -> Result<(), String> {
             let mut registry = plan_registry();
             if !matches!(
                 registry.accept(plan_command()),
-                PlanOutcome::Accepted { .. }
+                mneme_prolog::plan::PlanOutcome::Accepted { .. }
             ) {
                 return Err("plan acceptance failed".to_owned());
             }
@@ -420,8 +426,11 @@ fn run_proposals(case: &Case) -> Result<(), String> {
             Ok(())
         }
         "rollback-preserves-baseline" => {
-            let metadata = CapabilityMetadata::disabled("adapter rolled back");
-            if metadata.ensure_request(&request(BTreeSet::new())).is_ok() {
+            let metadata = mneme_prolog::CapabilityMetadata::disabled("adapter rolled back");
+            if metadata
+                .ensure_request(&request(std::collections::BTreeSet::new()))
+                .is_ok()
+            {
                 return Err("rolled-back capability accepted a request".to_owned());
             }
             let (_temp, workspace) = baseline_workspace()?;
@@ -435,42 +444,48 @@ fn run_proposals(case: &Case) -> Result<(), String> {
 }
 
 fn load_and_run(
-    _root: &Path,
-    fixtures: &[ResolvedFixture],
-    run: fn(&Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    _root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+    run: fn(&crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run(&case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run(&case)));
         }
     }
-    Ok(SuiteOutcome::from_cases("", "", outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases("", "", outcomes))
 }
 
 fn run_suite(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
-    run: fn(&Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    run: fn(&crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcome = load_and_run(root, fixtures, run)?;
     outcome.id = suite.to_owned();
     outcome.capability = "prolog-reasoning".to_owned();
     Ok(outcome)
 }
 
-pub fn bounds(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn bounds(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "prolog/bounds", run_bounds)
 }
 
 pub fn cancellation(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
-) -> Result<SuiteOutcome, HarnessError> {
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "prolog/cancellation", run_cancellation)
 }
 
-pub fn proposals(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn proposals(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "prolog/proposals", run_proposals)
 }

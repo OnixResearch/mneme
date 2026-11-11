@@ -1,13 +1,6 @@
 //! Suite registry and shared fixture helpers.
 
 #![allow(unknown_lints, module_file_count)] // intentional suite module layout
-use std::path::{Component, Path, PathBuf};
-
-use mneme_core::{Diagnostic, RecordEnvelope, Value, decode_document, decode_value};
-
-use crate::HarnessError;
-use crate::fixture::{Case, FixtureFile, ResolvedFixture};
-use crate::report::SuiteOutcome;
 
 pub mod api;
 pub mod baselines;
@@ -26,7 +19,10 @@ pub mod ui;
 pub mod workspace;
 
 /// A registered suite runner.
-pub type Runner = fn(&Path, &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError>;
+pub type Runner = fn(
+    &std::path::Path,
+    &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError>;
 
 /// Registered suites in stable order.
 pub const REGISTERED: &[(&str, Runner)] = &[
@@ -94,17 +90,21 @@ pub fn runner_for(suite: &str) -> Option<Runner> {
 }
 
 /// Load and validate one fixture file.
-pub fn load_cases(path: &Path, suite: &str) -> Result<Vec<Case>, HarnessError> {
-    let text = std::fs::read_to_string(path).map_err(|error| HarnessError::Io {
+pub fn load_cases(
+    path: &std::path::Path,
+    suite: &str,
+) -> Result<Vec<crate::fixture::Case>, crate::HarnessError> {
+    let text = std::fs::read_to_string(path).map_err(|error| crate::HarnessError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-    let file: FixtureFile = serde_json::from_str(&text).map_err(|error| HarnessError::Json {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
+    let file: crate::fixture::FixtureFile =
+        serde_json::from_str(&text).map_err(|error| crate::HarnessError::Json {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })?;
     file.validate(suite)
-        .map_err(|message| HarnessError::Fixture {
+        .map_err(|message| crate::HarnessError::Fixture {
             path: path.to_path_buf(),
             message,
         })?;
@@ -112,23 +112,26 @@ pub fn load_cases(path: &Path, suite: &str) -> Result<Vec<Case>, HarnessError> {
 }
 
 /// Decode one tagged JSON value from a fixture.
-pub fn decode_tagged(json: &serde_json::Value) -> Result<Value, String> {
-    decode_value(json, &mneme_core::Path::root()).map_err(|diagnostic| render(&[diagnostic]))
+pub fn decode_tagged(json: &serde_json::Value) -> Result<mneme_core::Value, String> {
+    mneme_core::decode_value(json, &mneme_core::Path::root())
+        .map_err(|diagnostic| render(&[diagnostic]))
 }
 
 /// Decode one tagged envelope from a fixture.
-pub fn decode_envelope(json: &serde_json::Value) -> Result<RecordEnvelope, String> {
+pub fn decode_envelope(json: &serde_json::Value) -> Result<mneme_core::RecordEnvelope, String> {
     let value = decode_tagged(json)?;
-    RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
+    mneme_core::RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
 }
 
 /// Decode a fixture array of envelopes.
-pub fn decode_envelopes(json: &[serde_json::Value]) -> Result<Vec<RecordEnvelope>, String> {
+pub fn decode_envelopes(
+    json: &[serde_json::Value],
+) -> Result<Vec<mneme_core::RecordEnvelope>, String> {
     json.iter().map(decode_envelope).collect()
 }
 
 /// Render diagnostics for a failure detail.
-pub fn render(diagnostics: &[Diagnostic]) -> String {
+pub fn render(diagnostics: &[mneme_core::Diagnostic]) -> String {
     diagnostics
         .iter()
         .map(ToString::to_string)
@@ -137,7 +140,10 @@ pub fn render(diagnostics: &[Diagnostic]) -> String {
 }
 
 /// Whether any diagnostic matches the declared error code and path.
-pub fn matches_expected(diagnostics: &[Diagnostic], case: &Case) -> bool {
+pub fn matches_expected(
+    diagnostics: &[mneme_core::Diagnostic],
+    case: &crate::fixture::Case,
+) -> bool {
     diagnostics.iter().any(|diagnostic| {
         case.error_code
             .as_ref()
@@ -150,7 +156,10 @@ pub fn matches_expected(diagnostics: &[Diagnostic], case: &Case) -> bool {
 }
 
 /// Wrap a case result, honoring an explicit skip.
-pub fn finish(case: &Case, result: Result<(), String>) -> crate::report::CaseOutcome {
+pub fn finish(
+    case: &crate::fixture::Case,
+    result: Result<(), String>,
+) -> crate::report::CaseOutcome {
     if let Some(reason) = &case.skip {
         return crate::report::CaseOutcome::skipped(&case.id, reason);
     }
@@ -164,18 +173,21 @@ pub fn finish(case: &Case, result: Result<(), String>) -> crate::report::CaseOut
 pub fn required<'a>(
     value: Option<&'a serde_json::Value>,
     name: &str,
-    case: &Case,
+    case: &crate::fixture::Case,
 ) -> Result<&'a serde_json::Value, String> {
     value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
 }
 
-pub(crate) fn checked_path(root: &Path, file: &str) -> Result<PathBuf, String> {
-    let relative = Path::new(file);
+pub(crate) fn checked_path(
+    root: &std::path::Path,
+    file: &str,
+) -> Result<std::path::PathBuf, String> {
+    let relative = std::path::Path::new(file);
     if file.is_empty()
         || relative.is_absolute()
         || relative
             .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
     {
         return Err(format!(
             "fixture file reference {file:?} must be a relative path inside the fixture root"
@@ -185,48 +197,59 @@ pub(crate) fn checked_path(root: &Path, file: &str) -> Result<PathBuf, String> {
 }
 
 /// Load a tagged transport document from a fixture support file.
-pub fn load_document_value(root: &Path, file: &str) -> Result<Value, String> {
+pub fn load_document_value(
+    root: &std::path::Path,
+    file: &str,
+) -> Result<mneme_core::Value, String> {
     let path = checked_path(root, file)?;
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    decode_document(&text).map_err(|diagnostic| render(&[diagnostic]))
+    mneme_core::decode_document(&text).map_err(|diagnostic| render(&[diagnostic]))
 }
 
 /// Load raw bytes from a fixture support file.
-pub fn load_fixture_bytes(root: &Path, file: &str) -> Result<Vec<u8>, String> {
+pub fn load_fixture_bytes(root: &std::path::Path, file: &str) -> Result<Vec<u8>, String> {
     let path = checked_path(root, file)?;
     std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
 /// Load one envelope from a support file.
-pub fn load_envelope(root: &Path, file: &str) -> Result<RecordEnvelope, String> {
+pub fn load_envelope(
+    root: &std::path::Path,
+    file: &str,
+) -> Result<mneme_core::RecordEnvelope, String> {
     let value = load_document_value(root, file)?;
-    RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
+    mneme_core::RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))
 }
 
 /// Load a sequence of envelopes from a support file.
-pub fn load_envelopes(root: &Path, file: &str) -> Result<Vec<RecordEnvelope>, String> {
+pub fn load_envelopes(
+    root: &std::path::Path,
+    file: &str,
+) -> Result<Vec<mneme_core::RecordEnvelope>, String> {
     let value = load_document_value(root, file)?;
     match value.as_sequence() {
         Some(items) => items
             .iter()
             .map(|item| {
-                RecordEnvelope::from_value(item).map_err(|diagnostics| render(&diagnostics))
+                mneme_core::RecordEnvelope::from_value(item)
+                    .map_err(|diagnostics| render(&diagnostics))
             })
             .collect(),
         None => Ok(vec![
-            RecordEnvelope::from_value(&value).map_err(|diagnostics| render(&diagnostics))?,
+            mneme_core::RecordEnvelope::from_value(&value)
+                .map_err(|diagnostics| render(&diagnostics))?,
         ]),
     }
 }
 
 /// Resolve an inline value or a referenced support file.
 pub fn resolve_value(
-    root: &Path,
+    root: &std::path::Path,
     inline: Option<&serde_json::Value>,
     file: Option<&String>,
     name: &str,
-) -> Result<Value, String> {
+) -> Result<mneme_core::Value, String> {
     match (inline, file) {
         (Some(json), _) => decode_tagged(json),
         (None, Some(file)) => load_document_value(root, file),
@@ -236,11 +259,11 @@ pub fn resolve_value(
 
 /// Resolve an inline envelope or a referenced support file.
 pub fn resolve_envelope(
-    root: &Path,
+    root: &std::path::Path,
     inline: Option<&serde_json::Value>,
     file: Option<&String>,
     name: &str,
-) -> Result<RecordEnvelope, String> {
+) -> Result<mneme_core::RecordEnvelope, String> {
     match (inline, file) {
         (Some(json), _) => decode_envelope(json),
         (None, Some(file)) => load_envelope(root, file),
@@ -250,12 +273,12 @@ pub fn resolve_envelope(
 
 /// Resolve an inline envelope array or a referenced support file.
 pub fn resolve_envelopes(
-    root: &Path,
+    root: &std::path::Path,
     inline: Option<&Vec<serde_json::Value>>,
     file: Option<&String>,
     files: Option<&Vec<String>>,
     name: &str,
-) -> Result<Vec<RecordEnvelope>, String> {
+) -> Result<Vec<mneme_core::RecordEnvelope>, String> {
     match (inline, file, files) {
         (Some(values), _, _) => decode_envelopes(values),
         (None, Some(file), _) => load_envelopes(root, file),
@@ -275,7 +298,7 @@ pub fn resolve_envelopes(
     }
 }
 
-fn load_values(root: &Path, file: &str) -> Result<Vec<Value>, String> {
+fn load_values(root: &std::path::Path, file: &str) -> Result<Vec<mneme_core::Value>, String> {
     let value = load_document_value(root, file)?;
     match value.as_sequence() {
         Some(items) => Ok(items.to_vec()),
@@ -288,12 +311,12 @@ fn load_values(root: &Path, file: &str) -> Result<Vec<Value>, String> {
 /// This is the path used by schema and identity suites so envelope-level
 /// diagnostics carry their batch position.
 pub fn resolve_values(
-    root: &Path,
+    root: &std::path::Path,
     inline: Option<&Vec<serde_json::Value>>,
     file: Option<&String>,
     files: Option<&Vec<String>>,
     name: &str,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<mneme_core::Value>, String> {
     match (inline, file, files) {
         (Some(values), _, _) => values.iter().map(decode_tagged).collect(),
         (None, Some(file), _) => load_values(root, file),

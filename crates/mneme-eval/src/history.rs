@@ -6,13 +6,7 @@
 //! answers. Loading is deterministic: events and expectations are normalized
 //! by stable identity, not JSON array order.
 
-use std::collections::BTreeSet;
-use std::path::Path;
-
-use mneme_core::{ContentDigest, ScopeClass, ScopeId};
 use serde::{Deserialize, Serialize};
-
-use crate::HarnessError;
 
 /// Synthetic-history document format.
 pub const HISTORY_FORMAT: &str = "mneme.synthetic-history";
@@ -107,7 +101,7 @@ impl SyntheticHistory {
             return Err("history id must not be empty".to_owned());
         }
         parse_scope(&self.scope)?;
-        let mut event_ids = BTreeSet::new();
+        let mut event_ids = std::collections::BTreeSet::new();
         let mut bytes_by_event = std::collections::BTreeMap::new();
         for event in &self.events {
             if event.id.trim().is_empty() {
@@ -129,7 +123,10 @@ impl SyntheticHistory {
             }
             let bytes = mneme_core::base64::decode(&event.source_bytes_base64)
                 .map_err(|error| format!("event {} has invalid base64: {error}", event.id))?;
-            let digest = format!("sha256:{}", ContentDigest::of_source_bytes(&bytes).to_hex());
+            let digest = format!(
+                "sha256:{}",
+                mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+            );
             if digest != event.source_digest {
                 return Err(format!(
                     "event {} source digest does not match bytes",
@@ -138,7 +135,7 @@ impl SyntheticHistory {
             }
             bytes_by_event.insert(event.id.clone(), bytes);
         }
-        let mut claim_ids = BTreeSet::new();
+        let mut claim_ids = std::collections::BTreeSet::new();
         for claim in &self.expected_claims {
             if claim.id.trim().is_empty() {
                 return Err("expected claim id must not be empty".to_owned());
@@ -203,30 +200,31 @@ impl SyntheticHistory {
 }
 
 /// Load and validate one synthetic-history JSON document.
-pub fn load_history(path: &Path) -> Result<SyntheticHistory, HarnessError> {
-    let text = std::fs::read_to_string(path).map_err(|error| HarnessError::Io {
+pub fn load_history(path: &std::path::Path) -> Result<SyntheticHistory, crate::HarnessError> {
+    let text = std::fs::read_to_string(path).map_err(|error| crate::HarnessError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
     let history: SyntheticHistory =
-        serde_json::from_str(&text).map_err(|error| HarnessError::Json {
+        serde_json::from_str(&text).map_err(|error| crate::HarnessError::Json {
             path: path.to_path_buf(),
             message: error.to_string(),
         })?;
     history
         .validate_and_normalize()
-        .map_err(|message| HarnessError::Fixture {
+        .map_err(|message| crate::HarnessError::Fixture {
             path: path.to_path_buf(),
             message,
         })
 }
 
-fn parse_scope(text: &str) -> Result<ScopeId, String> {
+fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, String> {
     let (class, local) = text
         .split_once(':')
         .ok_or_else(|| "history scope must be class:local".to_owned())?;
-    let class = ScopeClass::parse(class).ok_or_else(|| "unknown history scope class".to_owned())?;
-    ScopeId::new(class, local).map_err(|message| message.to_owned())
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| "unknown history scope class".to_owned())?;
+    mneme_core::ScopeId::new(class, local).map_err(|message| message.to_owned())
 }
 
 #[cfg(test)]
@@ -242,7 +240,10 @@ mod tests {
                 valid_until_ns: None,
             },
             source_bytes_base64: mneme_core::base64::encode(bytes),
-            source_digest: format!("sha256:{}", ContentDigest::of_source_bytes(bytes).to_hex()),
+            source_digest: format!(
+                "sha256:{}",
+                mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
+            ),
             media_type: "text/plain".to_owned(),
         }
     }

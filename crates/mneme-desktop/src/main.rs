@@ -1417,9 +1417,10 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             query,
             result,
         } => {
-            let is_accepted = state
-                .recall
-                .finish(query_id, query, (*result).map_err(UiError::State));
+            let is_accepted =
+                state
+                    .recall
+                    .finish(query_id, query, (*result).map_err(UiError::State));
             if is_accepted {
                 state.recall_message = format!("query {query_id} finished");
             } else {

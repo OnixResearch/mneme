@@ -5,40 +5,29 @@
 //! evolution. Each case records a concrete pass or a failure with a diagnostic;
 //! a missing fixture or runner is reported as unimplemented, never as success.
 
-use std::path::Path;
-
-use mneme_core::editing::EditorView;
-use mneme_core::{
-    SchemaRegistry, ValidTime, decode_document_value, decode_value, encode, encode_document,
-    encode_value, fixtures, validate_batch, validate_record_value,
-};
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{
-    decode_tagged, finish, load_cases, matches_expected, render, required, resolve_envelope,
-    resolve_value, resolve_values,
-};
-
 fn load_and_run(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&Path, &Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run(root, &case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(suite, capability, outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases(
+        suite, capability, outcomes,
+    ))
 }
 
 /// Schema and transport fixtures.
-pub fn transport(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn transport(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -48,33 +37,36 @@ pub fn transport(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutco
     )
 }
 
-fn run_transport(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_transport(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "roundtrip" => {
-            let json = required(case.value.as_ref(), "value", case)?;
-            let value = decode_tagged(json)?;
-            if encode_value(&value) != *json {
+            let json = crate::suites::required(case.value.as_ref(), "value", case)?;
+            let value = crate::suites::decode_tagged(json)?;
+            if mneme_core::encode_value(&value) != *json {
                 return Err(format!(
                     "re-encoded tagged value differs: {}",
-                    encode_value(&value)
+                    mneme_core::encode_value(&value)
                 ));
             }
-            let bytes = encode(&value);
-            let decoded = mneme_core::decode_canonical(&bytes).map_err(|error| render(&[error]))?;
+            let bytes = mneme_core::encode(&value);
+            let decoded = mneme_core::decode_canonical(&bytes)
+                .map_err(|error| crate::suites::render(&[error]))?;
             if decoded != value {
                 return Err("canonical binary roundtrip changed the value".to_owned());
             }
             Ok(())
         }
         "reject" => {
-            let json = required(case.value.as_ref(), "value", case)?;
-            match decode_value(json, &mneme_core::Path::root()) {
-                Err(diagnostic) if matches_expected(std::slice::from_ref(&diagnostic), case) => {
+            let json = crate::suites::required(case.value.as_ref(), "value", case)?;
+            match mneme_core::decode_value(json, &mneme_core::Path::root()) {
+                Err(diagnostic)
+                    if crate::suites::matches_expected(std::slice::from_ref(&diagnostic), case) =>
+                {
                     Ok(())
                 }
                 Err(diagnostic) => Err(format!(
                     "expected an error matching this case, got {}",
-                    render(&[diagnostic])
+                    crate::suites::render(&[diagnostic])
                 )),
                 Ok(value) => Err(format!(
                     "decoder accepted a value that must be rejected: {}",
@@ -83,23 +75,25 @@ fn run_transport(_root: &Path, case: &Case) -> Result<(), String> {
             }
         }
         "document-roundtrip" => {
-            let document = required(case.document.as_ref(), "document", case)?;
-            let value =
-                decode_document_value(document).map_err(|diagnostic| render(&[diagnostic]))?;
-            if encode_document(&value) != *document {
+            let document = crate::suites::required(case.document.as_ref(), "document", case)?;
+            let value = mneme_core::decode_document_value(document)
+                .map_err(|diagnostic| crate::suites::render(&[diagnostic]))?;
+            if mneme_core::encode_document(&value) != *document {
                 return Err("document roundtrip changed the transport document".to_owned());
             }
             Ok(())
         }
         "document-reject" => {
-            let document = required(case.document.as_ref(), "document", case)?;
-            match decode_document_value(document) {
-                Err(diagnostic) if matches_expected(std::slice::from_ref(&diagnostic), case) => {
+            let document = crate::suites::required(case.document.as_ref(), "document", case)?;
+            match mneme_core::decode_document_value(document) {
+                Err(diagnostic)
+                    if crate::suites::matches_expected(std::slice::from_ref(&diagnostic), case) =>
+                {
                     Ok(())
                 }
                 Err(diagnostic) => Err(format!(
                     "expected an error matching this case, got {}",
-                    render(&[diagnostic])
+                    crate::suites::render(&[diagnostic])
                 )),
                 Ok(value) => Err(format!(
                     "document decoder accepted an invalid document for value {}",
@@ -112,7 +106,10 @@ fn run_transport(_root: &Path, case: &Case) -> Result<(), String> {
 }
 
 /// Record schema fixtures.
-pub fn schema(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn schema(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -122,20 +119,24 @@ pub fn schema(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome,
     )
 }
 
-fn run_schema(root: &Path, case: &Case) -> Result<(), String> {
-    let values = resolve_values(
+fn run_schema(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+    let values = crate::suites::resolve_values(
         root,
         case.records.as_ref(),
         case.records_file.as_ref(),
         case.record_files.as_ref(),
         "records",
     )?;
-    let registry = SchemaRegistry::v1();
+    let registry = mneme_core::SchemaRegistry::v1();
     match case.expect.as_str() {
         "valid" => {
-            let batch = validate_batch(&values, &registry, None).map_err(|diagnostics| {
-                format!("expected a valid batch: {}", render(&diagnostics))
-            })?;
+            let batch =
+                mneme_core::validate_batch(&values, &registry, None).map_err(|diagnostics| {
+                    format!(
+                        "expected a valid batch: {}",
+                        crate::suites::render(&diagnostics)
+                    )
+                })?;
             if let Some(expectation) = &case.lifecycle {
                 let record = batch.records.get(expectation.index).ok_or_else(|| {
                     format!(
@@ -160,12 +161,12 @@ fn run_schema(root: &Path, case: &Case) -> Result<(), String> {
             }
             Ok(())
         }
-        "invalid" => match validate_batch(&values, &registry, None) {
+        "invalid" => match mneme_core::validate_batch(&values, &registry, None) {
             Ok(_) => Err("expected the batch to be rejected".to_owned()),
-            Err(diagnostics) if matches_expected(&diagnostics, case) => Ok(()),
+            Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
             Err(diagnostics) => Err(format!(
                 "expected an error matching this case, got {}",
-                render(&diagnostics)
+                crate::suites::render(&diagnostics)
             )),
         },
         other => Err(format!("unknown schema expectation {other:?}")),
@@ -173,7 +174,10 @@ fn run_schema(root: &Path, case: &Case) -> Result<(), String> {
 }
 
 /// Stable identity fixtures.
-pub fn identity(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn identity(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -183,12 +187,21 @@ pub fn identity(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcom
     )
 }
 
-fn run_identity(root: &Path, case: &Case) -> Result<(), String> {
+fn run_identity(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "distinct-identities" => {
-            let left = resolve_envelope(root, case.left.as_ref(), case.left_file.as_ref(), "left")?;
-            let right =
-                resolve_envelope(root, case.right.as_ref(), case.right_file.as_ref(), "right")?;
+            let left = crate::suites::resolve_envelope(
+                root,
+                case.left.as_ref(),
+                case.left_file.as_ref(),
+                "left",
+            )?;
+            let right = crate::suites::resolve_envelope(
+                root,
+                case.right.as_ref(),
+                case.right_file.as_ref(),
+                "right",
+            )?;
             if left.payload_digest() != right.payload_digest() {
                 return Err("fixture is invalid: the two payloads must be equal".to_owned());
             }
@@ -201,26 +214,34 @@ fn run_identity(root: &Path, case: &Case) -> Result<(), String> {
             Ok(())
         }
         "preserves-identity" => {
-            let before_values = resolve_values(
+            let before_values = crate::suites::resolve_values(
                 root,
                 case.before.as_ref(),
                 case.before_file.as_ref(),
                 case.before_files.as_ref(),
                 "before",
             )?;
-            let prior = validate_batch(&before_values, &SchemaRegistry::v1(), None)
-                .map_err(|diagnostics| render(&diagnostics))?;
-            let after_values = resolve_values(
+            let prior =
+                mneme_core::validate_batch(&before_values, &mneme_core::SchemaRegistry::v1(), None)
+                    .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
+            let after_values = crate::suites::resolve_values(
                 root,
                 case.after.as_ref(),
                 case.after_file.as_ref(),
                 case.after_files.as_ref(),
                 "after",
             )?;
-            let current = validate_batch(&after_values, &SchemaRegistry::v1(), Some(&prior.index))
-                .map_err(|diagnostics| {
-                    format!("replacement batch is invalid: {}", render(&diagnostics))
-                })?;
+            let current = mneme_core::validate_batch(
+                &after_values,
+                &mneme_core::SchemaRegistry::v1(),
+                Some(&prior.index),
+            )
+            .map_err(|diagnostics| {
+                format!(
+                    "replacement batch is invalid: {}",
+                    crate::suites::render(&diagnostics)
+                )
+            })?;
             let record_id = mneme_core::RecordId::from_hex(
                 case.record
                     .as_ref()
@@ -250,19 +271,19 @@ fn run_identity(root: &Path, case: &Case) -> Result<(), String> {
             Ok(())
         }
         "invalid" => {
-            let values = resolve_values(
+            let values = crate::suites::resolve_values(
                 root,
                 case.records.as_ref(),
                 case.records_file.as_ref(),
                 case.record_files.as_ref(),
                 "records",
             )?;
-            match validate_batch(&values, &SchemaRegistry::v1(), None) {
+            match mneme_core::validate_batch(&values, &mneme_core::SchemaRegistry::v1(), None) {
                 Ok(_) => Err("expected the batch to be rejected".to_owned()),
-                Err(diagnostics) if matches_expected(&diagnostics, case) => Ok(()),
+                Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
                 Err(diagnostics) => Err(format!(
                     "expected an error matching this case, got {}",
-                    render(&diagnostics)
+                    crate::suites::render(&diagnostics)
                 )),
             }
         }
@@ -271,7 +292,10 @@ fn run_identity(root: &Path, case: &Case) -> Result<(), String> {
 }
 
 /// Canonical encoding and digest fixtures.
-pub fn canonical(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn canonical(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -281,13 +305,22 @@ pub fn canonical(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutco
     )
 }
 
-fn run_canonical(root: &Path, case: &Case) -> Result<(), String> {
+fn run_canonical(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "same-canonical-bytes" | "different-canonical-bytes" => {
-            let left = resolve_value(root, case.left.as_ref(), case.left_file.as_ref(), "left")?;
-            let right =
-                resolve_value(root, case.right.as_ref(), case.right_file.as_ref(), "right")?;
-            let is_equal = encode(&left) == encode(&right);
+            let left = crate::suites::resolve_value(
+                root,
+                case.left.as_ref(),
+                case.left_file.as_ref(),
+                "left",
+            )?;
+            let right = crate::suites::resolve_value(
+                root,
+                case.right.as_ref(),
+                case.right_file.as_ref(),
+                "right",
+            )?;
+            let is_equal = mneme_core::encode(&left) == mneme_core::encode(&right);
             if case.expect == "same-canonical-bytes" && !is_equal {
                 return Err("equivalent values produced different canonical bytes".to_owned());
             }
@@ -297,13 +330,30 @@ fn run_canonical(root: &Path, case: &Case) -> Result<(), String> {
             Ok(())
         }
         "same-full-digest" | "different-full-digest" => {
-            let left = resolve_envelope(root, case.left.as_ref(), case.left_file.as_ref(), "left")?;
-            let right =
-                resolve_envelope(root, case.right.as_ref(), case.right_file.as_ref(), "right")?;
-            validate_record_value(&left.to_value(), &SchemaRegistry::v1(), None)
-                .map_err(|diagnostics| render(&diagnostics))?;
-            validate_record_value(&right.to_value(), &SchemaRegistry::v1(), None)
-                .map_err(|diagnostics| render(&diagnostics))?;
+            let left = crate::suites::resolve_envelope(
+                root,
+                case.left.as_ref(),
+                case.left_file.as_ref(),
+                "left",
+            )?;
+            let right = crate::suites::resolve_envelope(
+                root,
+                case.right.as_ref(),
+                case.right_file.as_ref(),
+                "right",
+            )?;
+            mneme_core::validate_record_value(
+                &left.to_value(),
+                &mneme_core::SchemaRegistry::v1(),
+                None,
+            )
+            .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
+            mneme_core::validate_record_value(
+                &right.to_value(),
+                &mneme_core::SchemaRegistry::v1(),
+                None,
+            )
+            .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
             let is_equal = left.full_digest() == right.full_digest();
             if case.expect == "same-full-digest" && !is_equal {
                 return Err("equivalent full records produced different digests".to_owned());
@@ -318,7 +368,10 @@ fn run_canonical(root: &Path, case: &Case) -> Result<(), String> {
 }
 
 /// Schema evolution fixtures.
-pub fn evolution(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn evolution(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -328,10 +381,10 @@ pub fn evolution(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutco
     )
 }
 
-fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
+fn run_evolution(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "extension-retained" => {
-            let record = resolve_envelope(
+            let record = crate::suites::resolve_envelope(
                 root,
                 case.record.as_ref(),
                 case.record_file.as_ref(),
@@ -341,8 +394,12 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
                 .extension
                 .as_deref()
                 .ok_or_else(|| "extension field name is missing".to_owned())?;
-            let validated = validate_record_value(&record.to_value(), &SchemaRegistry::v1(), None)
-                .map_err(|diagnostics| render(&diagnostics))?;
+            let validated = mneme_core::validate_record_value(
+                &record.to_value(),
+                &mneme_core::SchemaRegistry::v1(),
+                None,
+            )
+            .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
             if !validated.payload.contains(extension) {
                 return Err(format!(
                     "extension {extension} was dropped during validation"
@@ -351,7 +408,7 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
             Ok(())
         }
         "editor-refuses" => {
-            let record = resolve_envelope(
+            let record = crate::suites::resolve_envelope(
                 root,
                 case.record.as_ref(),
                 case.record_file.as_ref(),
@@ -365,7 +422,7 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
                 .supported
                 .as_ref()
                 .ok_or_else(|| "supported field list is missing".to_owned())?;
-            let view = EditorView::new(
+            let view = mneme_core::editing::EditorView::new(
                 record.kind,
                 supported.iter().map(String::as_str).collect::<Vec<_>>(),
             );
@@ -373,26 +430,30 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
             replacement.remove(extension);
             match view.replace_payload(&record, replacement) {
                 Ok(_) => Err("the older editor silently dropped a retained extension".to_owned()),
-                Err(diagnostics) if matches_expected(&diagnostics, case) => Ok(()),
+                Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
                 Err(diagnostics) => Err(format!(
                     "expected an editor refusal matching this case, got {}",
-                    render(&diagnostics)
+                    crate::suites::render(&diagnostics)
                 )),
             }
         }
         "migration-succeeds" => {
-            let record = resolve_envelope(
+            let record = crate::suites::resolve_envelope(
                 root,
                 case.record.as_ref(),
                 case.record_file.as_ref(),
                 "record",
             )?;
-            validate_record_value(&record.to_value(), &SchemaRegistry::v1(), None)
-                .map_err(|diagnostics| render(&diagnostics))?;
+            mneme_core::validate_record_value(
+                &record.to_value(),
+                &mneme_core::SchemaRegistry::v1(),
+                None,
+            )
+            .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
             let target_revision = target_revision(case)?;
             let recorded = next_recorded(&record);
-            let registry = fixtures::synthetic_v2_registry();
-            let outcome = fixtures::synthetic_v1_to_v2_migration()
+            let registry = mneme_core::fixtures::synthetic_v2_registry();
+            let outcome = mneme_core::fixtures::synthetic_v1_to_v2_migration()
                 .execute(&registry, &record, target_revision, recorded)
                 .map_err(|failure| failure.to_string())?;
             if outcome.target.schema_version != 2 {
@@ -401,15 +462,15 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
             if outcome.target.predecessor != Some(record.revision_id) {
                 return Err("migration target does not name its source revision".to_owned());
             }
-            validate_record_value(&outcome.target.to_value(), &registry, None)
-                .map_err(|diagnostics| render(&diagnostics))?;
+            mneme_core::validate_record_value(&outcome.target.to_value(), &registry, None)
+                .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
             if outcome.target.assertion_lifecycle() != record.assertion_lifecycle() {
                 return Err("migration changed the assertion lifecycle".to_owned());
             }
             Ok(())
         }
         "migration-fails" => {
-            let record = resolve_envelope(
+            let record = crate::suites::resolve_envelope(
                 root,
                 case.record.as_ref(),
                 case.record_file.as_ref(),
@@ -417,7 +478,7 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
             )?;
             let target_revision = target_revision(case)?;
             let recorded = next_recorded(&record);
-            let registry = fixtures::synthetic_v2_registry();
+            let registry = mneme_core::fixtures::synthetic_v2_registry();
             let migration = mneme_core::migration::Migration::new(
                 "fixture-migration",
                 1,
@@ -426,7 +487,7 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
             );
             match migration.execute(&registry, &record, target_revision, recorded) {
                 Ok(_) => Err("expected the migration to fail".to_owned()),
-                Err(failure) if matches_expected(&failure.diagnostics, case) => {
+                Err(failure) if crate::suites::matches_expected(&failure.diagnostics, case) => {
                     if failure.source_revision != record.revision_id {
                         return Err("failure does not identify the source revision".to_owned());
                     }
@@ -442,7 +503,7 @@ fn run_evolution(root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn target_revision(case: &Case) -> Result<mneme_core::RevisionId, String> {
+fn target_revision(case: &crate::fixture::Case) -> Result<mneme_core::RevisionId, String> {
     case.target_revision
         .as_deref()
         .ok_or_else(|| "target revision is missing".to_owned())
@@ -457,7 +518,10 @@ fn next_recorded(record: &mneme_core::RecordEnvelope) -> mneme_core::RecordedTim
 }
 
 /// Time and scope fixtures.
-pub fn time(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn time(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -467,43 +531,56 @@ pub fn time(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, H
     )
 }
 
-fn run_time(root: &Path, case: &Case) -> Result<(), String> {
+fn run_time(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "unknown-validity-retained" => {
-            let json = required(case.value.as_ref(), "value", case)?;
-            let value = decode_tagged(json)?;
-            let valid_time = ValidTime::from_value(&value, &mneme_core::Path::root())
-                .map_err(|diagnostic| render(&[diagnostic]))?;
-            if valid_time != ValidTime::Unknown {
+            let json = crate::suites::required(case.value.as_ref(), "value", case)?;
+            let value = crate::suites::decode_tagged(json)?;
+            let valid_time = mneme_core::ValidTime::from_value(&value, &mneme_core::Path::root())
+                .map_err(|diagnostic| crate::suites::render(&[diagnostic]))?;
+            if valid_time != mneme_core::ValidTime::Unknown {
                 return Err("unknown validity did not decode as unknown".to_owned());
             }
-            if encode_value(&value) != *json {
+            if mneme_core::encode_value(&value) != *json {
                 return Err("unknown validity did not roundtrip losslessly".to_owned());
             }
             Ok(())
         }
         "distinct-validity" => {
-            let left = resolve_value(root, case.left.as_ref(), case.left_file.as_ref(), "left")?;
-            let right =
-                resolve_value(root, case.right.as_ref(), case.right_file.as_ref(), "right")?;
-            let left_time = ValidTime::from_value(&left, &mneme_core::Path::root())
-                .map_err(|diagnostic| render(&[diagnostic]))?;
-            let right_time = ValidTime::from_value(&right, &mneme_core::Path::root())
-                .map_err(|diagnostic| render(&[diagnostic]))?;
+            let left = crate::suites::resolve_value(
+                root,
+                case.left.as_ref(),
+                case.left_file.as_ref(),
+                "left",
+            )?;
+            let right = crate::suites::resolve_value(
+                root,
+                case.right.as_ref(),
+                case.right_file.as_ref(),
+                "right",
+            )?;
+            let left_time = mneme_core::ValidTime::from_value(&left, &mneme_core::Path::root())
+                .map_err(|diagnostic| crate::suites::render(&[diagnostic]))?;
+            let right_time = mneme_core::ValidTime::from_value(&right, &mneme_core::Path::root())
+                .map_err(|diagnostic| crate::suites::render(&[diagnostic]))?;
             if left_time == right_time {
                 return Err("two distinct validity states collapsed into one".to_owned());
             }
             Ok(())
         }
         "invalid" => {
-            let value =
-                resolve_value(root, case.value.as_ref(), case.value_file.as_ref(), "value")?;
-            match validate_batch(&[value], &SchemaRegistry::v1(), None) {
+            let value = crate::suites::resolve_value(
+                root,
+                case.value.as_ref(),
+                case.value_file.as_ref(),
+                "value",
+            )?;
+            match mneme_core::validate_batch(&[value], &mneme_core::SchemaRegistry::v1(), None) {
                 Ok(_) => Err("expected the record batch to be rejected".to_owned()),
-                Err(diagnostics) if matches_expected(&diagnostics, case) => Ok(()),
+                Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
                 Err(diagnostics) => Err(format!(
                     "expected an error matching this case, got {}",
-                    render(&diagnostics)
+                    crate::suites::render(&diagnostics)
                 )),
             }
         }

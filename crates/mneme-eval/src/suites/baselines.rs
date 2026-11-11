@@ -1,24 +1,14 @@
 //! Controlled baseline, ablation, and external-adapter evaluation.
 
-use std::path::Path;
-
 use serde::Deserialize;
-
-use crate::HarnessError;
-use crate::baselines::{
-    BaselineComparison, BaselineFamily, BaselineRun, ExternalBenchmarkAdapter, compare_baselines,
-};
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::{Status, SuiteOutcome};
-use crate::suites::{finish, load_cases};
 
 #[derive(Deserialize)]
 struct ComparisonFixture {
-    runs: Vec<BaselineRun>,
-    expected: Vec<BaselineFamily>,
+    runs: Vec<crate::baselines::BaselineRun>,
+    expected: Vec<crate::baselines::BaselineFamily>,
 }
 
-fn comparison(case: &Case) -> Result<BaselineComparison, String> {
+fn comparison(case: &crate::fixture::Case) -> Result<crate::baselines::BaselineComparison, String> {
     let value = case
         .value
         .as_ref()
@@ -29,10 +19,12 @@ fn comparison(case: &Case) -> Result<BaselineComparison, String> {
             case.id
         )
     })?;
-    compare_baselines(&fixture.runs, &fixture.expected)
+    crate::baselines::compare_baselines(&fixture.runs, &fixture.expected)
 }
 
-fn adapter(case: &Case) -> Result<ExternalBenchmarkAdapter, String> {
+fn adapter(
+    case: &crate::fixture::Case,
+) -> Result<crate::baselines::ExternalBenchmarkAdapter, String> {
     let value = case
         .value
         .as_ref()
@@ -45,7 +37,7 @@ fn adapter(case: &Case) -> Result<ExternalBenchmarkAdapter, String> {
     })
 }
 
-fn run_case(case: &Case) -> Result<(), String> {
+fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "identical-condition-comparison" => {
             let comparison = comparison(case)?;
@@ -83,10 +75,12 @@ fn run_case(case: &Case) -> Result<(), String> {
             }
             let group = &comparison.groups[0];
             if group.available.len() != 2
-                || !group.missing.contains_key(&BaselineFamily::Vector)
                 || !group
                     .missing
-                    .contains_key(&BaselineFamily::StructuredPlusSearch)
+                    .contains_key(&crate::baselines::BaselineFamily::Vector)
+                || !group
+                    .missing
+                    .contains_key(&crate::baselines::BaselineFamily::StructuredPlusSearch)
             {
                 return Err(format!(
                     "missing baselines were not declared: available {:?}, missing {:?}",
@@ -94,10 +88,14 @@ fn run_case(case: &Case) -> Result<(), String> {
                     group.missing
                 ));
             }
-            if !group.missing[&BaselineFamily::Vector].contains("dataset not downloaded") {
+            if !group.missing[&crate::baselines::BaselineFamily::Vector]
+                .contains("dataset not downloaded")
+            {
                 return Err("unavailable baseline reason was lost".to_owned());
             }
-            if group.missing[&BaselineFamily::StructuredPlusSearch] != "baseline not configured" {
+            if group.missing[&crate::baselines::BaselineFamily::StructuredPlusSearch]
+                != "baseline not configured"
+            {
                 return Err("unconfigured baseline was not named".to_owned());
             }
             Ok(())
@@ -144,7 +142,7 @@ fn run_case(case: &Case) -> Result<(), String> {
         "external-adapter-unavailable-not-pass" => {
             let adapter = adapter(case)?;
             adapter.validate()?;
-            if adapter.non_pass_status() != Some(Status::Skipped) {
+            if adapter.non_pass_status() != Some(crate::report::Status::Skipped) {
                 return Err("unavailable external adapter was not skipped".to_owned());
             }
             Ok(())
@@ -152,7 +150,7 @@ fn run_case(case: &Case) -> Result<(), String> {
         "external-adapter-unlicensed-is-unimplemented" => {
             let adapter = adapter(case)?;
             adapter.validate()?;
-            if adapter.non_pass_status() != Some(Status::Unimplemented) {
+            if adapter.non_pass_status() != Some(crate::report::Status::Unimplemented) {
                 return Err("unlicensed external adapter was not unimplemented".to_owned());
             }
             Ok(())
@@ -181,14 +179,17 @@ fn run_case(case: &Case) -> Result<(), String> {
     }
 }
 
-fn load_and_run(_root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+fn load_and_run(
+    _root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run_case(&case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run_case(&case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(
+    Ok(crate::report::SuiteOutcome::from_cases(
         "evaluation/baselines",
         "memory-evaluation",
         outcomes,
@@ -196,6 +197,9 @@ fn load_and_run(_root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutco
 }
 
 /// Controlled baselines, ablations, and optional external adapters.
-pub fn baselines(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn baselines(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures)
 }

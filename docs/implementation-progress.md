@@ -2191,7 +2191,7 @@ Archived:
 ## Octet debt burn-down: 2026-11-11
 
 Started the real rewrite pass against the all-lint baseline. Accepted findings
-fell from **3216 occurrences / 2768 identities** to **2861 / 2455** without
+fell from **3216 occurrences / 2768 identities** to **1309 / 1153** without
 disabling a lint.
 
 Rewrites and narrow boundary fixes:
@@ -2216,10 +2216,10 @@ Rewrites and narrow boundary fixes:
 - `platform_dependent_cast`: base64 and span conversions use `usize::from` or
   checked `try_from`.
 
-Remaining accepted debt (2455 identities): `non_trait_imports` 2065,
+Remaining accepted debt (1153 identities): `non_trait_imports` 612,
 `explicit_defaults` 171, `path_segment_repetition` 144,
-`unbounded_collection_growth` 141, `function_length` 120, `bool_naming` 107,
-`excessive_file_length` 72, `too_many_parameters` 24, `no_recursion` 14,
+`unbounded_collection_growth` 141, `function_length` 127,
+`excessive_file_length` 73, `too_many_parameters` 24, `no_recursion` 14,
 `nested_conditionals` 3.
 
 Executed evidence:
@@ -2232,8 +2232,13 @@ Executed evidence:
   strict `octet`, the `octet-all` baseline ratchet, `nix build`, and
   `nix flake check` (remote builder `leviathan`).
 
+Second pass: boolean bindings were renamed through rust-analyzer workspace
+renames (107), and 1,445 non-trait imports were qualified at use sites with
+rust-analyzer references (2,065 -> 612). Macro-heavy UI/CLI/eval files that
+could not be safely qualified mechanically were reverted and remain accepted.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
-remaining families require import-qualification sweeps, constructor changes,
+remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps
 new findings out while those are completed.
 

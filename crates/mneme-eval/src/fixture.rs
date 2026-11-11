@@ -1,7 +1,5 @@
 //! Versioned fixture and required-capability manifests.
 
-use std::path::PathBuf;
-
 use serde::Deserialize;
 
 /// Fixture-file format name.
@@ -194,5 +192,5 @@ impl FixtureFile {
 #[derive(Clone, Debug)]
 pub struct ResolvedFixture {
     pub entry: FixtureEntry,
-    pub path: PathBuf,
+    pub path: std::path::PathBuf,
 }

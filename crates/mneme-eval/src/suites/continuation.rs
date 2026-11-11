@@ -1,21 +1,13 @@
 //! Task-checkpoint and simulated-action interruption evaluation.
 
-use std::path::Path;
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-use crate::task::{TaskCase, evaluate_task};
-
-fn run_case(case: &Case) -> Result<(), String> {
+fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     let value = case
         .value
         .as_ref()
         .ok_or_else(|| format!("fixture case {} is missing value", case.id))?;
-    let spec: TaskCase = serde_json::from_value(value.clone())
+    let spec: crate::task::TaskCase = serde_json::from_value(value.clone())
         .map_err(|error| format!("fixture case {} has invalid task spec: {error}", case.id))?;
-    let evaluation = evaluate_task(&spec);
+    let evaluation = crate::task::evaluate_task(&spec);
     if evaluation.resume_executed_action {
         return Err(format!("resume changed action invocations for {}", case.id));
     }
@@ -106,14 +98,17 @@ fn run_case(case: &Case) -> Result<(), String> {
     }
 }
 
-fn load_and_run(_root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+fn load_and_run(
+    _root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run_case(&case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run_case(&case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(
+    Ok(crate::report::SuiteOutcome::from_cases(
         "evaluation/continuation",
         "memory-evaluation",
         outcomes,
@@ -122,8 +117,8 @@ fn load_and_run(_root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutco
 
 /// Read-only resume, interruption, and independent-postcondition suite.
 pub fn continuation(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
-) -> Result<SuiteOutcome, HarnessError> {
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures)
 }

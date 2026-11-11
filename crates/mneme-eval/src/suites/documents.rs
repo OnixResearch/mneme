@@ -4,49 +4,35 @@
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
-use std::path::Path;
-
-use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, Timestamp};
-use mneme_doc::{
-    DocumentError, DocumentPolicy, Documents, ImportRequest, MoveRequest, RenderConfig,
-};
-use mneme_store::{
-    CommitCommand, FixedClock, NoFaults, StoreError, Workspace, WorkspaceConfig, blob,
-};
-use tempfile::TempDir;
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-
-fn scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
+fn scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn rev(byte: u8) -> RevisionId {
-    RevisionId::from_bytes([byte; 16])
+fn rev(byte: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([byte; 16])
 }
 
 struct Harness {
-    temp: TempDir,
-    workspace: Workspace,
+    temp: tempfile::TempDir,
+    workspace: mneme_store::Workspace,
 }
 
 impl Harness {
     fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let mut workspace = Workspace::create(
+        let mut workspace = mneme_store::Workspace::create(
             temp.path(),
-            WorkspaceConfig {
-                clock: Box::new(FixedClock::new(Timestamp::from_nanos(1_000))),
-                faults: Box::new(NoFaults),
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::FixedClock::new(
+                    mneme_core::Timestamp::from_nanos(1_000),
+                )),
+                faults: Box::new(mneme_store::NoFaults),
             },
         )
         .map_err(store_text)?;
         let base = workspace.current_revision().map_err(store_text)?;
         workspace
-            .commit(CommitCommand {
+            .commit(mneme_store::CommitCommand {
                 base,
                 actor: "evaluation-runner".to_owned(),
                 scope: scope(),
@@ -70,11 +56,16 @@ impl Harness {
     }
 
     fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        blob::publish_working_file(self.temp.path(), path, bytes).map_err(store_text)
+        mneme_store::blob::publish_working_file(self.temp.path(), path, bytes).map_err(store_text)
     }
 
-    fn request(&self, key: &str, document: Option<RecordId>, path: &str) -> ImportRequest {
-        ImportRequest {
+    fn request(
+        &self,
+        key: &str,
+        document: Option<mneme_core::RecordId>,
+        path: &str,
+    ) -> mneme_doc::ImportRequest {
+        mneme_doc::ImportRequest {
             actor: "evaluation-runner".to_owned(),
             scope: scope(),
             base_revision: self.workspace.current_revision().expect("base"),
@@ -82,27 +73,30 @@ impl Harness {
             document_id: document,
             path: path.to_owned(),
             title: None,
-            policy: DocumentPolicy::default(),
-            render_config: RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy::default(),
+            render_config: mneme_doc::RenderConfig::default(),
         }
     }
 
-    fn import(&mut self, request: ImportRequest) -> Result<mneme_doc::DocumentRevision, String> {
-        Documents::new(&mut self.workspace)
+    fn import(
+        &mut self,
+        request: mneme_doc::ImportRequest,
+    ) -> Result<mneme_doc::DocumentRevision, String> {
+        mneme_doc::Documents::new(&mut self.workspace)
             .import_working_file(request)
             .map_err(document_text)
     }
 }
 
-fn store_text(error: StoreError) -> String {
+fn store_text(error: mneme_store::StoreError) -> String {
     error.to_string()
 }
 
-fn document_text(error: DocumentError) -> String {
+fn document_text(error: mneme_doc::DocumentError) -> String {
     error.to_string()
 }
 
-fn run_import(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_import(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "exact-source-and-stable-identity" => {
             let mut harness = Harness::new()?;
@@ -112,15 +106,15 @@ fn run_import(_root: &Path, case: &Case) -> Result<(), String> {
             if first.entity != Some(mneme_core::fixtures::entity_id()) {
                 return Err("binding was not retained".to_owned());
             }
-            let bytes = Documents::new(&mut harness.workspace)
+            let bytes = mneme_doc::Documents::new(&mut harness.workspace)
                 .source_bytes(first.document_id)
                 .map_err(document_text)?;
             if bytes != source {
                 return Err("source bytes were normalized".to_owned());
             }
             let base = harness.workspace.current_revision().map_err(store_text)?;
-            let moved = Documents::new(&mut harness.workspace)
-                .move_document(MoveRequest {
+            let moved = mneme_doc::Documents::new(&mut harness.workspace)
+                .move_document(mneme_doc::MoveRequest {
                     actor: "evaluation-runner".to_owned(),
                     scope: scope(),
                     base_revision: base,
@@ -143,12 +137,12 @@ fn run_import(_root: &Path, case: &Case) -> Result<(), String> {
             harness.write("docs/edit.adoc", b"= Prior\n:entity-id: bad\n\nBroken.\n")?;
             let request = harness.request("bad", Some(first.document_id), "docs/edit.adoc");
             if !matches!(
-                Documents::new(&mut harness.workspace).import_working_file(request),
-                Err(DocumentError::Diagnostics(_))
+                mneme_doc::Documents::new(&mut harness.workspace).import_working_file(request),
+                Err(mneme_doc::DocumentError::Diagnostics(_))
             ) {
                 return Err("invalid external edit was accepted".to_owned());
             }
-            let bytes = Documents::new(&mut harness.workspace)
+            let bytes = mneme_doc::Documents::new(&mut harness.workspace)
                 .source_bytes(first.document_id)
                 .map_err(document_text)?;
             if bytes != source {
@@ -160,14 +154,14 @@ fn run_import(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_anchors(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_anchors(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "explicit-anchor-exact-span" => {
             let mut harness = Harness::new()?;
             let source = b"= Anchors\n\n[[intro,Introduction]]\nOpening.\n";
             harness.write("docs/anchors.adoc", source)?;
             let imported = harness.import(harness.request("anchors", None, "docs/anchors.adoc"))?;
-            let anchors = Documents::new(&mut harness.workspace)
+            let anchors = mneme_doc::Documents::new(&mut harness.workspace)
                 .anchors(imported.document_id)
                 .map_err(document_text)?;
             if anchors.len() != 1 || anchors[0].anchor != "intro" {
@@ -190,7 +184,7 @@ fn run_anchors(_root: &Path, case: &Case) -> Result<(), String> {
                 b"= Root\n\ninclude::part.adoc[]\n\ninclude::part.adoc[]\n",
             )?;
             let root = harness.import(harness.request("root", None, "docs/root.adoc"))?;
-            let candidates = Documents::new(&mut harness.workspace)
+            let candidates = mneme_doc::Documents::new(&mut harness.workspace)
                 .extract_proposals(root.document_id)
                 .map_err(document_text)?;
             let shared = candidates
@@ -209,15 +203,19 @@ fn run_anchors(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_preview(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_preview(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "sanitized-active-content" => {
             let mut harness = Harness::new()?;
             let source = b"= Safe\n:entity-id: 01010101010101010101010101010101\n\n<script>alert(1)</script>\n\nlink:javascript:alert(1)[bad]\n\nimage:https://example.invalid/x.png[alt]\n\npass:[secret]\n";
             harness.write("docs/safe.adoc", source)?;
             let imported = harness.import(harness.request("safe", None, "docs/safe.adoc"))?;
-            let preview = Documents::new(&mut harness.workspace)
-                .preview(imported.document_id, None, RenderConfig::default())
+            let preview = mneme_doc::Documents::new(&mut harness.workspace)
+                .preview(
+                    imported.document_id,
+                    None,
+                    mneme_doc::RenderConfig::default(),
+                )
                 .map_err(document_text)?;
             if preview.html.contains("<script")
                 || preview.html.contains("href=\"javascript:")
@@ -246,11 +244,11 @@ fn run_preview(_root: &Path, case: &Case) -> Result<(), String> {
             let old_revision = root.workspace_revision;
             harness.write("docs/part.adoc", b"= Part\n\nnew included\n")?;
             harness.import(harness.request("part-2", Some(part.document_id), "docs/part.adoc"))?;
-            let historical = Documents::new(&mut harness.workspace)
+            let historical = mneme_doc::Documents::new(&mut harness.workspace)
                 .preview(
                     root.document_id,
                     Some(old_revision),
-                    RenderConfig::default(),
+                    mneme_doc::RenderConfig::default(),
                 )
                 .map_err(document_text)?;
             if !historical.html.contains("old included") || historical.html.contains("new included")
@@ -263,7 +261,7 @@ fn run_preview(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_conflicts(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_conflicts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "binding-conflict-and-stale-base-refused" => {
             let mut harness = Harness::new()?;
@@ -275,7 +273,7 @@ fn run_conflicts(_root: &Path, case: &Case) -> Result<(), String> {
                 b"= Conflict\n:entity-id: 01010101010101010101010101010101\n:entity-id: 02020202020202020202020202020202\n\nbody\n",
             )?;
             let conflict_request = harness.request("conflict", None, "docs/conflict.adoc");
-            let invalid = Documents::new(&mut harness.workspace)
+            let invalid = mneme_doc::Documents::new(&mut harness.workspace)
                 .validate_working_file(conflict_request)
                 .map_err(document_text)?;
             if invalid.valid {
@@ -290,8 +288,10 @@ fn run_conflicts(_root: &Path, case: &Case) -> Result<(), String> {
             let mut stale = harness.request("stale", Some(first.document_id), "docs/stable.adoc");
             stale.base_revision = first.workspace_revision;
             if !matches!(
-                Documents::new(&mut harness.workspace).import_working_file(stale),
-                Err(DocumentError::Store(StoreError::StaleBase { .. }))
+                mneme_doc::Documents::new(&mut harness.workspace).import_working_file(stale),
+                Err(mneme_doc::DocumentError::Store(
+                    mneme_store::StoreError::StaleBase { .. }
+                ))
             ) {
                 return Err("stale base was not refused".to_owned());
             }
@@ -305,23 +305,28 @@ fn run_conflicts(_root: &Path, case: &Case) -> Result<(), String> {
 }
 
 fn load_and_run(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&Path, &Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run(root, &case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(suite, capability, outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases(
+        suite, capability, outcomes,
+    ))
 }
 
 /// Import and exact-source suite.
-pub fn import(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn import(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -332,7 +337,10 @@ pub fn import(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome,
 }
 
 /// Anchors and extraction provenance suite.
-pub fn anchors(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn anchors(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -343,7 +351,10 @@ pub fn anchors(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome
 }
 
 /// Restricted preview and include pinning suite.
-pub fn preview(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn preview(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -354,7 +365,10 @@ pub fn preview(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome
 }
 
 /// Conflict and stale-base suite.
-pub fn conflicts(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn conflicts(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

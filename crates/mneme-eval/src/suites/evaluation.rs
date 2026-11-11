@@ -1,41 +1,41 @@
 //! Staged extraction, retrieval, reading, and oracle-evidence evaluation.
 
-use std::path::Path;
-
-use crate::HarnessError;
-use crate::evaluation::{StageCase, StageStatus, evaluate_case};
-use crate::fixture::{Case, ResolvedFixture};
-use crate::history::{SyntheticHistory, load_history};
-use crate::report::SuiteOutcome;
-use crate::suites::{checked_path, finish, load_cases};
-
-fn load_case_history(root: &Path, case: &Case) -> Result<(StageCase, SyntheticHistory), String> {
+fn load_case_history(
+    root: &std::path::Path,
+    case: &crate::fixture::Case,
+) -> Result<
+    (
+        crate::evaluation::StageCase,
+        crate::history::SyntheticHistory,
+    ),
+    String,
+> {
     let value = case
         .value
         .as_ref()
         .ok_or_else(|| format!("fixture case {} is missing value", case.id))?;
-    let spec: StageCase = serde_json::from_value(value.clone())
+    let spec: crate::evaluation::StageCase = serde_json::from_value(value.clone())
         .map_err(|error| format!("fixture case {} has invalid stage spec: {error}", case.id))?;
-    let path = checked_path(root, &spec.history_file)?;
-    let history = load_history(&path)
+    let path = crate::suites::checked_path(root, &spec.history_file)?;
+    let history = crate::history::load_history(&path)
         .map_err(|error| format!("fixture case {} history: {error}", case.id))?;
     Ok((spec, history))
 }
 
-fn run_case(root: &Path, case: &Case) -> Result<(), String> {
+fn run_case(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let (spec, history) = load_case_history(root, case)?;
-    let evaluation = evaluate_case(&history, &spec)?;
+    let evaluation = crate::evaluation::evaluate_case(&history, &spec)?;
     match case.expect.as_str() {
         "retrieval-miss-attribution" => {
             require_status(
                 "extraction",
                 evaluation.extraction.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             require_status(
                 "retrieval",
                 evaluation.retrieval.stage.status,
-                StageStatus::Failed,
+                crate::evaluation::StageStatus::Failed,
             )?;
             if !evaluation.retrieval.missed.contains("claim-storage") {
                 return Err(format!(
@@ -46,7 +46,7 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
             require_status(
                 "reading",
                 evaluation.reading.stage.status,
-                StageStatus::Unscored,
+                crate::evaluation::StageStatus::Unscored,
             )?;
             if evaluation.reading.scored
                 || !evaluation
@@ -65,7 +65,11 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
                 .oracle_reading
                 .as_ref()
                 .ok_or_else(|| "oracle reading is missing".to_owned())?;
-            require_status("oracle reading", oracle.stage.status, StageStatus::Passed)?;
+            require_status(
+                "oracle reading",
+                oracle.stage.status,
+                crate::evaluation::StageStatus::Passed,
+            )?;
             if evaluation.oracle_context.is_empty() {
                 return Err("oracle context is empty".to_owned());
             }
@@ -75,17 +79,17 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
             require_status(
                 "extraction",
                 evaluation.extraction.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             require_status(
                 "retrieval",
                 evaluation.retrieval.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             require_status(
                 "reading",
                 evaluation.reading.stage.status,
-                StageStatus::Failed,
+                crate::evaluation::StageStatus::Failed,
             )?;
             if evaluation.reading.answer_correct {
                 return Err("wrong reader answer was scored correct".to_owned());
@@ -94,7 +98,11 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
                 .oracle_reading
                 .as_ref()
                 .ok_or_else(|| "oracle reading is missing".to_owned())?;
-            require_status("oracle reading", oracle.stage.status, StageStatus::Failed)?;
+            require_status(
+                "oracle reading",
+                oracle.stage.status,
+                crate::evaluation::StageStatus::Failed,
+            )?;
             if !oracle.scored || oracle.answer_correct {
                 return Err("oracle reading did not expose the wrong answer".to_owned());
             }
@@ -104,12 +112,12 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
             require_status(
                 "retrieval",
                 evaluation.retrieval.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             require_status(
                 "reading",
                 evaluation.reading.stage.status,
-                StageStatus::Failed,
+                crate::evaluation::StageStatus::Failed,
             )?;
             if !evaluation.reading.answer_correct || evaluation.reading.citations_valid {
                 return Err(format!(
@@ -121,19 +129,23 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
                 .oracle_reading
                 .as_ref()
                 .ok_or_else(|| "oracle reading is missing".to_owned())?;
-            require_status("oracle reading", oracle.stage.status, StageStatus::Passed)?;
+            require_status(
+                "oracle reading",
+                oracle.stage.status,
+                crate::evaluation::StageStatus::Passed,
+            )?;
             Ok(())
         }
         "citation-byte-failure" => {
             require_status(
                 "retrieval",
                 evaluation.retrieval.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             require_status(
                 "reading",
                 evaluation.reading.stage.status,
-                StageStatus::Failed,
+                crate::evaluation::StageStatus::Failed,
             )?;
             if !evaluation.reading.answer_correct || evaluation.reading.citations_valid {
                 return Err(format!(
@@ -145,14 +157,18 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
                 .oracle_reading
                 .as_ref()
                 .ok_or_else(|| "oracle reading is missing".to_owned())?;
-            require_status("oracle reading", oracle.stage.status, StageStatus::Passed)?;
+            require_status(
+                "oracle reading",
+                oracle.stage.status,
+                crate::evaluation::StageStatus::Passed,
+            )?;
             Ok(())
         }
         "unknown-label-unscored" => {
             require_status(
                 "reading",
                 evaluation.reading.stage.status,
-                StageStatus::Unscored,
+                crate::evaluation::StageStatus::Unscored,
             )?;
             if evaluation.reading.scored {
                 return Err("unknown label was scored".to_owned());
@@ -161,14 +177,18 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
                 .oracle_reading
                 .as_ref()
                 .ok_or_else(|| "oracle reading is missing".to_owned())?;
-            require_status("oracle reading", oracle.stage.status, StageStatus::Unscored)?;
+            require_status(
+                "oracle reading",
+                oracle.stage.status,
+                crate::evaluation::StageStatus::Unscored,
+            )?;
             Ok(())
         }
         "extraction-evidence-failure" => {
             require_status(
                 "extraction",
                 evaluation.extraction.stage.status,
-                StageStatus::Failed,
+                crate::evaluation::StageStatus::Failed,
             )?;
             if evaluation.extraction.invalid.is_empty() {
                 return Err("invalid extraction evidence was not reported".to_owned());
@@ -176,12 +196,12 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
             require_status(
                 "retrieval",
                 evaluation.retrieval.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             require_status(
                 "reading",
                 evaluation.reading.stage.status,
-                StageStatus::Passed,
+                crate::evaluation::StageStatus::Passed,
             )?;
             Ok(())
         }
@@ -189,21 +209,28 @@ fn run_case(root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn require_status(stage: &str, actual: StageStatus, expected: StageStatus) -> Result<(), String> {
+fn require_status(
+    stage: &str,
+    actual: crate::evaluation::StageStatus,
+    expected: crate::evaluation::StageStatus,
+) -> Result<(), String> {
     if actual != expected {
         return Err(format!("{stage} is {actual:?}, expected {expected:?}"));
     }
     Ok(())
 }
 
-fn load_and_run(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+fn load_and_run(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run_case(root, &case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run_case(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(
+    Ok(crate::report::SuiteOutcome::from_cases(
         "evaluation/harness",
         "memory-evaluation",
         outcomes,
@@ -211,6 +238,9 @@ fn load_and_run(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcom
 }
 
 /// Extraction, retrieval, reading, and oracle-evidence suite.
-pub fn harness(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn harness(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures)
 }

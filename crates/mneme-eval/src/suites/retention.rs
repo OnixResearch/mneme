@@ -4,59 +4,40 @@
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
-use std::path::Path;
-
-use mneme_core::{
-    ContentDigest, Lifecycle, Origin, RecordId, Reference, RevisionId, ScopeClass, ScopeId,
-    SourceSpan, Timestamp, ValidTime, Value,
-};
-use mneme_memory::{
-    DecisionKind, Memory, Stance, build_assertion_revision, build_decision, build_evidence,
-    build_proposed_assertion, build_source,
-};
-use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
-use mneme_store::{
-    CommitCommand, FixedClock, NoFaults, StoreError, Workspace, WorkspaceConfig, blob,
-};
-use tempfile::TempDir;
-
-use crate::HarnessError;
-use crate::fixture::{Case, ResolvedFixture};
-use crate::report::SuiteOutcome;
-use crate::suites::{finish, load_cases};
-
-fn scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
+fn scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn other_scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "birch").expect("scope")
+fn other_scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
 }
 
-fn rid(byte: u8) -> RecordId {
-    RecordId::from_bytes([byte; 16])
+fn rid(byte: u8) -> mneme_core::RecordId {
+    mneme_core::RecordId::from_bytes([byte; 16])
 }
 
-fn rev(byte: u8) -> RevisionId {
-    RevisionId::from_bytes([byte; 16])
+fn rev(byte: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([byte; 16])
 }
 
 const SOURCE_A: &[u8] = b"= Cedar\n\nThe service stores exact bytes. [anchor]\n";
 const SOURCE_B: &[u8] = b"= Birch\n\nAn independent source. [anchor]\n";
 
 struct Harness {
-    temp: TempDir,
-    workspace: Workspace,
+    temp: tempfile::TempDir,
+    workspace: mneme_store::Workspace,
 }
 
 impl Harness {
     fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-        let workspace = Workspace::create(
+        let workspace = mneme_store::Workspace::create(
             temp.path(),
-            WorkspaceConfig {
-                clock: Box::new(FixedClock::new(Timestamp::from_nanos(1_000))),
-                faults: Box::new(NoFaults),
+            mneme_store::WorkspaceConfig {
+                clock: Box::new(mneme_store::FixedClock::new(
+                    mneme_core::Timestamp::from_nanos(1_000),
+                )),
+                faults: Box::new(mneme_store::NoFaults),
             },
         )
         .map_err(store_text)?;
@@ -81,13 +62,13 @@ impl Harness {
     fn commit_in_scope(
         &mut self,
         key: &str,
-        scope: ScopeId,
+        scope: mneme_core::ScopeId,
         records: Vec<mneme_store::RecordDraft>,
         sources: Vec<mneme_store::SourceBlobDraft>,
     ) -> Result<(), String> {
         let base = self.workspace.current_revision().map_err(store_text)?;
         self.workspace
-            .commit(CommitCommand {
+            .commit(mneme_store::CommitCommand {
                 base,
                 actor: "evaluation-runner".to_owned(),
                 scope,
@@ -103,7 +84,7 @@ impl Harness {
     }
 
     fn add_source(&mut self, key: &str, id: u8, revision: u8, bytes: &[u8]) -> Result<(), String> {
-        let (source, blob) = build_source(
+        let (source, blob) = mneme_memory::build_source(
             rid(id),
             rev(revision),
             &scope(),
@@ -116,13 +97,13 @@ impl Harness {
         self.commit(key, vec![source], vec![blob])
     }
 
-    fn add_assertion(&mut self, with_second_source: bool) -> Result<RecordId, String> {
+    fn add_assertion(&mut self, with_second_source: bool) -> Result<mneme_core::RecordId, String> {
         self.add_source("source-a", 0x20, 0x21, SOURCE_A)?;
         if with_second_source {
             self.add_source("source-b", 0x22, 0x23, SOURCE_B)?;
         }
-        let span = SourceSpan::new(0, 10).expect("constant span");
-        let mut evidence = vec![build_evidence(
+        let span = mneme_core::SourceSpan::new(0, 10).expect("constant span");
+        let mut evidence = vec![mneme_memory::build_evidence(
             rid(0x30),
             rev(0x31),
             &scope(),
@@ -132,11 +113,11 @@ impl Harness {
             Some(span),
             Some("anchor"),
             mneme_memory::SupportRelation::Supports,
-            Origin::AuthoredStatement,
+            mneme_core::Origin::AuthoredStatement,
             &[],
         )];
         if with_second_source {
-            evidence.push(build_evidence(
+            evidence.push(mneme_memory::build_evidence(
                 rid(0x32),
                 rev(0x33),
                 &scope(),
@@ -146,25 +127,27 @@ impl Harness {
                 Some(span),
                 Some("anchor"),
                 mneme_memory::SupportRelation::Supports,
-                Origin::AuthoredStatement,
+                mneme_core::Origin::AuthoredStatement,
                 &[],
             ));
         }
         let references = evidence
             .iter()
-            .map(|draft| Reference::local(draft.record_id, mneme_core::RecordKind::Evidence))
+            .map(|draft| {
+                mneme_core::Reference::local(draft.record_id, mneme_core::RecordKind::Evidence)
+            })
             .collect::<Vec<_>>();
-        let assertion = build_proposed_assertion(
+        let assertion = mneme_memory::build_proposed_assertion(
             rid(0x40),
             rev(0x41),
             &scope(),
             mneme_core::fixtures::entity_id(),
             "storage-policy",
-            Value::string("retain exact bytes"),
-            Stance::Affirm,
-            Origin::AuthoredStatement,
+            mneme_core::Value::string("retain exact bytes"),
+            mneme_memory::Stance::Affirm,
+            mneme_core::Origin::AuthoredStatement,
             "author",
-            ValidTime::always(),
+            mneme_core::ValidTime::always(),
             &references,
             None,
             None,
@@ -184,11 +167,11 @@ impl Harness {
             .into_iter()
             .last()
             .expect("current assertion");
-        let decision = build_decision(
+        let decision = mneme_memory::build_decision(
             rid(0x50),
             rev(0x51),
             &scope(),
-            DecisionKind::Acceptance,
+            mneme_memory::DecisionKind::Acceptance,
             rid(0x40),
             "author",
             "evaluation-policy/v1",
@@ -198,11 +181,11 @@ impl Harness {
             &[],
             &[],
         );
-        let accepted = build_assertion_revision(
+        let accepted = mneme_memory::build_assertion_revision(
             &current,
             rev(0x42),
-            Lifecycle::Accepted,
-            Reference::local(rid(0x50), mneme_core::RecordKind::Decision),
+            mneme_core::Lifecycle::Accepted,
+            mneme_core::Reference::local(rid(0x50), mneme_core::RecordKind::Decision),
             None,
         );
         self.commit("accept", vec![decision, accepted], Vec::new())?;
@@ -211,11 +194,11 @@ impl Harness {
 
     fn request(
         &self,
-        operation: OperationKind,
-        selector: Selector,
+        operation: mneme_retention::OperationKind,
+        selector: mneme_retention::Selector,
         key: &str,
-    ) -> Result<RetentionRequest, String> {
-        Ok(RetentionRequest {
+    ) -> Result<mneme_retention::RetentionRequest, String> {
+        Ok(mneme_retention::RetentionRequest {
             actor: "evaluation-runner".to_owned(),
             scope: scope(),
             base_revision: self.workspace.current_revision().map_err(store_text)?,
@@ -223,18 +206,18 @@ impl Harness {
             operation,
             selector,
             effective: None,
-            policy: RetentionPolicy::default(),
+            policy: mneme_retention::RetentionPolicy::default(),
         })
     }
 
     fn beliefs(&mut self) -> Result<Vec<mneme_memory::AssertionView>, String> {
-        let memory = Memory::new(&mut self.workspace);
+        let memory = mneme_memory::Memory::new(&mut self.workspace);
         memory
             .view()
             .map_err(|error| error.to_string())?
             .current_beliefs(&mneme_memory::BeliefView {
                 scope: scope(),
-                at: Timestamp::from_nanos(5_000),
+                at: mneme_core::Timestamp::from_nanos(5_000),
                 include_hypothetical: false,
                 include_disputed: false,
             })
@@ -254,27 +237,27 @@ fn entity() -> mneme_store::RecordDraft {
     }
 }
 
-fn store_text(error: StoreError) -> String {
+fn store_text(error: mneme_store::StoreError) -> String {
     error.to_string()
 }
 
-fn source_blob_path(root: &Path, bytes: &[u8]) -> std::path::PathBuf {
-    blob::blob_path(root, ContentDigest::of_source_bytes(bytes))
+fn source_blob_path(root: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
+    mneme_store::blob::blob_path(root, mneme_core::ContentDigest::of_source_bytes(bytes))
 }
 
-fn run_pruning(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_pruning(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "prune-keeps-permitted-assertion" => {
             let mut harness = Harness::new()?;
             let assertion = harness.add_assertion(false)?;
             let path = source_blob_path(harness.temp.path(), SOURCE_A);
             let request = harness.request(
-                OperationKind::SourcePruning,
-                Selector::Source(rid(0x20)),
+                mneme_retention::OperationKind::SourcePruning,
+                mneme_retention::Selector::Source(rid(0x20)),
                 "prune",
             )?;
             let result = {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?
@@ -286,7 +269,7 @@ fn run_pruning(_root: &Path, case: &Case) -> Result<(), String> {
                 return Err("pruned source blob remains".to_owned());
             }
             {
-                let memory = Memory::new(&mut harness.workspace);
+                let memory = mneme_memory::Memory::new(&mut harness.workspace);
                 let view = memory.view().map_err(|error| error.to_string())?;
                 if view
                     .source(rid(0x20))
@@ -309,23 +292,23 @@ fn run_pruning(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_retraction(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_retraction(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "one-independent-proof-survives" => {
             let mut harness = Harness::new()?;
             let assertion = harness.add_assertion(true)?;
             let request = harness.request(
-                OperationKind::AssertionRetraction,
-                Selector::SourceSupport(rid(0x20)),
+                mneme_retention::OperationKind::AssertionRetraction,
+                mneme_retention::Selector::SourceSupport(rid(0x20)),
                 "withdraw-support",
             )?;
             {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?;
             }
-            let memory = Memory::new(&mut harness.workspace);
+            let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let view = memory.view().map_err(|error| error.to_string())?;
             if !view.assertion_eligible(assertion) {
                 return Err("independent proof did not sustain the conclusion".to_owned());
@@ -352,23 +335,23 @@ fn run_retraction(_root: &Path, case: &Case) -> Result<(), String> {
             let mut harness = Harness::new()?;
             let assertion = harness.add_assertion(false)?;
             let request = harness.request(
-                OperationKind::AssertionRetraction,
-                Selector::Assertion(assertion),
+                mneme_retention::OperationKind::AssertionRetraction,
+                mneme_retention::Selector::Assertion(assertion),
                 "retract",
             )?;
             {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?;
             }
-            let memory = Memory::new(&mut harness.workspace);
+            let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let view = memory.view().map_err(|error| error.to_string())?;
             if view
                 .assertion(assertion)
                 .map_err(|error| error.to_string())?
                 .lifecycle
-                != Lifecycle::Retracted
+                != mneme_core::Lifecycle::Retracted
             {
                 return Err("assertion lifecycle was not retracted".to_owned());
             }
@@ -383,7 +366,7 @@ fn run_retraction(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_forget(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_forget(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "forget-hides-source-evidence-and-assertion" => {
             let mut harness = Harness::new()?;
@@ -396,11 +379,15 @@ fn run_forget(_root: &Path, case: &Case) -> Result<(), String> {
                 .last()
                 .expect("evidence")
                 .clone();
-            let evidence_path = blob::blob_path(harness.temp.path(), evidence.full_digest());
-            let request =
-                harness.request(OperationKind::Forget, Selector::Source(rid(0x20)), "forget")?;
+            let evidence_path =
+                mneme_store::blob::blob_path(harness.temp.path(), evidence.full_digest());
+            let request = harness.request(
+                mneme_retention::OperationKind::Forget,
+                mneme_retention::Selector::Source(rid(0x20)),
+                "forget",
+            )?;
             {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?;
@@ -410,7 +397,7 @@ fn run_forget(_root: &Path, case: &Case) -> Result<(), String> {
                     return Err(format!("forgotten payload remains at {}", path.display()));
                 }
             }
-            let memory = Memory::new(&mut harness.workspace);
+            let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let view = memory.view().map_err(|error| error.to_string())?;
             if view.source(rid(0x20)).is_ok()
                 || view.evidence(rid(0x30)).is_ok()
@@ -423,7 +410,7 @@ fn run_forget(_root: &Path, case: &Case) -> Result<(), String> {
         "shared-blob-retained" => {
             let mut harness = Harness::new()?;
             harness.add_assertion(false)?;
-            let (other, blob) = build_source(
+            let (other, blob) = mneme_memory::build_source(
                 rid(0x24),
                 rev(0x25),
                 &other_scope(),
@@ -435,12 +422,12 @@ fn run_forget(_root: &Path, case: &Case) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
             harness.commit_in_scope("other", other_scope(), vec![other], vec![blob])?;
             let request = harness.request(
-                OperationKind::Forget,
-                Selector::Source(rid(0x20)),
+                mneme_retention::OperationKind::Forget,
+                mneme_retention::Selector::Source(rid(0x20)),
                 "shared-forget",
             )?;
             let result = {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?
@@ -461,23 +448,23 @@ fn run_forget(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
-fn run_replay(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "replay-under-new-identity-blocked" => {
             let mut harness = Harness::new()?;
             harness.add_source("source-a", 0x20, 0x21, SOURCE_A)?;
             let request = harness.request(
-                OperationKind::Forget,
-                Selector::Source(rid(0x20)),
+                mneme_retention::OperationKind::Forget,
+                mneme_retention::Selector::Source(rid(0x20)),
                 "forget-replay",
             )?;
             {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?;
             }
-            let (source, blob) = build_source(
+            let (source, blob) = mneme_memory::build_source(
                 rid(0x26),
                 rev(0x27),
                 &scope(),
@@ -490,7 +477,7 @@ fn run_replay(_root: &Path, case: &Case) -> Result<(), String> {
             let base = harness.workspace.current_revision().map_err(store_text)?;
             let error = harness
                 .workspace
-                .commit(CommitCommand {
+                .commit(mneme_store::CommitCommand {
                     base,
                     actor: "evaluation-runner".to_owned(),
                     scope: scope(),
@@ -502,7 +489,7 @@ fn run_replay(_root: &Path, case: &Case) -> Result<(), String> {
                     retention: None,
                 })
                 .expect_err("replay must be refused");
-            if !matches!(error, StoreError::RetentionSuppressed { .. }) {
+            if !matches!(error, mneme_store::StoreError::RetentionSuppressed { .. }) {
                 return Err(format!("unexpected replay error {error}"));
             }
             Ok(())
@@ -512,23 +499,28 @@ fn run_replay(_root: &Path, case: &Case) -> Result<(), String> {
 }
 
 fn load_and_run(
-    root: &Path,
-    fixtures: &[ResolvedFixture],
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&Path, &Case) -> Result<(), String>,
-) -> Result<SuiteOutcome, HarnessError> {
+    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in load_cases(&fixture.path, &fixture.entry.suite)? {
-            outcomes.push(finish(&case, run(root, &case)));
+        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+            outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(SuiteOutcome::from_cases(suite, capability, outcomes))
+    Ok(crate::report::SuiteOutcome::from_cases(
+        suite, capability, outcomes,
+    ))
 }
 
 /// Source-pruning suite.
-pub fn pruning(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn pruning(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -539,7 +531,10 @@ pub fn pruning(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome
 }
 
 /// Retraction and support-invalidation suite.
-pub fn retraction(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn retraction(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -550,7 +545,10 @@ pub fn retraction(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutc
 }
 
 /// Forget and managed-cleanup suite.
-pub fn forget(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn forget(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -561,7 +559,10 @@ pub fn forget(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome,
 }
 
 /// Replay/rebuild suppression suite.
-pub fn replay(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn replay(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -571,31 +572,31 @@ pub fn replay(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome,
     )
 }
 
-fn run_contracts(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_contracts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "valid-time-expiry-removes-applicability" => {
             let mut harness = Harness::new()?;
             let assertion = harness.add_assertion(false)?;
-            let effective = Timestamp::from_nanos(4_000);
+            let effective = mneme_core::Timestamp::from_nanos(4_000);
             let mut request = harness.request(
-                OperationKind::ValidTimeExpiry,
-                Selector::Assertion(assertion),
+                mneme_retention::OperationKind::ValidTimeExpiry,
+                mneme_retention::Selector::Assertion(assertion),
                 "expire",
             )?;
             request.effective = Some(effective);
             {
-                let mut retention = Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?;
             }
-            let memory = Memory::new(&mut harness.workspace);
+            let memory = mneme_memory::Memory::new(&mut harness.workspace);
             let view = memory.view().map_err(|error| error.to_string())?;
             if view
                 .assertion(assertion)
                 .map_err(|error| error.to_string())?
                 .valid_time
-                != (ValidTime::Bounded {
+                != (mneme_core::ValidTime::Bounded {
                     start: None,
                     end: Some(effective),
                 })
@@ -605,7 +606,7 @@ fn run_contracts(_root: &Path, case: &Case) -> Result<(), String> {
             if !view
                 .current_beliefs(&mneme_memory::BeliefView {
                     scope: scope(),
-                    at: Timestamp::from_nanos(5_000),
+                    at: mneme_core::Timestamp::from_nanos(5_000),
                     include_hypothetical: false,
                     include_disputed: false,
                 })
@@ -620,11 +621,11 @@ fn run_contracts(_root: &Path, case: &Case) -> Result<(), String> {
             let mut harness = Harness::new()?;
             harness.add_source("source-a", 0x20, 0x21, SOURCE_A)?;
             let request = harness.request(
-                OperationKind::ValidTimeExpiry,
-                Selector::Source(rid(0x20)),
+                mneme_retention::OperationKind::ValidTimeExpiry,
+                mneme_retention::Selector::Source(rid(0x20)),
                 "ambiguous",
             )?;
-            let mut retention = Retention::new(&mut harness.workspace);
+            let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
             if !matches!(
                 retention.plan(request).expect_err("ambiguous"),
                 mneme_retention::RetentionError::Invalid(_)
@@ -642,12 +643,12 @@ fn run_contracts(_root: &Path, case: &Case) -> Result<(), String> {
                 .eligibility_generation()
                 .map_err(store_text)?;
             let mut request = harness.request(
-                OperationKind::Forget,
-                Selector::Source(rid(0x20)),
+                mneme_retention::OperationKind::Forget,
+                mneme_retention::Selector::Source(rid(0x20)),
                 "unauthorized",
             )?;
             request.scope = other_scope();
-            let mut retention = Retention::new(&mut harness.workspace);
+            let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
             if !matches!(
                 retention.plan(request).expect_err("unauthorized"),
                 mneme_retention::RetentionError::Unauthorized
@@ -670,7 +671,10 @@ fn run_contracts(_root: &Path, case: &Case) -> Result<(), String> {
 }
 
 /// Operation/selector and scope contract suite.
-pub fn contracts(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+pub fn contracts(
+    root: &std::path::Path,
+    fixtures: &[crate::fixture::ResolvedFixture],
+) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

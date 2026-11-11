@@ -4,8 +4,6 @@
 //! projection over a simulated environment; task success is withheld unless an
 //! independent postcondition check proves the environment reached the goal.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 
 /// One attempt recorded at a checkpoint.
@@ -36,7 +34,7 @@ pub struct TaskCheckpoint {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SimulatedEnvironment {
     #[serde(default)]
-    pub files: BTreeMap<String, String>,
+    pub files: std::collections::BTreeMap<String, String>,
     pub action_invocations: usize,
 }
 
@@ -102,7 +100,8 @@ pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
     let after = case.environment.action_invocations;
     let is_resume_executed_action = before != after;
     let actual = case.environment.files.get(&case.postcondition.path);
-    let is_postcondition_satisfied = actual.is_some_and(|value| value == &case.postcondition.expected);
+    let is_postcondition_satisfied =
+        actual.is_some_and(|value| value == &case.postcondition.expected);
     let (task_success, reason) = if !case.postcondition.checked {
         (
             false,

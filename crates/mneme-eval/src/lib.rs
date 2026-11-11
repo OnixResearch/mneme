@@ -11,10 +11,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
-use std::path::{Path, PathBuf};
-
 pub mod baselines;
 pub mod evaluation;
 pub mod fixture;
@@ -41,18 +37,25 @@ pub use runmanifest::{
     ReaderDescriptor, RunManifest,
 };
 
-use fixture::FIXTURE_SCHEMA_VERSION;
-
 /// A harness infrastructure failure. Case failures are report data, not errors.
 #[derive(Debug)]
 pub enum HarnessError {
-    Io { path: PathBuf, message: String },
-    Json { path: PathBuf, message: String },
-    Fixture { path: PathBuf, message: String },
+    Io {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    Json {
+        path: std::path::PathBuf,
+        message: String,
+    },
+    Fixture {
+        path: std::path::PathBuf,
+        message: String,
+    },
 }
 
-impl fmt::Display for HarnessError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for HarnessError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             HarnessError::Io { path, message } => {
                 write!(formatter, "{}: {message}", path.display())
@@ -70,7 +73,7 @@ impl fmt::Display for HarnessError {
 impl std::error::Error for HarnessError {}
 
 /// Load the required-capability manifest.
-pub fn load_required(path: &Path) -> Result<RequiredCapabilities, HarnessError> {
+pub fn load_required(path: &std::path::Path) -> Result<RequiredCapabilities, HarnessError> {
     let text = std::fs::read_to_string(path).map_err(|error| HarnessError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),
@@ -90,7 +93,7 @@ pub fn load_required(path: &Path) -> Result<RequiredCapabilities, HarnessError> 
 }
 
 /// Load the fixture manifest from a fixtures root.
-pub fn load_manifest(root: &Path) -> Result<FixtureManifest, HarnessError> {
+pub fn load_manifest(root: &std::path::Path) -> Result<FixtureManifest, HarnessError> {
     let path = root.join("manifest.json");
     let text = std::fs::read_to_string(&path).map_err(|error| HarnessError::Io {
         path: path.clone(),
@@ -109,12 +112,13 @@ pub fn load_manifest(root: &Path) -> Result<FixtureManifest, HarnessError> {
 
 /// Run every required suite and produce a report.
 pub fn run(
-    fixtures_root: &Path,
+    fixtures_root: &std::path::Path,
     required: &RequiredCapabilities,
     generated_at: Option<String>,
 ) -> Result<Report, HarnessError> {
     let manifest = load_manifest(fixtures_root)?;
-    let mut by_suite: BTreeMap<String, Vec<ResolvedFixture>> = BTreeMap::new();
+    let mut by_suite: std::collections::BTreeMap<String, Vec<ResolvedFixture>> =
+        std::collections::BTreeMap::new();
     for entry in &manifest.fixtures {
         by_suite
             .entry(entry.suite.clone())
@@ -125,7 +129,7 @@ pub fn run(
             });
     }
 
-    let mut suite_ids: BTreeSet<String> = BTreeSet::new();
+    let mut suite_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for capability in &required.capabilities {
         for suite in &capability.suites {
             suite_ids.insert(suite.clone());
@@ -227,7 +231,7 @@ pub fn run(
     Ok(Report {
         format: REPORT_FORMAT.to_owned(),
         version: REPORT_VERSION,
-        fixture_schema_version: FIXTURE_SCHEMA_VERSION,
+        fixture_schema_version: fixture::FIXTURE_SCHEMA_VERSION,
         generated_at,
         capabilities,
         suites,

@@ -2,12 +2,8 @@
 #![allow(unknown_lints, ignored_result, no_unwrap)] // test/fixture code fails by panic; cleanup is best-effort
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::{Path, PathBuf};
-
-use mneme_eval::{RequiredCapabilities, Status, run};
-
 #[allow(unknown_lints, ambient_clock, ambient_env)] // test scratch-path uniquifier
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
@@ -18,7 +14,7 @@ fn scratch(name: &str) -> PathBuf {
     path
 }
 
-fn write(root: &Path, relative: &str, contents: &str) {
+fn write(root: &std::path::Path, relative: &str, contents: &str) {
     let path = root.join(relative);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("parent");
@@ -80,23 +76,23 @@ fn missing_runner_is_unimplemented_and_never_satisfied() {
           ]
         }"#,
     );
-    let required: RequiredCapabilities = serde_json::from_str(
+    let required: mneme_eval::RequiredCapabilities = serde_json::from_str(
         &std::fs::read_to_string(root.join("required.json")).expect("required"),
     )
     .expect("required JSON");
-    let report = run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::run(&root, &required, None).expect("harness run");
     let typed = report
         .capabilities
         .iter()
         .find(|capability| capability.capability == "typed-records")
         .expect("typed-records");
-    assert_eq!(typed.status, Status::Passed);
+    assert_eq!(typed.status, mneme_eval::Status::Passed);
     let workspace = report
         .capabilities
         .iter()
         .find(|capability| capability.capability == "workspace-transactions")
         .expect("workspace");
-    assert_eq!(workspace.status, Status::Unimplemented);
+    assert_eq!(workspace.status, mneme_eval::Status::Unimplemented);
     assert!(!report.satisfied);
     assert!(
         report
@@ -162,11 +158,11 @@ fn failed_and_skipped_cases_are_not_passes() {
           ]
         }"#,
     );
-    let required: RequiredCapabilities = serde_json::from_str(
+    let required: mneme_eval::RequiredCapabilities = serde_json::from_str(
         &std::fs::read_to_string(root.join("required.json")).expect("required"),
     )
     .expect("required JSON");
-    let report = run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::run(&root, &required, None).expect("harness run");
     assert_eq!(report.totals.failed, 1);
     assert_eq!(report.totals.skipped, 1);
     assert_eq!(report.totals.passed, 0);
@@ -201,13 +197,13 @@ fn required_suite_without_fixtures_is_unimplemented() {
           ]
         }"#,
     );
-    let required: RequiredCapabilities = serde_json::from_str(
+    let required: mneme_eval::RequiredCapabilities = serde_json::from_str(
         &std::fs::read_to_string(root.join("required.json")).expect("required"),
     )
     .expect("required JSON");
-    let report = run(&root, &required, None).expect("harness run");
+    let report = mneme_eval::run(&root, &required, None).expect("harness run");
     let suite = &report.suites[0];
-    assert_eq!(suite.status, Status::Unimplemented);
+    assert_eq!(suite.status, mneme_eval::Status::Unimplemented);
     assert_eq!(report.totals.passed, 0);
     assert!(!report.satisfied);
     let _ = std::fs::remove_dir_all(&root);
@@ -234,11 +230,11 @@ fn unsupported_fixture_or_manifest_versions_are_refused() {
           "capabilities": []
         }"#,
     );
-    let required: RequiredCapabilities = serde_json::from_str(
+    let required: mneme_eval::RequiredCapabilities = serde_json::from_str(
         &std::fs::read_to_string(root.join("required.json")).expect("required"),
     )
     .expect("required JSON");
-    assert!(run(&root, &required, None).is_err());
+    assert!(mneme_eval::run(&root, &required, None).is_err());
 
     write(
         &root,
@@ -265,10 +261,10 @@ fn unsupported_fixture_or_manifest_versions_are_refused() {
           "cases": []
         }"#,
     );
-    let required: RequiredCapabilities = serde_json::from_str(
+    let required: mneme_eval::RequiredCapabilities = serde_json::from_str(
         &std::fs::read_to_string(root.join("required.json")).expect("required"),
     )
     .expect("required JSON");
-    assert!(run(&root, &required, None).is_err());
+    assert!(mneme_eval::run(&root, &required, None).is_err());
     let _ = std::fs::remove_dir_all(&root);
 }

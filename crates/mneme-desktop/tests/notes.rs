@@ -4,34 +4,27 @@
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
-use std::path::Path;
-
-use mneme_core::{ScopeClass, ScopeId};
-use mneme_desktop::model::UiError;
-use mneme_desktop::notes::{LINK_SOURCE_LIMIT, Vault, normalize_link_target};
-use mneme_store::{Workspace, WorkspaceConfig, blob};
-use tempfile::TempDir;
-
-fn scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "cedar").expect("scope")
+fn scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
 }
 
-fn other_scope() -> ScopeId {
-    ScopeId::new(ScopeClass::Project, "birch").expect("scope")
+fn other_scope() -> mneme_core::ScopeId {
+    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
 }
 
-fn workspace() -> TempDir {
+fn workspace() -> tempfile::TempDir {
     let temp = tempfile::tempdir().expect("temp");
-    Workspace::create(temp.path(), WorkspaceConfig::default()).expect("workspace");
+    mneme_store::Workspace::create(temp.path(), mneme_store::WorkspaceConfig::default())
+        .expect("workspace");
     temp
 }
 
-fn vault(root: &Path) -> Vault {
-    Vault::open(root, "ui-test", scope())
+fn vault(root: &std::path::Path) -> mneme_desktop::notes::Vault {
+    mneme_desktop::notes::Vault::open(root, "ui-test", scope())
 }
 
-fn write_note(root: &Path, path: &str, source: &str) {
-    blob::publish_working_file(root, path, source.as_bytes()).expect("working file");
+fn write_note(root: &std::path::Path, path: &str, source: &str) {
+    mneme_store::blob::publish_working_file(root, path, source.as_bytes()).expect("working file");
 }
 
 #[test]
@@ -71,7 +64,7 @@ fn vault_lists_created_notes_deterministically_and_marks_drafts() {
 fn vault_filters_by_scope() {
     let temp = workspace();
     vault(temp.path()).create_note("Cedar note").expect("cedar");
-    Vault::open(temp.path(), "ui-test", other_scope())
+    mneme_desktop::notes::Vault::open(temp.path(), "ui-test", other_scope())
         .create_note("Birch note")
         .expect("birch");
     let listing = vault(temp.path()).notes().expect("notes");
@@ -84,28 +77,32 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
     let temp = workspace();
     let vault = vault(temp.path());
     vault.create_note("Alpha").expect("alpha");
-    let records = Workspace::open(temp.path(), WorkspaceConfig::default())
-        .expect("workspace")
-        .snapshot()
-        .expect("snapshot")
-        .records
-        .len();
+    let records =
+        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
+            .expect("workspace")
+            .snapshot()
+            .expect("snapshot")
+            .records
+            .len();
 
     assert!(matches!(
         vault.create_note("Alpha"),
-        Err(UiError::Conflict(_))
+        Err(mneme_desktop::model::UiError::Conflict(_))
     ));
-    assert!(matches!(vault.create_note(""), Err(UiError::State(_))));
+    assert!(matches!(
+        vault.create_note(""),
+        Err(mneme_desktop::model::UiError::State(_))
+    ));
     assert!(matches!(
         vault.create_note("bad\u{7}title"),
-        Err(UiError::State(_))
+        Err(mneme_desktop::model::UiError::State(_))
     ));
     assert!(matches!(
         vault.create_note(&"x".repeat(201)),
-        Err(UiError::State(_))
+        Err(mneme_desktop::model::UiError::State(_))
     ));
     assert_eq!(
-        Workspace::open(temp.path(), WorkspaceConfig::default())
+        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
             .expect("workspace")
             .snapshot()
             .expect("snapshot")
@@ -118,7 +115,7 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
     // the requested title differs in case or punctuation.
     assert!(matches!(
         vault.create_note("alpha!"),
-        Err(UiError::Conflict(_))
+        Err(mneme_desktop::model::UiError::Conflict(_))
     ));
 }
 
@@ -190,11 +187,13 @@ fn ambiguous_targets_are_reported_not_guessed() {
         "notes/second.adoc",
         "= Duplicate\n\nsecond body\n",
     );
-    let base = Workspace::open(temp.path(), WorkspaceConfig::default())
+    let base = mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
         .expect("workspace")
         .current_revision()
         .expect("base");
-    let mut workspace = Workspace::open(temp.path(), WorkspaceConfig::default()).expect("reopen");
+    let mut workspace =
+        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
+            .expect("reopen");
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-test".to_owned(),
@@ -228,14 +227,19 @@ fn oversized_sources_are_skipped_and_labeled() {
     let temp = workspace();
     let vault = vault(temp.path());
     let alpha = vault.create_note("Alpha").expect("alpha");
-    let mut huge = format!("= Huge\n\n{}\n[[Alpha]]\n", "x".repeat(LINK_SOURCE_LIMIT));
-    huge.truncate(LINK_SOURCE_LIMIT + 64);
+    let mut huge = format!(
+        "= Huge\n\n{}\n[[Alpha]]\n",
+        "x".repeat(mneme_desktop::notes::LINK_SOURCE_LIMIT)
+    );
+    huge.truncate(mneme_desktop::notes::LINK_SOURCE_LIMIT + 64);
     write_note(temp.path(), "huge.adoc", &huge);
-    let base = Workspace::open(temp.path(), WorkspaceConfig::default())
+    let base = mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
         .expect("workspace")
         .current_revision()
         .expect("base");
-    let mut workspace = Workspace::open(temp.path(), WorkspaceConfig::default()).expect("reopen");
+    let mut workspace =
+        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
+            .expect("reopen");
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-test".to_owned(),
@@ -260,10 +264,16 @@ fn out_of_scope_documents_are_denied() {
     let temp = workspace();
     let cedar = vault(temp.path());
     let alpha = cedar.create_note("Alpha").expect("alpha");
-    let out = Vault::open(temp.path(), "ui-test", other_scope());
+    let out = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", other_scope());
     let beta = out.create_note("Beta").expect("beta");
-    assert!(matches!(cedar.links_for(beta), Err(UiError::Denied)));
-    assert!(matches!(cedar.open_note(beta), Err(UiError::Denied)));
+    assert!(matches!(
+        cedar.links_for(beta),
+        Err(mneme_desktop::model::UiError::Denied)
+    ));
+    assert!(matches!(
+        cedar.open_note(beta),
+        Err(mneme_desktop::model::UiError::Denied)
+    ));
     let alpha_links = cedar.links_for(alpha).expect("alpha links");
     assert!(alpha_links.outgoing.is_empty());
     assert!(alpha_links.backlinks.is_empty());
@@ -271,8 +281,14 @@ fn out_of_scope_documents_are_denied() {
 
 #[test]
 fn link_targets_normalize_whitespace_and_case() {
-    assert_eq!(normalize_link_target("  Mneme   Kickoff "), "mneme kickoff");
-    assert_eq!(normalize_link_target("mneme kickoff"), "mneme kickoff");
+    assert_eq!(
+        mneme_desktop::notes::normalize_link_target("  Mneme   Kickoff "),
+        "mneme kickoff"
+    );
+    assert_eq!(
+        mneme_desktop::notes::normalize_link_target("mneme kickoff"),
+        "mneme kickoff"
+    );
 }
 
 #[test]
@@ -300,11 +316,11 @@ fn rename_preserves_identity_source_and_working_file() {
     // Unchanged title and path is not a new revision.
     assert!(matches!(
         vault.rename_note(alpha, "Renamed note", "notes/renamed.adoc"),
-        Err(UiError::State(_))
+        Err(mneme_desktop::model::UiError::State(_))
     ));
     assert!(matches!(
         vault.rename_note(alpha, "   ", "notes/renamed.adoc"),
-        Err(UiError::State(_))
+        Err(mneme_desktop::model::UiError::State(_))
     ));
 }
 
@@ -326,13 +342,19 @@ fn archive_and_restore_are_reversible_path_moves() {
             .source,
         source
     );
-    assert!(matches!(vault.archive_note(alpha), Err(UiError::State(_))));
+    assert!(matches!(
+        vault.archive_note(alpha),
+        Err(mneme_desktop::model::UiError::State(_))
+    ));
 
     let restored = vault.restore_note(alpha).expect("restore");
     assert_eq!(restored.document, alpha);
     assert_eq!(restored.path, "alpha.adoc");
     assert!(!mneme_desktop::notes::is_archived_path(&restored.path));
-    assert!(matches!(vault.restore_note(alpha), Err(UiError::State(_))));
+    assert!(matches!(
+        vault.restore_note(alpha),
+        Err(mneme_desktop::model::UiError::State(_))
+    ));
 }
 
 #[test]
@@ -346,7 +368,7 @@ fn archive_collision_is_refused_without_overwriting() {
         .expect("beta occupies archive path");
     assert!(matches!(
         vault.archive_note(alpha),
-        Err(UiError::Conflict(_))
+        Err(mneme_desktop::model::UiError::Conflict(_))
     ));
     let beta_source = vault.open_note(beta).expect("beta").state().source.clone();
     assert_eq!(
@@ -387,11 +409,11 @@ fn search_matches_title_path_and_committed_source_with_snippets() {
     assert!(none.exhaustive);
     assert!(matches!(
         vault.search_notes(" ", 20),
-        Err(UiError::State(_))
+        Err(mneme_desktop::model::UiError::State(_))
     ));
     assert!(matches!(
         vault.search_notes(&"q".repeat(201), 20),
-        Err(UiError::State(_))
+        Err(mneme_desktop::model::UiError::State(_))
     ));
 }
 
@@ -417,14 +439,19 @@ fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
     assert!(limited.truncated);
     assert!(!limited.exhaustive);
 
-    let mut huge = format!("= Huge\n\n{}\nquick\n", "x".repeat(LINK_SOURCE_LIMIT));
-    huge.truncate(LINK_SOURCE_LIMIT + 64);
+    let mut huge = format!(
+        "= Huge\n\n{}\nquick\n",
+        "x".repeat(mneme_desktop::notes::LINK_SOURCE_LIMIT)
+    );
+    huge.truncate(mneme_desktop::notes::LINK_SOURCE_LIMIT + 64);
     write_note(temp.path(), "huge.adoc", &huge);
-    let base = Workspace::open(temp.path(), WorkspaceConfig::default())
+    let base = mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
         .expect("workspace")
         .current_revision()
         .expect("base");
-    let mut workspace = Workspace::open(temp.path(), WorkspaceConfig::default()).expect("reopen");
+    let mut workspace =
+        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
+            .expect("reopen");
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-test".to_owned(),

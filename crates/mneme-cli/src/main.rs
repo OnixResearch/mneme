@@ -6,19 +6,9 @@
 //! MCP, and UI adapters use. Diagnostics go to stderr; machine data goes to
 //! stdout.
 
-use std::fmt;
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use mneme_core::{
-    Diagnostic, RecordEnvelope, SchemaRegistry, Timestamp, Value, decode_canonical,
-    decode_document, encode, encode_document, render_diagnostics, validate_batch,
-    validate_record_value,
-};
-use mneme_eval::{Report, RequiredCapabilities};
 
 mod agentcmd;
 mod documentcmd;
@@ -80,19 +70,19 @@ pub(crate) enum AgentCmd {
     /// Execute one tagged JSON command document.
     Execute {
         #[arg(long)]
-        session: PathBuf,
+        session: std::path::PathBuf,
         /// Tagged command document file; `-` or omitted reads stdin.
         input: Option<String>,
     },
     /// Print supported API versions, operations, and modes.
     Capabilities {
         #[arg(long)]
-        session: PathBuf,
+        session: std::path::PathBuf,
     },
     /// Serve newline-delimited JSON-RPC MCP over stdin/stdout.
     Mcp {
         #[arg(long)]
-        session: PathBuf,
+        session: std::path::PathBuf,
     },
 }
 
@@ -100,7 +90,7 @@ pub(crate) enum AgentCmd {
 pub(crate) enum MemoryCmd {
     /// Explain one current assertion with bounded evidence.
     Explain {
-        root: PathBuf,
+        root: std::path::PathBuf,
         assertion: String,
         #[arg(long, default_value_t = 64)]
         max_nodes: usize,
@@ -109,7 +99,7 @@ pub(crate) enum MemoryCmd {
     },
     /// Current accepted beliefs under an explicit scope and time.
     Beliefs {
-        root: PathBuf,
+        root: std::path::PathBuf,
         #[arg(long)]
         scope: String,
         #[arg(long)]
@@ -121,19 +111,25 @@ pub(crate) enum MemoryCmd {
     },
     /// Detected conflicts in a belief view.
     Conflicts {
-        root: PathBuf,
+        root: std::path::PathBuf,
         #[arg(long)]
         scope: String,
         #[arg(long)]
         at: String,
     },
     /// Root-source corroboration for an assertion.
-    Corroboration { root: PathBuf, assertion: String },
+    Corroboration {
+        root: std::path::PathBuf,
+        assertion: String,
+    },
     /// Retained revisions of one record.
-    Revisions { root: PathBuf, record: String },
+    Revisions {
+        root: std::path::PathBuf,
+        record: String,
+    },
     /// Review or execute a scoped retention operation.
     Retain {
-        root: PathBuf,
+        root: std::path::PathBuf,
         /// expire, retract, prune, or forget.
         operation: String,
         #[arg(long)]
@@ -157,35 +153,47 @@ pub(crate) enum MemoryCmd {
         dry_run: bool,
     },
     /// Print safe progress for one retention operation.
-    RetentionStatus { root: PathBuf, operation: String },
+    RetentionStatus {
+        root: std::path::PathBuf,
+        operation: String,
+    },
     /// Resume cleanup for one retention operation.
-    RetentionResume { root: PathBuf, operation: String },
+    RetentionResume {
+        root: std::path::PathBuf,
+        operation: String,
+    },
     /// Cancel outstanding cleanup while retaining the barrier.
-    RetentionCancel { root: PathBuf, operation: String },
+    RetentionCancel {
+        root: std::path::PathBuf,
+        operation: String,
+    },
     /// Print minimal retention audit metadata.
-    RetentionAudit { root: PathBuf, operation: String },
+    RetentionAudit {
+        root: std::path::PathBuf,
+        operation: String,
+    },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum WorkspaceCmd {
     /// Create a fresh workspace with a genesis revision.
-    Init { root: PathBuf },
+    Init { root: std::path::PathBuf },
     /// Print current revision, sequence, generation, and counts.
-    Status { root: PathBuf },
+    Status { root: std::path::PathBuf },
     /// Print the current committed records.
-    Snapshot { root: PathBuf },
+    Snapshot { root: std::path::PathBuf },
     /// Commit a versioned workspace command document.
     Commit {
-        root: PathBuf,
+        root: std::path::PathBuf,
         /// Workspace command JSON document.
         command: String,
     },
     /// Run startup recovery and report its observations.
-    Recover { root: PathBuf },
+    Recover { root: std::path::PathBuf },
     /// Publish pending working-file intents.
-    Publish { root: PathBuf },
+    Publish { root: std::path::PathBuf },
     /// Advance the eligibility/erasure generation.
-    Barrier { root: PathBuf },
+    Barrier { root: std::path::PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -228,13 +236,13 @@ enum EvalCommand {
     Run {
         /// Fixture root containing manifest.json.
         #[arg(long, default_value = "fixtures/evaluation")]
-        fixtures: PathBuf,
+        fixtures: std::path::PathBuf,
         /// Required-capability manifest.
         #[arg(long, default_value = "acceptance/required-capabilities.json")]
-        required: PathBuf,
+        required: std::path::PathBuf,
         /// Destination for the machine-readable report.
         #[arg(long, default_value = "target/acceptance/report.json")]
-        report: PathBuf,
+        report: std::path::PathBuf,
         /// Report gaps but exit successfully (development runs only).
         #[arg(long)]
         allow_incomplete: bool,
@@ -250,7 +258,7 @@ enum EvalCommand {
 pub(crate) enum DocumentCmd {
     /// Validate or import the exact current working file.
     Import {
-        root: PathBuf,
+        root: std::path::PathBuf,
         path: String,
         #[arg(long)]
         scope: String,
@@ -267,7 +275,7 @@ pub(crate) enum DocumentCmd {
     },
     /// Move a document to another logical path.
     Move {
-        root: PathBuf,
+        root: std::path::PathBuf,
         document: String,
         path: String,
         /// Optional new title committed with the move.
@@ -282,7 +290,7 @@ pub(crate) enum DocumentCmd {
     },
     /// Patch the literal entity-id header and import the result.
     Bind {
-        root: PathBuf,
+        root: std::path::PathBuf,
         document: String,
         #[arg(long)]
         entity: Option<String>,
@@ -299,7 +307,7 @@ pub(crate) enum DocumentCmd {
     },
     /// Change one structured entity property.
     Property {
-        root: PathBuf,
+        root: std::path::PathBuf,
         entity: String,
         property: String,
         value: String,
@@ -312,7 +320,7 @@ pub(crate) enum DocumentCmd {
     },
     /// Render a current or historical document preview.
     Preview {
-        root: PathBuf,
+        root: std::path::PathBuf,
         document: String,
         #[arg(long)]
         revision: Option<String>,
@@ -320,23 +328,29 @@ pub(crate) enum DocumentCmd {
         config: Option<String>,
     },
     /// List explicit document anchors.
-    Anchors { root: PathBuf, document: String },
+    Anchors {
+        root: std::path::PathBuf,
+        document: String,
+    },
     /// List revision-bound extraction candidates.
-    Extract { root: PathBuf, document: String },
+    Extract {
+        root: std::path::PathBuf,
+        document: String,
+    },
 }
 
-fn main() -> ExitCode {
+fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("error: {error}");
-            ExitCode::from(2)
+            std::process::ExitCode::from(2)
         }
     }
 }
 
-fn run(cli: Cli) -> Result<ExitCode, CliError> {
+fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
     match cli.command {
         Command::Memory { command } => memorycmd::run(command),
         Command::Workspace { command } => workspacecmd::run(command),
@@ -348,14 +362,14 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
     }
 }
 
-fn transport(command: TransportCommand) -> Result<ExitCode, CliError> {
+fn transport(command: TransportCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         TransportCommand::Encode { input } => {
             let text = read_input(input.as_deref())?;
-            let value = decode_document(&text).map_err(diagnostic_error)?;
-            let bytes = encode(&value);
+            let value = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
+            let bytes = mneme_core::encode(&value);
             println!("{}", hex_encode(&bytes));
-            Ok(ExitCode::SUCCESS)
+            Ok(std::process::ExitCode::SUCCESS)
         }
         TransportCommand::Decode { hex, input } => {
             let encoded = match (hex, input) {
@@ -364,19 +378,19 @@ fn transport(command: TransportCommand) -> Result<ExitCode, CliError> {
                 (None, None) => read_input(None)?,
             };
             let bytes = hex_decode(encoded.trim())?;
-            let value = decode_canonical(&bytes)
+            let value = mneme_core::decode_canonical(&bytes)
                 .map_err(|diagnostic| CliError::Diagnostics(vec![diagnostic]))?;
-            let document = encode_document(&value);
+            let document = mneme_core::encode_document(&value);
             let rendered = serde_json::to_string_pretty(&document)
                 .map_err(|error| CliError::Message(error.to_string()))?;
             println!("{rendered}");
-            Ok(ExitCode::SUCCESS)
+            Ok(std::process::ExitCode::SUCCESS)
         }
         TransportCommand::Check { input } => {
             let text = read_input(input.as_deref())?;
-            let value = decode_document(&text).map_err(diagnostic_error)?;
-            let bytes = encode(&value);
-            let decoded = decode_canonical(&bytes)
+            let value = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
+            let bytes = mneme_core::encode(&value);
+            let decoded = mneme_core::decode_canonical(&bytes)
                 .map_err(|diagnostic| CliError::Diagnostics(vec![diagnostic]))?;
             if decoded != value {
                 return Err(CliError::Message(
@@ -384,25 +398,29 @@ fn transport(command: TransportCommand) -> Result<ExitCode, CliError> {
                 ));
             }
             println!("canonical ({} bytes) ok", bytes.len());
-            Ok(ExitCode::SUCCESS)
+            Ok(std::process::ExitCode::SUCCESS)
         }
     }
 }
 
-fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
+fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         RecordCommand::Validate { files } => {
             let mut is_failed = false;
             for file in &files {
                 let text = read_input(Some(file))?;
-                let document = decode_document(&text).map_err(diagnostic_error)?;
+                let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
                 let value = singles_or_batch(document)
                     .map_err(|message| CliError::Message(format!("{file}: {message}")))?;
                 let values = match value {
                     Batch::Single(single) => vec![single],
                     Batch::Many(many) => many,
                 };
-                match validate_batch(&values, &SchemaRegistry::production(), None) {
+                match mneme_core::validate_batch(
+                    &values,
+                    &mneme_core::SchemaRegistry::production(),
+                    None,
+                ) {
                     Ok(validated) => {
                         for envelope in &validated.records {
                             println!("{}", describe(envelope));
@@ -411,45 +429,49 @@ fn record(command: RecordCommand) -> Result<ExitCode, CliError> {
                     Err(diagnostics) => {
                         is_failed = true;
                         eprintln!("{file}: validation failed");
-                        eprintln!("{}", render_diagnostics(&diagnostics));
+                        eprintln!("{}", mneme_core::render_diagnostics(&diagnostics));
                     }
                 }
             }
             if is_failed {
-                Ok(ExitCode::from(2))
+                Ok(std::process::ExitCode::from(2))
             } else {
-                Ok(ExitCode::SUCCESS)
+                Ok(std::process::ExitCode::SUCCESS)
             }
         }
         RecordCommand::Digest { file } => {
             let text = read_input(Some(&file))?;
-            let document = decode_document(&text).map_err(diagnostic_error)?;
+            let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
             let values = match singles_or_batch(document).map_err(CliError::Message)? {
                 Batch::Single(single) => vec![single],
                 Batch::Many(many) => many,
             };
             let mut records = Vec::new();
             for value in values {
-                let envelope = validate_record_value(&value, &SchemaRegistry::production(), None)
-                    .map_err(CliError::Diagnostics)?;
+                let envelope = mneme_core::validate_record_value(
+                    &value,
+                    &mneme_core::SchemaRegistry::production(),
+                    None,
+                )
+                .map_err(CliError::Diagnostics)?;
                 records.push(digest_json(&envelope));
             }
             let document = serde_json::json!({ "records": records });
             let rendered = serde_json::to_string_pretty(&document)
                 .map_err(|error| CliError::Message(error.to_string()))?;
             println!("{rendered}");
-            Ok(ExitCode::SUCCESS)
+            Ok(std::process::ExitCode::SUCCESS)
         }
     }
 }
 
-fn eval(command: EvalCommand) -> Result<ExitCode, CliError> {
+fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         EvalCommand::List => {
             for (suite, _) in mneme_eval::suites::REGISTERED {
                 println!("{suite}");
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(std::process::ExitCode::SUCCESS)
         }
         EvalCommand::Run {
             fixtures,
@@ -458,8 +480,9 @@ fn eval(command: EvalCommand) -> Result<ExitCode, CliError> {
             allow_incomplete,
             generated_at,
         } => {
-            let required: RequiredCapabilities = mneme_eval::load_required(&required)
-                .map_err(|error| CliError::Message(error.to_string()))?;
+            let required: mneme_eval::RequiredCapabilities =
+                mneme_eval::load_required(&required)
+                    .map_err(|error| CliError::Message(error.to_string()))?;
             let generated_at = match generated_at {
                 Some(value) => Some(value),
                 None => now_rfc3339(),
@@ -470,9 +493,9 @@ fn eval(command: EvalCommand) -> Result<ExitCode, CliError> {
             print!("{}", outcome.render_human());
             println!("report: {}", report.display());
             if outcome.is_satisfied() || allow_incomplete {
-                Ok(ExitCode::SUCCESS)
+                Ok(std::process::ExitCode::SUCCESS)
             } else {
-                Ok(ExitCode::FAILURE)
+                Ok(std::process::ExitCode::FAILURE)
             }
         }
     }
@@ -480,13 +503,13 @@ fn eval(command: EvalCommand) -> Result<ExitCode, CliError> {
 
 /// A decoded record document is either one envelope or a sequence of them.
 enum Batch {
-    Single(Value),
-    Many(Vec<Value>),
+    Single(mneme_core::Value),
+    Many(Vec<mneme_core::Value>),
 }
 
-fn singles_or_batch(value: Value) -> Result<Batch, String> {
+fn singles_or_batch(value: mneme_core::Value) -> Result<Batch, String> {
     match value {
-        Value::Sequence(items) => {
+        mneme_core::Value::Sequence(items) => {
             if items.is_empty() {
                 return Err("record document contains an empty sequence".to_owned());
             }
@@ -500,7 +523,7 @@ fn singles_or_batch(value: Value) -> Result<Batch, String> {
     }
 }
 
-fn describe(envelope: &RecordEnvelope) -> String {
+fn describe(envelope: &mneme_core::RecordEnvelope) -> String {
     let lifecycle = envelope
         .assertion_lifecycle()
         .map(|lifecycle| format!(" lifecycle={}", lifecycle.symbol()))
@@ -516,7 +539,7 @@ fn describe(envelope: &RecordEnvelope) -> String {
     )
 }
 
-fn digest_json(envelope: &RecordEnvelope) -> serde_json::Value {
+fn digest_json(envelope: &mneme_core::RecordEnvelope) -> serde_json::Value {
     let full = envelope.full_digest();
     let payload = envelope.payload_digest();
     serde_json::json!({
@@ -540,7 +563,7 @@ fn digest_json(envelope: &RecordEnvelope) -> serde_json::Value {
     })
 }
 
-fn write_report(path: &Path, report: &Report) -> Result<(), CliError> {
+fn write_report(path: &std::path::Path, report: &mneme_eval::Report) -> Result<(), CliError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             CliError::Message(format!("cannot create {}: {error}", parent.display()))
@@ -602,28 +625,30 @@ fn hex_nibble(byte: u8) -> Result<u8, CliError> {
 
 #[allow(unknown_lints, ambient_clock)] // CLI report timestamp boundary
 fn now_rfc3339() -> Option<String> {
-    let duration = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let duration = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
     let nanos = i64::try_from(duration.as_nanos()).ok()?;
-    Some(Timestamp::from_nanos(nanos).to_rfc3339())
+    Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
 }
 
 pub(crate) enum CliError {
     Message(String),
-    Diagnostics(Vec<Diagnostic>),
+    Diagnostics(Vec<mneme_core::Diagnostic>),
 }
 
-impl fmt::Display for CliError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CliError::Message(message) => formatter.write_str(message),
             CliError::Diagnostics(diagnostics) => {
-                formatter.write_str(&render_diagnostics(diagnostics))
+                formatter.write_str(&mneme_core::render_diagnostics(diagnostics))
             }
         }
     }
 }
 
-pub(crate) fn diagnostic_error(diagnostic: Diagnostic) -> CliError {
+pub(crate) fn diagnostic_error(diagnostic: mneme_core::Diagnostic) -> CliError {
     CliError::Diagnostics(vec![diagnostic])
 }
 

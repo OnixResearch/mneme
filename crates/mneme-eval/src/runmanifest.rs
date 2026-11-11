@@ -6,8 +6,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::report::Status;
-
 /// Backend-adapter document format.
 pub const BACKEND_ADAPTER_FORMAT: &str = "mneme.backend-adapter";
 /// Run-manifest document format.
@@ -31,11 +29,11 @@ impl BackendAvailability {
     /// The status to report when a required adapter is not available.
     ///
     /// `Available` returns `None`: presence alone is not a passing result.
-    pub fn non_pass_status(&self) -> Option<Status> {
+    pub fn non_pass_status(&self) -> Option<crate::report::Status> {
         match self {
             BackendAvailability::Available => None,
-            BackendAvailability::Unavailable { .. } => Some(Status::Skipped),
-            BackendAvailability::Unlicensed { .. } => Some(Status::Unimplemented),
+            BackendAvailability::Unavailable { .. } => Some(crate::report::Status::Skipped),
+            BackendAvailability::Unlicensed { .. } => Some(crate::report::Status::Unimplemented),
         }
     }
 }
@@ -231,14 +229,14 @@ mod tests {
                 reason: "adapter not installed".to_owned()
             }
             .non_pass_status(),
-            Some(Status::Skipped)
+            Some(crate::report::Status::Skipped)
         );
         assert_eq!(
             BackendAvailability::Unlicensed {
                 reason: "data license unresolved".to_owned()
             }
             .non_pass_status(),
-            Some(Status::Unimplemented)
+            Some(crate::report::Status::Unimplemented)
         );
         assert_eq!(BackendAvailability::Available.non_pass_status(), None);
     }

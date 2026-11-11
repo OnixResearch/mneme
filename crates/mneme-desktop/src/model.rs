@@ -1,28 +1,6 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use std::collections::{BTreeSet, VecDeque};
-use std::path::{Path, PathBuf};
-
-use mneme_core::{
-    ContentDigest, Lifecycle, RecordId, RecordedTime, Reference, RevisionId, ScopeId, Timestamp,
-    ValidTime, Value, WorkspaceRevisionId, text,
-};
-use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
-use mneme_memory::{
-    DecisionKind, EvidenceExplanation, Explanation, Memory, MemoryBatch, MemoryError, Policy,
-    build_assertion_revision, build_decision,
-};
-use mneme_recall::{RecallExecution, RecallRequest, RecallResponse, RecallService};
-use mneme_store::{
-    PublicationOutcome, PublicationState, StoreError, SuppressionMode, Workspace, WorkspaceConfig,
-    blob,
-};
 use serde::{Deserialize, Serialize};
 
 /// Rule version for a direct workspace view (no derived rule bundle is used).
@@ -38,8 +16,8 @@ pub struct ProjectionId(pub String);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
     pub projection: ProjectionId,
-    pub canonical: RecordId,
-    pub revision: WorkspaceRevisionId,
+    pub canonical: mneme_core::RecordId,
+    pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
 }
 
@@ -47,7 +25,7 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedEntity {
     pub projection: ProjectionId,
-    pub canonical: RecordId,
+    pub canonical: mneme_core::RecordId,
     pub label: String,
     pub editable_properties: Vec<PropertyControl>,
 }
@@ -56,13 +34,13 @@ pub struct ProjectedEntity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropertyControl {
     pub name: String,
-    pub value: Value,
+    pub value: mneme_core::Value,
     pub editable: bool,
     pub reason: Option<String>,
 }
 
 impl PropertyControl {
-    fn from_value(name: String, value: Value) -> Self {
+    fn from_value(name: String, value: mneme_core::Value) -> Self {
         let is_editable = editable_scalar(&value);
         PropertyControl {
             name,
@@ -80,9 +58,9 @@ impl PropertyControl {
 /// One bounded, revision-labelled application projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceProjection {
-    pub revision: WorkspaceRevisionId,
+    pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
-    pub scope: ScopeId,
+    pub scope: mneme_core::ScopeId,
     pub schema_version: u32,
     pub rule_version: String,
     pub index_version: String,
@@ -115,7 +93,7 @@ pub struct TableColumn {
 /// An explicit authored-cell to property-command mapping.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableCellMapping {
-    pub entity: RecordId,
+    pub entity: mneme_core::RecordId,
     pub property: String,
 }
 
@@ -125,7 +103,7 @@ pub struct TableCellMapping {
 pub struct TableCell {
     pub column: String,
     pub display: String,
-    pub typed: Option<Value>,
+    pub typed: Option<mneme_core::Value>,
     pub mapping: Option<TableCellMapping>,
     pub explanation: Option<String>,
 }
@@ -133,27 +111,27 @@ pub struct TableCell {
 impl TableCell {
     /// Parse user text using the existing typed value, never by implicit
     /// string coercion. Unsupported or absent values are read-only.
-    pub fn value_from_text(&self, text: &str) -> Result<Value, UiError> {
+    pub fn value_from_text(&self, text: &str) -> Result<mneme_core::Value, UiError> {
         match self.typed.as_ref() {
-            Some(Value::String(_)) => Ok(Value::string(text.to_owned())),
-            Some(Value::Boolean(_)) => match text.trim() {
-                "true" => Ok(Value::Boolean(true)),
-                "false" => Ok(Value::Boolean(false)),
+            Some(mneme_core::Value::String(_)) => Ok(mneme_core::Value::string(text.to_owned())),
+            Some(mneme_core::Value::Boolean(_)) => match text.trim() {
+                "true" => Ok(mneme_core::Value::Boolean(true)),
+                "false" => Ok(mneme_core::Value::Boolean(false)),
                 _ => Err(UiError::State(
                     "boolean cell value must be true or false".to_owned(),
                 )),
             },
-            Some(Value::SignedInteger(_)) => text
+            Some(mneme_core::Value::SignedInteger(_)) => text
                 .trim()
                 .parse::<num_bigint::BigInt>()
-                .map(Value::integer)
+                .map(mneme_core::Value::integer)
                 .map_err(|_| {
                     UiError::State("integer cell value is not a decimal integer".to_owned())
                 }),
-            Some(Value::Double(_)) => text
+            Some(mneme_core::Value::Double(_)) => text
                 .trim()
                 .parse::<f64>()
-                .map(Value::double)
+                .map(mneme_core::Value::double)
                 .map_err(|_| UiError::State("double cell value is not a number".to_owned())),
             _ => Err(UiError::State(
                 "cell has no editable typed value".to_owned(),
@@ -166,7 +144,7 @@ impl TableCell {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableRow {
     pub projection: ProjectionId,
-    pub canonical: RecordId,
+    pub canonical: mneme_core::RecordId,
     pub label: String,
     pub cells: Vec<TableCell>,
 }
@@ -238,7 +216,7 @@ impl TablePage {
     }
 
     /// The exact cell selected by stable row and column ids.
-    pub fn cell(&self, row: RecordId, column: &str) -> Option<&TableCell> {
+    pub fn cell(&self, row: mneme_core::RecordId, column: &str) -> Option<&TableCell> {
         self.rows
             .iter()
             .find(|candidate| candidate.canonical == row)
@@ -262,7 +240,7 @@ pub const GRAPH_MAX_DEPTH: usize = 8;
 /// One bounded graph request rooted at an entity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphQuery {
-    pub root: RecordId,
+    pub root: mneme_core::RecordId,
     pub max_nodes: usize,
     pub max_edges: usize,
     pub max_depth: usize,
@@ -271,7 +249,12 @@ pub struct GraphQuery {
 impl GraphQuery {
     /// A query with explicit node, edge, and depth bounds.
     #[allow(unknown_lints, usize_in_public_api)] // graph bounds mirror collection lengths
-    pub fn new(root: RecordId, max_nodes: usize, max_edges: usize, max_depth: usize) -> Self {
+    pub fn new(
+        root: mneme_core::RecordId,
+        max_nodes: usize,
+        max_edges: usize,
+        max_depth: usize,
+    ) -> Self {
         GraphQuery {
             root,
             max_nodes,
@@ -285,24 +268,24 @@ impl GraphQuery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphNode {
     pub projection: ProjectionId,
-    pub canonical: RecordId,
+    pub canonical: mneme_core::RecordId,
     pub label: String,
     pub depth: usize,
     pub properties: Vec<PropertyControl>,
-    pub documents: Vec<RecordId>,
-    pub assertions: Vec<RecordId>,
-    pub evidence: Vec<RecordId>,
+    pub documents: Vec<mneme_core::RecordId>,
+    pub assertions: Vec<mneme_core::RecordId>,
+    pub evidence: Vec<mneme_core::RecordId>,
 }
 
 /// Available provenance for one canonical relation edge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphEdgeProvenance {
-    pub relation: RecordId,
-    pub revision: RevisionId,
-    pub recorded: RecordedTime,
-    pub scope: ScopeId,
+    pub relation: mneme_core::RecordId,
+    pub revision: mneme_core::RevisionId,
+    pub recorded: mneme_core::RecordedTime,
+    pub scope: mneme_core::ScopeId,
     pub relation_type: String,
-    pub properties: Value,
+    pub properties: mneme_core::Value,
     pub explanation: String,
 }
 
@@ -310,9 +293,9 @@ pub struct GraphEdgeProvenance {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphEdge {
     pub projection: ProjectionId,
-    pub canonical: RecordId,
-    pub from: RecordId,
-    pub to: RecordId,
+    pub canonical: mneme_core::RecordId,
+    pub from: mneme_core::RecordId,
+    pub to: mneme_core::RecordId,
     pub provenance: GraphEdgeProvenance,
 }
 
@@ -375,10 +358,10 @@ pub const INSPECTOR_MAX_EXCERPT_BYTES: usize = 2048;
 /// One evidence item with its support relation, origin, and exact source state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaimEvidence {
-    pub evidence: RecordId,
+    pub evidence: mneme_core::RecordId,
     pub relation: String,
     pub origin: String,
-    pub explanation: EvidenceExplanation,
+    pub explanation: mneme_memory::EvidenceExplanation,
 }
 
 /// A claim/evidence inspection result. Forgotten or missing targets are
@@ -387,14 +370,14 @@ pub struct ClaimEvidence {
 pub enum ClaimInspector {
     Available {
         metadata: ViewMetadata,
-        explanation: Box<Explanation>,
+        explanation: Box<mneme_memory::Explanation>,
         evidence: Vec<ClaimEvidence>,
         /// Deduplicated source-revision roots across all inspected evidence.
-        ancestry_roots: Vec<(RecordId, RevisionId)>,
+        ancestry_roots: Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
     },
     Unavailable {
         metadata: ViewMetadata,
-        target: RecordId,
+        target: mneme_core::RecordId,
         reason: String,
     },
 }
@@ -407,7 +390,7 @@ impl ClaimInspector {
         }
     }
 
-    pub fn claim(&self) -> Option<RecordId> {
+    pub fn claim(&self) -> Option<mneme_core::RecordId> {
         match self {
             ClaimInspector::Available { explanation, .. } => {
                 Some(explanation.assertion.record.record_id)
@@ -420,7 +403,7 @@ impl ClaimInspector {
 /// A discoverable checkpoint record in the authorized scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointSummary {
-    pub checkpoint: RecordId,
+    pub checkpoint: mneme_core::RecordId,
     pub goal: String,
     pub state: String,
 }
@@ -428,14 +411,14 @@ pub struct CheckpointSummary {
 /// One checkpoint episode, categorized for a read-only resume context.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointEpisode {
-    pub record: RecordId,
+    pub record: mneme_core::RecordId,
     pub episode_type: String,
     pub actor: String,
-    pub occurred: ValidTime,
-    pub recorded: RecordedTime,
+    pub occurred: mneme_core::ValidTime,
+    pub recorded: mneme_core::RecordedTime,
     pub summary: String,
-    pub source: Option<RecordId>,
-    pub related: Vec<RecordId>,
+    pub source: Option<mneme_core::RecordId>,
+    pub related: Vec<mneme_core::RecordId>,
     pub verified: bool,
 }
 
@@ -444,20 +427,20 @@ pub struct CheckpointEpisode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckpointInspection {
     pub metadata: ViewMetadata,
-    pub checkpoint: RecordId,
+    pub checkpoint: mneme_core::RecordId,
     pub goal: String,
     pub state: String,
     pub note: Option<String>,
-    pub checkpoint_revision: WorkspaceRevisionId,
-    pub current_revision: WorkspaceRevisionId,
+    pub checkpoint_revision: mneme_core::WorkspaceRevisionId,
+    pub current_revision: mneme_core::WorkspaceRevisionId,
     pub revision_changed: bool,
     pub planned: Vec<CheckpointEpisode>,
     pub attempts: Vec<CheckpointEpisode>,
     pub observations: Vec<CheckpointEpisode>,
     pub outcomes: Vec<CheckpointEpisode>,
     pub other: Vec<CheckpointEpisode>,
-    pub verified_outcomes: Vec<RecordId>,
-    pub unresolved_attempts: Vec<RecordId>,
+    pub verified_outcomes: Vec<mneme_core::RecordId>,
+    pub unresolved_attempts: Vec<mneme_core::RecordId>,
 }
 
 impl CheckpointInspection {
@@ -476,8 +459,8 @@ pub const RECALL_SUPERSEDED_LIMIT: usize = 8;
 pub struct RecallOutcome {
     pub query_id: u64,
     pub query: String,
-    pub status: RecallExecution,
-    pub response: Option<RecallResponse>,
+    pub status: mneme_recall::RecallExecution,
+    pub response: Option<mneme_recall::RecallResponse>,
     pub error: Option<String>,
 }
 
@@ -485,7 +468,7 @@ pub struct RecallOutcome {
 struct ActiveRecall {
     query_id: u64,
     query: String,
-    cancellation: Arc<AtomicBool>,
+    cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// UI-side recall operation slot. A response is accepted only for the currently
@@ -500,9 +483,14 @@ pub struct RecallSession {
 
 impl RecallSession {
     /// Start a new query, cancel any previous worker, and return its id/token.
-    pub fn begin(&mut self, query: impl Into<String>) -> (u64, Arc<AtomicBool>) {
+    pub fn begin(
+        &mut self,
+        query: impl Into<String>,
+    ) -> (u64, std::sync::Arc<std::sync::atomic::AtomicBool>) {
         if let Some(active) = &self.active {
-            active.cancellation.store(true, Ordering::Relaxed);
+            active
+                .cancellation
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if let Some(previous) = self.current.take() {
             self.superseded.push(previous);
@@ -516,7 +504,7 @@ impl RecallSession {
         }
         self.next_id = self.next_id.saturating_add(1);
         let query = query.into();
-        let cancellation = Arc::new(AtomicBool::new(false));
+        let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.active = Some(ActiveRecall {
             query_id: self.next_id,
             query,
@@ -531,13 +519,15 @@ impl RecallSession {
         let Some(active) = &self.active else {
             return false;
         };
-        active.cancellation.store(true, Ordering::Relaxed);
+        active
+            .cancellation
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         let query_id = active.query_id;
         let query = active.query.clone();
         self.current = Some(RecallOutcome {
             query_id,
             query,
-            status: RecallExecution::Cancelled,
+            status: mneme_recall::RecallExecution::Cancelled,
             response: None,
             error: None,
         });
@@ -549,7 +539,7 @@ impl RecallSession {
         &mut self,
         query_id: u64,
         query: impl Into<String>,
-        result: Result<RecallResponse, UiError>,
+        result: Result<mneme_recall::RecallResponse, UiError>,
     ) -> bool {
         let query = query.into();
         let outcome = match result {
@@ -563,7 +553,7 @@ impl RecallSession {
             Err(error) => RecallOutcome {
                 query_id,
                 query,
-                status: RecallExecution::Failed,
+                status: mneme_recall::RecallExecution::Failed,
                 response: None,
                 error: Some(error.to_string()),
             },
@@ -610,9 +600,9 @@ impl RecallSession {
 /// Cloneable recall runner for background UI tasks; it opens its own workspace.
 #[derive(Clone, Debug)]
 pub struct RecallRunner {
-    workspace_root: PathBuf,
+    workspace_root: std::path::PathBuf,
     actor: String,
-    scope: ScopeId,
+    scope: mneme_core::ScopeId,
 }
 
 impl RecallRunner {
@@ -620,11 +610,14 @@ impl RecallRunner {
         &self,
         query: &str,
         max_time_ms: u128,
-        cancellation: Arc<AtomicBool>,
-    ) -> Result<RecallResponse, UiError> {
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<mneme_recall::RecallResponse, UiError> {
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let revision = workspace.current_revision()?;
-        let mut request = RecallRequest::lexical(
+        let mut request = mneme_recall::RecallRequest::lexical(
             &self.actor,
             self.scope.clone(),
             revision,
@@ -633,19 +626,19 @@ impl RecallRunner {
         );
         request.max_time_ms = max_time_ms;
         request.cancellation = Some(cancellation);
-        RecallService::new(&mut workspace)
+        mneme_recall::RecallService::new(&mut workspace)
             .recall(request)
             .map_err(|error| UiError::State(error.to_string()))
     }
 }
 
 #[allow(unknown_lints, ambient_clock, fallible_int_fallback, sentinel_fallback)] // UI timestamp boundary
-fn current_timestamp() -> Timestamp {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+fn current_timestamp() -> mneme_core::Timestamp {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX))
         .unwrap_or(0);
-    Timestamp::from_nanos(nanos)
+    mneme_core::Timestamp::from_nanos(nanos)
 }
 
 /// Shared state identifying one authorized view of canonical data.
@@ -655,16 +648,19 @@ fn current_timestamp() -> Timestamp {
 /// cached panel unavailable until it is rebuilt from the current workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewMetadata {
-    pub revision: WorkspaceRevisionId,
+    pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
-    pub scope: ScopeId,
+    pub scope: mneme_core::ScopeId,
     pub schema_version: u32,
     pub rule_version: String,
     pub index_version: String,
 }
 
 impl ViewMetadata {
-    pub fn capture(workspace: &Workspace, scope: &ScopeId) -> Result<Self, UiError> {
+    pub fn capture(
+        workspace: &mneme_store::Workspace,
+        scope: &mneme_core::ScopeId,
+    ) -> Result<Self, UiError> {
         Ok(ViewMetadata {
             revision: workspace.current_revision()?,
             generation: workspace.eligibility_generation()?,
@@ -675,7 +671,7 @@ impl ViewMetadata {
         })
     }
 
-    fn from_snapshot(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Self {
+    fn from_snapshot(snapshot: &mneme_store::Snapshot, scope: &mneme_core::ScopeId) -> Self {
         ViewMetadata {
             revision: snapshot.revision,
             generation: snapshot.eligibility_generation,
@@ -701,17 +697,17 @@ struct StoredDraft {
 /// UI-owned draft persistence below the workspace's `.mneme-ui` directory.
 #[derive(Clone, Debug)]
 pub struct DraftStore {
-    root: PathBuf,
+    root: std::path::PathBuf,
 }
 
 impl DraftStore {
-    pub fn new(workspace_root: impl AsRef<Path>) -> Self {
+    pub fn new(workspace_root: impl AsRef<std::path::Path>) -> Self {
         DraftStore {
             root: workspace_root.as_ref().join(".mneme-ui").join("drafts"),
         }
     }
 
-    fn path(&self, document: RecordId) -> PathBuf {
+    fn path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
         self.root.join(format!("{}.json", document))
     }
 
@@ -731,7 +727,7 @@ impl DraftStore {
         std::fs::rename(temp, path).map_err(io_error)
     }
 
-    pub fn load(&self, document: RecordId) -> Result<Option<Draft>, UiError> {
+    pub fn load(&self, document: mneme_core::RecordId) -> Result<Option<Draft>, UiError> {
         let path = self.path(document);
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
@@ -740,18 +736,18 @@ impl DraftStore {
         };
         let stored: StoredDraft = serde_json::from_slice(&bytes)?;
         Ok(Some(Draft {
-            document: RecordId::from_hex(&stored.document)
+            document: mneme_core::RecordId::from_hex(&stored.document)
                 .map_err(|message| UiError::State(message.to_owned()))?,
             path: stored.path,
             title: stored.title,
-            base_revision: WorkspaceRevisionId::from_hex(&stored.base_revision)
+            base_revision: mneme_core::WorkspaceRevisionId::from_hex(&stored.base_revision)
                 .map_err(|message| UiError::State(message.to_owned()))?,
             source: stored.source,
             idempotency_key: stored.idempotency_key,
         }))
     }
 
-    pub fn remove(&self, document: RecordId) -> Result<(), UiError> {
+    pub fn remove(&self, document: mneme_core::RecordId) -> Result<(), UiError> {
         match std::fs::remove_file(self.path(document)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -763,10 +759,10 @@ impl DraftStore {
 /// A recoverable unsaved source draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Draft {
-    pub document: RecordId,
+    pub document: mneme_core::RecordId,
     pub path: String,
     pub title: Option<String>,
-    pub base_revision: WorkspaceRevisionId,
+    pub base_revision: mneme_core::WorkspaceRevisionId,
     pub source: String,
     pub idempotency_key: String,
 }
@@ -774,14 +770,14 @@ pub struct Draft {
 /// The current canonical document and its projection identity.
 #[derive(Clone, Debug)]
 pub struct DocumentState {
-    pub document: RecordId,
+    pub document: mneme_core::RecordId,
     pub path: String,
     pub title: String,
-    pub entity: Option<RecordId>,
+    pub entity: Option<mneme_core::RecordId>,
     pub source: String,
-    pub revision: WorkspaceRevisionId,
+    pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
-    pub scope: ScopeId,
+    pub scope: mneme_core::ScopeId,
     pub schema_version: u32,
     pub rule_version: String,
     pub index_version: String,
@@ -800,7 +796,7 @@ pub struct DocumentState {
 /// Result of a UI save or property edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiOutcome {
-    pub revision: WorkspaceRevisionId,
+    pub revision: mneme_core::WorkspaceRevisionId,
     pub generation: u64,
     pub status: String,
     pub publication: String,
@@ -814,20 +810,20 @@ pub enum UiIntent {
     EditProperty {
         selection: Selection,
         name: String,
-        value: Value,
+        value: mneme_core::Value,
     },
     ChangeBinding {
         selection: Selection,
-        entity: Option<RecordId>,
+        entity: Option<mneme_core::RecordId>,
     },
 }
 
 /// Errors exposed to the UI, with no unauthorized detail.
 #[derive(Debug)]
 pub enum UiError {
-    Store(StoreError),
-    Memory(MemoryError),
-    Document(DocumentError),
+    Store(mneme_store::StoreError),
+    Memory(mneme_memory::MemoryError),
+    Document(mneme_doc::DocumentError),
     State(String),
     Conflict(String),
     Denied,
@@ -852,18 +848,18 @@ impl std::fmt::Display for UiError {
 
 impl std::error::Error for UiError {}
 
-impl From<StoreError> for UiError {
-    fn from(error: StoreError) -> Self {
+impl From<mneme_store::StoreError> for UiError {
+    fn from(error: mneme_store::StoreError) -> Self {
         UiError::Store(error)
     }
 }
-impl From<MemoryError> for UiError {
-    fn from(error: MemoryError) -> Self {
+impl From<mneme_memory::MemoryError> for UiError {
+    fn from(error: mneme_memory::MemoryError) -> Self {
         UiError::Memory(error)
     }
 }
-impl From<DocumentError> for UiError {
-    fn from(error: DocumentError) -> Self {
+impl From<mneme_doc::DocumentError> for UiError {
+    fn from(error: mneme_doc::DocumentError) -> Self {
         UiError::Document(error)
     }
 }
@@ -879,10 +875,10 @@ fn io_error(error: std::io::Error) -> UiError {
 
 /// A local application controller over one workspace and one document.
 pub struct WorkspaceController {
-    workspace_root: PathBuf,
+    workspace_root: std::path::PathBuf,
     actor: String,
-    scope: ScopeId,
-    document: RecordId,
+    scope: mneme_core::ScopeId,
+    document: mneme_core::RecordId,
     state: DocumentState,
     drafts: DraftStore,
 }
@@ -890,17 +886,17 @@ pub struct WorkspaceController {
 impl WorkspaceController {
     /// Open a document projection and any recoverable draft.
     pub fn open(
-        workspace_root: impl AsRef<Path>,
+        workspace_root: impl AsRef<std::path::Path>,
         actor: impl Into<String>,
-        scope: ScopeId,
-        document: RecordId,
+        scope: mneme_core::ScopeId,
+        document: mneme_core::RecordId,
     ) -> Result<Self, UiError> {
         Self::open_with_config(
             workspace_root,
             actor,
             scope,
             document,
-            WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::default(),
         )
     }
 
@@ -909,14 +905,14 @@ impl WorkspaceController {
     /// The desktop application uses the default configuration. Tests use this
     /// entry point to exercise commit/publication recovery boundaries.
     pub fn open_with_config(
-        workspace_root: impl AsRef<Path>,
+        workspace_root: impl AsRef<std::path::Path>,
         actor: impl Into<String>,
-        scope: ScopeId,
-        document: RecordId,
-        config: WorkspaceConfig,
+        scope: mneme_core::ScopeId,
+        document: mneme_core::RecordId,
+        config: mneme_store::WorkspaceConfig,
     ) -> Result<Self, UiError> {
         let root = workspace_root.as_ref().to_path_buf();
-        let mut workspace = Workspace::open(&root, config)?;
+        let mut workspace = mneme_store::Workspace::open(&root, config)?;
         let loaded = load_document(&mut workspace, document, &scope)?;
         let drafts = DraftStore::new(&root);
         let draft = drafts.load(document)?;
@@ -971,7 +967,10 @@ impl WorkspaceController {
 
     /// Read metadata for a fresh view of the current workspace revision.
     pub fn view_metadata(&self) -> Result<ViewMetadata, UiError> {
-        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         ViewMetadata::capture(&workspace, &self.scope)
     }
 
@@ -999,7 +998,7 @@ impl WorkspaceController {
             .as_ref()
             .map(|draft| draft.base_revision)
             .unwrap_or(self.state.revision);
-        let digest = ContentDigest::of_source_bytes(source.as_bytes());
+        let digest = mneme_core::ContentDigest::of_source_bytes(source.as_bytes());
         let key = format!("ui-save-{}-{}", self.document, digest.to_hex());
         let draft = Draft {
             document: self.document,
@@ -1039,7 +1038,10 @@ impl WorkspaceController {
 
     /// Refresh canonical state without discarding a local draft.
     pub fn refresh(&mut self) -> Result<(), UiError> {
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
         self.state.cached_rows.clear();
@@ -1107,7 +1109,10 @@ impl WorkspaceController {
             .draft
             .clone()
             .ok_or_else(|| UiError::State("no unsaved draft".to_owned()))?;
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let generation = workspace.eligibility_generation()?;
         if generation != self.state.generation {
             self.refresh()?;
@@ -1128,9 +1133,13 @@ impl WorkspaceController {
                 "working file changed externally; draft retained".to_owned(),
             ));
         }
-        blob::publish_working_file(&self.workspace_root, &draft.path, draft.source.as_bytes())
-            .map_err(|error| UiError::Io(error.to_string()))?;
-        let request = ImportRequest {
+        mneme_store::blob::publish_working_file(
+            &self.workspace_root,
+            &draft.path,
+            draft.source.as_bytes(),
+        )
+        .map_err(|error| UiError::Io(error.to_string()))?;
+        let request = mneme_doc::ImportRequest {
             actor: self.actor.clone(),
             scope: self.scope.clone(),
             base_revision: draft.base_revision,
@@ -1138,10 +1147,10 @@ impl WorkspaceController {
             document_id: Some(self.document),
             path: draft.path.clone(),
             title: draft.title.clone(),
-            policy: DocumentPolicy::default(),
-            render_config: RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy::default(),
+            render_config: mneme_doc::RenderConfig::default(),
         };
-        let result = Documents::new(&mut workspace).import_working_file(request);
+        let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request);
         match result {
             Ok(revision) => {
                 let outcome = UiOutcome {
@@ -1170,7 +1179,8 @@ impl WorkspaceController {
                     let is_pending = committed.publications.iter().any(|publication| {
                         matches!(
                             publication.state,
-                            PublicationState::Pending | PublicationState::Failed
+                            mneme_store::PublicationState::Pending
+                                | mneme_store::PublicationState::Failed
                         )
                     });
                     let outcome = UiOutcome {
@@ -1205,12 +1215,15 @@ impl WorkspaceController {
         &mut self,
         selection: &Selection,
         name: &str,
-        value: Value,
+        value: mneme_core::Value,
     ) -> Result<UiOutcome, UiError> {
         self.revalidate_selection(selection)?;
         if !matches!(
             value,
-            Value::String(_) | Value::Boolean(_) | Value::SignedInteger(_) | Value::Double(_)
+            mneme_core::Value::String(_)
+                | mneme_core::Value::Boolean(_)
+                | mneme_core::Value::SignedInteger(_)
+                | mneme_core::Value::Double(_)
         ) {
             return Err(UiError::State(
                 "unsupported typed value is not editable".to_owned(),
@@ -1224,10 +1237,13 @@ impl WorkspaceController {
             return Err(UiError::Denied);
         }
         let before = self.state.source.clone();
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let current = workspace.current_revision()?;
         let key = format!("ui-property-{}-{}-{}", self.document, name, current);
-        let revision = Documents::new(&mut workspace).edit_entity_property(
+        let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
             &self.actor,
             &self.scope,
             current,
@@ -1236,7 +1252,7 @@ impl WorkspaceController {
             name,
             Some(value),
         )?;
-        let after = Documents::new(&mut workspace).source_bytes(self.document)?;
+        let after = mneme_doc::Documents::new(&mut workspace).source_bytes(self.document)?;
         if after != before.as_bytes() {
             return Err(UiError::State(
                 "property edit changed document source bytes".to_owned(),
@@ -1259,7 +1275,7 @@ impl WorkspaceController {
     pub fn change_binding(
         &mut self,
         selection: &Selection,
-        entity: Option<RecordId>,
+        entity: Option<mneme_core::RecordId>,
     ) -> Result<UiOutcome, UiError> {
         self.revalidate_selection(selection)?;
         if self.state.draft.is_some() {
@@ -1267,10 +1283,13 @@ impl WorkspaceController {
                 "save or discard the source draft before changing binding".to_owned(),
             ));
         }
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let current = workspace.current_revision()?;
         let key = format!("ui-binding-{}-{}", self.document, current);
-        let request = ImportRequest {
+        let request = mneme_doc::ImportRequest {
             actor: self.actor.clone(),
             scope: self.scope.clone(),
             base_revision: current,
@@ -1278,16 +1297,17 @@ impl WorkspaceController {
             document_id: Some(self.document),
             path: self.state.path.clone(),
             title: Some(self.state.title.clone()),
-            policy: DocumentPolicy::default(),
-            render_config: RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy::default(),
+            render_config: mneme_doc::RenderConfig::default(),
         };
-        let revision = Documents::new(&mut workspace).patch_binding(mneme_doc::BindingRequest {
-            import: request,
-            entity,
-            publish: false,
-        })?;
+        let revision =
+            mneme_doc::Documents::new(&mut workspace).patch_binding(mneme_doc::BindingRequest {
+                import: request,
+                entity,
+                publish: false,
+            })?;
         let generation = workspace.eligibility_generation()?;
-        let source = Documents::new(&mut workspace).source_bytes(self.document)?;
+        let source = mneme_doc::Documents::new(&mut workspace).source_bytes(self.document)?;
         self.state.entity = entity;
         self.state.source = String::from_utf8(source)
             .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
@@ -1306,7 +1326,10 @@ impl WorkspaceController {
     /// Build the Rats-facing projection. Projection IDs are separate values
     /// from canonical IDs even when their text happens to match.
     pub fn projection(&self) -> Result<WorkspaceProjection, UiError> {
-        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
         let snapshot = workspace.snapshot()?;
@@ -1323,23 +1346,32 @@ impl WorkspaceController {
 
     /// Read one bounded table page from the current authorized snapshot.
     pub fn table(&self, query: &TableQuery) -> Result<TablePage, UiError> {
-        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         build_table_page(&workspace, &self.scope, query)
     }
 
     /// Read one bounded entity graph from the current authorized snapshot.
     pub fn graph(&self, query: &GraphQuery) -> Result<GraphPage, UiError> {
-        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         build_graph_page(&workspace, &self.scope, query)
     }
 
     /// Inspect one claim with bounded evidence, time, ancestry, and derivation
     /// details. A forgotten or missing target remains explicit.
-    pub fn claim_inspector(&self, claim: RecordId) -> Result<ClaimInspector, UiError> {
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+    pub fn claim_inspector(&self, claim: mneme_core::RecordId) -> Result<ClaimInspector, UiError> {
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
-        let memory = Memory::new(&mut workspace);
+        let memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
         let assertion = match view.assertion(claim) {
             Ok(assertion) => assertion,
@@ -1405,7 +1437,7 @@ impl WorkspaceController {
         }
         let explanation = view.explain(
             claim,
-            Policy {
+            mneme_memory::Policy {
                 max_explanation_nodes: INSPECTOR_MAX_NODES,
                 max_excerpt_bytes: INSPECTOR_MAX_EXCERPT_BYTES,
             },
@@ -1447,7 +1479,7 @@ impl WorkspaceController {
             .evidence
             .iter()
             .flat_map(|item| item.ancestry_roots.iter().copied())
-            .collect::<BTreeSet<_>>()
+            .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
         Ok(ClaimInspector::Available {
@@ -1459,11 +1491,17 @@ impl WorkspaceController {
     }
 
     /// Inspect the claim reached by one evidence record.
-    pub fn evidence_inspector(&self, evidence_id: RecordId) -> Result<ClaimInspector, UiError> {
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+    pub fn evidence_inspector(
+        &self,
+        evidence_id: mneme_core::RecordId,
+    ) -> Result<ClaimInspector, UiError> {
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
-        let view = Memory::new(&mut workspace).view()?;
+        let view = mneme_memory::Memory::new(&mut workspace).view()?;
         let evidence = match view.evidence(evidence_id) {
             Ok(evidence) => evidence,
             Err(error) => {
@@ -1518,7 +1556,10 @@ impl WorkspaceController {
             ));
         };
         let claim = explanation.assertion.record.record_id;
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let current_metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         if current_metadata.revision != metadata.revision
             || current_metadata.generation != metadata.generation
@@ -1528,13 +1569,13 @@ impl WorkspaceController {
                     .to_owned(),
             ));
         }
-        let mut memory = Memory::new(&mut workspace);
+        let mut memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
         let current = view.assertion(claim)?;
         if current.record.scope != self.scope {
             return Err(UiError::Denied);
         }
-        if current.lifecycle != Lifecycle::Proposed {
+        if current.lifecycle != mneme_core::Lifecycle::Proposed {
             return Err(UiError::Conflict(
                 "proposal is no longer proposed; reopen the current claim".to_owned(),
             ));
@@ -1559,11 +1600,19 @@ impl WorkspaceController {
         let decision_revision = derived_revision_id(&format!("proposal-decision-rev:{seed}"));
         let revised_revision = derived_revision_id(&format!("proposal-revised-rev:{seed}"));
         let (decision_kind, lifecycle, outcome) = if accept {
-            (DecisionKind::Acceptance, Lifecycle::Accepted, "accepted")
+            (
+                mneme_memory::DecisionKind::Acceptance,
+                mneme_core::Lifecycle::Accepted,
+                "accepted",
+            )
         } else {
-            (DecisionKind::Retraction, Lifecycle::Retracted, "retracted")
+            (
+                mneme_memory::DecisionKind::Retraction,
+                mneme_core::Lifecycle::Retracted,
+                "retracted",
+            )
         };
-        let decision = build_decision(
+        let decision = mneme_memory::build_decision(
             decision_id,
             decision_revision,
             &self.scope,
@@ -1577,14 +1626,14 @@ impl WorkspaceController {
             &[],
             &[],
         );
-        let revised = build_assertion_revision(
+        let revised = mneme_memory::build_assertion_revision(
             &current.record,
             revised_revision,
             lifecycle,
-            Reference::local(decision_id, mneme_core::RecordKind::Decision),
+            mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision),
             None,
         );
-        let batch = MemoryBatch {
+        let batch = mneme_memory::MemoryBatch {
             actor: self.actor.clone(),
             scope: self.scope.clone(),
             idempotency_key: format!("ui-proposal-{action}-{claim}-{}", metadata.revision),
@@ -1614,7 +1663,10 @@ impl WorkspaceController {
 
     /// List checkpoint records available in the current authorized snapshot.
     pub fn checkpoints(&self) -> Result<Vec<CheckpointSummary>, UiError> {
-        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let snapshot = workspace.snapshot()?;
         let mut checkpoints = snapshot
             .records
@@ -1627,13 +1679,13 @@ impl WorkspaceController {
                 goal: record
                     .payload
                     .get("goal")
-                    .and_then(Value::as_string)
+                    .and_then(mneme_core::Value::as_string)
                     .unwrap_or("<unnamed task>")
                     .to_owned(),
                 state: record
                     .payload
                     .get("state")
-                    .and_then(Value::as_symbol)
+                    .and_then(mneme_core::Value::as_symbol)
                     .map_or("unknown", |symbol| symbol.as_str())
                     .to_owned(),
             })
@@ -1646,11 +1698,14 @@ impl WorkspaceController {
     /// a planned or attempted external action.
     pub fn checkpoint_inspector(
         &self,
-        checkpoint: RecordId,
+        checkpoint: mneme_core::RecordId,
     ) -> Result<CheckpointInspection, UiError> {
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
-        let memory = Memory::new(&mut workspace);
+        let memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
         let record = view.record(checkpoint)?;
         if record.kind != mneme_core::RecordKind::Checkpoint {
@@ -1664,21 +1719,23 @@ impl WorkspaceController {
         let goal = record
             .payload
             .get("goal")
-            .and_then(Value::as_string)
+            .and_then(mneme_core::Value::as_string)
             .unwrap_or("<unnamed task>")
             .to_owned();
         let state = record
             .payload
             .get("state")
-            .and_then(Value::as_symbol)
+            .and_then(mneme_core::Value::as_symbol)
             .map_or("unknown", |symbol| symbol.as_str())
             .to_owned();
         let note = record
             .payload
             .get("note")
-            .and_then(Value::as_string)
+            .and_then(mneme_core::Value::as_string)
             .map(str::to_owned);
-        let verified_ids = verified_ids.into_iter().collect::<BTreeSet<_>>();
+        let verified_ids = verified_ids
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
         let mut planned = Vec::new();
         let mut attempts = Vec::new();
         let mut observations = Vec::new();
@@ -1753,9 +1810,9 @@ impl WorkspaceController {
     pub fn edit_table_cell(
         &mut self,
         page: &TablePage,
-        row: RecordId,
+        row: mneme_core::RecordId,
         column: &str,
-        value: Value,
+        value: mneme_core::Value,
     ) -> Result<UiOutcome, UiError> {
         let current = self.view_metadata()?;
         if page.metadata != current {
@@ -1785,10 +1842,13 @@ impl WorkspaceController {
                 "unsupported typed value is not editable".to_owned(),
             ));
         }
-        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let base = workspace.current_revision()?;
         let key = format!("ui-table-{}-{}-{}", mapping.entity, mapping.property, base);
-        let revision = Documents::new(&mut workspace).edit_entity_property(
+        let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
             &self.actor,
             &self.scope,
             base,
@@ -1810,7 +1870,7 @@ impl WorkspaceController {
         })
     }
 
-    fn cache_committed_view(&mut self, workspace: &Workspace) {
+    fn cache_committed_view(&mut self, workspace: &mneme_store::Workspace) {
         if let Ok(snapshot) = workspace.snapshot() {
             self.state.cached_rows = project_entities(&snapshot, &self.scope);
         }
@@ -1822,7 +1882,10 @@ impl WorkspaceController {
     }
 
     fn revalidate_selection(&mut self, selection: &Selection) -> Result<(), UiError> {
-        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let workspace = mneme_store::Workspace::open(
+            &self.workspace_root,
+            mneme_store::WorkspaceConfig::default(),
+        )?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
         if selection.revision != revision || selection.generation != generation {
@@ -1844,22 +1907,22 @@ impl WorkspaceController {
 }
 
 struct LoadedDocument {
-    revision: WorkspaceRevisionId,
+    revision: mneme_core::WorkspaceRevisionId,
     generation: u64,
     path: String,
     title: String,
-    entity: Option<RecordId>,
+    entity: Option<mneme_core::RecordId>,
     source: String,
     rows: Vec<ProjectedEntity>,
 }
 
 fn load_document(
-    workspace: &mut Workspace,
-    document: RecordId,
-    scope: &ScopeId,
+    workspace: &mut mneme_store::Workspace,
+    document: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
 ) -> Result<LoadedDocument, UiError> {
     let snapshot = require_document_scope(workspace, document, scope)?;
-    let documents = Documents::new(workspace);
+    let documents = mneme_doc::Documents::new(workspace);
     let view = documents.document(document)?;
     if let Some(source) = snapshot
         .records
@@ -1883,9 +1946,9 @@ fn load_document(
 }
 
 fn require_document_scope(
-    workspace: &Workspace,
-    document: RecordId,
-    scope: &ScopeId,
+    workspace: &mneme_store::Workspace,
+    document: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
 ) -> Result<mneme_store::Snapshot, UiError> {
     let snapshot = workspace.snapshot()?;
     let record = snapshot
@@ -1894,14 +1957,17 @@ fn require_document_scope(
         .find(|record| {
             record.record_id == document && record.kind == mneme_core::RecordKind::Document
         })
-        .ok_or(DocumentError::Missing(document))?;
+        .ok_or(mneme_doc::DocumentError::Missing(document))?;
     if record.scope != *scope {
         return Err(UiError::Denied);
     }
     Ok(snapshot)
 }
 
-fn project_entities(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Vec<ProjectedEntity> {
+fn project_entities(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+) -> Vec<ProjectedEntity> {
     let mut entities = Vec::new();
     for record in snapshot
         .records
@@ -1911,13 +1977,13 @@ fn project_entities(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Vec<Pr
         let label = record
             .payload
             .get("label")
-            .and_then(Value::as_string)
+            .and_then(mneme_core::Value::as_string)
             .unwrap_or("<unlabelled>")
             .to_owned();
         let properties = record
             .payload
             .get("properties")
-            .and_then(Value::as_dictionary)
+            .and_then(mneme_core::Value::as_dictionary)
             .map(|entries| {
                 entries
                     .iter()
@@ -1939,22 +2005,25 @@ fn project_entities(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Vec<Pr
     entities
 }
 
-fn editable_scalar(value: &Value) -> bool {
+fn editable_scalar(value: &mneme_core::Value) -> bool {
     matches!(
         value,
-        Value::String(_) | Value::Boolean(_) | Value::SignedInteger(_) | Value::Double(_)
+        mneme_core::Value::String(_)
+            | mneme_core::Value::Boolean(_)
+            | mneme_core::Value::SignedInteger(_)
+            | mneme_core::Value::Double(_)
     )
 }
 
-fn table_display(value: &Value) -> String {
+fn table_display(value: &mneme_core::Value) -> String {
     value
         .as_string()
-        .map_or_else(|| text::render(value), str::to_owned)
+        .map_or_else(|| mneme_core::text::render(value), str::to_owned)
 }
 
 fn build_table_page(
-    workspace: &Workspace,
-    scope: &ScopeId,
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
     query: &TableQuery,
 ) -> Result<TablePage, UiError> {
     if query.limit == 0 {
@@ -1975,7 +2044,7 @@ fn build_table_page(
     let snapshot = workspace.snapshot()?;
     let metadata = ViewMetadata::from_snapshot(&snapshot, scope);
 
-    let mut property_names = BTreeSet::new();
+    let mut property_names = std::collections::BTreeSet::new();
     let mut documents_by_entity = std::collections::BTreeMap::new();
     for record in snapshot
         .records
@@ -1987,9 +2056,9 @@ fn build_table_page(
                 if let Some(properties) = record
                     .payload
                     .get("properties")
-                    .and_then(Value::as_dictionary)
+                    .and_then(mneme_core::Value::as_dictionary)
                 {
-                    for key in properties.keys().filter_map(Value::as_symbol) {
+                    for key in properties.keys().filter_map(mneme_core::Value::as_symbol) {
                         property_names.insert(key.as_str().to_owned());
                     }
                 }
@@ -2028,19 +2097,19 @@ fn build_table_page(
         let label = record
             .payload
             .get("label")
-            .and_then(Value::as_string)
+            .and_then(mneme_core::Value::as_string)
             .unwrap_or("<unlabelled>")
             .to_owned();
         let properties = record
             .payload
             .get("properties")
-            .and_then(Value::as_dictionary)
+            .and_then(mneme_core::Value::as_dictionary)
             .cloned()
             .unwrap_or_default();
         let mut cells = Vec::with_capacity(columns.len());
         for name in &property_names {
             let (display, typed, mapping, explanation) =
-                match properties.get(&Value::symbol(name.clone())) {
+                match properties.get(&mneme_core::Value::symbol(name.clone())) {
                     Some(value) if editable_scalar(value) => (
                         table_display(value),
                         Some(value.clone()),
@@ -2084,7 +2153,7 @@ fn build_table_page(
         cells.push(TableCell {
             column: "computed:bound-documents".to_owned(),
             display: documents.to_string(),
-            typed: Some(Value::integer(
+            typed: Some(mneme_core::Value::integer(
                 documents as i64,
             )),
             mapping: None,
@@ -2155,41 +2224,43 @@ fn build_table_page(
 
 fn suppression_reason(
     suppressions: &[mneme_store::RetentionSuppression],
-    target: RecordId,
+    target: mneme_core::RecordId,
 ) -> Option<String> {
     suppressions
         .iter()
         .find(|suppression| suppression.target == target)
         .map(|suppression| match suppression.mode {
-            SuppressionMode::Forgotten => {
+            mneme_store::SuppressionMode::Forgotten => {
                 "target was explicitly forgotten by retention policy".to_owned()
             }
-            SuppressionMode::Withdrawn => {
+            mneme_store::SuppressionMode::Withdrawn => {
                 "target was withdrawn from support by retention policy".to_owned()
             }
         })
 }
 
-fn derived_record_id(seed: &str) -> RecordId {
-    let digest = ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
-    RecordId::from_hex(&digest[..32]).expect("SHA-256 hex prefix is a record id")
+fn derived_record_id(seed: &str) -> mneme_core::RecordId {
+    let digest = mneme_core::ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
+    mneme_core::RecordId::from_hex(&digest[..32]).expect("SHA-256 hex prefix is a record id")
 }
 
-fn derived_revision_id(seed: &str) -> RevisionId {
-    let digest = ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
-    RevisionId::from_hex(&digest[32..64]).expect("SHA-256 hex suffix is a revision id")
+fn derived_revision_id(seed: &str) -> mneme_core::RevisionId {
+    let digest = mneme_core::ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
+    mneme_core::RevisionId::from_hex(&digest[32..64]).expect("SHA-256 hex suffix is a revision id")
 }
 
-fn proposal_error(error: MemoryError) -> UiError {
+fn proposal_error(error: mneme_memory::MemoryError) -> UiError {
     match error {
-        MemoryError::Store(StoreError::StaleBase { .. }) => UiError::Conflict(
-            "proposal base revision is stale; reopen the proposal before deciding".to_owned(),
-        ),
+        mneme_memory::MemoryError::Store(mneme_store::StoreError::StaleBase { .. }) => {
+            UiError::Conflict(
+                "proposal base revision is stale; reopen the proposal before deciding".to_owned(),
+            )
+        }
         other => other.into(),
     }
 }
 
-fn reference_target(value: &Value) -> Option<RecordId> {
+fn reference_target(value: &mneme_core::Value) -> Option<mneme_core::RecordId> {
     match mneme_core::Reference::from_value(value, &mneme_core::Path::root()).ok()? {
         mneme_core::Reference::Local { target, .. }
         | mneme_core::Reference::Pinned { target, .. } => Some(target),
@@ -2201,7 +2272,7 @@ fn entity_property_controls(record: &mneme_core::RecordEnvelope) -> Vec<Property
     record
         .payload
         .get("properties")
-        .and_then(Value::as_dictionary)
+        .and_then(mneme_core::Value::as_dictionary)
         .map(|entries| {
             entries
                 .iter()
@@ -2216,8 +2287,8 @@ fn entity_property_controls(record: &mneme_core::RecordEnvelope) -> Vec<Property
 }
 
 fn build_graph_page(
-    workspace: &Workspace,
-    scope: &ScopeId,
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
     query: &GraphQuery,
 ) -> Result<GraphPage, UiError> {
     if query.max_nodes == 0 {
@@ -2233,7 +2304,7 @@ fn build_graph_page(
         .records
         .iter()
         .find(|record| record.record_id == query.root)
-        .ok_or(DocumentError::Missing(query.root))?;
+        .ok_or(mneme_doc::DocumentError::Missing(query.root))?;
     if root.scope != *scope {
         return Err(UiError::Denied);
     }
@@ -2250,12 +2321,18 @@ fn build_graph_page(
         .map(|record| (record.record_id, record))
         .collect::<std::collections::BTreeMap<_, _>>();
 
-    let mut documents_by_entity: std::collections::BTreeMap<RecordId, Vec<RecordId>> =
-        std::collections::BTreeMap::new();
-    let mut assertions_by_subject: std::collections::BTreeMap<RecordId, Vec<RecordId>> =
-        std::collections::BTreeMap::new();
-    let mut evidence_by_assertion: std::collections::BTreeMap<RecordId, Vec<RecordId>> =
-        std::collections::BTreeMap::new();
+    let mut documents_by_entity: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        Vec<mneme_core::RecordId>,
+    > = std::collections::BTreeMap::new();
+    let mut assertions_by_subject: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        Vec<mneme_core::RecordId>,
+    > = std::collections::BTreeMap::new();
+    let mut evidence_by_assertion: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        Vec<mneme_core::RecordId>,
+    > = std::collections::BTreeMap::new();
     for record in snapshot
         .records
         .iter()
@@ -2294,7 +2371,7 @@ fn build_graph_page(
     }
 
     let mut relations = Vec::new();
-    let mut adjacency: std::collections::BTreeMap<RecordId, Vec<usize>> =
+    let mut adjacency: std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>> =
         std::collections::BTreeMap::new();
     let mut ignored_non_entity_relations = 0;
     for record in snapshot
@@ -2318,10 +2395,10 @@ fn build_graph_page(
         adjacency.entry(to).or_default().push(index);
     }
 
-    let mut included = BTreeSet::from([root.record_id]);
+    let mut included = std::collections::BTreeSet::from([root.record_id]);
     let mut depths = std::collections::BTreeMap::from([(root.record_id, 0usize)]);
-    let mut queue = VecDeque::from([(root.record_id, 0usize)]);
-    let mut edges: std::collections::BTreeMap<RecordId, GraphEdge> =
+    let mut queue = std::collections::VecDeque::from([(root.record_id, 0usize)]);
+    let mut edges: std::collections::BTreeMap<mneme_core::RecordId, GraphEdge> =
         std::collections::BTreeMap::new();
     let mut is_node_limit_reached = false;
     let mut is_edge_limit_reached = false;
@@ -2356,14 +2433,14 @@ fn build_graph_page(
             let relation_type = relation
                 .payload
                 .get("relation-type")
-                .and_then(Value::as_symbol)
+                .and_then(mneme_core::Value::as_symbol)
                 .map_or("<untyped>", |symbol| symbol.as_str())
                 .to_owned();
             let properties = relation
                 .payload
                 .get("properties")
                 .cloned()
-                .unwrap_or_else(|| Value::dictionary([]));
+                .unwrap_or_else(|| mneme_core::Value::dictionary([]));
             edges.insert(
                 relation.record_id,
                 GraphEdge {
@@ -2394,7 +2471,7 @@ fn build_graph_page(
             let record = entities
                 .get(&id)
                 .copied()
-                .ok_or(DocumentError::Missing(id))?;
+                .ok_or(mneme_doc::DocumentError::Missing(id))?;
             let assertions = assertions_by_subject.get(&id).cloned().unwrap_or_default();
             let evidence = assertions
                 .iter()
@@ -2404,7 +2481,7 @@ fn build_graph_page(
                         .cloned()
                         .unwrap_or_default()
                 })
-                .collect::<BTreeSet<_>>()
+                .collect::<std::collections::BTreeSet<_>>()
                 .into_iter()
                 .collect();
             Ok(GraphNode {
@@ -2413,7 +2490,7 @@ fn build_graph_page(
                 label: record
                     .payload
                     .get("label")
-                    .and_then(Value::as_string)
+                    .and_then(mneme_core::Value::as_string)
                     .unwrap_or("<unlabelled>")
                     .to_owned(),
                 depth: depths.get(&id).copied().unwrap_or(0),
@@ -2529,8 +2606,8 @@ pub fn preview_label(state: &DocumentState) -> String {
 }
 
 /// Render a property value using typed Preserves text, never coerced JSON.
-pub fn property_text(value: &Value) -> String {
-    text::render(value)
+pub fn property_text(value: &mneme_core::Value) -> String {
+    mneme_core::text::render(value)
 }
 
 /// A label for a selection's identity domain.
@@ -2541,7 +2618,7 @@ pub fn selection_label(selection: &Selection) -> String {
     )
 }
 
-fn publication_label(publications: &[PublicationOutcome]) -> String {
+fn publication_label(publications: &[mneme_store::PublicationOutcome]) -> String {
     if publications.is_empty() {
         return "no external publication".to_owned();
     }

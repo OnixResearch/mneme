@@ -6,11 +6,7 @@
 //! changing retrieval. Citations are checked byte-for-byte against exact event
 //! spans; a plausible quote or unrelated span never counts as support.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde::Deserialize;
-
-use crate::history::{ExpectedLabel, SyntheticHistory};
 
 /// The result of one independently scored evaluation stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +99,7 @@ pub struct StageCase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtractionEvaluation {
     pub stage: StageResult,
-    pub missing: BTreeSet<String>,
+    pub missing: std::collections::BTreeSet<String>,
     pub invalid: Vec<String>,
 }
 
@@ -111,7 +107,7 @@ pub struct ExtractionEvaluation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetrievalEvaluation {
     pub stage: StageResult,
-    pub missed: BTreeSet<String>,
+    pub missed: std::collections::BTreeSet<String>,
 }
 
 /// Reading quality under the supplied retrieval context or oracle evidence.
@@ -135,7 +131,7 @@ pub struct CaseEvaluation {
 
 /// Evaluate one staged case against its authored history.
 pub fn evaluate_case(
-    history: &SyntheticHistory,
+    history: &crate::history::SyntheticHistory,
     case: &StageCase,
 ) -> Result<CaseEvaluation, String> {
     let bytes = event_bytes(history)?;
@@ -146,7 +142,7 @@ pub fn evaluate_case(
     let oracle_reading = case
         .oracle_answer
         .as_ref()
-        .map(|answer| evaluate_reading(history, &bytes, answer, &BTreeSet::new()))
+        .map(|answer| evaluate_reading(history, &bytes, answer, &std::collections::BTreeSet::new()))
         .transpose()?;
     Ok(CaseEvaluation {
         extraction,
@@ -158,8 +154,8 @@ pub fn evaluate_case(
 }
 
 fn evaluate_extraction(
-    history: &SyntheticHistory,
-    bytes: &BTreeMap<String, Vec<u8>>,
+    history: &crate::history::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     candidates: &[ExtractionCandidate],
 ) -> ExtractionEvaluation {
     let mut invalid = Vec::new();
@@ -174,10 +170,10 @@ fn evaluate_extraction(
             invalid.push(format!("{}: {reason}", candidate.claim_id));
         }
     }
-    let mut missing = BTreeSet::new();
+    let mut missing = std::collections::BTreeSet::new();
     let mut known = 0_usize;
     for claim in &history.expected_claims {
-        let ExpectedLabel::Known { value } = &claim.label else {
+        let crate::history::ExpectedLabel::Known { value } = &claim.label else {
             continue;
         };
         known += 1;
@@ -221,14 +217,14 @@ fn evaluate_extraction(
 }
 
 fn evaluate_retrieval(
-    history: &SyntheticHistory,
-    bytes: &BTreeMap<String, Vec<u8>>,
+    history: &crate::history::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     context: &[EvidenceCitation],
 ) -> RetrievalEvaluation {
     let mut known = 0_usize;
-    let mut missed = BTreeSet::new();
+    let mut missed = std::collections::BTreeSet::new();
     for claim in &history.expected_claims {
-        if !matches!(claim.label, ExpectedLabel::Known { .. }) {
+        if !matches!(claim.label, crate::history::ExpectedLabel::Known { .. }) {
             continue;
         }
         known += 1;
@@ -261,10 +257,10 @@ fn evaluate_retrieval(
 }
 
 fn evaluate_reading(
-    history: &SyntheticHistory,
-    bytes: &BTreeMap<String, Vec<u8>>,
+    history: &crate::history::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     answer: &ReaderAnswer,
-    retrieval_missed: &BTreeSet<String>,
+    retrieval_missed: &std::collections::BTreeSet<String>,
 ) -> Result<ReadingEvaluation, String> {
     let claim = history
         .expected_claims
@@ -272,15 +268,14 @@ fn evaluate_reading(
         .find(|claim| claim.id == answer.claim_id)
         .ok_or_else(|| format!("answer references unknown claim {}", answer.claim_id))?;
     match &claim.label {
-        ExpectedLabel::Unknown { reason } | ExpectedLabel::Unscored { reason } => {
-            Ok(ReadingEvaluation {
-                stage: StageResult::unscored(format!("expected label is not scored: {reason}")),
-                scored: false,
-                answer_correct: false,
-                citations_valid: false,
-            })
-        }
-        ExpectedLabel::Known { value } => {
+        crate::history::ExpectedLabel::Unknown { reason }
+        | crate::history::ExpectedLabel::Unscored { reason } => Ok(ReadingEvaluation {
+            stage: StageResult::unscored(format!("expected label is not scored: {reason}")),
+            scored: false,
+            answer_correct: false,
+            citations_valid: false,
+        }),
+        crate::history::ExpectedLabel::Known { value } => {
             if retrieval_missed.contains(&claim.id) {
                 return Ok(ReadingEvaluation {
                     stage: StageResult::unscored(format!(
@@ -364,12 +359,12 @@ fn evaluate_reading(
 }
 
 fn oracle_context(
-    history: &SyntheticHistory,
-    bytes: &BTreeMap<String, Vec<u8>>,
+    history: &crate::history::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<EvidenceCitation>, String> {
     let mut context = Vec::new();
     for claim in &history.expected_claims {
-        if !matches!(claim.label, ExpectedLabel::Known { .. }) {
+        if !matches!(claim.label, crate::history::ExpectedLabel::Known { .. }) {
             continue;
         }
         for evidence in &claim.evidence {
@@ -400,7 +395,9 @@ fn oracle_context(
     Ok(context)
 }
 
-fn event_bytes(history: &SyntheticHistory) -> Result<BTreeMap<String, Vec<u8>>, String> {
+fn event_bytes(
+    history: &crate::history::SyntheticHistory,
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
     history
         .events
         .iter()
@@ -413,7 +410,7 @@ fn event_bytes(history: &SyntheticHistory) -> Result<BTreeMap<String, Vec<u8>>, 
 }
 
 fn validate_citation(
-    bytes: &BTreeMap<String, Vec<u8>>,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     event_id: &str,
     start: u64,
     end: u64,
@@ -441,7 +438,7 @@ fn validate_citation(
 
 #[allow(clippy::too_many_arguments)]
 fn citation_supports_claim(
-    bytes: &BTreeMap<String, Vec<u8>>,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     claim: &crate::history::ExpectedClaim,
     citation_claim_id: &str,
     event_id: &str,

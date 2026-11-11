@@ -5,8 +5,6 @@
 //! unavailable capabilities explicitly and states whether the required gates
 //! are actually satisfied.
 
-use std::fmt;
-
 use serde::Serialize;
 
 /// Report format name.
@@ -36,8 +34,8 @@ impl Status {
     }
 }
 
-impl fmt::Display for Status {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for Status {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
     }
 }
