@@ -112,3 +112,12 @@ negative conclusion is `Established` only when the input relation is complete,
 the subgoal search completed and was ground, no pruned source bytes were needed,
 and limits were not exhausted. Timeout, incomplete relations, non-ground goals,
 pruned searches, or budget exhaustion always yield `Unknown`.
+
+## Plan acceptance
+
+`PlanProposal` carries its base revision, scope, actions, preconditions,
+assumptions, evidence, and expected effects. `PlanRegistry::accept` is a separate
+compare-and-swap command that rechecks plan revision, base, preconditions, source
+digests, forgotten evidence, pruned quotation requirements, and idempotency. It
+records only an acceptance decision; no action is executed and no canonical
+effect is applied. Repeated acceptance returns the prior outcome.

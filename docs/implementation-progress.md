@@ -1768,6 +1768,29 @@ ordinary proposal API with no automatic effects, stale-base, changed-preconditio
 erased-support, and repeated-acceptance checks.
 
 
+## Prolog plan acceptance: 2026-11-11
+
+Implemented task 3.2:
+- plan proposals carry pinned base/scope/evidence and remain data;
+- added a separate compare-and-swap `PlanRegistry`/`PlanAcceptanceCommand`;
+- acceptance rechecks plan revision, base, preconditions, source digests,
+  forgotten/pruned support, and idempotency;
+- acceptance records a decision without executing actions or applying effects;
+- repeated acceptance returns the prior outcome.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 26 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 321 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 4.1, exercise all Prolog conformance
+scenarios, denied callbacks, transient reinsertion, and rollback to baseline
+without canonical effects.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

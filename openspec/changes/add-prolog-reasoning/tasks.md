@@ -16,7 +16,7 @@
 ## 3. Gate negative reasoning and proposal acceptance
 
 - [x] 3.1 Implement or explicitly disable guarded negation/aggregation; verify timeout, incomplete relations, non-ground unsupported goals, and pruned searches cannot establish negatives.
-- [ ] 3.2 Implement query/plan proposal mapping through the ordinary API; verify plans cause no effects and stale base, changed preconditions, erased support, or repeated acceptance are handled by normal transactional checks.
+- [x] 3.2 Implement query/plan proposal mapping through the ordinary API; verify plans cause no effects and stale base, changed preconditions, erased support, or repeated acceptance are handled by normal transactional checks.
 
 ## 4. Verify the one-way optional boundary
 
