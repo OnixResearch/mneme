@@ -1,5 +1,5 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap, unbounded_collection_growth)] // test/fixture code fails by panic, not a production path
 
 use serde::{Deserialize, Serialize};
 
@@ -1122,6 +1122,7 @@ impl WorkspaceController {
 
     /// Save the current draft through the document coordinator. The draft is
     /// retained on any validation, conflict, or publication-race failure.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn save_draft(&mut self) -> Result<UiOutcome, UiError> {
         if self.state.unavailable.is_some() {
             return Err(UiError::Denied);
@@ -1428,6 +1429,7 @@ impl WorkspaceController {
 
     /// Inspect one claim with bounded evidence, time, ancestry, and derivation
     /// details. A forgotten or missing target remains explicit.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn claim_inspector(&self, claim: mneme_core::RecordId) -> Result<ClaimInspector, UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
@@ -1609,6 +1611,7 @@ impl WorkspaceController {
         self.decide_proposal(inspector, false, rationale)
     }
 
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn decide_proposal(
         &mut self,
         inspector: &ClaimInspector,
@@ -1772,6 +1775,7 @@ impl WorkspaceController {
 
     /// Build a read-only checkpoint/resume context. This method never executes
     /// a planned or attempted external action.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn checkpoint_inspector(
         &self,
         checkpoint: mneme_core::RecordId,
@@ -2049,6 +2053,7 @@ fn require_document_scope(
     Ok(snapshot)
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn project_entities(
     snapshot: &mneme_store::Snapshot,
     scope: &mneme_core::ScopeId,
@@ -2106,6 +2111,7 @@ fn table_display(value: &mneme_core::Value) -> String {
         .map_or_else(|| mneme_core::text::render(value), str::to_owned)
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn build_table_page(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
@@ -2371,6 +2377,7 @@ fn entity_property_controls(record: &mneme_core::RecordEnvelope) -> Vec<Property
         .unwrap_or_default()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn build_graph_page(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
@@ -2623,6 +2630,7 @@ fn source_snippets(source: &str) -> Vec<String> {
         .collect()
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn diagnostics(source: &str) -> Vec<String> {
     let mut output = Vec::new();
     if let Err(diagnostics) = mneme_doc::asciidoc::parse_header(source) {

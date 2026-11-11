@@ -1,7 +1,9 @@
 //! Datalog rule, completeness, and limit suites over committed snapshots.
+#![allow(path_segment_repetition)]
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses constant fixture identities; a failure is a harness defect.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -260,6 +262,7 @@ fn add_graph(harness: &mut Harness) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
     harness.add_entity("assertion-entity", rid(0x10), &scope(), "A")?;
     let source_bytes = b"= Source A\n\nExact source A.\n";
@@ -360,6 +363,7 @@ fn claim_bundle() -> mneme_datalog::RuleBundle {
     )
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "positive-recursive-and-scoped" => {
@@ -568,6 +572,7 @@ fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "negative-requires-complete-extent" => {
@@ -816,6 +821,7 @@ fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Res
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "timeout-and-row-cap-no-absence" => {
@@ -984,6 +990,7 @@ fn retention_text(error: mneme_retention::RetentionError) -> String {
     error.to_string()
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

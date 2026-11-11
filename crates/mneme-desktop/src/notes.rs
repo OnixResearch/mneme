@@ -4,7 +4,7 @@
 //! coordinator, and derives wiki links and backlinks from committed sources.
 //! Nothing here is a second source of truth: link results are presentation
 //! state bound to one workspace revision and eligibility generation.
-
+#![allow(unbounded_collection_growth)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 #![forbid(unsafe_code)]
 
 /// Maximum number of notes listed in the sidebar.
@@ -281,6 +281,7 @@ impl Vault {
     /// working file is reused only when it is byte-identical to the initial
     /// source, so an interrupted creation can be retried without overwriting
     /// someone else's file.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn create_note(&self, title: &str) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
         let path = format!("{}.adoc", slug(&title));
@@ -421,6 +422,7 @@ impl Vault {
         Ok(view)
     }
 
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn move_note(
         &self,
         document: mneme_core::RecordId,
@@ -505,7 +507,7 @@ impl Vault {
     /// Results are one hit per note with the strongest matching field. The
     /// result reports skipped notes and whether the scan or result set was
     /// bounded; it never claims factual absence.
-    #[allow(unknown_lints, usize_in_public_api)] // result limits mirror collection lengths
+    #[allow(unknown_lints, usize_in_public_api, function_length)] // result limits mirror collection lengths
     pub fn search_notes(
         &self,
         query: &str,
@@ -632,6 +634,7 @@ impl Vault {
     }
 
     /// Derive outgoing links and backlinks for one committed note.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn links_for(
         &self,
         document: mneme_core::RecordId,

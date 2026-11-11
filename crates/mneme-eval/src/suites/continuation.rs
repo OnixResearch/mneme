@@ -1,5 +1,7 @@
 //! Task-checkpoint and simulated-action interruption evaluation.
+#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     let value = case
         .value
@@ -98,6 +100,7 @@ fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

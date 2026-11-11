@@ -3,6 +3,7 @@
 //! A checkpoint is context, not execution. Resume is modeled as a read-only
 //! projection over a simulated environment; task success is withheld unless an
 //! independent postcondition check proves the environment reached the goal.
+#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 use serde::Deserialize;
 /// One attempt recorded at a checkpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

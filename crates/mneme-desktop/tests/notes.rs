@@ -1,6 +1,5 @@
 //! Vault navigation, note creation, and derived link behavior over real
 //! workspaces, working files, and committed sources.
-
 #![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 

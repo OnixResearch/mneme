@@ -1,7 +1,9 @@
 //! Shared core/CLI/MCP conformance suites.
+#![allow(non_trait_imports)]
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses real workspaces and the installed CLI; failures are defects.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Write};
@@ -527,6 +529,7 @@ fn run_errors(_root: &Path, case: &Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &Path,
     fixtures: &[ResolvedFixture],

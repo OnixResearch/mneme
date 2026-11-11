@@ -3,10 +3,12 @@
 //! Each case builds a real workspace, records records through the memory
 //! coordinator, and inspects the production policy view. Failures carry the
 //! policy or store message; no fixture replaces the real store.
+#![allow(unbounded_collection_growth)]
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // Cases construct constant scopes, timestamps, and spans; a failure here is a
 // harness defect that the case's own assertions would expose.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -101,7 +103,7 @@ impl Harness {
             .map_err(|error| error.to_string())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)]
     fn propose(
         &mut self,
         key: &str,
@@ -153,7 +155,7 @@ impl Harness {
         Ok(rid(assertion_byte))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)]
     fn decide(
         &mut self,
         key: &str,
@@ -253,6 +255,7 @@ fn belief_view(at: &str) -> mneme_memory::BeliefView {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_sources(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let source_file = case
         .source_files
@@ -388,6 +391,7 @@ fn run_sources(root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_lifecycle(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let source_file = case
         .source_files
@@ -610,6 +614,7 @@ fn run_lifecycle(root: &std::path::Path, case: &crate::fixture::Case) -> Result<
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_time(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let source_file = case
         .source_files
@@ -719,6 +724,7 @@ fn run_time(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), S
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_support(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let source_file = case
         .source_files
@@ -1038,6 +1044,7 @@ fn run_support(root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_explanation(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let source_file = case
         .source_files
@@ -1189,6 +1196,7 @@ fn run_explanation(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

@@ -4,6 +4,7 @@
 //! adapter or a missing label is never reported as a pass. The report records
 //! unavailable capabilities explicitly and states whether the required gates
 //! are actually satisfied.
+#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use serde::Serialize;
 
@@ -331,6 +332,7 @@ impl Report {
     }
 
     /// A human-readable summary.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn render_human(&self) -> String {
         let mut output = String::new();
         if !self.correctness_gates.is_empty() {

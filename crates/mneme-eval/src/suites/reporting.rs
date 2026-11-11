@@ -1,4 +1,5 @@
 //! Machine-readable and human report gates, metrics, budgets, and latency.
+#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 fn failed_report() -> crate::report::Report {
     let cases = vec![crate::report::CaseOutcome::failed(
@@ -107,6 +108,7 @@ fn passing_report() -> crate::report::Report {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "machine-and-human-report-retain-gates-failures-metrics" => {
@@ -278,6 +280,7 @@ fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

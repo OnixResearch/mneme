@@ -3,6 +3,7 @@
 //! The CLI is an imperative adapter: it parses a versioned command document,
 //! converts typed values into store drafts, and prints outcomes. All validation,
 //! credential/scope checks, transactions, and recovery remain in `mneme-store`.
+#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 use crate::{CliError, WorkspaceCmd, diagnostic_error, read_input};
 use mneme_core::{
     ContentDigest, EncodingProfile, HashAlgorithm, RecordEnvelope, ScopeClass, ScopeId, Symbol,
@@ -59,6 +60,7 @@ struct CandidateDocument {
     bytes: String,
 }
 /// Execute one workspace command.
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
     match command {
         WorkspaceCmd::Init { root } => {

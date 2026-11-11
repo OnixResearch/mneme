@@ -4,9 +4,9 @@
 //! accent, compact typography, and explicit hover/pressed/focused/selected
 //! states. Tokens are derived from the active Iced theme so dark and light stay
 //! readable.
-
+#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 #![forbid(unsafe_code)]
-#![allow(unknown_lints, explicit_defaults)] // Iced style structs provide framework defaults for unspecified fields
+#![allow(explicit_defaults)] // Iced style structs provide framework defaults for unspecified fields
 
 use iced::theme::Palette;
 use iced::widget::{button, container, scrollable, text, text_editor, text_input};

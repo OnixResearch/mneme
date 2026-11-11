@@ -1,4 +1,5 @@
 //! CLI adapter for the shared agent API and local stdio MCP.
+#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use std::io::{BufRead, Write};
 

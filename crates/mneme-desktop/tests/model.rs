@@ -17,6 +17,7 @@ struct Harness {
 }
 
 impl Harness {
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path().to_path_buf();
@@ -275,6 +276,7 @@ struct CheckpointFixture {
     outcome: mneme_core::RecordId,
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
     let mut workspace = mneme_store::Workspace::open(
         root,
@@ -374,6 +376,7 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFixture {
     let mut workspace = mneme_store::Workspace::open(
         root,

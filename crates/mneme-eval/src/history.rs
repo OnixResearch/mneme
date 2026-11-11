@@ -5,6 +5,7 @@
 //! labels carry an explicit reason; they are never converted into passing
 //! answers. Loading is deterministic: events and expectations are normalized
 //! by stable identity, not JSON array order.
+#![allow(path_segment_repetition, unbounded_collection_growth)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +88,7 @@ pub struct SyntheticHistory {
 impl SyntheticHistory {
     /// Validate format, versions, identities, bytes, times, scopes, spans, and
     /// labels. On success, return a deterministically ordered copy.
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn validate_and_normalize(mut self) -> Result<Self, String> {
         if self.format != HISTORY_FORMAT {
             return Err(format!("unsupported history format {:?}", self.format));

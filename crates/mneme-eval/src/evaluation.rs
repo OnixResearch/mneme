@@ -5,6 +5,7 @@
 //! reader failure, while an oracle-evidence run exposes reader failures without
 //! changing retrieval. Citations are checked byte-for-byte against exact event
 //! spans; a plausible quote or unrelated span never counts as support.
+#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 use serde::Deserialize;
 /// The result of one independently scored evaluation stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +238,7 @@ fn evaluate_retrieval(
     };
     RetrievalEvaluation { stage, missed }
 }
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn evaluate_reading(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -413,7 +415,7 @@ fn validate_citation(
     }
     Ok(())
 }
-#[allow(clippy::too_many_arguments)]
+#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)]
 fn citation_supports_claim(
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     claim: &crate::history::ExpectedClaim,

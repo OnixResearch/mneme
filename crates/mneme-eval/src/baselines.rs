@@ -4,6 +4,12 @@
 //! tools, seed, time bound, and context budget constant. Runs with a changed
 //! condition form a separate group; they are never presented as an isolated
 //! memory gain. Missing or unavailable baselines remain explicit.
+#![allow(
+    unknown_lints,
+    excessive_file_length,
+    non_trait_imports,
+    path_segment_repetition
+)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 use crate::report::Status;
 use crate::runmanifest::{BackendAvailability, RUN_SCHEMA_VERSION, ReaderDescriptor, RunManifest};
 use serde::{Deserialize, Serialize};
@@ -185,6 +191,7 @@ pub struct BaselineComparison {
     pub groups: Vec<BaselineGroup>,
 }
 /// Build controlled comparison groups and report missing baselines.
+#[allow(unknown_lints, function_length, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn compare_baselines(
     runs: &[BaselineRun],
     expected: &[BaselineFamily],

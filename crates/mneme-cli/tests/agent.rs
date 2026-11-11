@@ -1,5 +1,5 @@
 //! CLI and local stdio MCP conformance for the shared agent API.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(unknown_lints, no_unwrap, non_trait_imports)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Write};

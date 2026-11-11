@@ -96,6 +96,7 @@ impl Extractor for UnsupportedExtractor {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     match case.expect.as_str() {
@@ -213,6 +214,7 @@ fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_promotion(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     let proposal = summary_proposal(&fixture);
@@ -338,6 +340,7 @@ fn run_invalidation(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

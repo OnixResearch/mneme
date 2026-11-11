@@ -1,4 +1,4 @@
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 //! Prolog capability, cancellation, and proposal conformance suites.
@@ -193,6 +193,7 @@ fn plan_registry() -> mneme_prolog::plan::PlanRegistry {
     registry
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_bounds(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "disabled-capability-preserves-baseline" => {
@@ -354,6 +355,7 @@ fn run_cancellation(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_proposals(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "plan-acceptance-does-not-execute" => {
@@ -448,6 +450,7 @@ fn run_proposals(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

@@ -1,5 +1,5 @@
 //! Rats/Iced consumer smoke without a window or display server.
-#![allow(clippy::expect_used)]
+#![allow(unknown_lints, clippy::expect_used, non_trait_imports)]
 
 use iced::Color;
 use iced::widget::{column, text};

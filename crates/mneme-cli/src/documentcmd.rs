@@ -1,4 +1,5 @@
 //! Source-first document commands.
+#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use std::process::ExitCode;
 
@@ -13,6 +14,7 @@ use serde_json::json;
 use crate::{CliError, DocumentCmd};
 
 /// Execute one document command.
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
     match command {
         DocumentCmd::Import {

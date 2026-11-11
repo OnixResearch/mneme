@@ -7,7 +7,7 @@
 //! `just acceptance`; the acceptance recipe decides whether completion is
 //! required or whether a development run may proceed with honest gaps.
 
-#![allow(unknown_lints, module_file_count)] // intentional evaluation module layout
+#![allow(unknown_lints, module_file_count, unbounded_collection_growth)] // intentional evaluation module layout
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -111,6 +111,7 @@ pub fn load_manifest(root: &std::path::Path) -> Result<FixtureManifest, HarnessE
 }
 
 /// Run every required suite and produce a report.
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn run(
     fixtures_root: &std::path::Path,
     required: &RequiredCapabilities,

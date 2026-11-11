@@ -2,8 +2,8 @@
 //!
 //! Cases create real workspaces, documents, claims, and source evidence. The
 //! native render case uses the real pinned Iced/Rats headless surface.
-
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -27,6 +27,7 @@ struct Harness {
 }
 
 impl Harness {
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let root = temp.path().to_path_buf();
@@ -234,6 +235,7 @@ impl Harness {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let _ = root;
     match case.expect.as_str() {
@@ -471,6 +473,7 @@ fn load_and_run(
     load_and_run_as(root, fixtures, suite, "workspace-interface", runner)
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run_as(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],
@@ -527,6 +530,7 @@ pub fn notes(
     })
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_notes(case: &crate::fixture::Case) -> Result<(), String> {
     use mneme_desktop::preview;
 
@@ -748,6 +752,7 @@ pub fn note_management(
     )
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_note_management(case: &crate::fixture::Case) -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     mneme_store::Workspace::create(

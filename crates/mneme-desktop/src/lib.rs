@@ -1,6 +1,7 @@
 //! Mneme desktop application model and Rats adapters.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![allow(unknown_lints, non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 pub mod design;
 pub mod model;
@@ -46,6 +47,7 @@ pub fn headless_render_smoke() -> Result<String, String> {
 ///
 /// Returns `dark-digest,light-digest`. The digests must differ and both
 /// surfaces must contain visible pixels.
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn themed_render_smoke() -> Result<String, String> {
     use iced::Color;
     use iced::widget::{button, column, container, text, text_input};

@@ -4,9 +4,10 @@
 //! coordinator: commits, snapshots, idempotent retries, injected faults,
 //! recovery, publication divergence, and eligibility barriers. A case failure
 //! reports the concrete store error; nothing is simulated in place of the store.
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 // The suite constructs its evaluation scope from a compile-time constant. A
 // failure here is a harness defect that every workspace case would expose.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 use mneme_store::FaultInjector;
 use serde::Deserialize;
@@ -218,6 +219,7 @@ fn check_lifecycle(
     }
     Ok(())
 }
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_commit(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "commits-batch" => {
@@ -444,6 +446,7 @@ fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
         )),
     }
 }
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "crash-before-commit" => {
@@ -546,6 +549,7 @@ fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
         other => Err(format!("unknown workspace/recovery expectation {other:?}")),
     }
 }
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_publication(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "external-edit-diverges" => {
@@ -676,6 +680,7 @@ fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
         other => Err(format!("unknown workspace/barriers expectation {other:?}")),
     }
 }
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

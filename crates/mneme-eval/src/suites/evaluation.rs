@@ -22,6 +22,7 @@ fn load_case_history(
     Ok((spec, history))
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_case(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     let (spec, history) = load_case_history(root, case)?;
     let evaluation = crate::evaluation::evaluate_case(&history, &spec)?;
@@ -220,6 +221,7 @@ fn require_status(
     Ok(())
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

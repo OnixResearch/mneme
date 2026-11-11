@@ -1,7 +1,8 @@
 //! Behavioral document-authoring suites over real workspaces and blobs.
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses constant fixture identities; failures are harness defects.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -326,6 +327,7 @@ fn run_conflicts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

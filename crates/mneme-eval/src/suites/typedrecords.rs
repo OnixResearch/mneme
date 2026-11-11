@@ -5,6 +5,7 @@
 //! evolution. Each case records a concrete pass or a failure with a diagnostic;
 //! a missing fixture or runner is reported as unimplemented, never as success.
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],
@@ -187,6 +188,7 @@ pub fn identity(
     )
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_identity(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "distinct-identities" => {
@@ -381,6 +383,7 @@ pub fn evolution(
     )
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_evolution(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "extension-retained" => {

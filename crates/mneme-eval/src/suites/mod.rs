@@ -1,6 +1,5 @@
 //! Suite registry and shared fixture helpers.
-
-#![allow(unknown_lints, module_file_count)] // intentional suite module layout
+#![allow(module_file_count)] // intentional suite module layout
 
 pub mod api;
 pub mod baselines;

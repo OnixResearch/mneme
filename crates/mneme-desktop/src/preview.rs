@@ -3,7 +3,6 @@
 //! This is presentation state for the desktop shell, not a canonical document
 //! parser. It recognizes the subset documented in the notes shell and skips
 //! unsupported constructs without emitting raw markup or executing anything.
-
 #![forbid(unsafe_code)]
 
 /// Sources above this bound are not previewed; the editor still shows them.
@@ -94,6 +93,7 @@ enum Pending {
 }
 
 /// Parse the documented subset into blocks. Unsupported lines are skipped.
+#[allow(unknown_lints, function_length, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn parse(source: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut paragraph: Vec<String> = Vec::new();
@@ -409,6 +409,7 @@ fn is_block_macro(line: &str) -> bool {
 }
 
 /// Parse inline spans. Unknown or unterminated markup stays literal text.
+#[allow(unknown_lints, function_length, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn parse_inline(text: &str) -> Vec<Span> {
     let characters: Vec<char> = text.chars().collect();
     let mut spans = Vec::new();

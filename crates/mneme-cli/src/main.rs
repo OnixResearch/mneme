@@ -5,6 +5,7 @@
 //! transports goes through the same versioned contracts that later storage,
 //! MCP, and UI adapters use. Diagnostics go to stderr; machine data goes to
 //! stdout.
+#![allow(unknown_lints)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use std::io::Read;
 

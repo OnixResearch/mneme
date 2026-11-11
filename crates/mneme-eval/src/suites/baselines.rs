@@ -37,6 +37,7 @@ fn adapter(
     })
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "identical-condition-comparison" => {
@@ -179,6 +180,7 @@ fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],

@@ -1,4 +1,5 @@
 //! Versioned fixture and required-capability manifests.
+#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 use serde::Deserialize;
 /// Fixture-file format name.
 pub const FIXTURE_FORMAT: &str = "mneme.fixture-file";

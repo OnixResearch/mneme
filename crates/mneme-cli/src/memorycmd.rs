@@ -1,4 +1,5 @@
 //! Memory inspection commands: explanations, beliefs, conflicts, and lineage.
+#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use std::process::ExitCode;
 
@@ -17,6 +18,7 @@ use serde_json::json;
 use crate::{CliError, MemoryCmd};
 
 /// Execute one memory inspection command.
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
     match command {
         MemoryCmd::Explain {

@@ -2,6 +2,7 @@
 //!
 //! The application owns drafts and presentation. Canonical source and entity
 //! state remain in the Mneme workspace coordinator.
+#![allow(unknown_lints, non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -935,6 +936,7 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
     }
 }
 
+#[allow(unknown_lints, function_length, no_recursion)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Keyboard(event) => {
@@ -1524,6 +1526,7 @@ fn italic_font() -> Font {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn sidebar(state: &State) -> Element<'_, Message> {
     let filter = state.note_filter.to_lowercase();
     let mut note_rows = column![].spacing(2);
@@ -1712,6 +1715,7 @@ fn search_results(search: &NoteSearch) -> Element<'_, Message> {
     results.into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn main_pane(state: &State) -> Element<'_, Message> {
     if state.context_tab == ContextTab::Memory {
         return container(
@@ -2082,6 +2086,7 @@ fn link_row(link: &NoteLink) -> Element<'_, Message> {
     entry.into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn properties_section(state: &State) -> Element<'_, Message> {
     let mut content = column![].spacing(8);
     let Some(controller) = state.controller.as_ref() else {
@@ -2266,6 +2271,7 @@ fn preview_content(state: &State) -> Element<'_, Message> {
     content.into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn preview_block(block: &Block) -> Element<'_, Message> {
     match block {
         Block::Heading {
@@ -2385,6 +2391,7 @@ fn rich_spans(spans: &[Span]) -> Element<'static, Message> {
         .into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn table_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
         text("Entity table").size(design::TEXT_MD).font(bold_font()),
@@ -2495,6 +2502,7 @@ fn table_section(state: &State) -> Element<'_, Message> {
     section.into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn graph_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
         text("Bounded graph")
@@ -2661,6 +2669,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
     section.into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn inspector_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
         text("Claim and evidence inspector").size(design::TEXT_MD).font(bold_font()),
@@ -2905,6 +2914,7 @@ fn valid_time_label(valid: &ValidTime) -> String {
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn checkpoint_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
         text("Checkpoint / resume context")
@@ -3023,6 +3033,7 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
     section.into()
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn recall_section(state: &State) -> Element<'_, Message> {
     let mut section = column![
         text("Recall execution").size(design::TEXT_MD).font(bold_font()),

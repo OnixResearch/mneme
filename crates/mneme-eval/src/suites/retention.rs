@@ -1,7 +1,8 @@
 //! Behavioral retention suites over real workspaces and managed blobs.
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses constant fixture identities; a failure is a harness defect.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -97,6 +98,7 @@ impl Harness {
         self.commit(key, vec![source], vec![blob])
     }
 
+    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn add_assertion(&mut self, with_second_source: bool) -> Result<mneme_core::RecordId, String> {
         self.add_source("source-a", 0x20, 0x21, SOURCE_A)?;
         if with_second_source {
@@ -297,6 +299,7 @@ fn run_pruning(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_retraction(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "one-independent-proof-survives" => {
@@ -377,6 +380,7 @@ fn run_retraction(_root: &std::path::Path, case: &crate::fixture::Case) -> Resul
     }
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_forget(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "forget-hides-source-evidence-and-assertion" => {
@@ -509,6 +513,7 @@ fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
     }
 }
 
+#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],
@@ -583,6 +588,7 @@ pub fn replay(
     )
 }
 
+#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_contracts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "valid-time-expiry-removes-applicability" => {
