@@ -79,8 +79,20 @@ impl Harness {
                 document_id: None,
                 path: "docs/notes.adoc".to_owned(),
                 title: Some("Cedar Notes".to_owned()),
-                policy: mneme_doc::DocumentPolicy::default(),
-                render_config: mneme_doc::RenderConfig::default(),
+                policy: mneme_doc::DocumentPolicy {
+                    allowed_roots: vec![String::new()],
+                    max_depth: 8,
+                    max_inputs: 64,
+                    max_total_source_bytes: 4 * 1024 * 1024,
+                    max_expanded_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
+                render_config: mneme_doc::RenderConfig {
+                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                    include_entity_metadata: true,
+                    max_output_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
             })
             .expect("document");
         Harness {
@@ -127,8 +139,14 @@ fn add_entity(
     owner: &str,
     score: i64,
 ) -> mneme_core::RecordId {
-    let mut workspace = mneme_store::Workspace::open(root, mneme_store::WorkspaceConfig::default())
-        .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     let id = mneme_core::RecordId::from_bytes([byte; 16]);
     workspace
@@ -182,8 +200,14 @@ fn add_relation(
     to: mneme_core::RecordId,
     relation_type: &str,
 ) -> mneme_core::RecordId {
-    let mut workspace = mneme_store::Workspace::open(root, mneme_store::WorkspaceConfig::default())
-        .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     let id = mneme_core::RecordId::from_bytes([byte; 16]);
     workspace
@@ -252,8 +276,14 @@ struct CheckpointFixture {
 }
 
 fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
-    let mut workspace = mneme_store::Workspace::open(root, mneme_store::WorkspaceConfig::default())
-        .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     let intent = mneme_core::RecordId::from_bytes([0x61; 16]);
     let attempt = mneme_core::RecordId::from_bytes([0x62; 16]);
@@ -345,8 +375,14 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
 }
 
 fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFixture {
-    let mut workspace = mneme_store::Workspace::open(root, mneme_store::WorkspaceConfig::default())
-        .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let source = mneme_doc::Documents::new(&mut workspace)
         .document(document)
         .expect("document")
@@ -484,9 +520,14 @@ fn save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit()
     controller.set_draft(&changed).expect("draft");
     let draft = controller.state().draft.clone().expect("draft");
     // Simulate a lost response: a first commit happened but the UI still holds the draft.
-    let mut workspace =
-        mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        &harness.root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     mneme_store::blob::publish_working_file(&harness.root, &draft.path, draft.source.as_bytes())
         .expect("write");
     let committed = mneme_doc::Documents::new(&mut workspace)
@@ -498,8 +539,20 @@ fn save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit()
             document_id: Some(harness.document),
             path: draft.path.clone(),
             title: draft.title.clone(),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         })
         .expect("first commit");
     let first_revision = committed.workspace_revision;
@@ -672,9 +725,14 @@ fn generation_change_invalidates_a_live_projection_selection() {
         revision: projection.revision,
         generation: projection.generation,
     };
-    let mut workspace =
-        mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        &harness.root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     workspace.advance_eligibility_barrier().expect("barrier");
     assert!(
         controller
@@ -730,18 +788,28 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
     assert_eq!(metadata.scope, scope());
 
     let source = {
-        let mut workspace =
-            mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-                .expect("workspace");
+        let mut workspace = mneme_store::Workspace::open(
+            &harness.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .expect("workspace");
         mneme_doc::Documents::new(&mut workspace)
             .document(harness.document)
             .expect("document")
             .source
             .source
     };
-    let mut workspace =
-        mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        &harness.root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     mneme_retention::Retention::new(&mut workspace)
         .execute(mneme_retention::RetentionRequest {
@@ -752,7 +820,12 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
             operation: mneme_retention::OperationKind::Forget,
             selector: mneme_retention::Selector::Source(source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy::default(),
+            policy: mneme_retention::RetentionPolicy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
         })
         .expect("forget source");
 
@@ -1127,9 +1200,14 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
     let harness = Harness::new();
     let claim = add_claim(&harness.root, harness.document);
     let controller = harness.open();
-    let mut workspace =
-        mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        &harness.root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     mneme_retention::Retention::new(&mut workspace)
         .execute(mneme_retention::RetentionRequest {
@@ -1140,7 +1218,12 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
             operation: mneme_retention::OperationKind::SourcePruning,
             selector: mneme_retention::Selector::Source(claim.source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy::default(),
+            policy: mneme_retention::RetentionPolicy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
         })
         .expect("source pruning");
 
@@ -1154,9 +1237,14 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
     assert!(evidence[0].explanation.excerpt.is_none());
     assert_eq!(evidence[0].explanation.span_start, Some(0));
 
-    let mut workspace =
-        mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        &harness.root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     mneme_retention::Retention::new(&mut workspace)
         .execute(mneme_retention::RetentionRequest {
@@ -1167,7 +1255,12 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
             operation: mneme_retention::OperationKind::Forget,
             selector: mneme_retention::Selector::Source(claim.source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy::default(),
+            policy: mneme_retention::RetentionPolicy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
         })
         .expect("forget claim");
     let unavailable = controller
@@ -1188,9 +1281,14 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
     let harness = Harness::new();
     let claim = add_claim(&harness.root, harness.document);
     let controller = harness.open();
-    let mut workspace =
-        mneme_store::Workspace::open(&harness.root, mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+    let mut workspace = mneme_store::Workspace::open(
+        &harness.root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     let base = workspace.current_revision().expect("base");
     mneme_retention::Retention::new(&mut workspace)
         .execute(mneme_retention::RetentionRequest {
@@ -1201,7 +1299,12 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
             operation: mneme_retention::OperationKind::AssertionRetraction,
             selector: mneme_retention::Selector::Assertion(claim.assertion),
             effective: None,
-            policy: mneme_retention::RetentionPolicy::default(),
+            policy: mneme_retention::RetentionPolicy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
         })
         .expect("retract claim");
     let mneme_desktop::model::ClaimInspector::Available {

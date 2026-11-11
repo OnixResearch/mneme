@@ -19,7 +19,7 @@ use mneme_memory::{
     DecisionKind, Stance, build_assertion_revision, build_decision, build_evidence,
     build_proposed_assertion, build_source,
 };
-use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
+use mneme_retention::{OperationKind, Retention, RetentionRequest, Selector};
 use mneme_store::{
     CommitCommand, FixedClock, NoFaults, RecordDraft, StoreError, Workspace, WorkspaceConfig,
 };
@@ -629,7 +629,12 @@ fn run_completeness(_root: &Path, case: &Case) -> Result<(), String> {
                 operation: OperationKind::Forget,
                 selector: Selector::Source(rid(0x20)),
                 effective: None,
-                policy: RetentionPolicy::default(),
+                policy: mneme_retention::RetentionPolicy {
+                    version: mneme_retention::POLICY_VERSION.to_owned(),
+                    retain_assertion_after_prune: true,
+                    block_content_replay: true,
+                    retain_withdrawn_evidence_metadata: true,
+                },
             };
             Retention::new(&mut harness.workspace)
                 .execute(request)

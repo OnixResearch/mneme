@@ -91,9 +91,14 @@ fn fake_engine(body: &str) -> Result<(tempfile::TempDir, std::path::PathBuf), St
 
 fn baseline_workspace() -> Result<(tempfile::TempDir, mneme_store::Workspace), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let workspace =
-        mneme_store::Workspace::create(temp.path(), mneme_store::WorkspaceConfig::default())
-            .map_err(|error| error.to_string())?;
+    let workspace = mneme_store::Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(|error| error.to_string())?;
     Ok((temp, workspace))
 }
 

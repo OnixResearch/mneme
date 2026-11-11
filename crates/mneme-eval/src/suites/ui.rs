@@ -13,11 +13,11 @@ use mneme_core::{
     Value,
 };
 use mneme_desktop::model::{ClaimInspector, Selection, UiError, WorkspaceController};
-use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
+use mneme_doc::{Documents, ImportRequest};
 use mneme_memory::{
     Memory, MemoryBatch, Origin, Stance, SupportRelation, build_evidence, build_proposed_assertion,
 };
-use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
+use mneme_retention::{OperationKind, Retention, RetentionRequest, Selector};
 use mneme_store::{CommitCommand, FixedClock, NoFaults, Workspace, WorkspaceConfig, blob};
 use tempfile::TempDir;
 
@@ -110,8 +110,20 @@ impl Harness {
                 document_id: None,
                 path: "docs/notes.adoc".to_owned(),
                 title: Some("Cedar Notes".to_owned()),
-                policy: DocumentPolicy::default(),
-                render_config: RenderConfig::default(),
+                policy: mneme_doc::DocumentPolicy {
+                    allowed_roots: vec![String::new()],
+                    max_depth: 8,
+                    max_inputs: 64,
+                    max_total_source_bytes: 4 * 1024 * 1024,
+                    max_expanded_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
+                render_config: mneme_doc::RenderConfig {
+                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                    include_entity_metadata: true,
+                    max_output_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
             })
             .map_err(|error| error.to_string())?;
         let source = Documents::new(&mut workspace)
@@ -139,8 +151,14 @@ impl Harness {
     }
 
     fn add_claim(&self) -> Result<RecordId, String> {
-        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())
-            .map_err(|error| error.to_string())?;
+        let mut workspace = Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .map_err(|error| error.to_string())?;
         let source = Documents::new(&mut workspace)
             .document(self.document)
             .map_err(|error| error.to_string())?
@@ -190,8 +208,14 @@ impl Harness {
     }
 
     fn add_entity(&self) -> Result<(), String> {
-        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())
-            .map_err(|error| error.to_string())?;
+        let mut workspace = Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .map_err(|error| error.to_string())?;
         let base = workspace
             .current_revision()
             .map_err(|error| error.to_string())?;
@@ -352,8 +376,14 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let harness = Harness::new()?;
             let assertion = harness.add_claim()?;
             let controller = harness.controller()?;
-            let mut workspace = Workspace::open(&harness.root, WorkspaceConfig::default())
-                .map_err(|error| error.to_string())?;
+            let mut workspace = Workspace::open(
+                &harness.root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(|error| error.to_string())?;
             let base = workspace
                 .current_revision()
                 .map_err(|error| error.to_string())?;
@@ -366,7 +396,12 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
                     operation: OperationKind::SourcePruning,
                     selector: Selector::Source(harness.source),
                     effective: None,
-                    policy: RetentionPolicy::default(),
+                    policy: mneme_retention::RetentionPolicy {
+                        version: mneme_retention::POLICY_VERSION.to_owned(),
+                        retain_assertion_after_prune: true,
+                        block_content_replay: true,
+                        retain_withdrawn_evidence_metadata: true,
+                    },
                 })
                 .map_err(|error| error.to_string())?;
             let ClaimInspector::Available { evidence, .. } = controller
@@ -387,8 +422,14 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
             let harness = Harness::new()?;
             let assertion = harness.add_claim()?;
             let controller = harness.controller()?;
-            let mut workspace = Workspace::open(&harness.root, WorkspaceConfig::default())
-                .map_err(|error| error.to_string())?;
+            let mut workspace = Workspace::open(
+                &harness.root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(|error| error.to_string())?;
             let base = workspace
                 .current_revision()
                 .map_err(|error| error.to_string())?;
@@ -401,7 +442,12 @@ fn run(root: &Path, case: &Case) -> Result<(), String> {
                     operation: OperationKind::Forget,
                     selector: Selector::Source(harness.source),
                     effective: None,
-                    policy: RetentionPolicy::default(),
+                    policy: mneme_retention::RetentionPolicy {
+                        version: mneme_retention::POLICY_VERSION.to_owned(),
+                        retain_assertion_after_prune: true,
+                        block_content_replay: true,
+                        retain_withdrawn_evidence_metadata: true,
+                    },
                 })
                 .map_err(|error| error.to_string())?;
             let inspector = controller
@@ -476,8 +522,14 @@ fn run_notes(case: &Case) -> Result<(), String> {
     use mneme_desktop::preview::{self, Block, ListKind, Span};
 
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    Workspace::create(temp.path(), WorkspaceConfig::default())
-        .map_err(|error| error.to_string())?;
+    Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(|error| error.to_string())?;
     let vault = Vault::open(temp.path(), "ui-eval", scope());
     let other = Vault::open(temp.path(), "ui-eval", other_scope());
     match case.id.as_str() {
@@ -685,8 +737,14 @@ fn run_note_management(case: &Case) -> Result<(), String> {
     use mneme_desktop::notes::{MatchKind, SEARCH_RESULT_LIMIT, Vault, is_archived_path};
 
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    Workspace::create(temp.path(), WorkspaceConfig::default())
-        .map_err(|error| error.to_string())?;
+    Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(|error| error.to_string())?;
     let vault = Vault::open(temp.path(), "ui-eval", scope());
     let other = Vault::open(temp.path(), "ui-eval", other_scope());
     let save = |document, source: &str| -> Result<(), String> {
@@ -844,12 +902,24 @@ fn run_note_management(case: &Case) -> Result<(), String> {
             huge.truncate(600 * 1024);
             blob::publish_working_file(temp.path(), "huge.adoc", huge.as_bytes())
                 .map_err(|error| error.to_string())?;
-            let base = Workspace::open(temp.path(), WorkspaceConfig::default())
-                .map_err(|error| error.to_string())?
-                .current_revision()
-                .map_err(|error| error.to_string())?;
-            let mut workspace = Workspace::open(temp.path(), WorkspaceConfig::default())
-                .map_err(|error| error.to_string())?;
+            let base = Workspace::open(
+                temp.path(),
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(|error| error.to_string())?
+            .current_revision()
+            .map_err(|error| error.to_string())?;
+            let mut workspace = Workspace::open(
+                temp.path(),
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(|error| error.to_string())?;
             Documents::new(&mut workspace)
                 .import_working_file(ImportRequest {
                     actor: "ui-eval".to_owned(),
@@ -859,8 +929,20 @@ fn run_note_management(case: &Case) -> Result<(), String> {
                     document_id: None,
                     path: "huge.adoc".to_owned(),
                     title: Some("Huge".to_owned()),
-                    policy: DocumentPolicy::default(),
-                    render_config: RenderConfig::default(),
+                    policy: mneme_doc::DocumentPolicy {
+                        allowed_roots: vec![String::new()],
+                        max_depth: 8,
+                        max_inputs: 64,
+                        max_total_source_bytes: 4 * 1024 * 1024,
+                        max_expanded_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    },
+                    render_config: mneme_doc::RenderConfig {
+                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                        include_entity_metadata: true,
+                        max_output_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    },
                 })
                 .map_err(|error| error.to_string())?;
             let bounded = vault

@@ -817,7 +817,12 @@ fn run_scope(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
                 operation: mneme_retention::OperationKind::Forget,
                 selector: mneme_retention::Selector::Source(rid(0x20)),
                 effective: None,
-                policy: mneme_retention::RetentionPolicy::default(),
+                policy: mneme_retention::RetentionPolicy {
+                    version: mneme_retention::POLICY_VERSION.to_owned(),
+                    retain_assertion_after_prune: true,
+                    block_content_replay: true,
+                    retain_withdrawn_evidence_metadata: true,
+                },
             };
             mneme_retention::Retention::new(&mut harness.workspace)
                 .execute(forget)
@@ -849,7 +854,12 @@ fn run_scope(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
                 operation: mneme_retention::OperationKind::Forget,
                 selector: mneme_retention::Selector::Source(rid(0x20)),
                 effective: None,
-                policy: mneme_retention::RetentionPolicy::default(),
+                policy: mneme_retention::RetentionPolicy {
+                    version: mneme_retention::POLICY_VERSION.to_owned(),
+                    retain_assertion_after_prune: true,
+                    block_content_replay: true,
+                    retain_withdrawn_evidence_metadata: true,
+                },
             };
             mneme_retention::Retention::new(&mut harness.workspace)
                 .execute(forget)
@@ -912,7 +922,12 @@ fn run_scope(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
                 operation: mneme_retention::OperationKind::SourcePruning,
                 selector: mneme_retention::Selector::Source(rid(0x20)),
                 effective: None,
-                policy: mneme_retention::RetentionPolicy::default(),
+                policy: mneme_retention::RetentionPolicy {
+                    version: mneme_retention::POLICY_VERSION.to_owned(),
+                    retain_assertion_after_prune: true,
+                    block_content_replay: true,
+                    retain_withdrawn_evidence_metadata: true,
+                },
             };
             mneme_retention::Retention::new(&mut harness.workspace)
                 .execute(request)

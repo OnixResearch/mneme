@@ -614,7 +614,10 @@ impl RecallRunner {
     ) -> Result<mneme_recall::RecallResponse, UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let revision = workspace.current_revision()?;
         let mut request = mneme_recall::RecallRequest::lexical(
@@ -896,7 +899,10 @@ impl WorkspaceController {
             actor,
             scope,
             document,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )
     }
 
@@ -969,7 +975,10 @@ impl WorkspaceController {
     pub fn view_metadata(&self) -> Result<ViewMetadata, UiError> {
         let workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         ViewMetadata::capture(&workspace, &self.scope)
     }
@@ -1040,7 +1049,10 @@ impl WorkspaceController {
     pub fn refresh(&mut self) -> Result<(), UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
@@ -1111,7 +1123,10 @@ impl WorkspaceController {
             .ok_or_else(|| UiError::State("no unsaved draft".to_owned()))?;
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let generation = workspace.eligibility_generation()?;
         if generation != self.state.generation {
@@ -1147,8 +1162,20 @@ impl WorkspaceController {
             document_id: Some(self.document),
             path: draft.path.clone(),
             title: draft.title.clone(),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         };
         let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request);
         match result {
@@ -1239,7 +1266,10 @@ impl WorkspaceController {
         let before = self.state.source.clone();
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let current = workspace.current_revision()?;
         let key = format!("ui-property-{}-{}-{}", self.document, name, current);
@@ -1285,7 +1315,10 @@ impl WorkspaceController {
         }
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let current = workspace.current_revision()?;
         let key = format!("ui-binding-{}-{}", self.document, current);
@@ -1297,8 +1330,20 @@ impl WorkspaceController {
             document_id: Some(self.document),
             path: self.state.path.clone(),
             title: Some(self.state.title.clone()),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         };
         let revision =
             mneme_doc::Documents::new(&mut workspace).patch_binding(mneme_doc::BindingRequest {
@@ -1328,7 +1373,10 @@ impl WorkspaceController {
     pub fn projection(&self) -> Result<WorkspaceProjection, UiError> {
         let workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;
@@ -1348,7 +1396,10 @@ impl WorkspaceController {
     pub fn table(&self, query: &TableQuery) -> Result<TablePage, UiError> {
         let workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         build_table_page(&workspace, &self.scope, query)
     }
@@ -1357,7 +1408,10 @@ impl WorkspaceController {
     pub fn graph(&self, query: &GraphQuery) -> Result<GraphPage, UiError> {
         let workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         build_graph_page(&workspace, &self.scope, query)
     }
@@ -1367,7 +1421,10 @@ impl WorkspaceController {
     pub fn claim_inspector(&self, claim: mneme_core::RecordId) -> Result<ClaimInspector, UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
@@ -1497,7 +1554,10 @@ impl WorkspaceController {
     ) -> Result<ClaimInspector, UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
@@ -1558,7 +1618,10 @@ impl WorkspaceController {
         let claim = explanation.assertion.record.record_id;
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let current_metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         if current_metadata.revision != metadata.revision
@@ -1665,7 +1728,10 @@ impl WorkspaceController {
     pub fn checkpoints(&self) -> Result<Vec<CheckpointSummary>, UiError> {
         let workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let snapshot = workspace.snapshot()?;
         let mut checkpoints = snapshot
@@ -1702,7 +1768,10 @@ impl WorkspaceController {
     ) -> Result<CheckpointInspection, UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let memory = mneme_memory::Memory::new(&mut workspace);
@@ -1844,7 +1913,10 @@ impl WorkspaceController {
         }
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let base = workspace.current_revision()?;
         let key = format!("ui-table-{}-{}-{}", mapping.entity, mapping.property, base);
@@ -1884,7 +1956,10 @@ impl WorkspaceController {
     fn revalidate_selection(&mut self, selection: &Selection) -> Result<(), UiError> {
         let workspace = mneme_store::Workspace::open(
             &self.workspace_root,
-            mneme_store::WorkspaceConfig::default(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
         )?;
         let revision = workspace.current_revision()?;
         let generation = workspace.eligibility_generation()?;

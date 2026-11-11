@@ -170,10 +170,16 @@ impl Environment {
     }
 
     fn revision(&self) -> WorkspaceRevisionId {
-        Workspace::open(&self.root, WorkspaceConfig::default())
-            .expect("workspace")
-            .current_revision()
-            .expect("revision")
+        Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .expect("workspace")
+        .current_revision()
+        .expect("revision")
     }
 
     fn execute(&self, document: &serde_json::Value) -> (bool, Value, serde_json::Value) {

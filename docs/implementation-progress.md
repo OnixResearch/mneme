@@ -2191,7 +2191,7 @@ Archived:
 ## Octet debt burn-down: 2026-11-11
 
 Started the real rewrite pass against the all-lint baseline. Accepted findings
-fell from **3216 occurrences / 2768 identities** to **1309 / 1153** without
+fell from **3216 occurrences / 2768 identities** to **1221 / 1114** without
 disabling a lint.
 
 Rewrites and narrow boundary fixes:
@@ -2216,11 +2216,10 @@ Rewrites and narrow boundary fixes:
 - `platform_dependent_cast`: base64 and span conversions use `usize::from` or
   checked `try_from`.
 
-Remaining accepted debt (1153 identities): `non_trait_imports` 612,
-`explicit_defaults` 171, `path_segment_repetition` 144,
-`unbounded_collection_growth` 141, `function_length` 127,
-`excessive_file_length` 73, `too_many_parameters` 24, `no_recursion` 14,
-`nested_conditionals` 3.
+Remaining accepted debt (1114 identities): `non_trait_imports` 603,
+`path_segment_repetition` 144, `unbounded_collection_growth` 141,
+`function_length` 131, `explicit_defaults` 87, `excessive_file_length` 74,
+`too_many_parameters` 24, `no_recursion` 14, `nested_conditionals` 3.
 
 Executed evidence:
 
@@ -2236,6 +2235,11 @@ Second pass: boolean bindings were renamed through rust-analyzer workspace
 renames (107), and 1,445 non-trait imports were qualified at use sites with
 rust-analyzer references (2,065 -> 612). Macro-heavy UI/CLI/eval files that
 could not be safely qualified mechanically were reverted and remain accepted.
+
+Third pass: `WorkspaceConfig`, `RetentionPolicy`, `DocumentPolicy`, and
+`RenderConfig` call sites now construct explicit values instead of calling
+`Default` (171 -> 87 explicit-default findings), and the resulting unused
+imports were removed.
 
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,

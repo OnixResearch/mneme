@@ -11,7 +11,7 @@ use mneme_retention::{
     OperationKind, Retention, RetentionAudit, RetentionPlan, RetentionRequest, RetentionResult,
     Selector,
 };
-use mneme_store::{StoreError, Workspace, WorkspaceConfig};
+use mneme_store::{StoreError, Workspace};
 use serde_json::json;
 
 use crate::{CliError, MemoryCmd};
@@ -170,7 +170,12 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                 operation,
                 selector,
                 effective,
-                policy: mneme_retention::RetentionPolicy::default(),
+                policy: mneme_retention::RetentionPolicy {
+                    version: mneme_retention::POLICY_VERSION.to_owned(),
+                    retain_assertion_after_prune: true,
+                    block_content_replay: true,
+                    retain_withdrawn_evidence_metadata: true,
+                },
             };
             let mut retention = Retention::new(&mut workspace);
             if dry_run {
@@ -405,7 +410,14 @@ fn audit_json(audit: &RetentionAudit) -> serde_json::Value {
 }
 
 fn open(root: &std::path::Path) -> Result<Workspace, CliError> {
-    Workspace::open(root, WorkspaceConfig::default()).map_err(store_error)
+    Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(store_error)
 }
 
 fn parse_record(text: &str) -> Result<RecordId, CliError> {

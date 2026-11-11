@@ -3537,8 +3537,14 @@ mod tests {
 
     fn demo_state() -> (tempfile::TempDir, State) {
         let temp = tempfile::tempdir().expect("temp");
-        mneme_store::Workspace::create(temp.path(), mneme_store::WorkspaceConfig::default())
-            .expect("workspace");
+        mneme_store::Workspace::create(
+            temp.path(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .expect("workspace");
         let vault = Vault::open(
             temp.path(),
             "ui-test",

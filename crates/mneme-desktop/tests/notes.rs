@@ -14,8 +14,14 @@ fn other_scope() -> mneme_core::ScopeId {
 
 fn workspace() -> tempfile::TempDir {
     let temp = tempfile::tempdir().expect("temp");
-    mneme_store::Workspace::create(temp.path(), mneme_store::WorkspaceConfig::default())
-        .expect("workspace");
+    mneme_store::Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
     temp
 }
 
@@ -77,13 +83,18 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
     let temp = workspace();
     let vault = vault(temp.path());
     vault.create_note("Alpha").expect("alpha");
-    let records =
-        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-            .expect("workspace")
-            .snapshot()
-            .expect("snapshot")
-            .records
-            .len();
+    let records = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace")
+    .snapshot()
+    .expect("snapshot")
+    .records
+    .len();
 
     assert!(matches!(
         vault.create_note("Alpha"),
@@ -102,12 +113,18 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
         Err(mneme_desktop::model::UiError::State(_))
     ));
     assert_eq!(
-        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-            .expect("workspace")
-            .snapshot()
-            .expect("snapshot")
-            .records
-            .len(),
+        mneme_store::Workspace::open(
+            temp.path(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults)
+            )
+        )
+        .expect("workspace")
+        .snapshot()
+        .expect("snapshot")
+        .records
+        .len(),
         records
     );
 
@@ -187,13 +204,24 @@ fn ambiguous_targets_are_reported_not_guessed() {
         "notes/second.adoc",
         "= Duplicate\n\nsecond body\n",
     );
-    let base = mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-        .expect("workspace")
-        .current_revision()
-        .expect("base");
-    let mut workspace =
-        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-            .expect("reopen");
+    let base = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace")
+    .current_revision()
+    .expect("base");
+    let mut workspace = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("reopen");
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-test".to_owned(),
@@ -203,8 +231,20 @@ fn ambiguous_targets_are_reported_not_guessed() {
             document_id: None,
             path: "notes/second.adoc".to_owned(),
             title: Some("Duplicate".to_owned()),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         })
         .expect("second document");
     let linker = vault.create_note("Linker").expect("linker");
@@ -233,13 +273,24 @@ fn oversized_sources_are_skipped_and_labeled() {
     );
     huge.truncate(mneme_desktop::notes::LINK_SOURCE_LIMIT + 64);
     write_note(temp.path(), "huge.adoc", &huge);
-    let base = mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-        .expect("workspace")
-        .current_revision()
-        .expect("base");
-    let mut workspace =
-        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-            .expect("reopen");
+    let base = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace")
+    .current_revision()
+    .expect("base");
+    let mut workspace = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("reopen");
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-test".to_owned(),
@@ -249,8 +300,20 @@ fn oversized_sources_are_skipped_and_labeled() {
             document_id: None,
             path: "huge.adoc".to_owned(),
             title: Some("Huge".to_owned()),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         })
         .expect("huge document");
     let links = vault.links_for(alpha).expect("links");
@@ -445,13 +508,24 @@ fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
     );
     huge.truncate(mneme_desktop::notes::LINK_SOURCE_LIMIT + 64);
     write_note(temp.path(), "huge.adoc", &huge);
-    let base = mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-        .expect("workspace")
-        .current_revision()
-        .expect("base");
-    let mut workspace =
-        mneme_store::Workspace::open(temp.path(), mneme_store::WorkspaceConfig::default())
-            .expect("reopen");
+    let base = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace")
+    .current_revision()
+    .expect("base");
+    let mut workspace = mneme_store::Workspace::open(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("reopen");
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-test".to_owned(),
@@ -461,8 +535,20 @@ fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
             document_id: None,
             path: "huge.adoc".to_owned(),
             title: Some("Huge".to_owned()),
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         })
         .expect("huge document");
     let search = vault.search_notes("quick", 20).expect("bounded search");

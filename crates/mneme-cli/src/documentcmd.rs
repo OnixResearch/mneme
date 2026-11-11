@@ -4,10 +4,10 @@ use std::process::ExitCode;
 
 use mneme_core::{ContentDigest, RecordId, ScopeClass, ScopeId, Value, WorkspaceRevisionId};
 use mneme_doc::{
-    BindingRequest, Diagnostic, DocumentError, DocumentPolicy, Documents, ImportRequest,
-    MoveRequest, PreviewArtifact, RenderConfig, ValidatedDocument,
+    BindingRequest, Diagnostic, DocumentError, Documents, ImportRequest, MoveRequest,
+    PreviewArtifact, RenderConfig, ValidatedDocument,
 };
-use mneme_store::{StoreError, Workspace, WorkspaceConfig};
+use mneme_store::{StoreError, Workspace};
 use serde_json::json;
 
 use crate::{CliError, DocumentCmd};
@@ -34,8 +34,20 @@ pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
                 document_id: document.as_deref().map(parse_record).transpose()?,
                 path,
                 title,
-                policy: DocumentPolicy::default(),
-                render_config: RenderConfig::default(),
+                policy: mneme_doc::DocumentPolicy {
+                    allowed_roots: vec![String::new()],
+                    max_depth: 8,
+                    max_inputs: 64,
+                    max_total_source_bytes: 4 * 1024 * 1024,
+                    max_expanded_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
+                render_config: mneme_doc::RenderConfig {
+                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                    include_entity_metadata: true,
+                    max_output_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
             };
             let mut documents = Documents::new(&mut workspace);
             if dry_run {
@@ -106,8 +118,20 @@ pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
                     document_id: Some(document_id),
                     path,
                     title: None,
-                    policy: DocumentPolicy::default(),
-                    render_config: RenderConfig::default(),
+                    policy: mneme_doc::DocumentPolicy {
+                        allowed_roots: vec![String::new()],
+                        max_depth: 8,
+                        max_inputs: 64,
+                        max_total_source_bytes: 4 * 1024 * 1024,
+                        max_expanded_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    },
+                    render_config: mneme_doc::RenderConfig {
+                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                        include_entity_metadata: true,
+                        max_output_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    },
                 },
                 entity: entity.as_deref().map(parse_record).transpose()?,
                 publish,
@@ -153,10 +177,16 @@ pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
                 .map(WorkspaceRevisionId::from_hex)
                 .transpose()
                 .map_err(|message| CliError::Message(message.to_owned()))?;
-            let config = config.map_or_else(RenderConfig::default, |version| RenderConfig {
-                version,
-                ..RenderConfig::default()
-            });
+            let config =
+                config.map_or_else(RenderConfig::default, |version| mneme_doc::RenderConfig {
+                    version,
+                    ..mneme_doc::RenderConfig {
+                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                        include_entity_metadata: true,
+                        max_output_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    }
+                });
             let preview = Documents::new(&mut workspace)
                 .preview(parse_record(&document)?, revision, config)
                 .map_err(document_error)?;
@@ -204,7 +234,14 @@ pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
 }
 
 fn open(root: &std::path::Path) -> Result<Workspace, CliError> {
-    Workspace::open(root, WorkspaceConfig::default()).map_err(store_error)
+    Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .map_err(store_error)
 }
 
 fn parse_scope(text: &str) -> Result<ScopeId, CliError> {

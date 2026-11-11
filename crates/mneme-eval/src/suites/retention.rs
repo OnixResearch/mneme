@@ -206,7 +206,12 @@ impl Harness {
             operation,
             selector,
             effective: None,
-            policy: mneme_retention::RetentionPolicy::default(),
+            policy: mneme_retention::RetentionPolicy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
         })
     }
 

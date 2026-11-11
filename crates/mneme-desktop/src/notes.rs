@@ -171,7 +171,13 @@ impl Vault {
     ) -> Result<Self, crate::model::UiError> {
         let root = root.as_ref();
         if !root.join(mneme_store::LEDGER_FILE).exists() {
-            match mneme_store::Workspace::create(root, mneme_store::WorkspaceConfig::default()) {
+            match mneme_store::Workspace::create(
+                root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            ) {
                 Ok(_) => {}
                 Err(mneme_store::StoreError::UnsupportedLayout(message)) => {
                     return Err(crate::model::UiError::State(format!(
@@ -210,8 +216,13 @@ impl Vault {
 
     /// List committed notes in the authorized scope.
     pub fn notes(&self) -> Result<NoteListing, crate::model::UiError> {
-        let mut workspace =
-            mneme_store::Workspace::open(&self.root, mneme_store::WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
         let summaries = mneme_doc::Documents::new(&mut workspace).list_documents()?;
         self.listing(summaries)
     }
@@ -274,8 +285,13 @@ impl Vault {
         let title = validate_title(title)?;
         let path = format!("{}.adoc", slug(&title));
         let initial = format!("= {title}\n\n");
-        let mut workspace =
-            mneme_store::Workspace::open(&self.root, mneme_store::WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
         if mneme_doc::Documents::new(&mut workspace)
             .document_by_path(&path)?
             .is_some()
@@ -309,8 +325,20 @@ impl Vault {
                 document_id: None,
                 path: path.clone(),
                 title: Some(title),
-                policy: mneme_doc::DocumentPolicy::default(),
-                render_config: mneme_doc::RenderConfig::default(),
+                policy: mneme_doc::DocumentPolicy {
+                    allowed_roots: vec![String::new()],
+                    max_depth: 8,
+                    max_inputs: 64,
+                    max_total_source_bytes: 4 * 1024 * 1024,
+                    max_expanded_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
+                render_config: mneme_doc::RenderConfig {
+                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                    include_entity_metadata: true,
+                    max_output_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
             },
         );
         match result {
@@ -379,8 +407,13 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
     ) -> Result<mneme_doc::DocumentView, crate::model::UiError> {
-        let mut workspace =
-            mneme_store::Workspace::open(&self.root, mneme_store::WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
         let view = mneme_doc::Documents::new(&mut workspace).document(document)?;
         if view.record.scope != self.scope {
             return Err(crate::model::UiError::Denied);
@@ -394,8 +427,13 @@ impl Vault {
         path: &str,
         title: Option<String>,
     ) -> Result<NoteChange, crate::model::UiError> {
-        let mut workspace =
-            mneme_store::Workspace::open(&self.root, mneme_store::WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
         let (current_path, current_title, source) = {
             let documents = mneme_doc::Documents::new(&mut workspace);
             let view = documents.document(document)?;
@@ -485,8 +523,13 @@ impl Vault {
             )));
         }
         let limit = limit.clamp(1, SEARCH_RESULT_LIMIT);
-        let mut workspace =
-            mneme_store::Workspace::open(&self.root, mneme_store::WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
         let metadata = crate::model::ViewMetadata::capture(&workspace, &self.scope)?;
         let sources = mneme_doc::Documents::new(&mut workspace).list_sources()?;
         let in_scope = sources
@@ -593,8 +636,13 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
     ) -> Result<NoteLinks, crate::model::UiError> {
-        let mut workspace =
-            mneme_store::Workspace::open(&self.root, mneme_store::WorkspaceConfig::default())?;
+        let mut workspace = mneme_store::Workspace::open(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )?;
         let metadata = crate::model::ViewMetadata::capture(&workspace, &self.scope)?;
         let documents = mneme_doc::Documents::new(&mut workspace);
         let sources = documents.list_sources()?;

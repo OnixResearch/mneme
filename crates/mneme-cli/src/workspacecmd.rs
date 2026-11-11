@@ -12,7 +12,7 @@ use mneme_core::{
 };
 use mneme_store::{
     CommitCommand, ImportCandidateDraft, PublicationDraft, PublicationOutcome, RecordDraft,
-    SourceBlobDraft, StoreError, Workspace, WorkspaceConfig,
+    SourceBlobDraft, StoreError, Workspace,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -73,25 +73,49 @@ struct CandidateDocument {
 pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
     match command {
         WorkspaceCmd::Init { root } => {
-            let workspace =
-                Workspace::create(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let workspace = Workspace::create(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             print_json(&status_json(&workspace)?)
         }
         WorkspaceCmd::Status { root } => {
-            let workspace =
-                Workspace::open(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let workspace = Workspace::open(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             print_json(&status_json(&workspace)?)
         }
         WorkspaceCmd::Snapshot { root } => {
-            let workspace =
-                Workspace::open(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let workspace = Workspace::open(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             print_json(&snapshot_json(&workspace)?)
         }
         WorkspaceCmd::Commit { root, command } => {
             let text = read_input(Some(&command))?;
             let command = parse_command(&text)?;
-            let mut workspace =
-                Workspace::open(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let mut workspace = Workspace::open(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             let outcome = workspace.commit(command).map_err(store_error)?;
             print_json(&json!({
                 "revision": outcome.revision.to_hex(),
@@ -102,8 +126,14 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             }))
         }
         WorkspaceCmd::Recover { root } => {
-            let mut workspace =
-                Workspace::open(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let mut workspace = Workspace::open(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             let report = workspace.recover().map_err(store_error)?;
             print_json(&json!({
                 "revision": report.revision.to_hex(),
@@ -114,16 +144,28 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             }))
         }
         WorkspaceCmd::Publish { root } => {
-            let mut workspace =
-                Workspace::open(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let mut workspace = Workspace::open(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             let outcomes = workspace.publish_pending().map_err(store_error)?;
             print_json(&json!(
                 outcomes.iter().map(publication_json).collect::<Vec<_>>()
             ))
         }
         WorkspaceCmd::Barrier { root } => {
-            let mut workspace =
-                Workspace::open(&root, WorkspaceConfig::default()).map_err(store_error)?;
+            let mut workspace = Workspace::open(
+                &root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .map_err(store_error)?;
             let generation = workspace
                 .advance_eligibility_barrier()
                 .map_err(store_error)?;

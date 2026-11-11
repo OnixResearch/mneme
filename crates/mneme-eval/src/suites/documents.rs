@@ -73,8 +73,20 @@ impl Harness {
             document_id: document,
             path: path.to_owned(),
             title: None,
-            policy: mneme_doc::DocumentPolicy::default(),
-            render_config: mneme_doc::RenderConfig::default(),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
         }
     }
 
@@ -214,7 +226,12 @@ fn run_preview(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
                 .preview(
                     imported.document_id,
                     None,
-                    mneme_doc::RenderConfig::default(),
+                    mneme_doc::RenderConfig {
+                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                        include_entity_metadata: true,
+                        max_output_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    },
                 )
                 .map_err(document_text)?;
             if preview.html.contains("<script")
@@ -248,7 +265,12 @@ fn run_preview(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
                 .preview(
                     root.document_id,
                     Some(old_revision),
-                    mneme_doc::RenderConfig::default(),
+                    mneme_doc::RenderConfig {
+                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                        include_entity_metadata: true,
+                        max_output_bytes: 8 * 1024 * 1024,
+                        max_time_ms: 1_000,
+                    },
                 )
                 .map_err(document_text)?;
             if !historical.html.contains("old included") || historical.html.contains("new included")
