@@ -2027,6 +2027,11 @@ Executed evidence:
 - `cargo test` launcher tests (path ordering, ensure create/refuse) and
   `ui/launcher` acceptance cases (3); full development acceptance 192 cases
   passed.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed fingerprint: specifications, formatting, Clippy, 363 workspace
+  tests, doctests, strict acceptance (192 cases), `nix build`, and
+  `nix flake check` including the new `desktop-help` check (remote builder
+  `leviathan`). Status recorded `complete`.
 
 Remaining limitations: `nix run .` opens a window, so headless environments
 must use `nix run .#cli`; the theme/state preferences are not persisted; notes
