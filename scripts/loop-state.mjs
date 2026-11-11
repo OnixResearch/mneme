@@ -30,6 +30,7 @@ const expectedCapabilities = {
   'add-note-management': 'note-management',
   'add-desktop-visual-system': 'desktop-visual-system',
   'add-desktop-launcher': 'desktop-launcher',
+  'add-octet-lint-gate': 'octet-lint-gate',
 };
 
 const gates = [

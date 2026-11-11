@@ -2041,6 +2041,49 @@ Archived:
 `openspec/changes/archive/2026-11-11-add-desktop-launcher` with the
 `desktop-launcher` baseline.
 
+## Octet lint gate: 2026-11-11
+
+Added Octet as a pinned development/CI dependency without linking it into the
+application.
+
+- `flake.nix` pins `git+ssh://git@github.com/OnixResearch/octet` at
+  `2bdd581980eef7f6ec8363ffa20ab9f3c798c9ee`; `flake.lock` records the closure.
+  The dev shell exposes the wrapped `cargo-octet`, and `apps.octet` runs the
+  same pinned runner. Octet's AGPL-3.0-or-later tooling is not copied or linked
+  into Mneme.
+- `[workspace.metadata.octet]` scopes the first adoption to
+  `mneme-core --lib` with `--ignore-rust-version` (Octet's pinned toolchain is
+  older than the workspace MSRV). `dylint.toml` is consumer-owned: the enabled
+  starter lints are deny-level, and every disabled family is named with its
+  rollout reason.
+- Fixed the one real structure finding: `validate_reference` now takes a
+  `ReferenceValidation` struct instead of two raw `bool` parameters.
+- `checks.octet-core` runs `octet.lib.mkConsumerCheck` with the locked vendor
+  tree and the ignored Rats source materialized, so `nix flake check` runs the
+  same gate.
+
+Executed evidence:
+
+- `cargo octet check -p mneme-core -- --lib --ignore-rust-version` — status
+  `clean`, 0 findings, exit 0.
+- Temporary probe function with raw `bool` parameters and a compound assertion:
+  Octet reported `raw_bool_parameter` and `compound_assertion` at deny severity
+  and exited 1; the probe was removed.
+- `nix build --no-link .#checks.x86_64-linux.octet-core` — clean, 0 findings,
+  built on the configured remote builder.
+- `cargo fmt`, Clippy with warnings denied, and the full workspace tests remain
+  green after the `ReferenceValidation` change.
+
+Remaining limits: the gate covers `mneme-core` only; the disabled list is
+explicit rollout debt, not a clean bill for the workspace; Octet's toolchain is
+older than Rust 1.99 and the check passes `--ignore-rust-version`; the input is
+a private SSH dependency; no architecture/Nickel policy or admission profile is
+enabled.
+
+Archived:
+`openspec/changes/archive/2026-11-11-add-octet-lint-gate` with the
+`octet-lint-gate` baseline.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

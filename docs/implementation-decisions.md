@@ -11,6 +11,17 @@ is complete. Executable results live in
 
 ## Reuse assessment
 
+### OnixResearch/octet
+
+Octet is pinned as a Nix flake input at
+`2bdd581980eef7f6ec8363ffa20ab9f3c798c9ee` and used only through its
+`cargo-octet` runner. It is `AGPL-3.0-or-later` development/CI tooling: no Octet
+source or crate is copied into Mneme, linked into an application artifact, or
+distributed as part of the desktop/CLI packages. `dylint.toml` is
+consumer-owned; its lint names and disabled set follow Octet's documented
+configuration surface rather than copied implementation code. The first scope
+is `mneme-core --lib`; enabling more crates is a separate reviewed change.
+
 ### OnixResearch/memory-ir
 
 The [root reuse inventory](reuse.md) describes private memory-ir crates whose

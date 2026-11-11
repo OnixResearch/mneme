@@ -174,6 +174,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-11-add-desktop-launcher"
+    },
+    {
+      "id": "add-octet-lint-gate",
+      "capability": "octet-lint-gate",
+      "phase": 6,
+      "dependencies": [
+        "add-preserves-record-model"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-11-add-octet-lint-gate"
     }
   ]
 }

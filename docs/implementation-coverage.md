@@ -631,6 +631,18 @@ Archived 2026-11-11 as
 | Early CLI help and errors | `--help`, `--version`, `--flag=value`, early scope/document validation, unknown/incomplete arguments exit 2 before GUI | direct `--help`/`--version`/unknown-flag runs; Nix `desktop-help` check | passed |
 | Flake app aliases | `apps.default`/`apps.desktop` -> desktop, `apps.cli` -> CLI; `packages.desktop` alias | `nix flake show --json`; `nix run . -- --help` | passed |
 
+## Octet lint gate (`add-octet-lint-gate`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-octet-lint-gate`; the baseline is
+[`openspec/specs/octet-lint-gate/spec.md`](../openspec/specs/octet-lint-gate/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Pinned Octet dependency | flake input pinned by revision; wrapped `cargo-octet` in the dev shell and `apps.octet`; lock records the closure | `flake.lock`; `nix run .#octet -- check`; dev-shell runner | passed |
+| Consumer-owned configuration | `[workspace.metadata.octet]` scopes `mneme-core --lib`; `dylint.toml` names every disabled lint with a rollout reason; enabled lints are deny-level; no baseline | `cargo octet check` clean; temporary raw-bool/compound-assertion probe failed at deny severity then was removed | passed |
+| Reproducible Nix check | `checks.octet-core` via `octet.lib.mkConsumerCheck` with vendored locked deps and the Rats source materialized; included in `nix flake check` | `nix build --no-link .#checks.x86_64-linux.octet-core` clean; full flake check | passed |
+
 ## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
@@ -659,7 +671,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All sixteen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All seventeen planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -669,8 +681,8 @@ has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
 workspace-interface, notes-vault, note-management, desktop-visual-system,
-desktop-launcher, memory-evaluation, memory-consolidation, and prolog-reasoning
-capabilities are archived.
+desktop-launcher, octet-lint-gate, memory-evaluation, memory-consolidation, and
+prolog-reasoning capabilities are archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

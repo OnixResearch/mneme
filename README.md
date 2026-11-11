@@ -133,6 +133,9 @@ The [Nix flake](flake.nix) and [lockfile](flake.lock) pin Nixpkgs and the Rust
 overlay. [rust-toolchain.toml](rust-toolchain.toml) selects Rust **1.99.1** with
 Cargo, Clippy, rustfmt, rust-analyzer, and Rust sources. The shell includes Node 22
 for OpenSpec **1.17.0**, SQLite, OpenSSL, pkg-config, Git, and just.
+The pinned [Octet](https://github.com/OnixResearch/octet) flake supplies
+`cargo-octet` in the shell; it is a development/CI tool, not an application
+dependency.
 
 ```bash
 nix develop
@@ -148,6 +151,22 @@ just specs
 acceptance-dev` runs the evaluation harness and reports passing, failing,
 skipped and unimplemented capabilities without claiming completion; strict
 `just acceptance` exits non-zero until every required suite exists.
+
+### Octet lint gate
+
+```bash
+cargo octet check
+nix run .#octet -- check
+nix build .#checks.x86_64-linux.octet-core
+```
+
+Octet is pinned by revision in `flake.lock`. The first adoption scope is
+`mneme-core --lib` via `[workspace.metadata.octet]`; `dylint.toml` is
+consumer-owned and records the enabled starter profile plus every disabled
+lint with its rollout reason. The enabled lints are deny-level, so a finding
+fails the check. `nix flake check` runs the same `octet-core` check over the
+locked dependency set. Octet is AGPL-3.0-or-later tooling used only as an
+external lint runner; its source is not copied into Mneme.
 
 The `mneme` binary can be exercised directly:
 
