@@ -936,36 +936,28 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
     }
 }
 
-#[allow(unknown_lints, function_length, no_recursion)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints, function_length, no_recursion)] // update dispatches across the full message state machine
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Keyboard(event) => {
-            if let Some(shortcut) = shortcut_for(&event) {
-                return update(state, shortcut);
+            if let Some(value) = handle_keyboard(state, event) {
+                return value;
             }
         }
         Message::Focus(target) => {
-            state.focus_status = format!("focus: {}", target.label());
-            return operation::focus(target.id());
+            if let Some(value) = handle_focus_target(state, target) {
+                return value;
+            }
         }
         Message::FocusNext(forward) => {
-            state.focus_status = if forward {
-                "focus: next control".to_owned()
-            } else {
-                "focus: previous control".to_owned()
-            };
-            return if forward {
-                operation::focus_next()
-            } else {
-                operation::focus_previous()
-            };
+            if let Some(value) = handle_focus_next(state, forward) {
+                return value;
+            }
         }
         Message::ReturnToResult => {
-            let target = state.focus_return.unwrap_or(FocusTarget::GraphFilter);
-            state.claim_inspector = None;
-            state.claim_message = "returned to the originating result".to_owned();
-            state.focus_status = format!("focus: {}", target.label());
-            return operation::focus(target.id());
+            if let Some(value) = handle_return_to_result(state) {
+                return value;
+            }
         }
         Message::GraphFilter(filter) => state.graph_filter = filter,
         Message::GraphNextNode => select_graph_node(state, true),
@@ -973,53 +965,17 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::TableNextCell => move_table_cell(state, true),
         Message::TablePrevCell => move_table_cell(state, false),
         Message::InspectSelectedResult => {
-            let Some(graph) = state.graph.as_ref() else {
-                state.graph_message = "no graph page is loaded".to_owned();
-                return Task::none();
-            };
-            let Some(GraphSelection::Node(node_id)) = &state.graph_selection else {
-                state.graph_message =
-                    "select a graph node before opening its claim/evidence".to_owned();
-                return Task::none();
-            };
-            let Some(node) = graph.nodes.iter().find(|node| node.canonical == *node_id) else {
-                state.graph_message = "selected graph node is no longer loaded".to_owned();
-                return Task::none();
-            };
-            if let Some(claim) = node.assertions.first() {
-                return update(state, Message::InspectClaim(*claim));
+            if let Some(value) = handle_inspect_selected(state) {
+                return value;
             }
-            if let Some(evidence) = node.evidence.first() {
-                return update(state, Message::InspectEvidence(*evidence));
-            }
-            state.graph_message = "selected graph node has no linked claim or evidence".to_owned();
         }
         Message::NoteFilter(text) => {
-            state.note_filter = text;
-            state.search = None;
-            state.search_message.clear();
+            handle_note_filter(state, text);
         }
         Message::NewNoteTitle(title) => state.new_note_title = title,
         Message::CreateNote => {
-            let Some(vault) = state.vault.clone() else {
-                state.message = "no workspace is open".to_owned();
-                return Task::none();
-            };
-            let title = state.new_note_title.trim().to_owned();
-            match vault.create_note(&title) {
-                Ok(document) => {
-                    state.new_note_title.clear();
-                    state.reload_notes();
-                    match state.load_note(document) {
-                        Ok(()) => {
-                            state.message = format!("created note \"{title}\"");
-                            state.focus_status = "focus: source editor".to_owned();
-                            return operation::focus(FocusTarget::Editor.id());
-                        }
-                        Err(error) => state.message = error.to_string(),
-                    }
-                }
-                Err(error) => state.message = error.to_string(),
+            if let Some(value) = handle_create_note(state) {
+                return value;
             }
         }
         Message::OpenNote(document) => match state.load_note(document) {
@@ -1040,42 +996,16 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             Err(message) => state.message = message,
         },
         Message::TogglePreview => {
-            state.show_preview = !state.show_preview;
-            state.message = if state.show_preview {
-                "preview shown".to_owned()
-            } else {
-                "preview hidden".to_owned()
-            };
-            state.focus_status = "focus: source editor".to_owned();
-            return operation::focus(FocusTarget::Editor.id());
+            if let Some(value) = handle_toggle_preview(state) {
+                return value;
+            }
         }
         Message::SetContextTab(tab) => state.context_tab = tab,
         Message::ToggleArchived => state.show_archived = !state.show_archived,
         Message::ToggleTheme => state.dark = !state.dark,
         Message::SearchNotes => {
-            let Some(vault) = state.vault.clone() else {
-                state.search_message = "no workspace is open".to_owned();
-                return Task::none();
-            };
-            match vault.search_notes(&state.note_filter, SEARCH_RESULT_LIMIT) {
-                Ok(search) => {
-                    let bounded = if search.exhaustive {
-                        String::new()
-                    } else {
-                        " · bounded, may be incomplete".to_owned()
-                    };
-                    state.search_message = format!(
-                        "{} matches · scanned {} notes · {} skipped{bounded}",
-                        search.hits.len(),
-                        search.scanned,
-                        search.skipped.len()
-                    );
-                    state.search = Some(search);
-                }
-                Err(error) => {
-                    state.search = None;
-                    state.search_message = error.to_string();
-                }
+            if let Some(value) = handle_search_notes(state) {
+                return value;
             }
         }
         Message::RenameTitle(title) => state.rename_title = title,
@@ -1084,376 +1014,596 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::ArchiveNote => apply_note_settings(state, NoteSettingsAction::Archive),
         Message::RestoreNote => apply_note_settings(state, NoteSettingsAction::Restore),
         Message::Edit(action) => {
-            state.editor.perform(action);
-            let mut is_refresh = false;
-            if let Some(controller) = state.controller.as_mut() {
-                match controller.set_draft(state.editor.text()) {
-                    Ok(()) => is_refresh = true,
-                    Err(error) => state.message = error.to_string(),
-                }
-            }
-            if is_refresh {
-                state.refresh_preview();
-            }
+            handle_edit(state, action);
         }
         Message::Save => {
-            let mut is_reload = false;
-            if let Some(controller) = state.controller.as_mut() {
-                match controller.apply(UiIntent::SaveDraft) {
-                    Ok(Some(outcome)) => {
-                        state.message = format!(
-                            "committed revision {} generation {}; publication {}",
-                            outcome.revision, outcome.generation, outcome.publication
-                        );
-                        state.editor = text_editor::Content::with_text(&controller.state().source);
-                        is_reload = true;
-                    }
-                    Ok(None) => state.message = "save returned no outcome".to_owned(),
-                    Err(error) => {
-                        state.message = error.to_string();
-                        reset_editor_if_unavailable(
-                            &mut state.editor,
-                            controller.state().unavailable.is_some(),
-                        );
-                    }
-                }
-            }
-            if is_reload {
-                refresh_after_mutation(state);
-            }
+            handle_save(state);
         }
         Message::Refresh => {
-            let mut is_reload = false;
-            if let Some(controller) = state.controller.as_mut() {
-                match controller.apply(UiIntent::Refresh) {
-                    Ok(_) => {
-                        state.message = "refreshed canonical state".to_owned();
-                        state.editor = text_editor::Content::with_text(controller.draft_source());
-                        is_reload = true;
-                    }
-                    Err(error) => {
-                        state.message = error.to_string();
-                        reset_editor_if_unavailable(
-                            &mut state.editor,
-                            controller.state().unavailable.is_some(),
-                        );
-                    }
-                }
-            }
-            if is_reload {
-                refresh_after_mutation(state);
-            }
+            handle_refresh(state);
         }
         Message::Revalidate => {
-            let mut is_reload = false;
-            if let Some(controller) = state.controller.as_mut() {
-                let state_generation = controller.state().generation;
-                let state_revision = controller.state().revision;
-                match controller.view_metadata() {
-                    Ok(metadata)
-                        if metadata.generation != state_generation
-                            || metadata.revision != state_revision =>
-                    {
-                        is_reload = refresh_after_metadata_change(
-                            &mut state.editor,
-                            &mut state.message,
-                            controller,
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => state.message = error.to_string(),
-                }
-            }
-            if is_reload {
-                refresh_after_mutation(state);
-            }
+            handle_revalidate(state);
         }
         Message::PropertyName(name) => state.property_name = name,
         Message::PropertyValue(value) => state.property_value = value,
         Message::CommitProperty => {
-            let mut is_reload = false;
-            let Some(selection) = state.selection() else {
-                state.message = "document has no bound entity".to_owned();
-                return Task::none();
-            };
-            let Some(controller) = state.controller.as_mut() else {
-                state.message = "no workspace is open".to_owned();
-                return Task::none();
-            };
-            if state.property_name.trim().is_empty() {
-                state.message = "property name is required".to_owned();
-                return Task::none();
-            }
-            // String controls are explicit; a future typed editor can pass other Values.
-            match controller.apply(UiIntent::EditProperty {
-                selection,
-                name: state.property_name.trim().to_owned(),
-                value: Value::string(state.property_value.clone()),
-            }) {
-                Ok(Some(outcome)) => {
-                    state.message = format!(
-                        "{} at revision {} generation {}",
-                        outcome.status, outcome.revision, outcome.generation
-                    );
-                    let entity_id = controller.state().entity;
-                    if let Some(entity) = controller
-                        .state()
-                        .cached_rows
-                        .iter()
-                        .find(|entity| Some(entity.canonical) == entity_id)
-                        && let Some(property) = entity.editable_properties.first()
-                    {
-                        state.property_name = property.name.clone();
-                        state.property_value = mneme_core::text::render(&property.value);
-                    }
-                    is_reload = true;
-                }
-                Ok(None) => state.message = "property edit returned no outcome".to_owned(),
-                Err(error) => state.message = error.to_string(),
-            }
-            if is_reload {
-                refresh_after_mutation(state);
+            if let Some(value) = handle_commit_property(state) {
+                return value;
             }
         }
         Message::ClearBinding => {
-            let mut is_reload = false;
-            let Some(selection) = state.selection() else {
-                state.message = "document has no bound entity".to_owned();
-                return Task::none();
-            };
-            let Some(controller) = state.controller.as_mut() else {
-                state.message = "no workspace is open".to_owned();
-                return Task::none();
-            };
-            match controller.apply(UiIntent::ChangeBinding {
-                selection,
-                entity: None,
-            }) {
-                Ok(Some(outcome)) => {
-                    state.message = format!("binding cleared at revision {}", outcome.revision);
-                    is_reload = true;
-                }
-                Ok(None) => state.message = "binding returned no outcome".to_owned(),
-                Err(error) => state.message = error.to_string(),
-            }
-            if is_reload {
-                refresh_after_mutation(state);
+            if let Some(value) = handle_clear_binding(state) {
+                return value;
             }
         }
         Message::TableFilter(text) => {
-            state.table_filter = text;
-            state.table_offset = 0;
-            state.table_selection = None;
-            reload_table(state);
+            handle_table_filter(state, text);
         }
         Message::TableSort(column) => {
-            state.table_sort = Some(match &state.table_sort {
-                Some(sort) if sort.column == column => TableSort {
-                    column,
-                    descending: !sort.descending,
-                },
-                _ => TableSort {
-                    column,
-                    descending: false,
-                },
-            });
-            state.table_offset = 0;
-            state.table_selection = None;
-            reload_table(state);
+            handle_table_sort(state, column);
         }
         Message::TablePrev => {
-            state.table_offset = state.table_offset.saturating_sub(state.table_limit);
-            state.table_selection = None;
-            reload_table(state);
+            handle_table_prev(state);
         }
         Message::TableNext => {
-            if let Some(page) = state.table.as_ref()
-                && page.offset + page.rows.len() < page.total_matching
-            {
-                state.table_offset = state.table_offset.saturating_add(page.limit);
-                state.table_selection = None;
-                reload_table(state);
-            }
+            handle_table_next(state);
         }
         Message::TableCell { row, column } => {
-            state.table_selection = Some((row, column.clone()));
-            state.table_value.clear();
-            if let Some(cell) = state
-                .table
-                .as_ref()
-                .and_then(|page| page.cell(row, &column))
-                .cloned()
-            {
-                state.table_message = if cell.mapping.is_some() {
-                    state.table_value = cell.display;
-                    "authored cell selected; edit the typed cell value".to_owned()
-                } else {
-                    cell.explanation
-                        .unwrap_or_else(|| "cell is read-only".to_owned())
-                };
-            }
+            handle_table_cell(state, row, column);
         }
         Message::TableValue(value) => state.table_value = value,
         Message::CommitTableCell => {
-            let Some(page) = state.table.clone() else {
-                state.table_message = "no table page is loaded".to_owned();
-                return Task::none();
-            };
-            let Some((row, column)) = state.table_selection.clone() else {
-                state.table_message = "select a table cell first".to_owned();
-                return Task::none();
-            };
-            let value = match page.cell(row, &column) {
-                Some(cell) => match cell.value_from_text(&state.table_value) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        state.table_message = error.to_string();
-                        return Task::none();
-                    }
-                },
-                None => {
-                    state.table_message = "selected cell is not on this page".to_owned();
-                    return Task::none();
-                }
-            };
-            let Some(controller) = state.controller.as_mut() else {
-                state.table_message = "no workspace is open".to_owned();
-                return Task::none();
-            };
-            let result = controller.edit_table_cell(&page, row, &column, value);
-            match result {
-                Ok(outcome) => {
-                    state.table_message = format!(
-                        "{} at revision {} generation {}",
-                        outcome.status, outcome.revision, outcome.generation
-                    );
-                    reload_panels(state);
-                }
-                Err(error) => state.table_message = error.to_string(),
+            if let Some(value) = handle_commit_table_cell(state) {
+                return value;
             }
         }
         Message::GraphNode(node) => {
-            state.graph_selection = Some(GraphSelection::Node(node));
-            state.graph_message =
-                "entity selected; associated documents and evidence are shown below".to_owned();
+            handle_graph_node(state, node);
         }
         Message::GraphEdge(edge) => {
-            state.graph_selection = Some(GraphSelection::Edge(edge));
-            state.graph_message =
-                "edge selected; available canonical relation provenance is shown below".to_owned();
+            handle_graph_edge(state, edge);
         }
         Message::InspectClaim(claim) => {
-            let result = state
-                .controller
-                .as_ref()
-                .map(|controller| controller.claim_inspector(claim));
-            match result {
-                Some(Ok(inspector)) => {
-                    state.claim_inspector = Some(inspector);
-                    state.claim_message.clear();
-                    state.proposal_message.clear();
-                    state.proposal_rationale.clear();
-                    state.focus_return = Some(FocusTarget::GraphFilter);
-                }
-                Some(Err(error)) => {
-                    state.claim_inspector = None;
-                    state.claim_message = error.to_string();
-                }
-                None => state.claim_message = "no workspace is open".to_owned(),
-            }
+            handle_inspect_claim(state, claim);
         }
         Message::InspectEvidence(evidence) => {
-            let result = state
-                .controller
-                .as_ref()
-                .map(|controller| controller.evidence_inspector(evidence));
-            match result {
-                Some(Ok(inspector)) => {
-                    state.claim_inspector = Some(inspector);
-                    state.claim_message.clear();
-                    state.proposal_message.clear();
-                    state.proposal_rationale.clear();
-                    state.focus_return = Some(FocusTarget::GraphFilter);
-                }
-                Some(Err(error)) => {
-                    state.claim_inspector = None;
-                    state.claim_message = error.to_string();
-                }
-                None => state.claim_message = "no workspace is open".to_owned(),
-            }
+            handle_inspect_evidence(state, evidence);
         }
         Message::InspectCheckpoint(checkpoint) => {
-            let result = state
-                .controller
-                .as_ref()
-                .map(|controller| controller.checkpoint_inspector(checkpoint));
-            match result {
-                Some(Ok(inspection)) => {
-                    state.checkpoint = Some(inspection);
-                    state.checkpoint_message.clear();
-                }
-                Some(Err(error)) => {
-                    state.checkpoint = None;
-                    state.checkpoint_message = error.to_string();
-                }
-                None => state.checkpoint_message = "no workspace is open".to_owned(),
-            }
+            handle_inspect_checkpoint(state, checkpoint);
         }
         Message::RecallQuery(query) => state.recall_query = query,
         Message::RunRecall => {
-            let Some(runner) = state.recall_runner.clone() else {
-                state.recall_message = "no workspace is open".to_owned();
-                return Task::none();
-            };
-            let query = state.recall_query.trim().to_owned();
-            if query.is_empty() {
-                state.recall_message = "enter a recall query".to_owned();
-                return Task::none();
+            if let Some(value) = handle_run_recall(state) {
+                return value;
             }
-            let (query_id, cancellation) = state.recall.begin(query.clone());
-            state.recall_message = format!("query {query_id} running");
-            let task_query = query.clone();
-            return Task::perform(
-                async move {
-                    runner
-                        .recall(&task_query, 500, cancellation)
-                        .map_err(|error| error.to_string())
-                },
-                move |result| Message::RecallFinished {
-                    query_id,
-                    query,
-                    result: Box::new(result),
-                },
-            );
         }
         Message::CancelRecall => {
-            if state.recall.cancel() {
-                state.recall_message = "cancellation requested".to_owned();
-            } else {
-                state.recall_message = "no recall query is running".to_owned();
-            }
+            handle_cancel_recall(state);
         }
         Message::RecallFinished {
             query_id,
             query,
             result,
         } => {
-            let is_accepted =
-                state
-                    .recall
-                    .finish(query_id, query, (*result).map_err(UiError::State));
-            if is_accepted {
-                state.recall_message = format!("query {query_id} finished");
-            } else {
-                state.recall_message =
-                    format!("query {query_id} was superseded and did not replace the active view");
-            }
+            handle_recall_finished(state, query_id, query, result);
         }
         Message::ProposalRationale(rationale) => state.proposal_rationale = rationale,
         Message::AcceptProposal => decide_proposal(state, true),
         Message::RejectProposal => decide_proposal(state, false),
     }
     Task::none()
+}
+
+fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<Task<Message>> {
+    if let Some(shortcut) = shortcut_for(&event) {
+        return Some(update(state, shortcut));
+    }
+    None
+}
+
+fn handle_focus_target(state: &mut State, target: FocusTarget) -> Option<Task<Message>> {
+    state.focus_status = format!("focus: {}", target.label());
+    Some(operation::focus(target.id()))
+}
+
+fn handle_focus_next(state: &mut State, forward: bool) -> Option<Task<Message>> {
+    state.focus_status = if forward {
+        "focus: next control".to_owned()
+    } else {
+        "focus: previous control".to_owned()
+    };
+    Some(if forward {
+        operation::focus_next()
+    } else {
+        operation::focus_previous()
+    })
+}
+
+fn handle_return_to_result(state: &mut State) -> Option<Task<Message>> {
+    let target = state.focus_return.unwrap_or(FocusTarget::GraphFilter);
+    state.claim_inspector = None;
+    state.claim_message = "returned to the originating result".to_owned();
+    state.focus_status = format!("focus: {}", target.label());
+    Some(operation::focus(target.id()))
+}
+
+fn handle_inspect_selected(state: &mut State) -> Option<Task<Message>> {
+    let Some(graph) = state.graph.as_ref() else {
+        state.graph_message = "no graph page is loaded".to_owned();
+        return Some(Task::none());
+    };
+    let Some(GraphSelection::Node(node_id)) = &state.graph_selection else {
+        state.graph_message = "select a graph node before opening its claim/evidence".to_owned();
+        return Some(Task::none());
+    };
+    let Some(node) = graph.nodes.iter().find(|node| node.canonical == *node_id) else {
+        state.graph_message = "selected graph node is no longer loaded".to_owned();
+        return Some(Task::none());
+    };
+    if let Some(claim) = node.assertions.first() {
+        return Some(update(state, Message::InspectClaim(*claim)));
+    }
+    if let Some(evidence) = node.evidence.first() {
+        return Some(update(state, Message::InspectEvidence(*evidence)));
+    }
+    state.graph_message = "selected graph node has no linked claim or evidence".to_owned();
+    None
+}
+
+fn handle_note_filter(state: &mut State, text: String) {
+    state.note_filter = text;
+    state.search = None;
+    state.search_message.clear();
+}
+
+fn handle_create_note(state: &mut State) -> Option<Task<Message>> {
+    let Some(vault) = state.vault.clone() else {
+        state.message = "no workspace is open".to_owned();
+        return Some(Task::none());
+    };
+    let title = state.new_note_title.trim().to_owned();
+    match vault.create_note(&title) {
+        Ok(document) => {
+            state.new_note_title.clear();
+            state.reload_notes();
+            match state.load_note(document) {
+                Ok(()) => {
+                    state.message = format!("created note \"{title}\"");
+                    state.focus_status = "focus: source editor".to_owned();
+                    return Some(operation::focus(FocusTarget::Editor.id()));
+                }
+                Err(error) => state.message = error.to_string(),
+            }
+        }
+        Err(error) => state.message = error.to_string(),
+    }
+    None
+}
+
+fn handle_toggle_preview(state: &mut State) -> Option<Task<Message>> {
+    state.show_preview = !state.show_preview;
+    state.message = if state.show_preview {
+        "preview shown".to_owned()
+    } else {
+        "preview hidden".to_owned()
+    };
+    state.focus_status = "focus: source editor".to_owned();
+    Some(operation::focus(FocusTarget::Editor.id()))
+}
+
+fn handle_search_notes(state: &mut State) -> Option<Task<Message>> {
+    let Some(vault) = state.vault.clone() else {
+        state.search_message = "no workspace is open".to_owned();
+        return Some(Task::none());
+    };
+    match vault.search_notes(&state.note_filter, SEARCH_RESULT_LIMIT) {
+        Ok(search) => {
+            let bounded = if search.exhaustive {
+                String::new()
+            } else {
+                " · bounded, may be incomplete".to_owned()
+            };
+            state.search_message = format!(
+                "{} matches · scanned {} notes · {} skipped{bounded}",
+                search.hits.len(),
+                search.scanned,
+                search.skipped.len()
+            );
+            state.search = Some(search);
+        }
+        Err(error) => {
+            state.search = None;
+            state.search_message = error.to_string();
+        }
+    }
+    None
+}
+
+fn handle_edit(state: &mut State, action: text_editor::Action) {
+    state.editor.perform(action);
+    let mut is_refresh = false;
+    if let Some(controller) = state.controller.as_mut() {
+        match controller.set_draft(state.editor.text()) {
+            Ok(()) => is_refresh = true,
+            Err(error) => state.message = error.to_string(),
+        }
+    }
+    if is_refresh {
+        state.refresh_preview();
+    }
+}
+
+fn handle_save(state: &mut State) {
+    let mut is_reload = false;
+    if let Some(controller) = state.controller.as_mut() {
+        match controller.apply(UiIntent::SaveDraft) {
+            Ok(Some(outcome)) => {
+                state.message = format!(
+                    "committed revision {} generation {}; publication {}",
+                    outcome.revision, outcome.generation, outcome.publication
+                );
+                state.editor = text_editor::Content::with_text(&controller.state().source);
+                is_reload = true;
+            }
+            Ok(None) => state.message = "save returned no outcome".to_owned(),
+            Err(error) => {
+                state.message = error.to_string();
+                reset_editor_if_unavailable(
+                    &mut state.editor,
+                    controller.state().unavailable.is_some(),
+                );
+            }
+        }
+    }
+    if is_reload {
+        refresh_after_mutation(state);
+    }
+}
+
+fn handle_refresh(state: &mut State) {
+    let mut is_reload = false;
+    if let Some(controller) = state.controller.as_mut() {
+        match controller.apply(UiIntent::Refresh) {
+            Ok(_) => {
+                state.message = "refreshed canonical state".to_owned();
+                state.editor = text_editor::Content::with_text(controller.draft_source());
+                is_reload = true;
+            }
+            Err(error) => {
+                state.message = error.to_string();
+                reset_editor_if_unavailable(
+                    &mut state.editor,
+                    controller.state().unavailable.is_some(),
+                );
+            }
+        }
+    }
+    if is_reload {
+        refresh_after_mutation(state);
+    }
+}
+
+fn handle_revalidate(state: &mut State) {
+    let mut is_reload = false;
+    if let Some(controller) = state.controller.as_mut() {
+        let state_generation = controller.state().generation;
+        let state_revision = controller.state().revision;
+        match controller.view_metadata() {
+            Ok(metadata)
+                if metadata.generation != state_generation
+                    || metadata.revision != state_revision =>
+            {
+                is_reload = refresh_after_metadata_change(
+                    &mut state.editor,
+                    &mut state.message,
+                    controller,
+                );
+            }
+            Ok(_) => {}
+            Err(error) => state.message = error.to_string(),
+        }
+    }
+    if is_reload {
+        refresh_after_mutation(state);
+    }
+}
+
+fn handle_commit_property(state: &mut State) -> Option<Task<Message>> {
+    let mut is_reload = false;
+    let Some(selection) = state.selection() else {
+        state.message = "document has no bound entity".to_owned();
+        return Some(Task::none());
+    };
+    let Some(controller) = state.controller.as_mut() else {
+        state.message = "no workspace is open".to_owned();
+        return Some(Task::none());
+    };
+    if state.property_name.trim().is_empty() {
+        state.message = "property name is required".to_owned();
+        return Some(Task::none());
+    }
+    match controller.apply(UiIntent::EditProperty {
+        selection,
+        name: state.property_name.trim().to_owned(),
+        value: Value::string(state.property_value.clone()),
+    }) {
+        Ok(Some(outcome)) => {
+            state.message = format!(
+                "{} at revision {} generation {}",
+                outcome.status, outcome.revision, outcome.generation
+            );
+            let entity_id = controller.state().entity;
+            if let Some(entity) = controller
+                .state()
+                .cached_rows
+                .iter()
+                .find(|entity| Some(entity.canonical) == entity_id)
+                && let Some(property) = entity.editable_properties.first()
+            {
+                state.property_name = property.name.clone();
+                state.property_value = mneme_core::text::render(&property.value);
+            }
+            is_reload = true;
+        }
+        Ok(None) => state.message = "property edit returned no outcome".to_owned(),
+        Err(error) => state.message = error.to_string(),
+    }
+    // String controls are explicit; a future typed editor can pass other Values.
+    if is_reload {
+        refresh_after_mutation(state);
+    }
+    None
+}
+
+fn handle_clear_binding(state: &mut State) -> Option<Task<Message>> {
+    let mut is_reload = false;
+    let Some(selection) = state.selection() else {
+        state.message = "document has no bound entity".to_owned();
+        return Some(Task::none());
+    };
+    let Some(controller) = state.controller.as_mut() else {
+        state.message = "no workspace is open".to_owned();
+        return Some(Task::none());
+    };
+    match controller.apply(UiIntent::ChangeBinding {
+        selection,
+        entity: None,
+    }) {
+        Ok(Some(outcome)) => {
+            state.message = format!("binding cleared at revision {}", outcome.revision);
+            is_reload = true;
+        }
+        Ok(None) => state.message = "binding returned no outcome".to_owned(),
+        Err(error) => state.message = error.to_string(),
+    }
+    if is_reload {
+        refresh_after_mutation(state);
+    }
+    None
+}
+
+fn handle_table_filter(state: &mut State, text: String) {
+    state.table_filter = text;
+    state.table_offset = 0;
+    state.table_selection = None;
+    reload_table(state);
+}
+
+fn handle_table_sort(state: &mut State, column: String) {
+    state.table_sort = Some(match &state.table_sort {
+        Some(sort) if sort.column == column => TableSort {
+            column,
+            descending: !sort.descending,
+        },
+        _ => TableSort {
+            column,
+            descending: false,
+        },
+    });
+    state.table_offset = 0;
+    state.table_selection = None;
+    reload_table(state);
+}
+
+fn handle_table_prev(state: &mut State) {
+    state.table_offset = state.table_offset.saturating_sub(state.table_limit);
+    state.table_selection = None;
+    reload_table(state);
+}
+
+fn handle_table_next(state: &mut State) {
+    if let Some(page) = state.table.as_ref()
+        && page.offset + page.rows.len() < page.total_matching
+    {
+        state.table_offset = state.table_offset.saturating_add(page.limit);
+        state.table_selection = None;
+        reload_table(state);
+    }
+}
+
+fn handle_table_cell(state: &mut State, row: RecordId, column: String) {
+    state.table_selection = Some((row, column.clone()));
+    state.table_value.clear();
+    if let Some(cell) = state
+        .table
+        .as_ref()
+        .and_then(|page| page.cell(row, &column))
+        .cloned()
+    {
+        state.table_message = if cell.mapping.is_some() {
+            state.table_value = cell.display;
+            "authored cell selected; edit the typed cell value".to_owned()
+        } else {
+            cell.explanation
+                .unwrap_or_else(|| "cell is read-only".to_owned())
+        };
+    }
+}
+
+fn handle_commit_table_cell(state: &mut State) -> Option<Task<Message>> {
+    let Some(page) = state.table.clone() else {
+        state.table_message = "no table page is loaded".to_owned();
+        return Some(Task::none());
+    };
+    let Some((row, column)) = state.table_selection.clone() else {
+        state.table_message = "select a table cell first".to_owned();
+        return Some(Task::none());
+    };
+    let value = match page.cell(row, &column) {
+        Some(cell) => match cell.value_from_text(&state.table_value) {
+            Ok(value) => value,
+            Err(error) => {
+                state.table_message = error.to_string();
+                return Some(Task::none());
+            }
+        },
+        None => {
+            state.table_message = "selected cell is not on this page".to_owned();
+            return Some(Task::none());
+        }
+    };
+    let Some(controller) = state.controller.as_mut() else {
+        state.table_message = "no workspace is open".to_owned();
+        return Some(Task::none());
+    };
+    let result = controller.edit_table_cell(&page, row, &column, value);
+    match result {
+        Ok(outcome) => {
+            state.table_message = format!(
+                "{} at revision {} generation {}",
+                outcome.status, outcome.revision, outcome.generation
+            );
+            reload_panels(state);
+        }
+        Err(error) => state.table_message = error.to_string(),
+    }
+    None
+}
+
+fn handle_graph_node(state: &mut State, node: RecordId) {
+    state.graph_selection = Some(GraphSelection::Node(node));
+    state.graph_message =
+        "entity selected; associated documents and evidence are shown below".to_owned();
+}
+
+fn handle_graph_edge(state: &mut State, edge: RecordId) {
+    state.graph_selection = Some(GraphSelection::Edge(edge));
+    state.graph_message =
+        "edge selected; available canonical relation provenance is shown below".to_owned();
+}
+
+fn handle_inspect_claim(state: &mut State, claim: RecordId) {
+    let result = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.claim_inspector(claim));
+    match result {
+        Some(Ok(inspector)) => {
+            state.claim_inspector = Some(inspector);
+            state.claim_message.clear();
+            state.proposal_message.clear();
+            state.proposal_rationale.clear();
+            state.focus_return = Some(FocusTarget::GraphFilter);
+        }
+        Some(Err(error)) => {
+            state.claim_inspector = None;
+            state.claim_message = error.to_string();
+        }
+        None => state.claim_message = "no workspace is open".to_owned(),
+    }
+}
+
+fn handle_inspect_evidence(state: &mut State, evidence: RecordId) {
+    let result = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.evidence_inspector(evidence));
+    match result {
+        Some(Ok(inspector)) => {
+            state.claim_inspector = Some(inspector);
+            state.claim_message.clear();
+            state.proposal_message.clear();
+            state.proposal_rationale.clear();
+            state.focus_return = Some(FocusTarget::GraphFilter);
+        }
+        Some(Err(error)) => {
+            state.claim_inspector = None;
+            state.claim_message = error.to_string();
+        }
+        None => state.claim_message = "no workspace is open".to_owned(),
+    }
+}
+
+fn handle_inspect_checkpoint(state: &mut State, checkpoint: RecordId) {
+    let result = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.checkpoint_inspector(checkpoint));
+    match result {
+        Some(Ok(inspection)) => {
+            state.checkpoint = Some(inspection);
+            state.checkpoint_message.clear();
+        }
+        Some(Err(error)) => {
+            state.checkpoint = None;
+            state.checkpoint_message = error.to_string();
+        }
+        None => state.checkpoint_message = "no workspace is open".to_owned(),
+    }
+}
+
+fn handle_run_recall(state: &mut State) -> Option<Task<Message>> {
+    let Some(runner) = state.recall_runner.clone() else {
+        state.recall_message = "no workspace is open".to_owned();
+        return Some(Task::none());
+    };
+    let query = state.recall_query.trim().to_owned();
+    if query.is_empty() {
+        state.recall_message = "enter a recall query".to_owned();
+        return Some(Task::none());
+    }
+    let (query_id, cancellation) = state.recall.begin(query.clone());
+    state.recall_message = format!("query {query_id} running");
+    let task_query = query.clone();
+    Some(Task::perform(
+        async move {
+            runner
+                .recall(&task_query, 500, cancellation)
+                .map_err(|error| error.to_string())
+        },
+        move |result| Message::RecallFinished {
+            query_id,
+            query,
+            result: Box::new(result),
+        },
+    ))
+}
+
+fn handle_cancel_recall(state: &mut State) {
+    if state.recall.cancel() {
+        state.recall_message = "cancellation requested".to_owned();
+    } else {
+        state.recall_message = "no recall query is running".to_owned();
+    }
+}
+
+fn handle_recall_finished(
+    state: &mut State,
+    query_id: u64,
+    query: String,
+    result: Box<Result<RecallResponse, String>>,
+) {
+    let is_accepted = state
+        .recall
+        .finish(query_id, query, (*result).map_err(UiError::State));
+    if is_accepted {
+        state.recall_message = format!("query {query_id} finished");
+    } else {
+        state.recall_message =
+            format!("query {query_id} was superseded and did not replace the active view");
+    }
 }
 
 fn view(state: &State) -> Element<'_, Message> {

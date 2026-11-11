@@ -2257,6 +2257,8 @@ Seventh pass: extracted 36 long functions into named helpers across `mneme-api` 
 
 Eighth pass: split the remaining evidence/datalog/recall/typedrecord/prolog/retention/consolidation/baseline/evaluation/continuation/reporting/workspace suite state machines into named case helpers. 50 further `function_length` exceptions were removed (204 -> 189; `function_length` 85 remaining).
 
+Ninth pass: split the eval retention/typed-record/prolog/workspace/consolidation/baseline/evaluation/continuation/reporting state machines into named case helpers, and extracted 29 desktop `update` message handlers into named functions. 188 scoped structural exceptions remain; `update` itself still exceeds the 70-line limit.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps
