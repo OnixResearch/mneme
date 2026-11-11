@@ -1307,3 +1307,32 @@ Use `node scripts/loop-state.mjs verify` to produce final verification evidence.
 Use the controller's `block` command only for an evidenced external blocker,
 including the concrete next action needed to resume. A blocker is not completion.
 This progress log is mutable and does not itself establish completion.
+
+## Evaluation archive and consolidation reuse assessment: 2026-11-11
+
+Archived `add-memory-evaluation` as
+`openspec/changes/archive/2026-11-11-add-memory-evaluation` with its
+`memory-evaluation` baseline. Repaired README/roadmap/archive links, updated
+`docs/plan.json` with the archive path, and removed the capability from the
+incomplete list.
+
+Started `add-memory-consolidation` with task 1.1. Reviewed the local
+`OnixResearch/memory-ir` checkout at
+`5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` and wrote a consolidation-specific
+assessment in `docs/reuse.md`. It maps epoch/authority context, bounded
+query/completeness, summary admission, and proposal semantics to Mneme gaps,
+records the AGPL/private licensing boundary, and selects independent
+implementation without source import, copying, or compatibility claims.
+
+Executed evidence:
+
+- `node scripts/openspec.mjs archive add-memory-evaluation -y` — archived and
+  created the baseline.
+- `npm run check` — passed after link repair and plan update.
+- No Rust code changed in this slice; prior acceptance/build evidence remains
+  bound to the last Rust source revision.
+
+Next concrete action: implement consolidation task 1.2, defining job, batch
+coverage, proposal, disposition, and acceptance-precondition types plus fixtures
+that distinguish observations, model-proposed claims, accepted assertions, and
+procedural suggestions.

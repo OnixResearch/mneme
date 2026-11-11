@@ -375,7 +375,7 @@ suites.
 | Scenario: interrupted staging before commitment | stale base preserves newer revision | stale test | passed |
 | Scenario: interrupted publication after commitment | committed revision preserved; external edit diverges, no overwrite | publication recovery test | passed |
 
-## Memory evaluation scaffold (`add-memory-evaluation`)
+## Memory evaluation (`add-memory-evaluation`, archived)
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -603,8 +603,11 @@ shapes and boundaries.
 | 3.3 | Controlled baseline and ablation comparisons under identical reader/context conditions; held-out-only runs; explicit missing baselines; pinned optional LongMemEval/V2 adapter declarations with data-use constraints | `baselines::compare_baselines`; `evaluation/baselines` cases `identical-reader-and-context-conditions`, `missing-vector-and-structured-baselines-are-declared`, `reader-or-context-change-is-a-new-group`, `ablations-keep-reader-and-context`, `tuning-split-is-not-a-held-out-comparison`, external-adapter cases | passed |
 | 3.4 | Machine-readable and human reports retain correctness gates, per-case failures, quality metrics, budgets/costs, and sampled latency; exceeded budgets fail satisfaction; incomplete or unimplemented runs render incomplete and never a benchmark win | `report::{Report::with_metrics, render_human, LatencySummary}`; `evaluation/reporting` cases `machine-and-human-report-retain-gates-failures-metrics`, `incomplete-run-is-not-a-passing-milestone`, `single-latency-sample-withholds-percentiles`, `sampled-latency-reports-sample-count`, `exceeded-budget-blocks-satisfaction` | passed |
 
-All `add-memory-evaluation` tasks are checked. The capability passes its
-four required evaluation suites; archive review remains.
+All `add-memory-evaluation` tasks are checked, the capability passes its four
+required evaluation suites, and the change is archived as
+`openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
+`openspec/specs/memory-evaluation/`. The remaining active changes are
+consolidation and Prolog reasoning.
 
 ## Incomplete capabilities
 
@@ -613,10 +616,9 @@ suites are listed in [`acceptance/required-capabilities.json`](../acceptance/req
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
-datalog-views, memory-retrieval, agent-memory-api, document-authoring, and
-workspace-interface capabilities are archived. Memory evaluation now passes its
-required suites and awaits archive review; the remaining unimplemented
-capabilities are listed below.
+datalog-views, memory-retrieval, agent-memory-api, document-authoring,
+workspace-interface, and memory-evaluation capabilities are archived. The
+remaining unimplemented capabilities are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
@@ -869,3 +871,9 @@ the unimplemented `ui/*` acceptance suites.
 | `npm run check` | passed |
 | `nix flake check --no-build --no-write-lock-file` | passed |
 | Full `nix build` / `nix flake check` | blocked: shared pool ~500 MiB available; daemon `No space left on device` |
+
+## Memory consolidation (task 1.1)
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 1.1 | Consolidation-specific memory-ir reuse/license assessment maps epoch/authority context, bounded completeness, summary admission, and proposal semantics to Mneme-owned implementation boundaries | [reuse assessment](reuse.md#consolidation-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |

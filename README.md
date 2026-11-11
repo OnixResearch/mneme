@@ -17,10 +17,9 @@ scaffold exist in Rust. The `mneme` CLI records and inspects a
 durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
-`memory-retrieval`, `agent-memory-api`, `document-authoring`, and
-`add-workspace-ui` changes are implemented and archived; the evaluation change
-has versioned fixture/run-adapter schemas and a working correctness harness,
-while consolidation and Prolog reasoning remain unimplemented.
+`memory-retrieval`, `agent-memory-api`, `document-authoring`,
+`add-workspace-ui`, and `add-memory-evaluation` changes are implemented and
+archived; consolidation and Prolog reasoning remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -87,7 +86,7 @@ open.
 | [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
 | [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
 | [add-workspace-ui](openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
-| [add-memory-evaluation](openspec/changes/add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
+| [add-memory-evaluation](openspec/changes/archive/2026-11-11-add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -98,7 +97,8 @@ Implemented baselines are
 [`openspec/specs/memory-retrieval`](openspec/specs/memory-retrieval/spec.md),
 [`openspec/specs/agent-memory-api`](openspec/specs/agent-memory-api/spec.md),
 and
-[`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md);
+[`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md), and
+[`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md);
 their proposals live under `openspec/changes/archive/`. The other capabilities
 remain active under `openspec/changes/` and are not treated as shipped.
 

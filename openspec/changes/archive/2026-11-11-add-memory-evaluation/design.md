@@ -33,7 +33,7 @@ Primary references:
 
 ### 1. Inspect existing cores, then define a thin integration harness
 
-Use the [root reuse assessment](../../../docs/reuse.md) to compare OnixResearch/memory-ir contracts, query policy, store semantics, and evaluation facilities with Mneme's revision, scope, provenance, erasure, and context-budget contracts. Record compatible semantics, mismatches, testable adapters, source revisions, and license status before duplicating policy or harness code. A reuse/adapt/build decision is evidence-based; an import or compatibility promise is not presumed.
+Use the [root reuse assessment](../../../../docs/reuse.md) to compare OnixResearch/memory-ir contracts, query policy, store semantics, and evaluation facilities with Mneme's revision, scope, provenance, erasure, and context-budget contracts. Record compatible semantics, mismatches, testable adapters, source revisions, and license status before duplicating policy or harness code. A reuse/adapt/build decision is evidence-based; an import or compatibility promise is not presumed.
 
 The harness talks to stable public core/API adapters and loads typed fixture manifests. It must not validate a backend solely by inspecting its own internal data structures or rewriting its state behind the commit API. Direct fault-injection hooks are allowed for explicit recovery tests and are labeled as such.
 

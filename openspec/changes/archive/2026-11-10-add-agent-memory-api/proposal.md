@@ -34,5 +34,5 @@ The Rust core will expose transport-neutral command handlers and structured resu
 - [Memory retention](../../archive/2026-11-10-add-retention-and-retraction/proposal.md) supplies forget operations, receipts, and replay suppression.
 - [Typed records](../../archive/2026-11-10-add-preserves-record-model/proposal.md) owns schema versions and the tagged JSON mapping.
 - [Workspace transactions](../../archive/2026-11-10-add-canonical-workspace/proposal.md) owns mutations, idempotency, and conflict handling.
-- [Memory evaluation](../../add-memory-evaluation/proposal.md) can add adapter tests incrementally without blocking API design on an implemented benchmark suite.
+- [Memory evaluation](../2026-11-11-add-memory-evaluation/proposal.md) can add adapter tests incrementally without blocking API design on an implemented benchmark suite.
 - [Reuse assessment](../../../../docs/reuse.md) guides compatibility review of memory-ir contracts and query/store policies before implementing overlapping API behavior; it creates no mandatory upstream dependency or permission to copy code.

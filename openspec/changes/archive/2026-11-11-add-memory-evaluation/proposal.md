@@ -32,5 +32,5 @@ Future implementation will add fixtures, backend adapters, deterministic asserti
 
 - Harness scaffolding has no prerequisite runtime capability and must be available early.
 - Each capability suite activates only when its associated schema, transaction, memory, document, query, API, or UI behavior exists; unavailable adapters are reported rather than creating a circular dependency.
-- [Reuse assessment](../../../docs/reuse.md) is the starting point for comparing the private OnixResearch/memory-ir evaluation and policy contracts. License-pending code is not imported or copied by this proposal.
-- [Roadmap](../../../docs/roadmap.md) defines the initial small event/typed-record/recall slice and phase-specific exit evidence.
+- [Reuse assessment](../../../../docs/reuse.md) is the starting point for comparing the private OnixResearch/memory-ir evaluation and policy contracts. License-pending code is not imported or copied by this proposal.
+- [Roadmap](../../../../docs/roadmap.md) defines the initial small event/typed-record/recall slice and phase-specific exit evidence.

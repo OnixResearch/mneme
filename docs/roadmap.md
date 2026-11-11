@@ -1,9 +1,9 @@
 # Roadmap and dependency plan
 
 `typed-records`, `canonical-workspace`, `evidence-memory`, `memory-retention`,
-`datalog-views`, `memory-retrieval`, `agent-memory-api`, and `document-authoring`
-are implemented and archived; every other change
-remains a proposal. Phase numbers describe implementation order, not dates,
+`datalog-views`, `memory-retrieval`, `agent-memory-api`, `document-authoring`,
+`workspace-interface`, and `memory-evaluation` are implemented and archived;
+consolidation and Prolog reasoning remain proposals. Phase numbers describe implementation order, not dates,
 effort estimates or completed milestones. Capabilities can be delivered in small
 slices while their broader change remains open. The machine-readable dependency
 inventory is [plan.json](plan.json).
@@ -13,7 +13,7 @@ inventory is [plan.json](plan.json).
 | Change | Capability | Required changes | Phase |
 | --- | --- | --- | --- |
 | [add-preserves-record-model](../openspec/changes/archive/2026-11-10-add-preserves-record-model/proposal.md) | `typed-records` | None | 0 |
-| [add-memory-evaluation](../openspec/changes/add-memory-evaluation/proposal.md) | `memory-evaluation` | Scaffold first; suites activate with each implementation | 0 onward |
+| [add-memory-evaluation](../openspec/changes/archive/2026-11-11-add-memory-evaluation/proposal.md) | `memory-evaluation` | Scaffold first; suites activate with each implementation | 0 onward |
 | [add-canonical-workspace](../openspec/changes/archive/2026-11-10-add-canonical-workspace/proposal.md) | `workspace-transactions` | `add-preserves-record-model` | 1 |
 | [add-evidence-memory](../openspec/changes/archive/2026-11-10-add-evidence-memory/proposal.md) | `evidence-memory` | `add-preserves-record-model`, `add-canonical-workspace` | 1 |
 | [add-retention-and-retraction](../openspec/changes/archive/2026-11-10-add-retention-and-retraction/proposal.md) | `memory-retention` | `add-canonical-workspace`, `add-evidence-memory` | 1 |

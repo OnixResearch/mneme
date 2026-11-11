@@ -154,3 +154,27 @@ Prefer one owner for each policy. If a reusable core owns eligibility or conflic
 resolution, Mneme's adapters should translate and enforce that result rather than
 quietly implementing a second competing policy. Preserve a conformance boundary
 so replacing an engine does not change the user-visible memory contract.
+
+## Consolidation reuse assessment (2026-11-11)
+
+Reviewed the local `OnixResearch/memory-ir` checkout at commit
+`5c1ee96c47aa574a4375af07ce91d59aa7d8b70c`, specifically
+`rust/memory-ir-core/src/coordinator/vocabulary.rs`,
+`rust/memory-ir-core/src/patch/data/schema.rs`,
+`rust/memory-ir-query-core/src/query/{model,planning}.rs`, and the
+`memory-ir-shell/tests/summary_zoom` admission tests. This is a semantic
+assessment, not an import or compatibility claim. The repository records
+`AGPL-3.0-only` source and a pending third-party boundary; Mneme has no adopted
+AGPL dependency decision, and no source was copied or linked.
+
+| Consolidation concern | memory-ir observation | Mneme gap / decision |
+| --- | --- | --- |
+| Context | Query requests bind an immutable epoch, explicit authority facts, scope/sensitivity filters, and caller-supplied time. | Mneme additionally binds workspace revision, eligibility generation, import candidates, and current scope visibility. Implement these in `mneme-consolidation` over `Workspace`/`MemoryView`; do not reuse memory-ir identities as Mneme record IDs. |
+| Completeness | `Bounds`, `Continuation`, and `RecallProposal` support bounded pages and only narrowing an authorized request; they do not declare a complete source extent for a consolidation job. | Mneme must preserve recall status/coverage/omissions and an explicit reviewed extent. Top-k, timeout, or cancellation can never justify absence or cleanup. |
+| Summary | `memory-ir-shell` `summary_zoom` tests admission/denial and lineage of a summary, not generation of durable summaries. | Mneme owns typed summary proposals whose claims carry exact source revision/span support, separate from quoted source material and subject to explicit acceptance. |
+| Proposal | `ProposalDraft` carries model/compiler/policy identities, parent epoch, frozen input notes, and operation drafts. | Mneme proposals must additionally encode target record/revision, source and derivation premises, candidate text/fields, semantic-support review, disposition, and idempotency. Model/policy identities remain metadata, never correctness evidence. |
+| Licensing | `AGPL-3.0-only`, private source, pending third-party boundary. | Build an independent Rust implementation under Mneme's own types and tests. Revisit a narrow adapter only after an explicit license and compatibility decision plus a pinned pilot. |
+
+Decision: independent implementation, using memory-ir only as a design
+cross-check for epoch/authority, bounded query, and proposal-versus-admission
+separation. No memory-ir source is imported, copied, or declared compatible.
