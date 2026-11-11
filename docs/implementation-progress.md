@@ -2261,6 +2261,8 @@ Ninth pass: split the eval retention/typed-record/prolog/workspace/consolidation
 
 Tenth pass: named 29 desktop message handlers and compacted `update` dispatch to one-line handler calls; `update` remains a documented `function_length` exception at 172 lines. 188 scoped exceptions remain.
 
+Eleventh pass: split desktop `update` into three dispatch groups (`update`, `update_middle`, `update_tail`) with one-line handler calls; each is under 70 lines and the `update` function-length exception is gone. 188 scoped exceptions remain.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps

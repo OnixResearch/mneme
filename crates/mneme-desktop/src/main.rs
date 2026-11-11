@@ -936,7 +936,7 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
     }
 }
 
-#[allow(unknown_lints, function_length, no_recursion)] // update routes the full message state machine
+#[allow(unknown_lints, no_recursion)] // update routes link navigation through open_link
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Keyboard(event) => handle_keyboard(state, event).unwrap_or_else(Task::none),
@@ -989,6 +989,12 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(Task::none),
+        _ => update_middle(state, message),
+    }
+}
+
+fn update_middle(state: &mut State, message: Message) -> Task<Message> {
+    match message {
         Message::RenameTitle(title) => {
             state.rename_title = title;
             Task::none()
@@ -1055,6 +1061,12 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             handle_table_cell(state, row, column);
             Task::none()
         }
+        _ => update_tail(state, message),
+    }
+}
+
+fn update_tail(state: &mut State, message: Message) -> Task<Message> {
+    match message {
         Message::TableValue(value) => {
             state.table_value = value;
             Task::none()
@@ -1109,6 +1121,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             decide_proposal(state, false);
             Task::none()
         }
+        _ => Task::none(),
     }
 }
 
