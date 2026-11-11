@@ -52,7 +52,7 @@ pub fn themed_render_smoke() -> Result<String, String> {
     use iced_widgets::headless::HeadlessSurface;
 
     let mut digests = Vec::new();
-    for dark in [true, false] {
+    for mode in [design::ThemeMode::Dark, design::ThemeMode::Light] {
         let mut surface =
             HeadlessSurface::new(520, 320, Color::WHITE).map_err(|error| format!("{error:?}"))?;
         let tree = container(
@@ -67,10 +67,10 @@ pub fn themed_render_smoke() -> Result<String, String> {
         )
         .padding(16)
         .style(design::card);
-        let capture = surface.render::<()>(tree, &design::theme(dark));
+        let capture = surface.render::<()>(tree, &design::theme(mode));
         if !capture.rgba().iter().any(|byte| *byte != 255) {
             return Err(format!(
-                "themed render produced no visible content (dark={dark})"
+                "themed render produced no visible content (mode={mode:?})"
             ));
         }
         digests.push(capture.blake3());

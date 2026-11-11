@@ -19,8 +19,9 @@ Octet is pinned as a Nix flake input at
 source or crate is copied into Mneme, linked into an application artifact, or
 distributed as part of the desktop/CLI packages. `dylint.toml` is
 consumer-owned; its lint names and disabled set follow Octet's documented
-configuration surface rather than copied implementation code. The first scope
-is `mneme-core --lib`; enabling more crates is a separate reviewed change.
+configuration surface rather than copied implementation code. The required scope is
+the full workspace with all targets and features; the lint catalog remains a
+reviewed rollout with explicit disabled families.
 
 ### OnixResearch/memory-ir
 

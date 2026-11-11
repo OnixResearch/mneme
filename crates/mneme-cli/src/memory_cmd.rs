@@ -69,7 +69,14 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
             include_disputed,
         } => {
             let mut workspace = open(&root)?;
-            let view = belief_view(&scope, &at, include_hypothetical, include_disputed)?;
+            let view = belief_view(
+                &scope,
+                &at,
+                BeliefFilter {
+                    include_hypothetical,
+                    include_disputed,
+                },
+            )?;
             let memory = Memory::new(&mut workspace);
             let beliefs = memory.beliefs(&view).map_err(memory_error)?;
             print(&json!({
@@ -81,7 +88,14 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
         }
         MemoryCmd::Conflicts { root, scope, at } => {
             let mut workspace = open(&root)?;
-            let view = belief_view(&scope, &at, false, true)?;
+            let view = belief_view(
+                &scope,
+                &at,
+                BeliefFilter {
+                    include_hypothetical: false,
+                    include_disputed: true,
+                },
+            )?;
             let memory = Memory::new(&mut workspace);
             let conflicts = memory.conflicts(&view).map_err(memory_error)?;
             print(&json!({
@@ -398,12 +412,13 @@ fn parse_record(text: &str) -> Result<RecordId, CliError> {
     RecordId::from_hex(text).map_err(|message| CliError::Message(message.to_owned()))
 }
 
-fn belief_view(
-    scope: &str,
-    at: &str,
+#[derive(Clone, Copy)]
+struct BeliefFilter {
     include_hypothetical: bool,
     include_disputed: bool,
-) -> Result<BeliefView, CliError> {
+}
+
+fn belief_view(scope: &str, at: &str, filter: BeliefFilter) -> Result<BeliefView, CliError> {
     let (class, local) = scope
         .split_once(':')
         .ok_or_else(|| CliError::Message("scope must be class:local".to_owned()))?;
@@ -415,8 +430,8 @@ fn belief_view(
     Ok(BeliefView {
         scope,
         at,
-        include_hypothetical,
-        include_disputed,
+        include_hypothetical: filter.include_hypothetical,
+        include_disputed: filter.include_disputed,
     })
 }
 

@@ -643,6 +643,20 @@ Archived 2026-11-11 as
 | Consumer-owned configuration | `[workspace.metadata.octet]` scopes `mneme-core --lib`; `dylint.toml` names every disabled lint with a rollout reason; enabled lints are deny-level; no baseline | `cargo octet check` clean; temporary raw-bool/compound-assertion probe failed at deny severity then was removed | passed |
 | Reproducible Nix check | `checks.octet-core` via `octet.lib.mkConsumerCheck` with vendored locked deps and the Rats source materialized; included in `nix flake check` | `nix build --no-link .#checks.x86_64-linux.octet-core` clean; full flake check | passed |
 
+## Octet workspace gate (`expand-octet-full-workspace`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-expand-octet-full-workspace`; the baseline
+is [`openspec/specs/octet-workspace-gate/spec.md`](../openspec/specs/octet-workspace-gate/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Full-workspace required check | `--workspace --all-targets --all-features` scope; Nix `checks.octet` with Rats source and native UI inputs | local `cargo octet check` clean; `nix build .#checks.x86_64-linux.octet` clean; `nix flake check` | passed |
+| Deny-level integer/API lints | `fallible_int_fallback` and `usize_in_public_api` enabled and denied; `StoreError::ValueOutOfRange` conversion helpers; document error propagation; narrow reasoned allowances | clean full-workspace Octet run; unit/clippy gates | passed |
+| Typed boolean interfaces | `ReferenceValidation`, `RetentionLocationUpdate`, `BeliefFilter`, `ThemeMode`, `Selected`; public bool conversion helpers removed | full-workspace Octet clean (no `raw_bool_parameter`/`raw_bool_parameter_suppression`); tests | passed |
+| Timing shells explicit | narrow `ambient_clock` allowances on named shell functions; clocks/limits injected elsewhere | full-workspace Octet clean; tests | passed with documented limits |
+| Full lint catalog rollout boundary | all-72 measurement 3343 findings recorded; disabled families remain explicit in `dylint.toml` | measured `--output-format json` run; config review | documented debt |
+
 ## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
@@ -671,7 +685,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventeen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All eighteen planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -681,8 +695,8 @@ has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
 workspace-interface, notes-vault, note-management, desktop-visual-system,
-desktop-launcher, octet-lint-gate, memory-evaluation, memory-consolidation, and
-prolog-reasoning capabilities are archived.
+desktop-launcher, octet-lint-gate, octet-workspace-gate, memory-evaluation,
+memory-consolidation, and prolog-reasoning capabilities are archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

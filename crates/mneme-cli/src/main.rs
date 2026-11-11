@@ -600,6 +600,7 @@ fn hex_nibble(byte: u8) -> Result<u8, CliError> {
     }
 }
 
+#[allow(unknown_lints, ambient_clock)] // CLI report timestamp boundary
 fn now_rfc3339() -> Option<String> {
     let duration = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     let nanos = i64::try_from(duration.as_nanos()).ok()?;

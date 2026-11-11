@@ -2093,6 +2093,51 @@ Archived:
 `openspec/changes/archive/2026-11-11-add-octet-lint-gate` with the
 `octet-lint-gate` baseline.
 
+## Full-workspace Octet gate: 2026-11-11
+
+Expanded the required Octet gate from `mneme-core --lib` to every workspace
+crate, binary, and integration-test target with all features.
+
+- `[workspace.metadata.octet]`: `default_scope = ["--workspace"]`,
+  `cargo_check_args = ["--all-targets", "--all-features",
+  "--ignore-rust-version"]`. The Nix check is now `checks.octet` and prepares
+  the ignored Rats source plus the desktop native UI inputs.
+- Enabled `fallible_int_fallback` and `usize_in_public_api` at deny level.
+  Database conversions now return `StoreError::ValueOutOfRange` through
+  `db_i64`/`db_u64`/`db_usize`/`db_u32`; document span conversions return
+  `DocumentError`; time budgets clamp `u128` milliseconds explicitly.
+- Replaced raw bool parameters with typed values: `ReferenceValidation`,
+  `RetentionLocationUpdate`, `BeliefFilter`, `ThemeMode`, `Selected`. Removed
+  the public bool conversion helpers Octet flagged as suppressions.
+- Added narrow, reasoned allowances for the explicit timing shells (document
+  include/render deadlines, Datalog evaluation, recall, Prolog worker, CLI
+  report timestamp, desktop preview cache, store `SystemClock`) and for
+  std-shaped public positions/counts.
+- Measured the complete 72-lint catalog: 3343 findings (2079
+  `non_trait_imports`, 219 `no_unwrap`, 171 `explicit_defaults`, 149
+  `path_segment_repetition`, 141 `unbounded_collection_growth`, 119
+  `function_length`, smaller families). Those families remain explicitly
+  disabled rollout debt; the clean result covers the enabled deny profile.
+
+Executed evidence:
+
+- `cargo octet check --workspace -- --all-targets --all-features
+  --ignore-rust-version --offline` — status `clean`, 0 findings.
+- `nix build --no-link .#checks.x86_64-linux.octet` — clean, 0 findings, all
+  workspace targets compiled under the pinned Octet toolchain.
+- `cargo clippy --workspace --all-targets --all-features -D warnings` and the
+  full workspace tests remain green after the typed-interface changes.
+
+Remaining limits: the all-72 lint catalog is not clean and is not claimed; the
+disabled list is reviewed rollout debt. Octet's toolchain is older than Rust
+1.99, so the check passes `--ignore-rust-version`; the input is a private SSH
+dependency. Narrow timing/API allowances must be re-reviewed as those modules
+change.
+
+Archived:
+`openspec/changes/archive/2026-11-11-expand-octet-full-workspace` with the
+`octet-workspace-gate` baseline.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

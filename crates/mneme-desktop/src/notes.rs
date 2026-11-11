@@ -436,6 +436,7 @@ impl Vault {
     /// Results are one hit per note with the strongest matching field. The
     /// result reports skipped notes and whether the scan or result set was
     /// bounded; it never claims factual absence.
+    #[allow(unknown_lints, usize_in_public_api)] // result limits mirror collection lengths
     pub fn search_notes(&self, query: &str, limit: usize) -> Result<NoteSearch, UiError> {
         let query = query.trim();
         if query.is_empty() {

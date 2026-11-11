@@ -108,7 +108,13 @@ fn main() -> iced::Result {
     };
     iced::application(move || State::new(config.clone()), update, view)
         .title("Mneme")
-        .theme(|state: &State| design::theme(state.dark))
+        .theme(|state: &State| {
+            design::theme(if state.dark {
+                design::ThemeMode::Dark
+            } else {
+                design::ThemeMode::Light
+            })
+        })
         .window_size((1360.0, 860.0))
         .subscription(subscription)
         .run()
@@ -1530,7 +1536,11 @@ fn sidebar(state: &State) -> Element<'_, Message> {
             button(text(label).size(design::TEXT_BODY))
                 .width(Length::Fill)
                 .padding([6, 8])
-                .style(design::selectable(active))
+                .style(design::selectable(if active {
+                    design::Selected::Yes
+                } else {
+                    design::Selected::No
+                }))
                 .on_press(Message::OpenNote(note.document)),
         );
     }
@@ -1577,7 +1587,11 @@ fn sidebar(state: &State) -> Element<'_, Message> {
                     .on_press(Message::SearchNotes),
                 button(text(archived_label).size(design::TEXT_SM))
                     .padding([5, 9])
-                    .style(design::selectable(state.show_archived))
+                    .style(design::selectable(if state.show_archived {
+                        design::Selected::Yes
+                    } else {
+                        design::Selected::No
+                    }))
                     .on_press(Message::ToggleArchived),
             ]
             .spacing(design::SPACE_XS),
@@ -1650,7 +1664,7 @@ fn search_results(search: &NoteSearch) -> Element<'_, Message> {
             button(entry)
                 .width(Length::Fill)
                 .padding([5, 7])
-                .style(design::selectable(false))
+                .style(design::selectable(design::Selected::No))
                 .on_press(Message::OpenNote(hit.note.document)),
         );
     }
@@ -1895,7 +1909,11 @@ fn tab_button(
     let marker = if tab == current { "▸ " } else { "" };
     button(text(format!("{marker}{label}")).size(design::TEXT_SM))
         .padding([5, 10])
-        .style(design::selectable(tab == current))
+        .style(design::selectable(if tab == current {
+            design::Selected::Yes
+        } else {
+            design::Selected::No
+        }))
         .on_press(Message::SetContextTab(tab))
         .into()
 }
@@ -1985,7 +2003,7 @@ fn links_section(state: &State) -> Element<'_, Message> {
                     )
                     .width(Length::Fill)
                     .padding([5, 7])
-                    .style(design::selectable(false))
+                    .style(design::selectable(design::Selected::No))
                     .on_press(Message::OpenNote(note.document)),
                 );
             }
@@ -2030,7 +2048,7 @@ fn link_row(link: &NoteLink) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .padding([5, 7])
-    .style(design::selectable(false));
+    .style(design::selectable(design::Selected::No));
     if let Some(document) = link.resolved {
         entry = entry.on_press(Message::OpenNote(document));
     }
@@ -2412,7 +2430,7 @@ fn table_section(state: &State) -> Element<'_, Message> {
             line = line.push(
                 button(text(label).size(design::TEXT_SM))
                     .padding([3, 6])
-                    .style(design::selectable(false))
+                    .style(design::selectable(design::Selected::No))
                     .on_press(Message::TableCell {
                         row: table_row.canonical,
                         column: cell.column.clone(),
@@ -2503,7 +2521,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             )
             .width(Length::Fill)
             .padding([3, 6])
-            .style(design::selectable(false))
+            .style(design::selectable(design::Selected::No))
             .on_press(Message::GraphNode(node.canonical)),
         );
     }
@@ -2539,7 +2557,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             )
             .width(Length::Fill)
             .padding([3, 6])
-            .style(design::selectable(false))
+            .style(design::selectable(design::Selected::No))
             .on_press(Message::GraphEdge(edge.canonical)),
         );
     }
@@ -2882,7 +2900,7 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
             )
             .width(Length::Fill)
             .padding([3, 6])
-            .style(design::selectable(false))
+            .style(design::selectable(design::Selected::No))
             .on_press(Message::InspectCheckpoint(summary.checkpoint)),
         );
     }
@@ -3672,7 +3690,14 @@ mod tests {
     fn notes_shell_renders_sidebar_editor_and_context() {
         let (_temp, state) = demo_state();
         let mut surface = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
-        let capture = surface.render::<()>(view(&state).map(|_| ()), &design::theme(state.dark));
+        let capture = surface.render::<()>(
+            view(&state).map(|_| ()),
+            &design::theme(if state.dark {
+                design::ThemeMode::Dark
+            } else {
+                design::ThemeMode::Light
+            }),
+        );
         assert_eq!(capture.width(), 1200);
         assert_eq!(capture.height(), 800);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
@@ -3683,9 +3708,15 @@ mod tests {
     fn notes_shell_renders_in_both_themes() {
         let (_temp, state) = demo_state();
         let mut dark = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
-        let dark_capture = dark.render::<()>(view(&state).map(|_| ()), &design::theme(true));
+        let dark_capture = dark.render::<()>(
+            view(&state).map(|_| ()),
+            &design::theme(design::ThemeMode::Dark),
+        );
         let mut light = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
-        let light_capture = light.render::<()>(view(&state).map(|_| ()), &design::theme(false));
+        let light_capture = light.render::<()>(
+            view(&state).map(|_| ()),
+            &design::theme(design::ThemeMode::Light),
+        );
         assert!(dark_capture.rgba().iter().any(|byte| *byte != 255));
         assert!(light_capture.rgba().iter().any(|byte| *byte != 255));
         assert_ne!(dark_capture.blake3(), light_capture.blake3());

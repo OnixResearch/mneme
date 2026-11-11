@@ -43,9 +43,16 @@ pub enum Role {
     Danger,
 }
 
+/// The application theme mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
 /// The application theme for one mode.
-pub fn theme(dark: bool) -> Theme {
-    if dark {
+pub fn theme(mode: ThemeMode) -> Theme {
+    if mode == ThemeMode::Dark {
         Theme::custom("Mneme Dark", dark_palette())
     } else {
         Theme::custom("Mneme Light", light_palette())
@@ -362,8 +369,16 @@ pub fn ghost_button(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// Whether a row or tab is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selected {
+    Yes,
+    No,
+}
+
 /// A selectable row or tab: ghost at rest, accent-tinted when active.
-pub fn selectable(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn selectable(selection: Selected) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let active = selection == Selected::Yes;
     move |theme, status| {
         let accent = theme.palette().primary;
         let (background, text_color) = if active {
@@ -507,8 +522,8 @@ pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable
 
 /// Validate the visual tokens without panicking, for the acceptance harness.
 pub fn token_self_check() -> Result<(), String> {
-    for (dark, label) in [(true, "dark"), (false, "light")] {
-        let theme = theme(dark);
+    for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+        let theme = theme(mode);
         let palette = theme.palette();
         if !palette.text.is_readable_on(palette.background) {
             return Err(format!(
@@ -525,7 +540,7 @@ pub fn token_self_check() -> Result<(), String> {
             return Err(format!("{label}: primary text is not readable on a card"));
         }
     }
-    let theme = theme(true);
+    let theme = theme(ThemeMode::Dark);
     let active = primary_button(&theme, button::Status::Active).background;
     let hovered = primary_button(&theme, button::Status::Hovered).background;
     let pressed = primary_button(&theme, button::Status::Pressed).background;
@@ -541,7 +556,7 @@ pub fn token_self_check() -> Result<(), String> {
     {
         return Err("ghost button hover state is wrong".to_owned());
     }
-    if selectable(true)(&theme, button::Status::Active)
+    if selectable(Selected::Yes)(&theme, button::Status::Active)
         .background
         .is_none()
     {
@@ -571,28 +586,28 @@ mod tests {
 
     #[test]
     fn both_themes_keep_primary_text_readable() {
-        for dark in [true, false] {
-            let theme = theme(dark);
+        for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+            let theme = theme(mode);
             let palette = theme.palette();
             assert!(
                 palette.text.is_readable_on(palette.background),
-                "primary text is not readable on the canvas (dark={dark})"
+                "primary text is not readable on the canvas ({label})"
             );
             assert!(
                 palette.text.relative_contrast(palette.background) >= 4.5,
-                "primary text contrast is below 4.5 (dark={dark})"
+                "primary text contrast is below 4.5 ({label})"
             );
             let muted = muted(&theme);
             assert!(
                 muted.relative_contrast(palette.background) >= 3.0,
-                "muted text contrast is below 3.0 (dark={dark})"
+                "muted text contrast is below 3.0 ({label})"
             );
         }
     }
 
     #[test]
     fn button_variants_have_distinct_states() {
-        let theme = theme(true);
+        let theme = theme(ThemeMode::Dark);
         let active = primary_button(&theme, Status::Active).background;
         let hovered = primary_button(&theme, Status::Hovered).background;
         let pressed = primary_button(&theme, Status::Pressed).background;
@@ -608,9 +623,9 @@ mod tests {
 
     #[test]
     fn selected_rows_use_the_accent_surface() {
-        let theme = theme(true);
-        let selected = selectable(true)(&theme, Status::Active);
-        let resting = selectable(false)(&theme, Status::Active);
+        let theme = theme(ThemeMode::Dark);
+        let selected = selectable(Selected::Yes)(&theme, Status::Active);
+        let resting = selectable(Selected::No)(&theme, Status::Active);
         assert!(selected.background.is_some());
         assert!(resting.background.is_none());
         assert_eq!(selected.text_color, theme.palette().primary);
@@ -618,7 +633,7 @@ mod tests {
 
     #[test]
     fn inputs_and_editor_show_focus() {
-        let theme = theme(false);
+        let theme = theme(ThemeMode::Light);
         let active = text_input_style(&theme, text_input::Status::Active);
         let focused = text_input_style(&theme, text_input::Status::Focused { is_hovered: false });
         assert_ne!(active.border.color, focused.border.color);

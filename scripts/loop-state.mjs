@@ -31,6 +31,7 @@ const expectedCapabilities = {
   'add-desktop-visual-system': 'desktop-visual-system',
   'add-desktop-launcher': 'desktop-launcher',
   'add-octet-lint-gate': 'octet-lint-gate',
+  'expand-octet-full-workspace': 'octet-workspace-gate',
 };
 
 const gates = [

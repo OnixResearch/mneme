@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use mneme_eval::{RequiredCapabilities, Status, run};
 
+#[allow(unknown_lints, ambient_clock)] // test scratch-path uniquifier
 fn scratch(name: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

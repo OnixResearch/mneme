@@ -269,6 +269,7 @@ pub struct GraphQuery {
 
 impl GraphQuery {
     /// A query with explicit node, edge, and depth bounds.
+    #[allow(unknown_lints, usize_in_public_api)] // graph bounds mirror collection lengths
     pub fn new(root: RecordId, max_nodes: usize, max_edges: usize, max_depth: usize) -> Self {
         GraphQuery {
             root,
@@ -637,6 +638,7 @@ impl RecallRunner {
     }
 }
 
+#[allow(unknown_lints, ambient_clock, fallible_int_fallback)] // UI timestamp boundary
 fn current_timestamp() -> Timestamp {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -157,16 +157,18 @@ skipped and unimplemented capabilities without claiming completion; strict
 ```bash
 cargo octet check
 nix run .#octet -- check
-nix build .#checks.x86_64-linux.octet-core
+nix build .#checks.x86_64-linux.octet
 ```
 
-Octet is pinned by revision in `flake.lock`. The first adoption scope is
-`mneme-core --lib` via `[workspace.metadata.octet]`; `dylint.toml` is
-consumer-owned and records the enabled starter profile plus every disabled
-lint with its rollout reason. The enabled lints are deny-level, so a finding
-fails the check. `nix flake check` runs the same `octet-core` check over the
-locked dependency set. Octet is AGPL-3.0-or-later tooling used only as an
-external lint runner; its source is not copied into Mneme.
+Octet is pinned by revision in `flake.lock` and is a required
+`nix flake check` gate. The scope is the full workspace with
+`--all-targets --all-features` via `[workspace.metadata.octet]`.
+`dylint.toml` is consumer-owned and records the enabled deny-level lints plus
+every disabled family with its rollout reason. The all-72 catalog currently
+reports 3343 findings (dominated by `non_trait_imports`); those families stay
+explicit rollout debt rather than being silently claimed. Octet is
+AGPL-3.0-or-later tooling used only as an external lint runner; its source is
+not copied into Mneme.
 
 The `mneme` binary can be exercised directly:
 

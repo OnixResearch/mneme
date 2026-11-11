@@ -225,11 +225,16 @@ fn run_case(case: &Case) -> Result<(), String> {
             Ok(())
         }
         "sampled-latency-reports-sample-count" => {
-            let latency = LatencySummary::from_samples("read", &[10, 20, 30, 40]);
-            if latency.samples != 4
-                || latency.total_ms != 100
-                || latency.p50_ms != Some(20)
-                || latency.p95_ms != Some(40)
+            const SAMPLE_COUNT: usize = 4;
+            const TOTAL_MS: u64 = 100;
+            const P50_MS: u64 = 20;
+            const P95_MS: u64 = 40;
+            let samples = [10, 20, 30, 40];
+            let latency = LatencySummary::from_samples("read", &samples);
+            if latency.samples != SAMPLE_COUNT
+                || latency.total_ms != TOTAL_MS
+                || latency.p50_ms != Some(P50_MS)
+                || latency.p95_ms != Some(P95_MS)
             {
                 return Err(format!("sampled latency summary is wrong: {latency:?}"));
             }
