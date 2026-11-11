@@ -1,5 +1,6 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use mneme_core::{ContentDigest, RecordId, ScopeId, Value, WorkspaceRevisionId, text};
@@ -48,10 +49,7 @@ pub struct PropertyControl {
 
 impl PropertyControl {
     fn from_value(name: String, value: Value) -> Self {
-        let editable = matches!(
-            value,
-            Value::String(_) | Value::Boolean(_) | Value::SignedInteger(_) | Value::Double(_)
-        );
+        let editable = editable_scalar(&value);
         PropertyControl {
             name,
             value,
@@ -75,6 +73,163 @@ pub struct WorkspaceProjection {
     pub rule_version: String,
     pub index_version: String,
     pub entities: Vec<ProjectedEntity>,
+}
+
+/// The maximum number of rows returned by one table query.
+pub const TABLE_MAX_LIMIT: usize = 50;
+/// The default table page size.
+pub const TABLE_DEFAULT_LIMIT: usize = 10;
+/// The maximum accepted filter length, counted in Unicode scalar values.
+pub const TABLE_MAX_FILTER_CHARS: usize = 128;
+
+/// Stable identity of a table column. Authored and computed columns use
+/// different id namespaces even when their labels match.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TableColumnKind {
+    AuthoredProperty,
+    BoundDocuments,
+}
+
+/// One table column advertised by a bounded query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableColumn {
+    pub id: String,
+    pub label: String,
+    pub kind: TableColumnKind,
+}
+
+/// An explicit authored-cell to property-command mapping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableCellMapping {
+    pub entity: RecordId,
+    pub property: String,
+}
+
+/// One rendered table cell. Mapping is present only for an authored scalar
+/// property; computed cells and unsupported values stay read-only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableCell {
+    pub column: String,
+    pub display: String,
+    pub typed: Option<Value>,
+    pub mapping: Option<TableCellMapping>,
+    pub explanation: Option<String>,
+}
+
+impl TableCell {
+    /// Parse user text using the existing typed value, never by implicit
+    /// string coercion. Unsupported or absent values are read-only.
+    pub fn value_from_text(&self, text: &str) -> Result<Value, UiError> {
+        match self.typed.as_ref() {
+            Some(Value::String(_)) => Ok(Value::string(text.to_owned())),
+            Some(Value::Boolean(_)) => match text.trim() {
+                "true" => Ok(Value::Boolean(true)),
+                "false" => Ok(Value::Boolean(false)),
+                _ => Err(UiError::State(
+                    "boolean cell value must be true or false".to_owned(),
+                )),
+            },
+            Some(Value::SignedInteger(_)) => text
+                .trim()
+                .parse::<num_bigint::BigInt>()
+                .map(Value::integer)
+                .map_err(|_| {
+                    UiError::State("integer cell value is not a decimal integer".to_owned())
+                }),
+            Some(Value::Double(_)) => text
+                .trim()
+                .parse::<f64>()
+                .map(Value::double)
+                .map_err(|_| UiError::State("double cell value is not a number".to_owned())),
+            _ => Err(UiError::State(
+                "cell has no editable typed value".to_owned(),
+            )),
+        }
+    }
+}
+
+/// A stable row with its canonical and component identities.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableRow {
+    pub projection: ProjectionId,
+    pub canonical: RecordId,
+    pub label: String,
+    pub cells: Vec<TableCell>,
+}
+
+/// A bounded filter over the visible row label and cell text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableFilter {
+    pub text: String,
+}
+
+/// A deterministic sort over one stable column id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableSort {
+    pub column: String,
+    pub descending: bool,
+}
+
+/// One bounded table request. Ordering coverage is never upgraded to a global
+/// claim merely because a page happens to contain every row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableQuery {
+    pub offset: usize,
+    pub limit: usize,
+    pub filter: Option<TableFilter>,
+    pub sort: Option<TableSort>,
+}
+
+impl Default for TableQuery {
+    fn default() -> Self {
+        TableQuery {
+            offset: 0,
+            limit: TABLE_DEFAULT_LIMIT,
+            filter: None,
+            sort: None,
+        }
+    }
+}
+
+/// The ordering evidence attached to a table page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderingCoverage {
+    /// The displayed order was computed over the loaded page only.
+    LoadedPage,
+}
+
+/// One bounded, revision-labelled table page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TablePage {
+    pub metadata: ViewMetadata,
+    pub columns: Vec<TableColumn>,
+    pub rows: Vec<TableRow>,
+    pub total_matching: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub ordering: OrderingCoverage,
+}
+
+impl TablePage {
+    /// Human-readable coverage. Explicitly says ordering is page-local.
+    pub fn coverage_label(&self) -> String {
+        let end = self.offset.saturating_add(self.rows.len());
+        let ordering = match self.ordering {
+            OrderingCoverage::LoadedPage => "ordering covers loaded page only",
+        };
+        format!(
+            "loaded rows {}..{end} of {} matching (page size {}) · {ordering}",
+            self.offset, self.total_matching, self.limit
+        )
+    }
+
+    /// The exact cell selected by stable row and column ids.
+    pub fn cell(&self, row: RecordId, column: &str) -> Option<&TableCell> {
+        self.rows
+            .iter()
+            .find(|candidate| candidate.canonical == row)
+            .and_then(|row| row.cells.iter().find(|cell| cell.column == column))
+    }
 }
 
 /// Shared state identifying one authorized view of canonical data.
@@ -102,6 +257,17 @@ impl ViewMetadata {
             rule_version: VIEW_RULE_VERSION.to_owned(),
             index_version: VIEW_INDEX_VERSION.to_owned(),
         })
+    }
+
+    fn from_snapshot(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Self {
+        ViewMetadata {
+            revision: snapshot.revision,
+            generation: snapshot.eligibility_generation,
+            scope: scope.clone(),
+            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            rule_version: VIEW_RULE_VERSION.to_owned(),
+            index_version: VIEW_INDEX_VERSION.to_owned(),
+        }
     }
 }
 
@@ -730,6 +896,73 @@ impl WorkspaceController {
         })
     }
 
+    /// Read one bounded table page from the current authorized snapshot.
+    pub fn table(&self, query: &TableQuery) -> Result<TablePage, UiError> {
+        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        build_table_page(&workspace, &self.scope, query)
+    }
+
+    /// Edit one authored table cell through its explicit property mapping.
+    pub fn edit_table_cell(
+        &mut self,
+        page: &TablePage,
+        row: RecordId,
+        column: &str,
+        value: Value,
+    ) -> Result<UiOutcome, UiError> {
+        let current = self.view_metadata()?;
+        if page.metadata != current {
+            self.refresh()?;
+            return Err(UiError::Conflict(
+                "table page is from a stale revision or erasure generation".to_owned(),
+            ));
+        }
+        if page.metadata.scope != self.scope {
+            return Err(UiError::Denied);
+        }
+        let cell = page
+            .cell(row, column)
+            .ok_or_else(|| UiError::State("table cell is not present in this page".to_owned()))?;
+        let mapping = cell.mapping.clone().ok_or_else(|| {
+            UiError::State(
+                cell.explanation
+                    .clone()
+                    .unwrap_or_else(|| "cell is read-only".to_owned()),
+            )
+        })?;
+        if mapping.entity != row {
+            return Err(UiError::Denied);
+        }
+        if !editable_scalar(&value) {
+            return Err(UiError::State(
+                "unsupported typed value is not editable".to_owned(),
+            ));
+        }
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let base = workspace.current_revision()?;
+        let key = format!("ui-table-{}-{}-{}", mapping.entity, mapping.property, base);
+        let revision = Documents::new(&mut workspace).edit_entity_property(
+            &self.actor,
+            &self.scope,
+            base,
+            &key,
+            mapping.entity,
+            &mapping.property,
+            Some(value),
+        )?;
+        let generation = workspace.eligibility_generation()?;
+        self.state.revision = revision;
+        self.state.generation = generation;
+        self.state.status = format!("table cell {} committed", mapping.property);
+        self.cache_committed_view(&workspace);
+        Ok(UiOutcome {
+            revision,
+            generation,
+            status: self.state.status.clone(),
+            publication: "not-applicable".to_owned(),
+        })
+    }
+
     fn cache_committed_view(&mut self, workspace: &Workspace) {
         if let Ok(snapshot) = workspace.snapshot() {
             self.state.cached_rows = project_entities(&snapshot, &self.scope);
@@ -857,6 +1090,220 @@ fn project_entities(snapshot: &mneme_store::Snapshot, scope: &ScopeId) -> Vec<Pr
         });
     }
     entities
+}
+
+fn editable_scalar(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::String(_) | Value::Boolean(_) | Value::SignedInteger(_) | Value::Double(_)
+    )
+}
+
+fn table_display(value: &Value) -> String {
+    value
+        .as_string()
+        .map_or_else(|| text::render(value), str::to_owned)
+}
+
+fn build_table_page(
+    workspace: &Workspace,
+    scope: &ScopeId,
+    query: &TableQuery,
+) -> Result<TablePage, UiError> {
+    if query.limit == 0 {
+        return Err(UiError::State(
+            "table page size must be positive".to_owned(),
+        ));
+    }
+    let limit = query.limit.min(TABLE_MAX_LIMIT);
+    let filter = match query.filter.as_ref() {
+        Some(filter) if filter.text.chars().count() > TABLE_MAX_FILTER_CHARS => {
+            return Err(UiError::State(format!(
+                "table filter exceeds {TABLE_MAX_FILTER_CHARS} characters"
+            )));
+        }
+        Some(filter) if !filter.text.trim().is_empty() => Some(filter.text.to_lowercase()),
+        _ => None,
+    };
+    let snapshot = workspace.snapshot()?;
+    let metadata = ViewMetadata::from_snapshot(&snapshot, scope);
+
+    let mut property_names = BTreeSet::new();
+    let mut documents_by_entity = std::collections::BTreeMap::new();
+    for record in snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *scope)
+    {
+        match record.kind {
+            mneme_core::RecordKind::Entity => {
+                if let Some(properties) = record
+                    .payload
+                    .get("properties")
+                    .and_then(Value::as_dictionary)
+                {
+                    for key in properties.keys().filter_map(Value::as_symbol) {
+                        property_names.insert(key.as_str().to_owned());
+                    }
+                }
+            }
+            mneme_core::RecordKind::Document => {
+                if let Ok(document) = mneme_doc::DocumentView::parse(record.clone())
+                    && let Some(entity) = document.entity
+                {
+                    *documents_by_entity.entry(entity).or_insert(0) += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut columns = property_names
+        .iter()
+        .map(|name| TableColumn {
+            id: format!("property:{name}"),
+            label: name.clone(),
+            kind: TableColumnKind::AuthoredProperty,
+        })
+        .collect::<Vec<_>>();
+    columns.push(TableColumn {
+        id: "computed:bound-documents".to_owned(),
+        label: "Bound documents".to_owned(),
+        kind: TableColumnKind::BoundDocuments,
+    });
+
+    let mut rows = Vec::new();
+    for record in snapshot
+        .records
+        .iter()
+        .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
+    {
+        let label = record
+            .payload
+            .get("label")
+            .and_then(Value::as_string)
+            .unwrap_or("<unlabelled>")
+            .to_owned();
+        let properties = record
+            .payload
+            .get("properties")
+            .and_then(Value::as_dictionary)
+            .cloned()
+            .unwrap_or_default();
+        let mut cells = Vec::with_capacity(columns.len());
+        for name in &property_names {
+            let (display, typed, mapping, explanation) =
+                match properties.get(&Value::symbol(name.clone())) {
+                    Some(value) if editable_scalar(value) => (
+                        table_display(value),
+                        Some(value.clone()),
+                        Some(TableCellMapping {
+                            entity: record.record_id,
+                            property: name.clone(),
+                        }),
+                        None,
+                    ),
+                    Some(value) => (
+                        table_display(value),
+                        Some(value.clone()),
+                        None,
+                        Some(
+                            "unsupported typed property; inspect as data, not an editable string"
+                                .to_owned(),
+                        ),
+                    ),
+                    None => (
+                        String::new(),
+                        None,
+                        None,
+                        Some(
+                            "property is absent; add it through the property editor before editing"
+                                .to_owned(),
+                        ),
+                    ),
+                };
+            cells.push(TableCell {
+                column: format!("property:{name}"),
+                display,
+                typed,
+                mapping,
+                explanation,
+            });
+        }
+        let documents = documents_by_entity
+            .get(&record.record_id)
+            .copied()
+            .unwrap_or(0);
+        cells.push(TableCell {
+            column: "computed:bound-documents".to_owned(),
+            display: documents.to_string(),
+            typed: Some(Value::integer(
+                documents as i64,
+            )),
+            mapping: None,
+            explanation: Some(
+                "computed from document bindings; edit bound documents or authored entity properties"
+                    .to_owned(),
+            ),
+        });
+        rows.push(TableRow {
+            projection: ProjectionId(format!("component.{}", record.record_id)),
+            canonical: record.record_id,
+            label,
+            cells,
+        });
+    }
+
+    if let Some(filter) = filter {
+        rows.retain(|row| {
+            row.label.to_lowercase().contains(&filter)
+                || row
+                    .cells
+                    .iter()
+                    .any(|cell| cell.display.to_lowercase().contains(&filter))
+        });
+    }
+    let total_matching = rows.len();
+    if let Some(sort) = &query.sort {
+        if !columns.iter().any(|column| column.id == sort.column) {
+            return Err(UiError::State(format!(
+                "unknown table column {}",
+                sort.column
+            )));
+        }
+        rows.sort_by(|left, right| {
+            let left_key = left
+                .cells
+                .iter()
+                .find(|cell| cell.column == sort.column)
+                .and_then(|cell| cell.typed.as_ref());
+            let right_key = right
+                .cells
+                .iter()
+                .find(|cell| cell.column == sort.column)
+                .and_then(|cell| cell.typed.as_ref());
+            let order = left_key
+                .cmp(&right_key)
+                .then_with(|| left.canonical.to_hex().cmp(&right.canonical.to_hex()));
+            if sort.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+    } else {
+        rows.sort_by_key(|left| left.canonical.to_hex());
+    }
+    let rows = rows.into_iter().skip(query.offset).take(limit).collect();
+    Ok(TablePage {
+        metadata,
+        columns,
+        rows,
+        total_matching,
+        offset: query.offset,
+        limit,
+        ordering: OrderingCoverage::LoadedPage,
+    })
 }
 
 fn source_snippets(source: &str) -> Vec<String> {

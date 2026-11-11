@@ -1,12 +1,12 @@
 //! Draft, property, projection, and revalidation behavior over a real workspace.
 #![allow(clippy::expect_used)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, Timestamp, Value};
+use mneme_core::{RecordId, RevisionId, ScopeClass, ScopeId, Symbol, Timestamp, Value};
 use mneme_desktop::model::{
-    DraftStore, ProjectionId, Selection, UiError, UiIntent, WorkspaceController, preview_label,
-    property_text,
+    DraftStore, OrderingCoverage, ProjectionId, Selection, TableFilter, TableQuery, TableSort,
+    UiError, UiIntent, WorkspaceController, preview_label, property_text,
 };
 use mneme_doc::{DocumentPolicy, Documents, ImportRequest, RenderConfig};
 use mneme_retention::{OperationKind, Retention, RetentionPolicy, RetentionRequest, Selector};
@@ -118,6 +118,45 @@ impl Harness {
         )
         .expect("open")
     }
+}
+
+fn add_entity(root: &Path, byte: u8, label: &str, owner: &str, score: i64) -> RecordId {
+    let mut workspace = Workspace::open(root, WorkspaceConfig::default()).expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    let id = RecordId::from_bytes([byte; 16]);
+    workspace
+        .commit(CommitCommand {
+            base,
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: format!("table-entity-{byte}"),
+            records: vec![mneme_store::RecordDraft {
+                schema_version: 1,
+                kind: mneme_core::RecordKind::Entity,
+                record_id: id,
+                revision_id: rev(byte),
+                predecessor: None,
+                scope: scope(),
+                payload: {
+                    let mut payload = mneme_core::fixtures::entity().payload;
+                    payload.insert(Symbol::from("label"), Value::string(label));
+                    payload.insert(
+                        Symbol::from("properties"),
+                        Value::symbol_dictionary([
+                            (Symbol::from("owner"), Value::string(owner)),
+                            (Symbol::from("score"), Value::integer(score)),
+                        ]),
+                    );
+                    payload
+                },
+            }],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("table entity");
+    id
 }
 
 #[test]
@@ -435,4 +474,208 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
         controller.set_draft("must not become visible"),
         Err(UiError::Denied)
     ));
+}
+
+#[test]
+fn table_pages_sorts_and_labels_loaded_order_as_page_local() {
+    let harness = Harness::new();
+    let beta = add_entity(&harness.root, 0x21, "Beta", "bob", 2);
+    let alpha = add_entity(&harness.root, 0x22, "Alpha", "alice", 10);
+    add_entity(&harness.root, 0x23, "Gamma", "alice", 1);
+    let controller = harness.open();
+
+    let first = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 2,
+            filter: None,
+            sort: None,
+        })
+        .expect("first page");
+    assert_eq!(first.total_matching, 4);
+    assert_eq!(first.rows.len(), 2);
+    assert_eq!(first.limit, 2);
+    assert_eq!(first.ordering, OrderingCoverage::LoadedPage);
+    assert!(
+        first
+            .coverage_label()
+            .contains("ordering covers loaded page only")
+    );
+    assert!(
+        first
+            .columns
+            .iter()
+            .any(|column| column.id == "property:owner")
+    );
+    assert!(
+        first
+            .columns
+            .iter()
+            .any(|column| column.id == "computed:bound-documents")
+    );
+
+    let sorted = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 2,
+            filter: Some(TableFilter {
+                text: "alice".to_owned(),
+            }),
+            sort: Some(TableSort {
+                column: "property:score".to_owned(),
+                descending: true,
+            }),
+        })
+        .expect("sorted page");
+    assert_eq!(sorted.total_matching, 2);
+    assert_eq!(sorted.rows[0].canonical, alpha);
+    assert!(
+        sorted
+            .coverage_label()
+            .contains("ordering covers loaded page only")
+    );
+
+    let numeric = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 2,
+            filter: None,
+            sort: Some(TableSort {
+                column: "property:score".to_owned(),
+                descending: true,
+            }),
+        })
+        .expect("numeric sort");
+    assert_eq!(numeric.rows[0].canonical, alpha);
+    assert_eq!(numeric.rows[1].canonical, beta);
+
+    let second = controller
+        .table(&TableQuery {
+            offset: 2,
+            limit: 2,
+            filter: None,
+            sort: None,
+        })
+        .expect("second page");
+    assert_eq!(second.total_matching, 4);
+    assert_eq!(second.rows.len(), 2);
+    assert!(
+        second
+            .rows
+            .iter()
+            .all(|row| row.canonical != first.rows[0].canonical)
+    );
+
+    let beta_page = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 2,
+            filter: Some(TableFilter {
+                text: "Beta".to_owned(),
+            }),
+            sort: None,
+        })
+        .expect("beta page");
+    assert_eq!(beta_page.total_matching, 1);
+    let beta_owner = beta_page
+        .cell(beta, "property:owner")
+        .expect("authored owner cell");
+    assert!(beta_owner.mapping.is_some());
+    assert!(beta_owner.explanation.is_none());
+}
+
+#[test]
+fn table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping() {
+    let harness = Harness::new();
+    let beta = add_entity(&harness.root, 0x21, "Beta", "bob", 2);
+    let mut controller = harness.open();
+    let document_page = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 10,
+            filter: Some(TableFilter {
+                text: "Cedar Notes".to_owned(),
+            }),
+            sort: None,
+        })
+        .expect("document page");
+    let computed = document_page
+        .cell(
+            mneme_core::fixtures::entity_id(),
+            "computed:bound-documents",
+        )
+        .expect("computed cell");
+    assert_eq!(computed.display, "1");
+    assert!(computed.mapping.is_none());
+    assert!(computed.explanation.is_some());
+    let error = controller
+        .edit_table_cell(
+            &document_page,
+            mneme_core::fixtures::entity_id(),
+            "computed:bound-documents",
+            Value::integer(2),
+        )
+        .expect_err("computed cells cannot be edited");
+    assert!(matches!(error, UiError::State(_)));
+
+    let beta_page = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 10,
+            filter: Some(TableFilter {
+                text: "Beta".to_owned(),
+            }),
+            sort: None,
+        })
+        .expect("beta page");
+    let owner = beta_page.cell(beta, "property:owner").expect("owner cell");
+    assert_eq!(owner.display, "bob");
+    assert_eq!(
+        owner.mapping.as_ref().expect("explicit mapping").entity,
+        beta
+    );
+    let score = beta_page.cell(beta, "property:score").expect("score cell");
+    assert_eq!(
+        score.value_from_text("7").expect("typed integer"),
+        Value::integer(7)
+    );
+    assert!(score.value_from_text("seven").is_err());
+    controller
+        .edit_table_cell(&beta_page, beta, "property:owner", Value::string("carol"))
+        .expect("authored table edit");
+    let after = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 10,
+            filter: Some(TableFilter {
+                text: "carol".to_owned(),
+            }),
+            sort: None,
+        })
+        .expect("updated page");
+    assert_eq!(after.total_matching, 1);
+    assert_eq!(
+        after
+            .cell(beta, "property:owner")
+            .expect("updated owner")
+            .display,
+        "carol"
+    );
+
+    let unsupported_page = controller
+        .table(&TableQuery {
+            offset: 0,
+            limit: 10,
+            filter: Some(TableFilter {
+                text: "Cedar Notes".to_owned(),
+            }),
+            sort: None,
+        })
+        .expect("unsupported page");
+    let unsupported = unsupported_page
+        .cell(mneme_core::fixtures::entity_id(), "property:nested")
+        .expect("nested cell")
+        .clone();
+    assert!(unsupported.mapping.is_none());
+    assert!(unsupported.explanation.is_some());
 }

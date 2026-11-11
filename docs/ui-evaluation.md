@@ -123,6 +123,50 @@ snippets no longer contain the source text, that the generation advanced, and
 that a new draft is denied. This is current-authorization invalidation, not a
 claim that a later panel can safely migrate a historical cache.
 
+## Bounded entity table (task 2.2)
+
+The workspace view includes a bounded entity table over the current authorized
+scope. Columns are the sorted union of authored entity property symbols plus a
+computed `Bound documents` column. Row identity remains the canonical entity
+ID, with the projection/component ID carried separately; the UI displays both
+the label and canonical ID.
+
+`TableQuery` accepts a filter, one typed sort, an offset, and a page size.
+Filters are bounded to 128 Unicode scalar values and searched case-insensitively
+over the row label and rendered cell text. Page size is bounded to 50 rows
+(default 10). Sorting uses the preserved typed `Value`, with canonical IDs as a
+deterministic tie-break, rather than lexical display order. Every page reports
+the exact filtered `total_matching`, its offset/size, and
+`OrderingCoverage::LoadedPage`; the coverage label always says that ordering
+covers loaded rows only, even when the page contains every matching row.
+
+Authored scalar cells carry an explicit `TableCellMapping { entity, property }`.
+The UI parses edited text back through the existing typed value (string, boolean,
+arbitrary decimal integer, or double) and calls `WorkspaceController::edit_table_cell`,
+which revalidates the page metadata and routes through `Documents::edit_entity_property`.
+No cell writes the database directly. Unsupported values, absent properties, and
+computed cells have no mapping. The computed `Bound documents` value is derived
+from document-to-entity bindings and is displayed read-only with an explanation
+to edit the bound documents or authored properties; selecting it never enables
+mutation.
+
+The table panel provides a filter input, sortable column headers with non-color
+arrow markers, Previous/Next page controls, stable row/cell selection, a typed
+cell editor for authored mappings, and read-only explanations for computed or
+unsupported cells. A page from a stale revision/generation is rejected by the
+table command path, and the document revalidation timer reloads the table after
+revision or erasure changes.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 2.2 | Bounded filter/sort/paging; stable row identity; typed authored-cell mapping; computed read-only cells; page-local ordering label | `table_pages_sorts_and_labels_loaded_order_as_page_local`; `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`; `table_panel_renders_bounded_rows_and_computed_cells`; typed integer parsing assertion | passed |
+
+Known table limits: columns are not user-selectable, grouping is not
+implemented, and a table page cannot be used after its revision/generation
+changes. The computed `Bound documents` cell has an explanatory route rather
+than a dedicated document inspector, which belongs with the later evidence
+panels.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
@@ -130,7 +174,7 @@ claim that a later panel can safely migrate a historical cache.
 - Native Iced accessibility metadata is not available in this pinned fork; the
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
-- Tables, bounded graph navigation, claim/evidence inspectors, proposal
+- Bounded graph navigation, claim/evidence inspectors, proposal
   accept/reject, checkpoint/resume, execution coverage, and complete
   public-screen effects are tasks 2 and 3. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are

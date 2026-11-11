@@ -543,8 +543,9 @@ transport, reuse, and operation limits.
 
 ## Workspace interface (`add-workspace-ui`, partial)
 
-The change remains active; the local editing slice (tasks 1.1–1.5) and shared
-revision/scope/erasure state (task 2.1) are implemented. The
+The change remains active; the local editing slice (tasks 1.1–1.5), shared
+revision/scope/erasure state (task 2.1), and bounded entity table (task 2.2) are
+implemented. The
 [desktop UI evaluation](ui-evaluation.md) records the Rats
 foundation, Nix source pin, native smoke, draft storage, and limitations. No
 other task 2 or task 3 behavior is claimed here.
@@ -555,9 +556,10 @@ other task 2 or task 3 behavior is claimed here.
 | Properties have explicit editing authority | typed edit/remove controls; unsupported values read-only | `property_edit_preserves_source_and_revalidates_stale_selection`, `unsupported_values_are_read_only_and_render_as_typed_data` | partial |
 | Mutations preserve intent and surface conflicts | persistent idempotency keys, external-edit refusal, post-commit outcome recovery | `save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit`, `accepted_revision_survives_post_commit_fault` | partial |
 | UI intents revalidate canonical authority | canonical/component IDs remain distinct; stale revision/generation rejected before intents | `generation_change_invalidates_a_live_projection_selection`, `binding_change_is_an_explicit_source_edit_not_a_property_edit` | partial |
-| Views respect revision and current access policy | revision/scope/schema/rule/index/generation metadata; scoped document/source loading; preview/row/snippet invalidation and unavailable state | `opening_a_document_outside_the_view_scope_is_denied`, `erasure_invalidates_cached_preview_rows_and_snippets`, `view_metadata` assertions | partial: one document panel; table/graph/evidence panels remain task 2 |
+| Views respect revision and current access policy | revision/scope/schema/rule/index/generation metadata; scoped document/source loading; preview/row/snippet invalidation and unavailable state | `opening_a_document_outside_the_view_scope_is_denied`, `erasure_invalidates_cached_preview_rows_and_snippets`, `view_metadata` assertions | partial: document and table pages; graph/evidence panels remain task 2 |
+| Tables distinguish authored and derived values | bounded typed table with stable IDs, filter/sort/paging, explicit property mappings, computed read-only column, page-local ordering label | `table_pages_sorts_and_labels_loaded_order_as_page_local`, `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`, `table_panel_renders_bounded_rows_and_computed_cells` | partial: no grouping or selectable columns |
 
-The native package builds with `nix build --no-link .#default`. Tables, graphs,
+The native package builds with `nix build --no-link .#default`. Graphs,
 evidence/claim inspection, proposals, checkpoints, execution coverage,
 and complete accessibility behavior remain unimplemented. The change is not
 archived, and strict acceptance still reports
@@ -620,3 +622,14 @@ the unimplemented `ui/*` acceptance suites.
 | Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped window titled `Mneme`; the compiled application started with the two-second revalidation subscription and was stopped after capture |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and the locked Rust checks |
 | `nix build --no-link .#default` | passed: native `mneme-0.1.0` package built with the revision/scope invalidation slice |
+
+## Verification log (2026-11-11 bounded entity table)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-desktop --all-targets` | passed: 13 model tests, one headless library render test, and one table panel render test |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 243 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window; the table panel booted within the real application; the process was stopped after capture |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and the locked Rust checks |
+| `nix build --no-link .#default` | passed: native `mneme-0.1.0` package with the bounded table |

@@ -10,8 +10,8 @@ use iced::widget::{button, column, row, scrollable, text, text_editor, text_inpu
 use iced::{Element, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, Value, text as value_text};
 use mneme_desktop::model::{
-    PropertyControl, Selection, UiIntent, WorkspaceController, preview_label, property_text,
-    selection_label,
+    PropertyControl, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort,
+    UiIntent, WorkspaceController, preview_label, property_text, selection_label,
 };
 
 fn main() -> iced::Result {
@@ -63,6 +63,14 @@ struct State {
     editor: text_editor::Content,
     property_name: String,
     property_value: String,
+    table: Option<TablePage>,
+    table_filter: String,
+    table_sort: Option<TableSort>,
+    table_offset: usize,
+    table_limit: usize,
+    table_selection: Option<(RecordId, String)>,
+    table_value: String,
+    table_message: String,
     message: String,
     themes: usize,
 }
@@ -112,14 +120,24 @@ impl State {
                 "Open with --workspace DIR --document RECORD_ID --scope project:cedar".to_owned(),
             ),
         };
-        State {
+        let mut state = State {
             controller,
             editor,
             property_name,
             property_value,
+            table: None,
+            table_filter: String::new(),
+            table_sort: None,
+            table_offset: 0,
+            table_limit: TABLE_DEFAULT_LIMIT,
+            table_selection: None,
+            table_value: String::new(),
+            table_message: String::new(),
             message,
             themes,
-        }
+        };
+        reload_table(&mut state);
+        state
     }
 
     fn selection(&self) -> Option<Selection> {
@@ -149,6 +167,49 @@ enum Message {
     PropertyValue(String),
     CommitProperty,
     ClearBinding,
+    TableFilter(String),
+    TableSort(String),
+    TablePrev,
+    TableNext,
+    TableCell { row: RecordId, column: String },
+    TableValue(String),
+    CommitTableCell,
+}
+
+fn reload_table(state: &mut State) {
+    let Some(controller) = state.controller.as_ref() else {
+        state.table = None;
+        return;
+    };
+    let filter = if state.table_filter.trim().is_empty() {
+        None
+    } else {
+        Some(TableFilter {
+            text: state.table_filter.clone(),
+        })
+    };
+    let query = TableQuery {
+        offset: state.table_offset,
+        limit: state.table_limit,
+        filter,
+        sort: state.table_sort.clone(),
+    };
+    match controller.table(&query) {
+        Ok(page) => {
+            state.table_offset = page.offset;
+            state.table_limit = page.limit;
+            if let Some((row, column)) = &state.table_selection
+                && page.cell(*row, column).is_none()
+            {
+                state.table_selection = None;
+            }
+            state.table = Some(page);
+        }
+        Err(error) => {
+            state.table = None;
+            state.table_message = error.to_string();
+        }
+    }
 }
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -162,6 +223,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::Save => {
+            let mut reload = false;
             if let Some(controller) = state.controller.as_mut() {
                 match controller.apply(UiIntent::SaveDraft) {
                     Ok(Some(outcome)) => {
@@ -170,6 +232,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                             outcome.revision, outcome.generation, outcome.publication
                         );
                         state.editor = text_editor::Content::with_text(&controller.state().source);
+                        reload = true;
                     }
                     Ok(None) => state.message = "save returned no outcome".to_owned(),
                     Err(error) => {
@@ -180,13 +243,18 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                 }
             }
+            if reload {
+                reload_table(state);
+            }
         }
         Message::Refresh => {
+            let mut reload = false;
             if let Some(controller) = state.controller.as_mut() {
                 match controller.apply(UiIntent::Refresh) {
                     Ok(_) => {
                         state.message = "refreshed canonical state".to_owned();
                         state.editor = text_editor::Content::with_text(controller.draft_source());
+                        reload = true;
                     }
                     Err(error) => {
                         state.message = error.to_string();
@@ -196,8 +264,12 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                 }
             }
+            if reload {
+                reload_table(state);
+            }
         }
         Message::Revalidate => {
+            let mut reload = false;
             if let Some(controller) = state.controller.as_mut() {
                 let state_generation = controller.state().generation;
                 let state_revision = controller.state().revision;
@@ -212,6 +284,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                                     "refreshed after revision/erasure policy change".to_owned();
                                 state.editor =
                                     text_editor::Content::with_text(controller.draft_source());
+                                reload = true;
                             }
                             Err(error) => {
                                 state.message = error.to_string();
@@ -225,10 +298,14 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     Err(error) => state.message = error.to_string(),
                 }
             }
+            if reload {
+                reload_table(state);
+            }
         }
         Message::PropertyName(name) => state.property_name = name,
         Message::PropertyValue(value) => state.property_value = value,
         Message::CommitProperty => {
+            let mut reload = false;
             let Some(selection) = state.selection() else {
                 state.message = "document has no bound entity".to_owned();
                 return Task::none();
@@ -263,12 +340,17 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         state.property_name = property.name.clone();
                         state.property_value = value_text::render(&property.value);
                     }
+                    reload = true;
                 }
                 Ok(None) => state.message = "property edit returned no outcome".to_owned(),
                 Err(error) => state.message = error.to_string(),
             }
+            if reload {
+                reload_table(state);
+            }
         }
         Message::ClearBinding => {
+            let mut reload = false;
             let Some(selection) = state.selection() else {
                 state.message = "document has no bound entity".to_owned();
                 return Task::none();
@@ -283,9 +365,105 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }) {
                 Ok(Some(outcome)) => {
                     state.message = format!("binding cleared at revision {}", outcome.revision);
+                    reload = true;
                 }
                 Ok(None) => state.message = "binding returned no outcome".to_owned(),
                 Err(error) => state.message = error.to_string(),
+            }
+            if reload {
+                reload_table(state);
+            }
+        }
+        Message::TableFilter(text) => {
+            state.table_filter = text;
+            state.table_offset = 0;
+            state.table_selection = None;
+            reload_table(state);
+        }
+        Message::TableSort(column) => {
+            state.table_sort = Some(match &state.table_sort {
+                Some(sort) if sort.column == column => TableSort {
+                    column,
+                    descending: !sort.descending,
+                },
+                _ => TableSort {
+                    column,
+                    descending: false,
+                },
+            });
+            state.table_offset = 0;
+            state.table_selection = None;
+            reload_table(state);
+        }
+        Message::TablePrev => {
+            state.table_offset = state.table_offset.saturating_sub(state.table_limit);
+            state.table_selection = None;
+            reload_table(state);
+        }
+        Message::TableNext => {
+            if let Some(page) = state.table.as_ref()
+                && page.offset + page.rows.len() < page.total_matching
+            {
+                state.table_offset = state.table_offset.saturating_add(page.limit);
+                state.table_selection = None;
+                reload_table(state);
+            }
+        }
+        Message::TableCell { row, column } => {
+            state.table_selection = Some((row, column.clone()));
+            state.table_value.clear();
+            if let Some(cell) = state
+                .table
+                .as_ref()
+                .and_then(|page| page.cell(row, &column))
+                .cloned()
+            {
+                state.table_message = if cell.mapping.is_some() {
+                    state.table_value = cell.display;
+                    "authored cell selected; edit the typed cell value".to_owned()
+                } else {
+                    cell.explanation
+                        .unwrap_or_else(|| "cell is read-only".to_owned())
+                };
+            }
+        }
+        Message::TableValue(value) => state.table_value = value,
+        Message::CommitTableCell => {
+            let Some(page) = state.table.clone() else {
+                state.table_message = "no table page is loaded".to_owned();
+                return Task::none();
+            };
+            let Some((row, column)) = state.table_selection.clone() else {
+                state.table_message = "select a table cell first".to_owned();
+                return Task::none();
+            };
+            let value = match page.cell(row, &column) {
+                Some(cell) => match cell.value_from_text(&state.table_value) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        state.table_message = error.to_string();
+                        return Task::none();
+                    }
+                },
+                None => {
+                    state.table_message = "selected cell is not on this page".to_owned();
+                    return Task::none();
+                }
+            };
+            let Some(controller) = state.controller.as_mut() else {
+                state.table_message = "no workspace is open".to_owned();
+                return Task::none();
+            };
+            let result = controller.edit_table_cell(&page, row, &column, value);
+            match result {
+                Ok(outcome) => {
+                    state.table_message = format!(
+                        "{} at revision {} generation {}",
+                        outcome.status, outcome.revision, outcome.generation
+                    );
+                    reload_table(state);
+                }
+                Err(error) => state.table_message = error.to_string(),
             }
         }
     }
@@ -391,6 +569,7 @@ fn view(state: &State) -> Element<'_, Message> {
             if let Some(selection) = state.selection() {
                 content = content.push(text(selection_label(&selection)));
             }
+            content = content.push(table_section(state));
         }
         let _ = UiIntent::SaveDraft;
     } else {
@@ -399,6 +578,91 @@ fn view(state: &State) -> Element<'_, Message> {
         ));
     }
     scrollable(content).into()
+}
+
+fn table_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![
+        text("Entity table").size(18),
+        text("Bounded typed table; authored cells map to explicit property commands."),
+        row![
+            text_input("filter label or cell text", &state.table_filter)
+                .on_input(Message::TableFilter)
+                .width(320.0),
+            button("Previous").on_press(Message::TablePrev),
+            button("Next").on_press(Message::TableNext),
+        ]
+        .spacing(8),
+    ]
+    .spacing(6);
+    let Some(page) = state.table.as_ref() else {
+        section = section.push(text(if state.table_message.is_empty() {
+            "No table page loaded."
+        } else {
+            &state.table_message
+        }));
+        return section.into();
+    };
+    section = section.push(text(page.coverage_label()));
+    section = section.push(text(format!(
+        "table revision {} · scope {} · schema {} · rules {} · index {}",
+        page.metadata.revision,
+        page.metadata.scope,
+        page.metadata.schema_version,
+        page.metadata.rule_version,
+        page.metadata.index_version
+    )));
+    let mut header = row![text("Row").width(220.0)];
+    for column in &page.columns {
+        let marker = match &state.table_sort {
+            Some(sort) if sort.column == column.id && sort.descending => " ↓",
+            Some(sort) if sort.column == column.id => " ↑",
+            _ => "",
+        };
+        header = header.push(
+            button(text(format!("{}{marker}", column.label)))
+                .on_press(Message::TableSort(column.id.clone())),
+        );
+    }
+    section = section.push(header);
+    for table_row in &page.rows {
+        let mut line =
+            row![text(format!("{} · {}", table_row.label, table_row.canonical)).width(220.0)];
+        for cell in &table_row.cells {
+            let label = if cell.mapping.is_some() {
+                cell.display.clone()
+            } else {
+                format!("{} [read-only]", cell.display)
+            };
+            line = line.push(button(text(label)).on_press(Message::TableCell {
+                row: table_row.canonical,
+                column: cell.column.clone(),
+            }));
+        }
+        section = section.push(line);
+    }
+    if let Some((row, column)) = &state.table_selection
+        && let Some(cell) = page.cell(*row, column)
+    {
+        section = section.push(text(format!("Selected column {column}")));
+        if let Some(explanation) = &cell.explanation {
+            section = section.push(text(explanation));
+        }
+        if cell.mapping.is_some() {
+            section = section.push(
+                row![
+                    text_input("typed string cell value", &state.table_value)
+                        .on_input(Message::TableValue)
+                        .width(320.0),
+                    button("Commit cell").on_press(Message::CommitTableCell),
+                ]
+                .spacing(8),
+            );
+        }
+    }
+    if !state.table_message.is_empty() {
+        section = section.push(text(&state.table_message));
+    }
+    section.into()
 }
 
 fn property_row(property: &PropertyControl) -> Element<'static, Message> {
@@ -431,4 +695,98 @@ fn parse_scope(text: &str) -> Result<ScopeId, String> {
         .ok_or_else(|| "scope must be class:local".to_owned())?;
     let class = ScopeClass::parse(class).ok_or_else(|| "unknown scope class".to_owned())?;
     ScopeId::new(class, local).map_err(|message| message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use iced::Color;
+    use iced_widgets::headless::HeadlessSurface;
+    use mneme_desktop::model::{
+        OrderingCoverage, ProjectionId, TableCell, TableCellMapping, TableColumn, TableColumnKind,
+        TableRow, ViewMetadata,
+    };
+
+    #[test]
+    fn table_panel_renders_bounded_rows_and_computed_cells() {
+        let scope = parse_scope("project:cedar").expect("scope");
+        let row_id = RecordId::from_bytes([7; 16]);
+        let page = TablePage {
+            metadata: ViewMetadata {
+                revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+                generation: 2,
+                scope,
+                schema_version: 1,
+                rule_version: "none".to_owned(),
+                index_version: "direct-workspace".to_owned(),
+            },
+            columns: vec![
+                TableColumn {
+                    id: "property:owner".to_owned(),
+                    label: "owner".to_owned(),
+                    kind: TableColumnKind::AuthoredProperty,
+                },
+                TableColumn {
+                    id: "computed:bound-documents".to_owned(),
+                    label: "Bound documents".to_owned(),
+                    kind: TableColumnKind::BoundDocuments,
+                },
+            ],
+            rows: vec![TableRow {
+                projection: ProjectionId("component.7".to_owned()),
+                canonical: row_id,
+                label: "Cedar".to_owned(),
+                cells: vec![
+                    TableCell {
+                        column: "property:owner".to_owned(),
+                        display: "alice".to_owned(),
+                        typed: Some(Value::string("alice")),
+                        mapping: Some(TableCellMapping {
+                            entity: row_id,
+                            property: "owner".to_owned(),
+                        }),
+                        explanation: None,
+                    },
+                    TableCell {
+                        column: "computed:bound-documents".to_owned(),
+                        display: "1".to_owned(),
+                        typed: Some(Value::integer(1)),
+                        mapping: None,
+                        explanation: Some("computed from document bindings".to_owned()),
+                    },
+                ],
+            }],
+            total_matching: 1,
+            offset: 0,
+            limit: 10,
+            ordering: OrderingCoverage::LoadedPage,
+        };
+        let state = State {
+            controller: None,
+            editor: text_editor::Content::new(),
+            property_name: String::new(),
+            property_value: String::new(),
+            table: Some(page),
+            table_filter: "alice".to_owned(),
+            table_sort: Some(TableSort {
+                column: "property:owner".to_owned(),
+                descending: false,
+            }),
+            table_offset: 0,
+            table_limit: 10,
+            table_selection: Some((row_id, "property:owner".to_owned())),
+            table_value: "alice".to_owned(),
+            table_message: "authored cell selected".to_owned(),
+            message: "ready".to_owned(),
+            themes: 0,
+        };
+        let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
+        let capture = surface.render::<()>(table_section(&state).map(|_| ()), &iced::Theme::Light);
+        assert_eq!(capture.width(), 900);
+        assert_eq!(capture.height(), 500);
+        assert!(capture.rgba().iter().any(|byte| *byte != 255));
+        assert!(!capture.blake3().is_empty());
+    }
 }

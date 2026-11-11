@@ -666,6 +666,52 @@ is checked, and the `ui/*` acceptance suites remain unimplemented.
 Next concrete action: implement task 2.2, bounded table filtering, sorting, and
 paging with explicit authored-cell mappings and coverage labels.
 
+## Workspace UI bounded entity table: 2026-11-11
+
+Implemented task 2.2. The workspace model now exposes `TableQuery`,
+`TablePage`, `TableColumn`, `TableRow`, `TableCell`, explicit
+`TableCellMapping`, and `OrderingCoverage`. Queries are bounded to 50 rows,
+filters to 128 Unicode scalar values, and pages report exact filtered totals
+plus loaded offset/size. Sorting uses preserved typed values with canonical
+IDs as a tie-break; the coverage label always says ordering covers the loaded
+page only. Columns are the sorted union of authored entity properties plus a
+computed bound-document count. Authored scalar cells carry explicit
+entity/property mappings; computed, absent, and unsupported cells have no
+mapping and an explanation.
+
+The desktop now renders the table with filter, sortable headers, previous/next
+pages, stable row identity, cell selection, typed cell editing, and read-only
+explanations. `edit_table_cell` revalidates page revision/generation and routes
+authored edits through `Documents::edit_entity_property`; UI text is parsed
+back into the existing typed value (including arbitrary decimal integers via
+`num-bigint`) instead of coercing every edit to a string. The revalidation
+timer reloads the table after document revision/erasure changes.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 13 model tests, one
+  headless library render test, and one table panel render test, including:
+  - `table_pages_sorts_and_labels_loaded_order_as_page_local`
+  - `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`
+  - `table_panel_renders_bounded_rows_and_computed_cells` (headless Iced render)
+  - typed integer cell parsing and numeric sort assertions
+- `cargo test --locked --workspace --all-targets --all-features` — 243
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- Xvfb smoke with the host Wayland display unset — the table-enabled binary
+  opened a mapped `Mneme` window and was stopped after capture.
+- `nix flake check --no-write-lock-file` — passed.
+- `nix build --no-link .#default` — passed.
+
+Limitations: table columns are not selectable, grouping is not implemented,
+and computed cells currently explain their derivation rather than opening a
+dedicated document inspector. `add-workspace-ui` remains `in_progress`; task
+2.2 is checked.
+
+Next concrete action: implement task 2.3, bounded graph navigation with stable
+IDs, edge provenance, and explicit coverage.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
