@@ -1933,6 +1933,10 @@ Executed evidence:
   bytes stayed exact; archive moved the note to `archive/ideas.adoc`, hid it
   from the default list, showed `Archived 1`, and offered Restore; submitted
   content search for `kickoff` returned 3 notes with snippets and opened a hit.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed fingerprint: specifications, formatting, Clippy, 355 workspace
+  tests, doctests, strict acceptance (187 cases), `nix build`, and
+  `nix flake check` (remote builder `leviathan`). Status recorded `complete`.
 
 Remaining limitations: renaming changes note metadata and path but not the
 AsciiDoc `= ...` source title line; the properties panel states the divergence.
