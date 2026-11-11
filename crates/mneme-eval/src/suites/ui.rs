@@ -2,8 +2,7 @@
 //!
 //! Cases create real workspaces, documents, claims, and source evidence. The
 //! native render case uses the real pinned Iced/Rats headless surface.
-#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)]
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -532,8 +531,6 @@ pub fn notes(
 
 #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_notes(case: &crate::fixture::Case) -> Result<(), String> {
-    use mneme_desktop::preview;
-
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     mneme_store::Workspace::create(
         temp.path(),
@@ -649,7 +646,7 @@ fn run_notes(case: &crate::fixture::Case) -> Result<(), String> {
             Ok(())
         }
         "preview-parses-subset" => {
-            let blocks = preview::parse(
+            let blocks = mneme_desktop::preview::parse(
                 "= Title\n\nIntro\n\n== Section\n\n* one\n. two\n\n----\ncode\n----\n\nNOTE: read\n",
             );
             if !matches!(
@@ -695,7 +692,7 @@ fn run_notes(case: &crate::fixture::Case) -> Result<(), String> {
             Ok(())
         }
         "preview-inline-spans" => {
-            let spans = preview::parse_inline("a *bold* _soft_ `code` [[Note]]");
+            let spans = mneme_desktop::preview::parse_inline("a *bold* _soft_ `code` [[Note]]");
             if !spans.iter().any(
                 |span| matches!(span, mneme_desktop::preview::Span::Strong(text) if text == "bold"),
             ) {

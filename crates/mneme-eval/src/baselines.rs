@@ -4,16 +4,10 @@
 //! tools, seed, time bound, and context budget constant. Runs with a changed
 //! condition form a separate group; they are never presented as an isolated
 //! memory gain. Missing or unavailable baselines remain explicit.
-#![allow(
-    unknown_lints,
-    excessive_file_length,
-    non_trait_imports,
-    path_segment_repetition
-)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
-use crate::report::Status;
-use crate::runmanifest::{BackendAvailability, RUN_SCHEMA_VERSION, ReaderDescriptor, RunManifest};
+#![allow(unknown_lints, excessive_file_length, path_segment_repetition)]
+
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+
 /// External benchmark adapter document format.
 pub const EXTERNAL_ADAPTER_FORMAT: &str = "mneme.external-benchmark-adapter";
 /// One baseline family.
@@ -73,7 +67,7 @@ impl BaselineMetrics {
 /// Conditions that must be identical before two runs may be compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonCondition {
-    pub reader: ReaderDescriptor,
+    pub reader: crate::runmanifest::ReaderDescriptor,
     pub task_input_digest: String,
     pub authorized_corpus_digest: String,
     pub context_builder: String,
@@ -90,7 +84,7 @@ pub struct ComparisonCondition {
 pub struct BaselineRun {
     pub family: BaselineFamily,
     pub ablation: Option<Ablation>,
-    pub manifest: RunManifest,
+    pub manifest: crate::runmanifest::RunManifest,
     pub task_input_digest: String,
     pub authorized_corpus_digest: String,
     pub context_builder: String,
@@ -180,9 +174,9 @@ pub struct BaselineScore {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BaselineGroup {
     pub condition: ComparisonCondition,
-    pub available: BTreeMap<String, BaselineScore>,
+    pub available: std::collections::BTreeMap<String, BaselineScore>,
     /// Expected families with no available run and the concrete reason.
-    pub missing: BTreeMap<BaselineFamily, String>,
+    pub missing: std::collections::BTreeMap<BaselineFamily, String>,
 }
 /// All comparison groups for a set of runs. Multiple groups mean the
 /// conditions changed and the runs cannot be compared directly.
@@ -209,19 +203,19 @@ pub fn compare_baselines(
             .unwrap_or_else(|| {
                 groups.push(BaselineGroup {
                     condition,
-                    available: BTreeMap::new(),
-                    missing: BTreeMap::new(),
+                    available: std::collections::BTreeMap::new(),
+                    missing: std::collections::BTreeMap::new(),
                 });
                 groups.len() - 1
             });
         let status = run.manifest.backend.availability.non_pass_status();
         if let Some(status) = status {
             let reason = match &run.manifest.backend.availability {
-                BackendAvailability::Available => "available".to_owned(),
-                BackendAvailability::Unavailable { reason } => {
+                crate::runmanifest::BackendAvailability::Available => "available".to_owned(),
+                crate::runmanifest::BackendAvailability::Unavailable { reason } => {
                     format!("{status}: {reason}")
                 }
-                BackendAvailability::Unlicensed { reason } => {
+                crate::runmanifest::BackendAvailability::Unlicensed { reason } => {
                     format!("unlicensed ({status}): {reason}")
                 }
             };
@@ -255,7 +249,10 @@ pub fn compare_baselines(
             groups[index].missing.insert(family, reason);
         }
     }
-    let expected_set = expected.iter().copied().collect::<BTreeSet<_>>();
+    let expected_set = expected
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>();
     for group in &mut groups {
         for family in &expected_set {
             if group
@@ -294,7 +291,7 @@ pub struct ExternalBenchmarkAdapter {
     pub harness_revision: String,
     pub preprocessing: String,
     pub data_use_constraints: Vec<String>,
-    pub availability: BackendAvailability,
+    pub availability: crate::runmanifest::BackendAvailability,
 }
 impl ExternalBenchmarkAdapter {
     /// Validate pins, preprocessing, data-use constraints, and availability.
@@ -305,10 +302,11 @@ impl ExternalBenchmarkAdapter {
                 self.format
             ));
         }
-        if self.version != RUN_SCHEMA_VERSION {
+        if self.version != crate::runmanifest::RUN_SCHEMA_VERSION {
             return Err(format!(
-                "unsupported external adapter version {}; this build reads {RUN_SCHEMA_VERSION}",
-                self.version
+                "unsupported external adapter version {}; this build reads {}",
+                self.version,
+                crate::runmanifest::RUN_SCHEMA_VERSION
             ));
         }
         if self.dataset_revision.trim().is_empty()
@@ -328,8 +326,8 @@ impl ExternalBenchmarkAdapter {
         {
             return Err("external benchmark data-use constraints are required".to_owned());
         }
-        if let BackendAvailability::Unavailable { reason }
-        | BackendAvailability::Unlicensed { reason } = &self.availability
+        if let crate::runmanifest::BackendAvailability::Unavailable { reason }
+        | crate::runmanifest::BackendAvailability::Unlicensed { reason } = &self.availability
             && reason.trim().is_empty()
         {
             return Err("external adapter unavailable/unlicensed state needs a reason".to_owned());
@@ -337,7 +335,7 @@ impl ExternalBenchmarkAdapter {
         Ok(())
     }
     /// Report status when this optional adapter cannot be run.
-    pub fn non_pass_status(&self) -> Option<Status> {
+    pub fn non_pass_status(&self) -> Option<crate::report::Status> {
         self.availability.non_pass_status()
     }
 }

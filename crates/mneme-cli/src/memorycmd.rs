@@ -1,48 +1,31 @@
 //! Memory inspection commands: explanations, beliefs, conflicts, and lineage.
-#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
-
-use std::process::ExitCode;
-
-use mneme_core::{
-    ContentDigest, EncodingProfile, HashAlgorithm, RecordId, ScopeClass, ScopeId, Timestamp,
-    ValidTime, ValueBoundary, base64, encode_value,
-};
-use mneme_memory::{AssertionView, BeliefView, Corroboration, EvidenceExplanation, Memory, Policy};
-use mneme_retention::{
-    OperationKind, Retention, RetentionAudit, RetentionPlan, RetentionRequest, RetentionResult,
-    Selector,
-};
-use mneme_store::{StoreError, Workspace};
-use serde_json::json;
-
-use crate::{CliError, MemoryCmd};
 
 /// Execute one memory inspection command.
 #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
-pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
+pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        MemoryCmd::Explain {
+        crate::MemoryCmd::Explain {
             root,
             assertion,
             max_nodes,
             max_excerpt_bytes,
         } => {
             let mut workspace = open(&root)?;
-            let memory = Memory::new(&mut workspace);
+            let memory = mneme_memory::Memory::new(&mut workspace);
             let assertion = parse_record(&assertion)?;
             let explanation = memory
                 .explain(
                     assertion,
-                    Policy {
+                    mneme_memory::Policy {
                         max_explanation_nodes: max_nodes,
                         max_excerpt_bytes,
                     },
                 )
                 .map_err(memory_error)?;
-            print(&json!({
+            print(&serde_json::json!({
                 "workspaceRevision": explanation.workspace_revision.to_hex(),
                 "assertion": assertion_json(&explanation.assertion),
-                "decisions": explanation.decisions.iter().map(|decision| json!({
+                "decisions": explanation.decisions.iter().map(|decision| serde_json::json!({
                     "recordId": decision.record.record_id.to_hex(),
                     "kind": decision.decision_kind.name(),
                     "actor": decision.actor,
@@ -52,7 +35,7 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                     "inputRevision": decision.input_revision.to_hex(),
                 })).collect::<Vec<_>>(),
                 "evidence": explanation.evidence.iter().map(evidence_json).collect::<Vec<_>>(),
-                "derivations": explanation.derivations.iter().map(|alternative| json!({
+                "derivations": explanation.derivations.iter().map(|alternative| serde_json::json!({
                     "recordId": alternative.derivation.to_hex(),
                     "ruleId": alternative.rule_id,
                     "ruleVersion": alternative.rule_version,
@@ -63,7 +46,7 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                 "truncated": explanation.truncated,
             }))
         }
-        MemoryCmd::Beliefs {
+        crate::MemoryCmd::Beliefs {
             root,
             scope,
             at,
@@ -79,16 +62,16 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                     include_disputed,
                 },
             )?;
-            let memory = Memory::new(&mut workspace);
+            let memory = mneme_memory::Memory::new(&mut workspace);
             let beliefs = memory.beliefs(&view).map_err(memory_error)?;
-            print(&json!({
+            print(&serde_json::json!({
                 "revision": view_revision(&memory)?,
                 "scope": view.scope.to_string(),
                 "at": view.at.to_rfc3339(),
                 "beliefs": beliefs.iter().map(assertion_json).collect::<Vec<_>>(),
             }))
         }
-        MemoryCmd::Conflicts { root, scope, at } => {
+        crate::MemoryCmd::Conflicts { root, scope, at } => {
             let mut workspace = open(&root)?;
             let view = belief_view(
                 &scope,
@@ -98,20 +81,20 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                     include_disputed: true,
                 },
             )?;
-            let memory = Memory::new(&mut workspace);
+            let memory = mneme_memory::Memory::new(&mut workspace);
             let conflicts = memory.conflicts(&view).map_err(memory_error)?;
-            print(&json!({
-                "conflicts": conflicts.iter().map(|conflict| json!({
+            print(&serde_json::json!({
+                "conflicts": conflicts.iter().map(|conflict| serde_json::json!({
                     "subject": conflict.subject.to_hex(),
                     "predicate": conflict.predicate,
                     "assertions": conflict.assertions.iter().map(assertion_json).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             }))
         }
-        MemoryCmd::Corroboration { root, assertion } => {
+        crate::MemoryCmd::Corroboration { root, assertion } => {
             let mut workspace = open(&root)?;
             let assertion = parse_record(&assertion)?;
-            let memory = Memory::new(&mut workspace);
+            let memory = mneme_memory::Memory::new(&mut workspace);
             let corroboration = memory
                 .view()
                 .map_err(memory_error)?
@@ -119,22 +102,22 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                 .map_err(memory_error)?;
             print(&corroboration_json(&corroboration))
         }
-        MemoryCmd::Revisions { root, record } => {
+        crate::MemoryCmd::Revisions { root, record } => {
             let mut workspace = open(&root)?;
             let record = parse_record(&record)?;
-            let memory = Memory::new(&mut workspace);
+            let memory = mneme_memory::Memory::new(&mut workspace);
             let revisions = memory.revisions(record).map_err(memory_error)?;
             let mut entries = Vec::with_capacity(revisions.len());
             for envelope in revisions {
-                let entry = match AssertionView::parse(envelope.clone()) {
-                    Ok(assertion) => json!({
+                let entry = match mneme_memory::AssertionView::parse(envelope.clone()) {
+                    Ok(assertion) => serde_json::json!({
                         "revisionId": envelope.revision_id.to_hex(),
                         "kind": envelope.kind.symbol(),
                         "lifecycle": assertion.lifecycle.symbol(),
-                        "value": encode_value(&assertion.value),
+                        "value": mneme_core::encode_value(&assertion.value),
                         "fullDigest": envelope.full_digest().to_hex(),
                     }),
-                    Err(_) => json!({
+                    Err(_) => serde_json::json!({
                         "revisionId": envelope.revision_id.to_hex(),
                         "kind": envelope.kind.symbol(),
                         "fullDigest": envelope.full_digest().to_hex(),
@@ -142,9 +125,9 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                 };
                 entries.push(entry);
             }
-            print(&json!(entries))
+            print(&serde_json::json!(entries))
         }
-        MemoryCmd::Retain {
+        crate::MemoryCmd::Retain {
             root,
             operation,
             scope,
@@ -161,10 +144,10 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
             let scope = parse_scope(&scope)?;
             let selector = parse_selector(operation, source, assertion, digest)?;
             let effective = effective
-                .map(|text| Timestamp::parse(&text))
+                .map(|text| mneme_core::Timestamp::parse(&text))
                 .transpose()
-                .map_err(|message| CliError::Message(message.to_owned()))?;
-            let request = RetentionRequest {
+                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+            let request = mneme_retention::RetentionRequest {
                 actor,
                 scope,
                 base_revision: workspace.current_revision().map_err(store_error)?,
@@ -179,7 +162,7 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                     retain_withdrawn_evidence_metadata: true,
                 },
             };
-            let mut retention = Retention::new(&mut workspace);
+            let mut retention = mneme_retention::Retention::new(&mut workspace);
             if dry_run {
                 let plan = retention.plan(request).map_err(retention_error)?;
                 print(&plan_json(&plan))
@@ -188,16 +171,18 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                 print(&result_json(&result))
             }
         }
-        MemoryCmd::RetentionStatus { root, operation } => {
+        crate::MemoryCmd::RetentionStatus { root, operation } => {
             let workspace = open(&root)?;
             let operation = workspace
                 .retention_operation(&operation)
                 .map_err(store_error)?
-                .ok_or_else(|| CliError::Message("retention operation is missing".to_owned()))?;
+                .ok_or_else(|| {
+                    crate::CliError::Message("retention operation is missing".to_owned())
+                })?;
             let locations = workspace
                 .retention_locations(&operation.operation_id)
                 .map_err(store_error)?;
-            print(&json!({
+            print(&serde_json::json!({
                 "operationId": operation.operation_id,
                 "operationKind": operation.operation_kind,
                 "state": operation.state.as_str(),
@@ -207,78 +192,85 @@ pub(crate) fn run(command: MemoryCmd) -> Result<ExitCode, CliError> {
                 "retainedMetadata": operation.retained_metadata,
             }))
         }
-        MemoryCmd::RetentionResume { root, operation } => {
+        crate::MemoryCmd::RetentionResume { root, operation } => {
             let mut workspace = open(&root)?;
-            let mut retention = Retention::new(&mut workspace);
+            let mut retention = mneme_retention::Retention::new(&mut workspace);
             let result = retention.resume(&operation).map_err(retention_error)?;
             print(&result_json(&result))
         }
-        MemoryCmd::RetentionCancel { root, operation } => {
+        crate::MemoryCmd::RetentionCancel { root, operation } => {
             let mut workspace = open(&root)?;
-            let mut retention = Retention::new(&mut workspace);
+            let mut retention = mneme_retention::Retention::new(&mut workspace);
             let result = retention.cancel(&operation).map_err(retention_error)?;
             print(&result_json(&result))
         }
-        MemoryCmd::RetentionAudit { root, operation } => {
+        crate::MemoryCmd::RetentionAudit { root, operation } => {
             let mut workspace = open(&root)?;
-            let retention = Retention::new(&mut workspace);
+            let retention = mneme_retention::Retention::new(&mut workspace);
             let audit = retention.audit(&operation).map_err(retention_error)?;
             print(&audit_json(&audit))
         }
     }
 }
 
-fn parse_operation(text: &str) -> Result<OperationKind, CliError> {
+fn parse_operation(text: &str) -> Result<mneme_retention::OperationKind, crate::CliError> {
     match text {
-        "expire" | "valid-time-expiry" => Ok(OperationKind::ValidTimeExpiry),
-        "retract" | "retraction" => Ok(OperationKind::AssertionRetraction),
-        "prune" | "source-pruning" => Ok(OperationKind::SourcePruning),
-        "forget" | "erasure" => Ok(OperationKind::Forget),
-        other => Err(CliError::Message(format!(
+        "expire" | "valid-time-expiry" => Ok(mneme_retention::OperationKind::ValidTimeExpiry),
+        "retract" | "retraction" => Ok(mneme_retention::OperationKind::AssertionRetraction),
+        "prune" | "source-pruning" => Ok(mneme_retention::OperationKind::SourcePruning),
+        "forget" | "erasure" => Ok(mneme_retention::OperationKind::Forget),
+        other => Err(crate::CliError::Message(format!(
             "unknown retention operation {other:?}"
         ))),
     }
 }
 
-fn parse_scope(text: &str) -> Result<ScopeId, CliError> {
+fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, crate::CliError> {
     let (class, local) = text
         .split_once(':')
-        .ok_or_else(|| CliError::Message("scope must be class:local".to_owned()))?;
-    let class = ScopeClass::parse(class)
-        .ok_or_else(|| CliError::Message(format!("unknown scope class {class}")))?;
-    ScopeId::new(class, local).map_err(|message| CliError::Message(message.to_owned()))
+        .ok_or_else(|| crate::CliError::Message("scope must be class:local".to_owned()))?;
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| crate::CliError::Message(format!("unknown scope class {class}")))?;
+    mneme_core::ScopeId::new(class, local)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))
 }
 
 fn parse_selector(
-    operation: OperationKind,
+    operation: mneme_retention::OperationKind,
     source: Option<String>,
     assertion: Option<String>,
     digest: Option<String>,
-) -> Result<Selector, CliError> {
+) -> Result<mneme_retention::Selector, crate::CliError> {
     match operation {
-        OperationKind::ValidTimeExpiry => Ok(Selector::Assertion(parse_record(
-            assertion
-                .as_deref()
-                .ok_or_else(|| CliError::Message("expiry requires --assertion".to_owned()))?,
-        )?)),
-        OperationKind::AssertionRetraction => {
+        mneme_retention::OperationKind::ValidTimeExpiry => Ok(
+            mneme_retention::Selector::Assertion(parse_record(assertion.as_deref().ok_or_else(
+                || crate::CliError::Message("expiry requires --assertion".to_owned()),
+            )?)?),
+        ),
+        mneme_retention::OperationKind::AssertionRetraction => {
             if let Some(assertion) = assertion {
-                Ok(Selector::Assertion(parse_record(&assertion)?))
+                Ok(mneme_retention::Selector::Assertion(parse_record(
+                    &assertion,
+                )?))
             } else if let Some(source) = source {
-                Ok(Selector::SourceSupport(parse_record(&source)?))
+                Ok(mneme_retention::Selector::SourceSupport(parse_record(
+                    &source,
+                )?))
             } else {
-                Err(CliError::Message(
+                Err(crate::CliError::Message(
                     "retraction requires --assertion or --source".to_owned(),
                 ))
             }
         }
-        OperationKind::SourcePruning | OperationKind::Forget => {
+        mneme_retention::OperationKind::SourcePruning | mneme_retention::OperationKind::Forget => {
             if let Some(source) = source {
-                Ok(Selector::Source(parse_record(&source)?))
+                Ok(mneme_retention::Selector::Source(parse_record(&source)?))
             } else if let Some(digest) = digest {
-                Ok(Selector::Content(parse_content_digest(&digest)?))
+                Ok(mneme_retention::Selector::Content(parse_content_digest(
+                    &digest,
+                )?))
             } else {
-                Err(CliError::Message(
+                Err(crate::CliError::Message(
                     "source operation requires --source or --digest".to_owned(),
                 ))
             }
@@ -286,23 +278,23 @@ fn parse_selector(
     }
 }
 
-fn parse_content_digest(text: &str) -> Result<ContentDigest, CliError> {
+fn parse_content_digest(text: &str) -> Result<mneme_core::ContentDigest, crate::CliError> {
     let bytes = decode_hex(text)?;
     let bytes: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| CliError::Message("content digest must be 32 bytes".to_owned()))?;
-    ContentDigest::from_parts(
-        HashAlgorithm::Sha256,
-        EncodingProfile::RawBytesV1,
-        ValueBoundary::SourceBytes,
+        .map_err(|_| crate::CliError::Message("content digest must be 32 bytes".to_owned()))?;
+    mneme_core::ContentDigest::from_parts(
+        mneme_core::HashAlgorithm::Sha256,
+        mneme_core::EncodingProfile::RawBytesV1,
+        mneme_core::ValueBoundary::SourceBytes,
         bytes,
     )
-    .map_err(|message| CliError::Message(message.to_owned()))
+    .map_err(|message| crate::CliError::Message(message.to_owned()))
 }
 
-fn decode_hex(text: &str) -> Result<Vec<u8>, CliError> {
+fn decode_hex(text: &str) -> Result<Vec<u8>, crate::CliError> {
     if !text.len().is_multiple_of(2) {
-        return Err(CliError::Message(
+        return Err(crate::CliError::Message(
             "hexadecimal input must contain an even number of digits".to_owned(),
         ));
     }
@@ -318,19 +310,19 @@ fn decode_hex(text: &str) -> Result<Vec<u8>, CliError> {
         .collect()
 }
 
-fn hex_nibble(byte: u8) -> Result<u8, CliError> {
+fn hex_nibble(byte: u8) -> Result<u8, crate::CliError> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err(CliError::Message(
+        _ => Err(crate::CliError::Message(
             "hexadecimal input contains a non-hexadecimal character".to_owned(),
         )),
     }
 }
 
-fn plan_json(plan: &RetentionPlan) -> serde_json::Value {
-    json!({
+fn plan_json(plan: &mneme_retention::RetentionPlan) -> serde_json::Value {
+    serde_json::json!({
         "operationId": plan.operation_id,
         "operationKind": plan.commit.operation_kind,
         "policyVersion": plan.request.policy.version,
@@ -338,14 +330,14 @@ fn plan_json(plan: &RetentionPlan) -> serde_json::Value {
         "generation": plan.generation,
         "sourceTargets": plan.source_targets.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
         "retractedAssertions": plan.retracted_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
-        "expiredAssertions": plan.expired_assertions.iter().map(|(id, at)| json!({
+        "expiredAssertions": plan.expired_assertions.iter().map(|(id, at)| serde_json::json!({
             "assertion": id.to_hex(),
             "effective": at.to_rfc3339(),
         })).collect::<Vec<_>>(),
         "revisedAssertions": plan.revised_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
         "survivingAssertions": plan.surviving_assertions.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
         "withdrawnEvidence": plan.withdrawn_evidence.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
-        "suppressed": plan.suppressed.iter().map(|suppression| json!({
+        "suppressed": plan.suppressed.iter().map(|suppression| serde_json::json!({
             "record": suppression.target.to_hex(),
             "revision": suppression.revision.map(|revision| revision.to_hex()),
             "kind": suppression.kind.symbol(),
@@ -353,7 +345,7 @@ fn plan_json(plan: &RetentionPlan) -> serde_json::Value {
             "contentMatch": suppression.content_digest.is_some(),
         })).collect::<Vec<_>>(),
         "invalidatedDerivations": plan.invalidated_derivations.iter().map(|id| id.to_hex()).collect::<Vec<_>>(),
-        "locations": plan.locations.iter().map(|location| json!({
+        "locations": plan.locations.iter().map(|location| serde_json::json!({
             "id": location.location_id,
             "kind": location.location_kind,
             "locator": location.locator,
@@ -364,8 +356,8 @@ fn plan_json(plan: &RetentionPlan) -> serde_json::Value {
     })
 }
 
-fn result_json(result: &RetentionResult) -> serde_json::Value {
-    json!({
+fn result_json(result: &mneme_retention::RetentionResult) -> serde_json::Value {
+    serde_json::json!({
         "operationId": result.operation_id,
         "operationKind": result.operation_kind,
         "state": result.state.as_str(),
@@ -387,7 +379,7 @@ fn result_json(result: &RetentionResult) -> serde_json::Value {
 }
 
 fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> serde_json::Value {
-    json!({
+    serde_json::json!({
         "id": location.location_id,
         "kind": location.location_kind,
         "locator": location.locator,
@@ -398,8 +390,8 @@ fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> serde_
     })
 }
 
-fn audit_json(audit: &RetentionAudit) -> serde_json::Value {
-    json!({
+fn audit_json(audit: &mneme_retention::RetentionAudit) -> serde_json::Value {
+    serde_json::json!({
         "operationId": audit.operation_id,
         "operationKind": audit.operation_kind,
         "policyVersion": audit.policy_version,
@@ -411,8 +403,8 @@ fn audit_json(audit: &RetentionAudit) -> serde_json::Value {
     })
 }
 
-fn open(root: &std::path::Path) -> Result<Workspace, CliError> {
-    Workspace::open(
+fn open(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
+    mneme_store::Workspace::open(
         root,
         mneme_store::WorkspaceConfig::new(
             Box::new(mneme_store::SystemClock),
@@ -422,8 +414,9 @@ fn open(root: &std::path::Path) -> Result<Workspace, CliError> {
     .map_err(store_error)
 }
 
-fn parse_record(text: &str) -> Result<RecordId, CliError> {
-    RecordId::from_hex(text).map_err(|message| CliError::Message(message.to_owned()))
+fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
+    mneme_core::RecordId::from_hex(text)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))
 }
 
 #[derive(Clone, Copy)]
@@ -432,16 +425,21 @@ struct BeliefFilter {
     include_disputed: bool,
 }
 
-fn belief_view(scope: &str, at: &str, filter: BeliefFilter) -> Result<BeliefView, CliError> {
+fn belief_view(
+    scope: &str,
+    at: &str,
+    filter: BeliefFilter,
+) -> Result<mneme_memory::BeliefView, crate::CliError> {
     let (class, local) = scope
         .split_once(':')
-        .ok_or_else(|| CliError::Message("scope must be class:local".to_owned()))?;
-    let class = ScopeClass::parse(class)
-        .ok_or_else(|| CliError::Message(format!("unknown scope class {class}")))?;
-    let scope =
-        ScopeId::new(class, local).map_err(|message| CliError::Message(message.to_owned()))?;
-    let at = Timestamp::parse(at).map_err(|message| CliError::Message(message.to_owned()))?;
-    Ok(BeliefView {
+        .ok_or_else(|| crate::CliError::Message("scope must be class:local".to_owned()))?;
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| crate::CliError::Message(format!("unknown scope class {class}")))?;
+    let scope = mneme_core::ScopeId::new(class, local)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let at = mneme_core::Timestamp::parse(at)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    Ok(mneme_memory::BeliefView {
         scope,
         at,
         include_hypothetical: filter.include_hypothetical,
@@ -449,17 +447,17 @@ fn belief_view(scope: &str, at: &str, filter: BeliefFilter) -> Result<BeliefView
     })
 }
 
-fn view_revision(memory: &Memory<'_>) -> Result<String, CliError> {
+fn view_revision(memory: &mneme_memory::Memory<'_>) -> Result<String, crate::CliError> {
     Ok(memory.view().map_err(memory_error)?.revision().to_hex())
 }
 
-fn assertion_json(assertion: &AssertionView) -> serde_json::Value {
-    json!({
+fn assertion_json(assertion: &mneme_memory::AssertionView) -> serde_json::Value {
+    serde_json::json!({
         "recordId": assertion.record.record_id.to_hex(),
         "revisionId": assertion.record.revision_id.to_hex(),
         "subject": assertion.subject.to_hex(),
         "predicate": assertion.predicate,
-        "value": encode_value(&assertion.value),
+        "value": mneme_core::encode_value(&assertion.value),
         "stance": match assertion.stance {
             mneme_memory::Stance::Affirm => "affirm",
             mneme_memory::Stance::Deny => "deny",
@@ -476,10 +474,10 @@ fn assertion_json(assertion: &AssertionView) -> serde_json::Value {
     })
 }
 
-fn valid_time_json(valid_time: ValidTime) -> serde_json::Value {
+fn valid_time_json(valid_time: mneme_core::ValidTime) -> serde_json::Value {
     match valid_time {
-        ValidTime::Unknown => json!({"kind": "unknown"}),
-        ValidTime::Bounded { start, end } => json!({
+        mneme_core::ValidTime::Unknown => serde_json::json!({"kind": "unknown"}),
+        mneme_core::ValidTime::Bounded { start, end } => serde_json::json!({
             "kind": "bounded",
             "start": start.map(|start| start.to_rfc3339()),
             "end": end.map(|end| end.to_rfc3339()),
@@ -487,49 +485,49 @@ fn valid_time_json(valid_time: ValidTime) -> serde_json::Value {
     }
 }
 
-fn evidence_json(evidence: &EvidenceExplanation) -> serde_json::Value {
-    json!({
+fn evidence_json(evidence: &mneme_memory::EvidenceExplanation) -> serde_json::Value {
+    serde_json::json!({
         "recordId": evidence.evidence.to_hex(),
         "source": evidence.source.to_hex(),
         "sourceRevision": evidence.source_revision.to_hex(),
         "availability": evidence.availability.name(),
         "spanStart": evidence.span_start,
         "spanEnd": evidence.span_end,
-        "excerptBase64": evidence.excerpt.as_ref().map(|excerpt| base64::encode(&excerpt.bytes)),
+        "excerptBase64": evidence.excerpt.as_ref().map(|excerpt| mneme_core::base64::encode(&excerpt.bytes)),
         "excerptTruncated": evidence.excerpt.as_ref().map(|excerpt| excerpt.truncated),
-        "roots": evidence.ancestry_roots.iter().map(|(source, revision)| json!({
+        "roots": evidence.ancestry_roots.iter().map(|(source, revision)| serde_json::json!({
             "source": source.to_hex(),
             "revision": revision.to_hex(),
         })).collect::<Vec<_>>(),
     })
 }
 
-fn corroboration_json(corroboration: &Corroboration) -> serde_json::Value {
-    json!({
+fn corroboration_json(corroboration: &mneme_memory::Corroboration) -> serde_json::Value {
+    serde_json::json!({
         "independentSupports": corroboration.independent_supports,
         "sharedAncestry": corroboration.shared_ancestry,
-        "roots": corroboration.roots.iter().map(|(source, revision)| json!({
+        "roots": corroboration.roots.iter().map(|(source, revision)| serde_json::json!({
             "source": source.to_hex(),
             "revision": revision.to_hex(),
         })).collect::<Vec<_>>(),
     })
 }
 
-fn store_error(error: StoreError) -> CliError {
-    CliError::Message(error.to_string())
+fn store_error(error: mneme_store::StoreError) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
 }
 
-fn memory_error(error: mneme_memory::MemoryError) -> CliError {
-    CliError::Message(error.to_string())
+fn memory_error(error: mneme_memory::MemoryError) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
 }
 
-fn retention_error(error: mneme_retention::RetentionError) -> CliError {
-    CliError::Message(error.to_string())
+fn retention_error(error: mneme_retention::RetentionError) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
 }
 
-fn print(value: &serde_json::Value) -> Result<ExitCode, CliError> {
+fn print(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
     let rendered = serde_json::to_string_pretty(value)
-        .map_err(|error| CliError::Message(error.to_string()))?;
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
     println!("{rendered}");
-    Ok(ExitCode::SUCCESS)
+    Ok(std::process::ExitCode::SUCCESS)
 }

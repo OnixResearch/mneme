@@ -4,7 +4,6 @@
 //! coordinator, and derives wiki links and backlinks from committed sources.
 //! Nothing here is a second source of truth: link results are presentation
 //! state bound to one workspace revision and eligibility generation.
-#![allow(unbounded_collection_growth)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
 #![forbid(unsafe_code)]
 
 /// Maximum number of notes listed in the sidebar.
@@ -539,8 +538,8 @@ impl Vault {
             .filter(|source| source.scope == self.scope)
             .count();
         let needle = query.to_lowercase();
-        let mut hits = Vec::new();
-        let mut skipped = Vec::new();
+        let mut hits = Vec::with_capacity(sources.len());
+        let mut skipped = Vec::with_capacity(sources.len());
         let mut scanned = 0;
         let mut is_truncated = false;
         let mut is_exhaustive = true;
@@ -684,7 +683,7 @@ impl Vault {
                 .collect(),
             None => Vec::new(),
         };
-        let mut backlinks = Vec::new();
+        let mut backlinks = Vec::with_capacity(in_scope.len());
         let mut skipped = Vec::with_capacity(in_scope.len());
         let mut scanned = 0;
         let mut is_truncated = false;
@@ -753,7 +752,7 @@ pub struct WikiLink {
 /// treated as an anchor and skipped. Fenced listing blocks, comment blocks, and
 /// inline monospace spans are not link sources.
 pub fn wiki_links(source: &str) -> Vec<WikiLink> {
-    let mut links = Vec::new();
+    let mut links = Vec::with_capacity(source.lines().count());
     let mut seen = std::collections::BTreeSet::new();
     let mut is_in_code = false;
     let mut is_in_comment = false;

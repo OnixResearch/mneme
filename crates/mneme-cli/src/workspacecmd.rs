@@ -3,19 +3,9 @@
 //! The CLI is an imperative adapter: it parses a versioned command document,
 //! converts typed values into store drafts, and prints outcomes. All validation,
 //! credential/scope checks, transactions, and recovery remain in `mneme-store`.
-#![allow(non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
-use crate::{CliError, WorkspaceCmd, diagnostic_error, read_input};
-use mneme_core::{
-    ContentDigest, EncodingProfile, HashAlgorithm, RecordEnvelope, ScopeClass, ScopeId, Symbol,
-    ValueBoundary, WorkspaceRevisionId, base64, decode_value,
-};
-use mneme_store::{
-    CommitCommand, ImportCandidateDraft, PublicationDraft, PublicationOutcome, RecordDraft,
-    SourceBlobDraft, StoreError, Workspace,
-};
+
 use serde::Deserialize;
-use serde_json::json;
-use std::process::ExitCode;
+
 const COMMAND_FORMAT: &str = "mneme.workspace-command";
 const COMMAND_VERSION: u32 = 1;
 #[derive(Deserialize)]
@@ -61,10 +51,10 @@ struct CandidateDocument {
 }
 /// Execute one workspace command.
 #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
-pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
+pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        WorkspaceCmd::Init { root } => {
-            let workspace = Workspace::create(
+        crate::WorkspaceCmd::Init { root } => {
+            let workspace = mneme_store::Workspace::create(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -74,8 +64,8 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             .map_err(store_error)?;
             print_json(&status_json(&workspace)?)
         }
-        WorkspaceCmd::Status { root } => {
-            let workspace = Workspace::open(
+        crate::WorkspaceCmd::Status { root } => {
+            let workspace = mneme_store::Workspace::open(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -85,8 +75,8 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             .map_err(store_error)?;
             print_json(&status_json(&workspace)?)
         }
-        WorkspaceCmd::Snapshot { root } => {
-            let workspace = Workspace::open(
+        crate::WorkspaceCmd::Snapshot { root } => {
+            let workspace = mneme_store::Workspace::open(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -96,10 +86,10 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             .map_err(store_error)?;
             print_json(&snapshot_json(&workspace)?)
         }
-        WorkspaceCmd::Commit { root, command } => {
-            let text = read_input(Some(&command))?;
+        crate::WorkspaceCmd::Commit { root, command } => {
+            let text = crate::read_input(Some(&command))?;
             let command = parse_command(&text)?;
-            let mut workspace = Workspace::open(
+            let mut workspace = mneme_store::Workspace::open(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -108,7 +98,7 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             )
             .map_err(store_error)?;
             let outcome = workspace.commit(command).map_err(store_error)?;
-            print_json(&json!({
+            print_json(&serde_json::json!({
                 "revision": outcome.revision.to_hex(),
                 "sequence": outcome.sequence,
                 "manifestDigest": outcome.manifest_digest.to_hex(),
@@ -116,8 +106,8 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
                 "publications": outcome.publications.iter().map(publication_json).collect::<Vec<_>>(),
             }))
         }
-        WorkspaceCmd::Recover { root } => {
-            let mut workspace = Workspace::open(
+        crate::WorkspaceCmd::Recover { root } => {
+            let mut workspace = mneme_store::Workspace::open(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -126,7 +116,7 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             )
             .map_err(store_error)?;
             let report = workspace.recover().map_err(store_error)?;
-            print_json(&json!({
+            print_json(&serde_json::json!({
                 "revision": report.revision.to_hex(),
                 "stagedFilesRemoved": report.staged_files_removed,
                 "orphanBlobsRemoved": report.orphan_blobs_removed,
@@ -134,8 +124,8 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
                 "publications": report.publications.iter().map(publication_json).collect::<Vec<_>>(),
             }))
         }
-        WorkspaceCmd::Publish { root } => {
-            let mut workspace = Workspace::open(
+        crate::WorkspaceCmd::Publish { root } => {
+            let mut workspace = mneme_store::Workspace::open(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -144,12 +134,12 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             )
             .map_err(store_error)?;
             let outcomes = workspace.publish_pending().map_err(store_error)?;
-            print_json(&json!(
+            print_json(&serde_json::json!(
                 outcomes.iter().map(publication_json).collect::<Vec<_>>()
             ))
         }
-        WorkspaceCmd::Barrier { root } => {
-            let mut workspace = Workspace::open(
+        crate::WorkspaceCmd::Barrier { root } => {
+            let mut workspace = mneme_store::Workspace::open(
                 &root,
                 mneme_store::WorkspaceConfig::new(
                     Box::new(mneme_store::SystemClock),
@@ -160,30 +150,32 @@ pub(crate) fn run(command: WorkspaceCmd) -> Result<ExitCode, CliError> {
             let generation = workspace
                 .advance_eligibility_barrier()
                 .map_err(store_error)?;
-            print_json(&json!({ "eligibilityGeneration": generation }))
+            print_json(&serde_json::json!({ "eligibilityGeneration": generation }))
         }
     }
 }
-fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
+fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliError> {
     let document: CommandDocument =
-        serde_json::from_str(text).map_err(|error| CliError::Message(error.to_string()))?;
+        serde_json::from_str(text).map_err(|error| crate::CliError::Message(error.to_string()))?;
     if document.format != COMMAND_FORMAT || document.version != COMMAND_VERSION {
-        return Err(CliError::Message(format!(
+        return Err(crate::CliError::Message(format!(
             "expected {COMMAND_FORMAT} version {COMMAND_VERSION}"
         )));
     }
-    let class = ScopeClass::parse(&document.scope.class).ok_or_else(|| {
-        CliError::Message(format!("unknown scope class {:?}", document.scope.class))
+    let class = mneme_core::ScopeClass::parse(&document.scope.class).ok_or_else(|| {
+        crate::CliError::Message(format!("unknown scope class {:?}", document.scope.class))
     })?;
-    let scope = ScopeId::new(class, document.scope.local)
-        .map_err(|message| CliError::Message(message.to_owned()))?;
-    let base = WorkspaceRevisionId::from_hex(&document.base_revision)
-        .map_err(|message| CliError::Message(message.to_owned()))?;
+    let scope = mneme_core::ScopeId::new(class, document.scope.local)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let base = mneme_core::WorkspaceRevisionId::from_hex(&document.base_revision)
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
     let mut records = Vec::with_capacity(document.records.len());
     for record in document.records {
-        let value = decode_value(&record, &mneme_core::Path::root()).map_err(diagnostic_error)?;
-        let envelope = RecordEnvelope::from_value(&value).map_err(CliError::Diagnostics)?;
-        records.push(RecordDraft {
+        let value = mneme_core::decode_value(&record, &mneme_core::Path::root())
+            .map_err(crate::diagnostic_error)?;
+        let envelope =
+            mneme_core::RecordEnvelope::from_value(&value).map_err(crate::CliError::Diagnostics)?;
+        records.push(mneme_store::RecordDraft {
             schema_version: envelope.schema_version,
             kind: envelope.kind,
             record_id: envelope.record_id,
@@ -195,14 +187,14 @@ fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
     }
     let mut source_blobs = Vec::with_capacity(document.source_blobs.len());
     for blob in document.source_blobs {
-        source_blobs.push(SourceBlobDraft {
+        source_blobs.push(mneme_store::SourceBlobDraft {
             bytes: decode_base64(&blob.bytes, "source blob")?,
-            media_type: Symbol::from(blob.media_type),
+            media_type: mneme_core::Symbol::from(blob.media_type),
         });
     }
     let mut publications = Vec::with_capacity(document.publications.len());
     for publication in document.publications {
-        publications.push(PublicationDraft {
+        publications.push(mneme_store::PublicationDraft {
             path: publication.path,
             expected_previous: publication
                 .expected_previous
@@ -213,12 +205,12 @@ fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
     }
     let mut import_candidates = Vec::with_capacity(document.import_candidates.len());
     for candidate in document.import_candidates {
-        import_candidates.push(ImportCandidateDraft {
+        import_candidates.push(mneme_store::ImportCandidateDraft {
             path: candidate.path,
             bytes: decode_base64(&candidate.bytes, "import candidate")?,
         });
     }
-    Ok(CommitCommand {
+    Ok(mneme_store::CommitCommand {
         base,
         actor: document.actor,
         scope,
@@ -230,12 +222,13 @@ fn parse_command(text: &str) -> Result<CommitCommand, CliError> {
         retention: None,
     })
 }
-fn decode_base64(text: &str, label: &str) -> Result<Vec<u8>, CliError> {
-    base64::decode(text).map_err(|message| CliError::Message(format!("{label}: {message}")))
+fn decode_base64(text: &str, label: &str) -> Result<Vec<u8>, crate::CliError> {
+    mneme_core::base64::decode(text)
+        .map_err(|message| crate::CliError::Message(format!("{label}: {message}")))
 }
-fn parse_raw_digest(text: &str) -> Result<ContentDigest, CliError> {
+fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, crate::CliError> {
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(CliError::Message(
+        return Err(crate::CliError::Message(
             "expected-previous digest must be 64 hexadecimal digits".to_owned(),
         ));
     }
@@ -243,33 +236,35 @@ fn parse_raw_digest(text: &str) -> Result<ContentDigest, CliError> {
     for (index, chunk) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (nibble(chunk[0])? << 4) | nibble(chunk[1])?;
     }
-    ContentDigest::from_parts(
-        HashAlgorithm::Sha256,
-        EncodingProfile::RawBytesV1,
-        ValueBoundary::SourceBytes,
+    mneme_core::ContentDigest::from_parts(
+        mneme_core::HashAlgorithm::Sha256,
+        mneme_core::EncodingProfile::RawBytesV1,
+        mneme_core::ValueBoundary::SourceBytes,
         bytes,
     )
-    .map_err(|message| CliError::Message(message.to_owned()))
+    .map_err(|message| crate::CliError::Message(message.to_owned()))
 }
-fn nibble(byte: u8) -> Result<u8, CliError> {
+fn nibble(byte: u8) -> Result<u8, crate::CliError> {
     match byte {
         b'0'..=b'9' => Ok(byte - b'0'),
         b'a'..=b'f' => Ok(byte - b'a' + 10),
         b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err(CliError::Message(
+        _ => Err(crate::CliError::Message(
             "digest contains a non-hexadecimal character".to_owned(),
         )),
     }
 }
-fn store_error(error: StoreError) -> CliError {
+fn store_error(error: mneme_store::StoreError) -> crate::CliError {
     match error {
-        StoreError::Validation(diagnostics) => CliError::Diagnostics(diagnostics),
-        other => CliError::Message(other.to_string()),
+        mneme_store::StoreError::Validation(diagnostics) => {
+            crate::CliError::Diagnostics(diagnostics)
+        }
+        other => crate::CliError::Message(other.to_string()),
     }
 }
-fn status_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
+fn status_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, crate::CliError> {
     let status = workspace.status().map_err(store_error)?;
-    Ok(json!({
+    Ok(serde_json::json!({
         "revision": status.revision.to_hex(),
         "sequence": status.sequence,
         "eligibilityGeneration": status.eligibility_generation,
@@ -278,13 +273,13 @@ fn status_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
         "pendingPublications": status.pending_publications,
     }))
 }
-fn snapshot_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
+fn snapshot_json(workspace: &mneme_store::Workspace) -> Result<serde_json::Value, crate::CliError> {
     let snapshot = workspace.snapshot().map_err(store_error)?;
     let records: Vec<serde_json::Value> = snapshot
         .records
         .iter()
         .map(|record| {
-            json!({
+            serde_json::json!({
                 "recordId": record.record_id.to_hex(),
                 "revisionId": record.revision_id.to_hex(),
                 "kind": record.kind.symbol(),
@@ -297,7 +292,7 @@ fn snapshot_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
             })
         })
         .collect();
-    Ok(json!({
+    Ok(serde_json::json!({
         "revision": snapshot.revision.to_hex(),
         "sequence": snapshot.sequence,
         "parent": snapshot.parent.map(|revision| revision.to_hex()),
@@ -306,8 +301,8 @@ fn snapshot_json(workspace: &Workspace) -> Result<serde_json::Value, CliError> {
         "records": records,
     }))
 }
-fn publication_json(outcome: &PublicationOutcome) -> serde_json::Value {
-    json!({
+fn publication_json(outcome: &mneme_store::PublicationOutcome) -> serde_json::Value {
+    serde_json::json!({
         "intentId": outcome.intent_id,
         "path": outcome.path,
         "state": outcome.state.as_str(),
@@ -315,9 +310,9 @@ fn publication_json(outcome: &PublicationOutcome) -> serde_json::Value {
         "detail": outcome.detail,
     })
 }
-fn print_json(value: &serde_json::Value) -> Result<ExitCode, CliError> {
+fn print_json(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
     let rendered = serde_json::to_string_pretty(value)
-        .map_err(|error| CliError::Message(error.to_string()))?;
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
     println!("{rendered}");
-    Ok(ExitCode::SUCCESS)
+    Ok(std::process::ExitCode::SUCCESS)
 }

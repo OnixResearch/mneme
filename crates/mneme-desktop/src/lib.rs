@@ -1,7 +1,7 @@
 //! Mneme desktop application model and Rats adapters.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-#![allow(unknown_lints, non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
+#![allow(unknown_lints)]
 
 pub mod design;
 pub mod model;
@@ -13,22 +13,18 @@ pub mod preview;
 /// This is the repeatable native-rendering check used by the acceptance
 /// harness. It returns the content digest of the rendered surface.
 pub fn headless_render_smoke() -> Result<String, String> {
-    use iced::Color;
-    use iced::widget::{column, text};
-    use iced_widgets::headless::HeadlessSurface;
-    use iced_widgets::theme::built_in_iced_themes;
-
-    let themes = built_in_iced_themes().map_err(|error| format!("{error:?}"))?;
+    let themes =
+        iced_widgets::theme::built_in_iced_themes().map_err(|error| format!("{error:?}"))?;
     if themes.is_empty() {
         return Err("Rats theme catalog is empty".to_owned());
     }
-    let mut surface =
-        HeadlessSurface::new(640, 220, Color::WHITE).map_err(|error| format!("{error:?}"))?;
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(640, 220, iced::Color::WHITE)
+        .map_err(|error| format!("{error:?}"))?;
     let capture = surface.render::<()>(
-        column![
-            text("Mneme workspace").size(28),
-            text("DRAFT · source revision · coverage · keyboard focus"),
-            text(format!("Rats themes: {}", themes.len())),
+        iced::widget::column![
+            iced::widget::text("Mneme workspace").size(28),
+            iced::widget::text("DRAFT · source revision · coverage · keyboard focus"),
+            iced::widget::text(format!("Rats themes: {}", themes.len())),
         ]
         .spacing(8)
         .padding(16),
@@ -49,20 +45,17 @@ pub fn headless_render_smoke() -> Result<String, String> {
 /// surfaces must contain visible pixels.
 #[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn themed_render_smoke() -> Result<String, String> {
-    use iced::Color;
-    use iced::widget::{button, column, container, text, text_input};
-    use iced_widgets::headless::HeadlessSurface;
-
     let mut digests = Vec::new();
     for mode in [design::ThemeMode::Dark, design::ThemeMode::Light] {
         let mut surface =
-            HeadlessSurface::new(520, 320, Color::WHITE).map_err(|error| format!("{error:?}"))?;
-        let tree = container(
-            column![
-                text("Mneme").size(24),
-                text_input("Filter notes", ""),
-                button("Save").style(design::primary_button),
-                button("Refresh").style(design::secondary_button),
+            iced_widgets::headless::HeadlessSurface::new(520, 320, iced::Color::WHITE)
+                .map_err(|error| format!("{error:?}"))?;
+        let tree = iced::widget::container(
+            iced::widget::column![
+                iced::widget::text("Mneme").size(24),
+                iced::widget::text_input("Filter notes", ""),
+                iced::widget::button("Save").style(design::primary_button),
+                iced::widget::button("Refresh").style(design::secondary_button),
                 design::badge("COMMITTED", design::Role::Success),
             ]
             .spacing(10),

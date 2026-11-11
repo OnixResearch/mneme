@@ -1,5 +1,5 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
-#![allow(no_unwrap, unbounded_collection_growth)] // test/fixture code fails by panic, not a production path
+#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
 
 use serde::{Deserialize, Serialize};
 
@@ -1459,7 +1459,11 @@ impl WorkspaceController {
             return Err(UiError::Denied);
         }
         let mut details = std::collections::BTreeMap::new();
+        let max_details = assertion.evidence.len();
         for evidence_id in &assertion.evidence {
+            if details.len() >= max_details {
+                break;
+            }
             let evidence = match view.evidence(*evidence_id) {
                 Ok(evidence) => evidence,
                 Err(error) => {
@@ -1819,12 +1823,12 @@ impl WorkspaceController {
         let verified_ids = verified_ids
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
-        let mut planned = Vec::new();
-        let mut attempts = Vec::new();
-        let mut observations = Vec::new();
-        let mut outcomes = Vec::new();
-        let mut other = Vec::new();
-        let mut unresolved_attempts = Vec::new();
+        let mut planned = Vec::with_capacity(episode_ids.len());
+        let mut attempts = Vec::with_capacity(episode_ids.len());
+        let mut observations = Vec::with_capacity(episode_ids.len());
+        let mut outcomes = Vec::with_capacity(episode_ids.len());
+        let mut other = Vec::with_capacity(episode_ids.len());
+        let mut unresolved_attempts = Vec::with_capacity(episode_ids.len());
         for episode_id in episode_ids {
             let episode = view.episode(episode_id)?;
             if episode.record.scope != self.scope {
@@ -2053,12 +2057,11 @@ fn require_document_scope(
     Ok(snapshot)
 }
 
-#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn project_entities(
     snapshot: &mneme_store::Snapshot,
     scope: &mneme_core::ScopeId,
 ) -> Vec<ProjectedEntity> {
-    let mut entities = Vec::new();
+    let mut entities = Vec::with_capacity(snapshot.records.len());
     for record in snapshot
         .records
         .iter()
@@ -2179,7 +2182,7 @@ fn build_table_page(
         kind: TableColumnKind::BoundDocuments,
     });
 
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(snapshot.records.len());
     for record in snapshot
         .records
         .iter()
@@ -2462,7 +2465,7 @@ fn build_graph_page(
         }
     }
 
-    let mut relations = Vec::new();
+    let mut relations = Vec::with_capacity(snapshot.records.len());
     let mut adjacency: std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>> =
         std::collections::BTreeMap::new();
     let mut ignored_non_entity_relations = 0;
@@ -2490,8 +2493,8 @@ fn build_graph_page(
     let mut included = std::collections::BTreeSet::from([root.record_id]);
     let mut depths = std::collections::BTreeMap::from([(root.record_id, 0usize)]);
     let mut queue = std::collections::VecDeque::from([(root.record_id, 0usize)]);
-    let mut edges: std::collections::BTreeMap<mneme_core::RecordId, GraphEdge> =
-        std::collections::BTreeMap::new();
+    let mut edges: std::collections::HashMap<mneme_core::RecordId, GraphEdge> =
+        std::collections::HashMap::with_capacity(max_edges);
     let mut is_node_limit_reached = false;
     let mut is_edge_limit_reached = false;
     let mut is_depth_limit_reached = false;
@@ -2533,6 +2536,10 @@ fn build_graph_page(
                 .get("properties")
                 .cloned()
                 .unwrap_or_else(|| mneme_core::Value::dictionary([]));
+            if edges.len() >= max_edges {
+                is_edge_limit_reached = true;
+                continue;
+            }
             edges.insert(
                 relation.record_id,
                 GraphEdge {
@@ -2630,9 +2637,8 @@ fn source_snippets(source: &str) -> Vec<String> {
         .collect()
 }
 
-#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn diagnostics(source: &str) -> Vec<String> {
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(source.lines().count());
     if let Err(diagnostics) = mneme_doc::asciidoc::parse_header(source) {
         output.extend(diagnostics.into_iter().map(|diagnostic| {
             format!(
