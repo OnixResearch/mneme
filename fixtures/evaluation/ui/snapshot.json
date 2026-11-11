@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/snapshot",
+  "cases": [
+    { "id": "snapshot-metadata-and-projection", "expect": "snapshot-metadata-and-projection" },
+    { "id": "cross-scope-read-denied", "expect": "cross-scope-read-denied" }
+  ]
+}

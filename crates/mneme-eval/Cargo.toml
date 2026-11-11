@@ -14,6 +14,7 @@ mneme-datalog.workspace = true
 mneme-recall.workspace = true
 mneme-api.workspace = true
 mneme-doc.workspace = true
+mneme-desktop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

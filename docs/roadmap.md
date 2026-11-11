@@ -21,7 +21,7 @@ inventory is [plan.json](plan.json).
 | [add-datalog-views](../openspec/changes/archive/2026-11-10-add-datalog-views/proposal.md) | `datalog-views` | `add-canonical-workspace`, `add-evidence-memory` | 2 |
 | [add-hybrid-recall](../openspec/changes/archive/2026-11-10-add-hybrid-recall/proposal.md) | `memory-retrieval` | `add-evidence-memory`, `add-datalog-views` | 2 |
 | [add-agent-memory-api](../openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | `agent-memory-api` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 3 |
-| [add-workspace-ui](../openspec/changes/add-workspace-ui/proposal.md) | `workspace-interface` | `add-asciidoc-documents`, `add-datalog-views`, `add-hybrid-recall` | 3 |
+| [add-workspace-ui](../openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | `workspace-interface` | `add-asciidoc-documents`, `add-datalog-views`, `add-hybrid-recall` | 3 |
 | [add-memory-consolidation](../openspec/changes/add-memory-consolidation/proposal.md) | `memory-consolidation` | `add-evidence-memory`, `add-hybrid-recall`, `add-retention-and-retraction` | 4 |
 | [add-prolog-reasoning](../openspec/changes/add-prolog-reasoning/proposal.md) | `prolog-reasoning` | `add-datalog-views`, `add-agent-memory-api` | 5, optional |
 
@@ -77,11 +77,10 @@ including partial/timeout behavior. No embeddings or Prolog are required.
 
 ## Phase 3: agent and human interfaces
 
-The versioned CLI/MCP command contract is implemented. The native Rats/Iced
-desktop has its local source, property, binding, draft, and commit slice
-(tasks 1.1–1.5); the shared revision/scope browsing, tables, graph, evidence
-inspection, proposal, checkpoint, and accessibility work remains open, so the
-phase exit evidence is not met.
+The versioned CLI/MCP command contract and the native Rats/Iced desktop workspace
+are implemented; `add-workspace-ui` is archived after its acceptance suites
+passed. The phase still requires the documented cross-interface exit evidence
+sequence, so it is not claimed complete here.
 
 Complete the versioned CLI/MCP command contract and add the source editor,
 properties, tables, graph and explanation UI using the selected Rats native

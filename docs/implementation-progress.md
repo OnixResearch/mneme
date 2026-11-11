@@ -948,6 +948,33 @@ Next concrete action: add the required `ui/snapshot`, `ui/edit`, `ui/evidence`,
 and `ui/render` acceptance suites, run strict acceptance, then archive
 `add-workspace-ui` and update the implementation plan/coverage links.
 
+## Workspace UI acceptance and archive: 2026-11-11
+
+Added the four required workspace-interface acceptance suites and registered
+them in the evaluation harness:
+
+- `ui/snapshot` — metadata, scope, projection, cross-scope denial;
+- `ui/edit` — draft save/reopen, stale conflict retention, property edit
+  preserving source;
+- `ui/evidence` — claim evidence spans/revisions, pruning retaining the claim,
+  explicit forget;
+- `ui/render` — real headless Iced/Rats rendering through the desktop library.
+
+The development acceptance run reports `workspace-interface: passed` with 9 UI
+cases (2 snapshot, 3 edit, 3 evidence, 1 render), and 119 total passed cases with
+zero UI failures. Strict acceptance remains incomplete only for the still
+unimplemented consolidation, Prolog, and evaluation capabilities.
+
+`npx --no-install openspec archive add-workspace-ui --yes --json` archived the
+change as `openspec/changes/archive/2026-11-11-add-workspace-ui` and populated
+`openspec/specs/workspace-interface/spec.md`. `docs/plan.json` now records
+`status: implemented` with that exact archive path. README, roadmap, coverage,
+and evaluation links were repaired.
+
+Remaining repository work is outside this change: consolidation, bounded
+Prolog, and the evaluation activation/baselines/reporting suites. The plan
+remains `active` until those capabilities are complete.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

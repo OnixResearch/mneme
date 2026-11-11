@@ -541,9 +541,12 @@ transport, reuse, and operation limits.
 | Resume is read-only and separates attempts/outcomes | checkpoint view | resume and vertical-slice tests | passed |
 | Forget reports logical and physical progress honestly | retention delegation and receipt | forget and retention tests | passed |
 
-## Workspace interface (`add-workspace-ui`, partial)
+## Workspace interface (`add-workspace-ui`, archived)
 
-The change remains active; the local editing slice (tasks 1.1–1.5), shared
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-workspace-ui`; the baseline is
+[`openspec/specs/workspace-interface/spec.md`](../openspec/specs/workspace-interface/spec.md).
+The local editing slice (tasks 1.1–1.5), shared
 revision/scope/erasure state (task 2.1), bounded entity table (task 2.2),
 bounded entity graph (task 2.3), claim/evidence inspection (task 2.4),
 proposal decisions (task 3.1), checkpoint/resume context (task 3.2), recall
@@ -554,23 +557,23 @@ foundation, Nix source pin, native smoke, draft storage, and limitations.
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Source editor and preview distinguish drafts from commits | persisted drafts outside the workspace, revision/generation status, plain-text preview | `draft_survives_restart_without_becoming_committed_source`, `invalid_draft_keeps_diagnostics_and_committed_state` | partial |
-| Properties have explicit editing authority | typed edit/remove controls; unsupported values read-only | `property_edit_preserves_source_and_revalidates_stale_selection`, `unsupported_values_are_read_only_and_render_as_typed_data` | partial |
-| Mutations preserve intent and surface conflicts | persistent idempotency keys, external-edit refusal, post-commit outcome recovery | `save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit`, `accepted_revision_survives_post_commit_fault` | partial |
-| UI intents revalidate canonical authority | canonical/component IDs remain distinct; stale revision/generation rejected before intents | `generation_change_invalidates_a_live_projection_selection`, `binding_change_is_an_explicit_source_edit_not_a_property_edit` | partial |
-| Views respect revision and current access policy | revision/scope/schema/rule/index/generation metadata; scoped document/source loading; preview/row/snippet invalidation and unavailable state | `opening_a_document_outside_the_view_scope_is_denied`, `erasure_invalidates_cached_preview_rows_and_snippets`, `view_metadata` assertions | partial: document, table, graph, and claim/evidence panels |
-| Tables distinguish authored and derived values | bounded typed table with stable IDs, filter/sort/paging, explicit property mappings, computed read-only column, page-local ordering label | `table_pages_sorts_and_labels_loaded_order_as_page_local`, `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`, `table_panel_renders_bounded_rows_and_computed_cells` | partial: no grouping or selectable columns |
-| Graphs are bounded provenance views | BFS entity graph with node/edge/depth bounds, stable IDs, relation provenance, node documents/assertions/evidence, truncation flags, non-existence disclaimer | `graph_bounds_nodes_and_depth_without_claiming_absent_edges`, `graph_panel_renders_nodes_edges_and_coverage` | partial: canonical relations only; Datalog-derived edges remain separate |
-| Evidence and claim status remain inspectable | claim lifecycle/stance/origin, valid vs recorded time, decisions, exact source revision/span, retained excerpts, unavailable source states, deduplicated ancestry, corroboration, derivations, scope checks, explicit forgotten state | `claim_inspector_reports_times_spans_and_deduplicated_ancestry`, `claim_inspector_distinguishes_source_pruning_and_explicit_forget`, `claim_inspector_shows_retraction_separately_from_missing_source`, `inspector_panel_renders_times_status_and_corroboration` | partial: claim-centric; no historical revision browser |
-| Proposals and task checkpoints are not completed work | read-only proposal view with proposed change, evidence/base revision/affected entity/validation; explicit deterministic accept or retract; stale inspection conflicts without mutation | `proposal_inspection_does_not_mutate_and_accept_is_explicit`, `proposal_reject_is_explicit_and_retains_the_retracted_claim`, `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation` | partial: separate proposal and read-only checkpoint workflows |
-| Checkpoint and resume context | read-only checkpoint list with goal/state/revisions; planned, attempted, observed, outcome, other and verified separation; unresolved-attempt warning; no execution path | `checkpoint_resume_separates_states_and_never_executes_an_attempt`, `checkpoint_panel_renders_uncertain_attempts_without_execution` | partial: no external environment reconstruction |
-| Execution status separate from result coverage | async lexical recall runner; explicit running/complete/partial/timeout/cancelled/failed status; served revision, exhaustive, absence, truncation, omissions, modes, top-k candidates; cancel token; superseded responses retained with own labels | `recall_session_suppresses_stale_responses_and_cancels_active_work`, `recall_panel_renders_timeout_and_coverage_separately` | partial: fixed 500 ms UI budget and transient UI-session history |
-| Core interactions are keyboard operable without color or pointer | stable focus IDs and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`, `return_to_result_clears_evidence_and_sets_focus_target`, panel render tests | partial: native screen-reader/accessibility tree unsupported by pinned Iced |
+| Source editor and preview distinguish drafts from commits | persisted drafts outside the workspace, revision/generation status, plain-text preview | `draft_survives_restart_without_becoming_committed_source`, `invalid_draft_keeps_diagnostics_and_committed_state` | passed with documented limits |
+| Properties have explicit editing authority | typed edit/remove controls; unsupported values read-only | `property_edit_preserves_source_and_revalidates_stale_selection`, `unsupported_values_are_read_only_and_render_as_typed_data` | passed with documented limits |
+| Mutations preserve intent and surface conflicts | persistent idempotency keys, external-edit refusal, post-commit outcome recovery | `save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit`, `accepted_revision_survives_post_commit_fault` | passed with documented limits |
+| UI intents revalidate canonical authority | canonical/component IDs remain distinct; stale revision/generation rejected before intents | `generation_change_invalidates_a_live_projection_selection`, `binding_change_is_an_explicit_source_edit_not_a_property_edit` | passed with documented limits |
+| Views respect revision and current access policy | revision/scope/schema/rule/index/generation metadata; scoped document/source loading; preview/row/snippet invalidation and unavailable state | `opening_a_document_outside_the_view_scope_is_denied`, `erasure_invalidates_cached_preview_rows_and_snippets`, `view_metadata` assertions | passed with documented limits |
+| Tables distinguish authored and derived values | bounded typed table with stable IDs, filter/sort/paging, explicit property mappings, computed read-only column, page-local ordering label | `table_pages_sorts_and_labels_loaded_order_as_page_local`, `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`, `table_panel_renders_bounded_rows_and_computed_cells` | passed with documented limits |
+| Graphs are bounded provenance views | BFS entity graph with node/edge/depth bounds, stable IDs, relation provenance, node documents/assertions/evidence, truncation flags, non-existence disclaimer | `graph_bounds_nodes_and_depth_without_claiming_absent_edges`, `graph_panel_renders_nodes_edges_and_coverage` | passed with documented limits |
+| Evidence and claim status remain inspectable | claim lifecycle/stance/origin, valid vs recorded time, decisions, exact source revision/span, retained excerpts, unavailable source states, deduplicated ancestry, corroboration, derivations, scope checks, explicit forgotten state | `claim_inspector_reports_times_spans_and_deduplicated_ancestry`, `claim_inspector_distinguishes_source_pruning_and_explicit_forget`, `claim_inspector_shows_retraction_separately_from_missing_source`, `inspector_panel_renders_times_status_and_corroboration` | passed with documented limits |
+| Proposals and task checkpoints are not completed work | read-only proposal view with proposed change, evidence/base revision/affected entity/validation; explicit deterministic accept or retract; stale inspection conflicts without mutation | `proposal_inspection_does_not_mutate_and_accept_is_explicit`, `proposal_reject_is_explicit_and_retains_the_retracted_claim`, `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation` | passed with documented limits |
+| Checkpoint and resume context | read-only checkpoint list with goal/state/revisions; planned, attempted, observed, outcome, other and verified separation; unresolved-attempt warning; no execution path | `checkpoint_resume_separates_states_and_never_executes_an_attempt`, `checkpoint_panel_renders_uncertain_attempts_without_execution` | passed with documented limits |
+| Execution status separate from result coverage | async lexical recall runner; explicit running/complete/partial/timeout/cancelled/failed status; served revision, exhaustive, absence, truncation, omissions, modes, top-k candidates; cancel token; superseded responses retained with own labels | `recall_session_suppresses_stale_responses_and_cancels_active_work`, `recall_panel_renders_timeout_and_coverage_separately` | passed with documented limits |
+| Core interactions are keyboard operable without color or pointer | stable focus IDs and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`, `return_to_result_clears_evidence_and_sets_focus_target`, panel render tests | passed with documented limits |
 
 The native package builds with `nix build --no-link .#default`. Native
-screen-reader support remains unsupported by the pinned Iced release. The change is not
-archived, and strict acceptance still reports
-the `ui/*` suites unimplemented.
+screen-reader support remains unsupported by the pinned Iced release. The
+archived `ui/*` suites pass; strict acceptance remains incomplete only for
+consolidation, Prolog, and evaluation.
 
 ## Capabilities not yet implemented
 
@@ -581,10 +584,9 @@ suites are listed in [`acceptance/required-capabilities.json`](../acceptance/req
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
-datalog-views, memory-retrieval, agent-memory-api, and document-authoring
-capabilities are archived; the remaining fully unimplemented active
-capabilities are listed below. `add-workspace-ui` is active and partially
-implemented above, so its `ui/*` suites are still absent from this table.
+datalog-views, memory-retrieval, agent-memory-api, document-authoring, and
+workspace-interface capabilities are archived; the remaining fully
+unimplemented active capabilities are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
@@ -715,3 +717,13 @@ the unimplemented `ui/*` acceptance suites.
 | Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window with keyboard focus/status help; stopped after capture |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
 | `nix build --no-link .#default` | passed: native `mneme-0.1.0` package with keyboard/focus accessibility |
+
+## Verification log (2026-11-11 workspace-interface acceptance)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report /tmp/ui-acceptance-report.json --allow-incomplete` | `workspace-interface` passed; `ui/snapshot` 2, `ui/edit` 3, `ui/evidence` 3, `ui/render` 1 cases passed; totals 119 passed, 0 failed, 0 unimplemented |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 258 tests |
+| `nix flake check --no-write-lock-file` | passed after staging the archive and acceptance fixtures |
+| `nix build --no-link .#default` | passed: native package with the UI acceptance harness |
+| strict acceptance | 119 cases pass; exit 1 only because consolidation, Prolog, and evaluation capabilities remain unimplemented |

@@ -1,10 +1,11 @@
-# Desktop UI evaluation and local editing slice
+# Desktop UI evaluation
 
-Status: 2026-11-11. This document evaluates the foundation for
-`add-workspace-ui` and records the implemented local editing slice. The change
-is still active: tables, graphs, claim/evidence inspectors, proposals,
-checkpoints, execution status, and complete accessibility behavior in tasks 2
-and 3 are not implemented or verified.
+Status: 2026-11-11. `add-workspace-ui` is implemented, its `ui/*` acceptance
+suites pass, and it is archived as
+`openspec/changes/archive/2026-11-11-add-workspace-ui`. This document records
+the evaluated foundation, all implemented slices, and the remaining explicit
+limitations (notably the pinned Iced release's lack of a native accessibility
+tree).
 
 ## Foundation choice
 

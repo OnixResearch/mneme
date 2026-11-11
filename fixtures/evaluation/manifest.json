@@ -3,6 +3,30 @@
   "version": 1,
   "fixtures": [
     {
+      "id": "ui-snapshot",
+      "suite": "ui/snapshot",
+      "path": "ui/snapshot.json",
+      "description": "Desktop snapshot metadata, scope, and projection."
+    },
+    {
+      "id": "ui-edit",
+      "suite": "ui/edit",
+      "path": "ui/edit.json",
+      "description": "Desktop drafts, conflicts, and property editing."
+    },
+    {
+      "id": "ui-evidence",
+      "suite": "ui/evidence",
+      "path": "ui/evidence.json",
+      "description": "Desktop claim evidence, pruning, and forget states."
+    },
+    {
+      "id": "ui-render",
+      "suite": "ui/render",
+      "path": "ui/render.json",
+      "description": "Headless Iced/Rats rendering smoke."
+    },
+    {
       "id": "typed-records-transport",
       "suite": "typed-records/transport",
       "path": "typed-records/transport.json",

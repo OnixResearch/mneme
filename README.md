@@ -8,7 +8,7 @@ workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
 **Status: typed records, durable workspace, evidence memory, retention, Datalog,
-recall, agent API, document authoring, and a native local-editing desktop slice
+recall, agent API, document authoring, and the native Rats/Iced desktop workspace
 implemented.** The versioned record contract, SQLite/blob
 workspace coordinator, attributed evidence/belief policy, scoped retention
 barriers and cleanup, source-first document adapter with safe preview, bounded
@@ -17,10 +17,9 @@ scaffold exist in Rust. The `mneme` CLI records and inspects a
 durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
-`memory-retrieval`, `agent-memory-api`, and `document-authoring` changes are
-implemented and archived; the evaluation change has its scaffold,
-`add-workspace-ui` has its local editing slice but remains active, and
-consolidation and Prolog reasoning remain unimplemented.
+`memory-retrieval`, `agent-memory-api`, `document-authoring`, and
+`add-workspace-ui` changes are implemented and archived; the evaluation change
+has its scaffold, and consolidation and Prolog reasoning remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -85,7 +84,7 @@ open.
 | [add-prolog-reasoning](openspec/changes/add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
 | [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
 | [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
-| [add-workspace-ui](openspec/changes/add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
+| [add-workspace-ui](openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
 | [add-memory-evaluation](openspec/changes/add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
 Implemented baselines are
@@ -139,15 +138,16 @@ cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune --scope proje
 cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
 cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
 cargo run -p mneme-cli -- eval run --allow-incomplete
-cargo run -p mneme-desktop -- --workspace /tmp/mneme-workspace --document-id <document-id>
+cargo run -p mneme-desktop -- --workspace /tmp/mneme-workspace --document <document-id>
 ```
 
 These commands implement typed-record transport/validation/content identity, the
 durable commit/read/recovery path, attributed evidence/belief explanation,
 scoped retention planning/cleanup, and source-first document import/preview.
-The desktop command opens the native local source/property editor; tables,
-graphs, evidence inspectors, proposals, and checkpoint views remain active
-workspace-UI tasks. Prolog reasoning is also still active.
+The desktop command opens the native workspace with source/property editing,
+bounded tables and graphs, claim/evidence inspection, proposal decisions,
+checkpoint/resume context, cancellable recall, and keyboard shortcuts. Prolog
+reasoning remains active.
 
 Optional direnv integration is supplied by `.envrc`; enable it with `direnv allow`
 if you use direnv. See the [development guide](development.md) for checks,

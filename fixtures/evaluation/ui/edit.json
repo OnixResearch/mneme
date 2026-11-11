@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/edit",
+  "cases": [
+    { "id": "draft-save-and-reopen", "expect": "draft-save-and-reopen" },
+    { "id": "stale-draft-conflict", "expect": "stale-draft-conflict" },
+    { "id": "property-edit-preserves-source", "expect": "property-edit-preserves-source" }
+  ]
+}

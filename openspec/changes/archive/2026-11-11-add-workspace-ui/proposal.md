@@ -30,8 +30,8 @@ The application will need a local window, UI state management, source editing an
 
 ## Dependencies
 
-- [Document authoring](../archive/2026-11-10-add-asciidoc-documents/proposal.md) supplies exact source editing, binding, includes, safe preview, and diagnostics.
-- [Datalog views](../archive/2026-11-10-add-datalog-views/proposal.md) supplies relational and derived views as they become available.
-- [Memory retrieval](../archive/2026-11-10-add-hybrid-recall/proposal.md) supplies bounded scoped search and query envelopes.
-- [Workspace transactions](../archive/2026-11-10-add-canonical-workspace/proposal.md) supplies conflicts and commit receipts.
-- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md) and [agent memory API](../archive/2026-11-10-add-agent-memory-api/proposal.md) enable later evidence, proposal, and task views; they do not block the first source-editing slice.
+- [Document authoring](../2026-11-10-add-asciidoc-documents/proposal.md) supplies exact source editing, binding, includes, safe preview, and diagnostics.
+- [Datalog views](../2026-11-10-add-datalog-views/proposal.md) supplies relational and derived views as they become available.
+- [Memory retrieval](../2026-11-10-add-hybrid-recall/proposal.md) supplies bounded scoped search and query envelopes.
+- [Workspace transactions](../2026-11-10-add-canonical-workspace/proposal.md) supplies conflicts and commit receipts.
+- [Evidence memory](../2026-11-10-add-evidence-memory/proposal.md) and [agent memory API](../2026-11-10-add-agent-memory-api/proposal.md) enable later evidence, proposal, and task views; they do not block the first source-editing slice.

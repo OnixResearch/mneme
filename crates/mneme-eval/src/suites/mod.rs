@@ -18,6 +18,7 @@ pub mod evidence;
 pub mod recall;
 pub mod retention;
 pub mod typed_records;
+pub mod ui;
 pub mod workspace;
 
 /// A registered suite runner.
@@ -60,6 +61,10 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("api/cli", api::cli),
     ("api/mcp", api::mcp),
     ("api/errors", api::errors),
+    ("ui/snapshot", ui::snapshot),
+    ("ui/edit", ui::edit),
+    ("ui/evidence", ui::evidence),
+    ("ui/render", ui::render),
 ];
 
 /// Find a runner by suite id.

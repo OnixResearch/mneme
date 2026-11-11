@@ -117,7 +117,8 @@
         "add-datalog-views",
         "add-hybrid-recall"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-11-add-workspace-ui"
     },
     {
       "id": "add-memory-evaluation",

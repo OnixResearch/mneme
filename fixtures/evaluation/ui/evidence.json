@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/evidence",
+  "cases": [
+    { "id": "claim-inspector-evidence-spans", "expect": "claim-inspector-evidence-spans" },
+    { "id": "pruned-source-keeps-claim", "expect": "pruned-source-keeps-claim" },
+    { "id": "forget-is-explicit", "expect": "forget-is-explicit" }
+  ]
+}

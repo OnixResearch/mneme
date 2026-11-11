@@ -1,0 +1,8 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/render",
+  "cases": [
+    { "id": "headless-render-smoke", "expect": "headless-render-smoke" }
+  ]
+}
