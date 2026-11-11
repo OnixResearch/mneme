@@ -2259,6 +2259,8 @@ Eighth pass: split the remaining evidence/datalog/recall/typedrecord/prolog/rete
 
 Ninth pass: split the eval retention/typed-record/prolog/workspace/consolidation/baseline/evaluation/continuation/reporting state machines into named case helpers, and extracted 29 desktop `update` message handlers into named functions. 188 scoped structural exceptions remain; `update` itself still exceeds the 70-line limit.
 
+Tenth pass: named 29 desktop message handlers and compacted `update` dispatch to one-line handler calls; `update` remains a documented `function_length` exception at 172 lines. 188 scoped exceptions remain.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps

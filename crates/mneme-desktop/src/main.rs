@@ -936,151 +936,158 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
     }
 }
 
-#[allow(unknown_lints, function_length, no_recursion)] // update dispatches across the full message state machine
+#[allow(unknown_lints, function_length, no_recursion)] // update routes the full message state machine
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
-        Message::Keyboard(event) => {
-            if let Some(value) = handle_keyboard(state, event) {
-                return value;
-            }
+        Message::Keyboard(event) => handle_keyboard(state, event).unwrap_or_else(Task::none),
+        Message::Focus(target) => handle_focus_target(state, target).unwrap_or_else(Task::none),
+        Message::FocusNext(forward) => handle_focus_next(state, forward).unwrap_or_else(Task::none),
+        Message::ReturnToResult => handle_return_to_result(state).unwrap_or_else(Task::none),
+        Message::GraphFilter(filter) => {
+            state.graph_filter = filter;
+            Task::none()
         }
-        Message::Focus(target) => {
-            if let Some(value) = handle_focus_target(state, target) {
-                return value;
-            }
+        Message::GraphNextNode => {
+            select_graph_node(state, true);
+            Task::none()
         }
-        Message::FocusNext(forward) => {
-            if let Some(value) = handle_focus_next(state, forward) {
-                return value;
-            }
+        Message::GraphPrevNode => {
+            select_graph_node(state, false);
+            Task::none()
         }
-        Message::ReturnToResult => {
-            if let Some(value) = handle_return_to_result(state) {
-                return value;
-            }
+        Message::TableNextCell => {
+            move_table_cell(state, true);
+            Task::none()
         }
-        Message::GraphFilter(filter) => state.graph_filter = filter,
-        Message::GraphNextNode => select_graph_node(state, true),
-        Message::GraphPrevNode => select_graph_node(state, false),
-        Message::TableNextCell => move_table_cell(state, true),
-        Message::TablePrevCell => move_table_cell(state, false),
-        Message::InspectSelectedResult => {
-            if let Some(value) = handle_inspect_selected(state) {
-                return value;
-            }
+        Message::TablePrevCell => {
+            move_table_cell(state, false);
+            Task::none()
         }
+        Message::InspectSelectedResult => handle_inspect_selected(state).unwrap_or_else(Task::none),
         Message::NoteFilter(text) => {
             handle_note_filter(state, text);
+            Task::none()
         }
-        Message::NewNoteTitle(title) => state.new_note_title = title,
-        Message::CreateNote => {
-            if let Some(value) = handle_create_note(state) {
-                return value;
-            }
+        Message::NewNoteTitle(title) => {
+            state.new_note_title = title;
+            Task::none()
         }
-        Message::OpenNote(document) => match state.load_note(document) {
-            Ok(()) => {
-                let title = state
-                    .controller
-                    .as_ref()
-                    .map(|controller| controller.state().title.clone())
-                    .unwrap_or_else(|| document.to_hex());
-                state.message = format!("opened \"{title}\"");
-                state.focus_status = "focus: source editor".to_owned();
-                return operation::focus(FocusTarget::Editor.id());
-            }
-            Err(error) => state.message = error.to_string(),
-        },
-        Message::OpenLink(target) => match state.resolve_link(&target) {
-            Ok(document) => return update(state, Message::OpenNote(document)),
-            Err(message) => state.message = message,
-        },
-        Message::TogglePreview => {
-            if let Some(value) = handle_toggle_preview(state) {
-                return value;
-            }
+        Message::CreateNote => handle_create_note(state).unwrap_or_else(Task::none),
+        Message::OpenNote(document) => open_note(state, document),
+        Message::OpenLink(target) => open_link(state, target),
+        Message::TogglePreview => handle_toggle_preview(state).unwrap_or_else(Task::none),
+        Message::SetContextTab(tab) => {
+            state.context_tab = tab;
+            Task::none()
         }
-        Message::SetContextTab(tab) => state.context_tab = tab,
-        Message::ToggleArchived => state.show_archived = !state.show_archived,
-        Message::ToggleTheme => state.dark = !state.dark,
-        Message::SearchNotes => {
-            if let Some(value) = handle_search_notes(state) {
-                return value;
-            }
+        Message::ToggleArchived => {
+            state.show_archived = !state.show_archived;
+            Task::none()
         }
-        Message::RenameTitle(title) => state.rename_title = title,
-        Message::RenamePath(path) => state.rename_path = path,
-        Message::RenameNote => apply_note_settings(state, NoteSettingsAction::Rename),
-        Message::ArchiveNote => apply_note_settings(state, NoteSettingsAction::Archive),
-        Message::RestoreNote => apply_note_settings(state, NoteSettingsAction::Restore),
+        Message::ToggleTheme => {
+            state.dark = !state.dark;
+            Task::none()
+        }
+        Message::SearchNotes => handle_search_notes(state).unwrap_or_else(Task::none),
+        Message::RenameTitle(title) => {
+            state.rename_title = title;
+            Task::none()
+        }
+        Message::RenamePath(path) => {
+            state.rename_path = path;
+            Task::none()
+        }
+        Message::RenameNote => {
+            apply_note_settings(state, NoteSettingsAction::Rename);
+            Task::none()
+        }
+        Message::ArchiveNote => {
+            apply_note_settings(state, NoteSettingsAction::Archive);
+            Task::none()
+        }
+        Message::RestoreNote => {
+            apply_note_settings(state, NoteSettingsAction::Restore);
+            Task::none()
+        }
         Message::Edit(action) => {
             handle_edit(state, action);
+            Task::none()
         }
         Message::Save => {
             handle_save(state);
+            Task::none()
         }
         Message::Refresh => {
             handle_refresh(state);
+            Task::none()
         }
         Message::Revalidate => {
             handle_revalidate(state);
+            Task::none()
         }
-        Message::PropertyName(name) => state.property_name = name,
-        Message::PropertyValue(value) => state.property_value = value,
-        Message::CommitProperty => {
-            if let Some(value) = handle_commit_property(state) {
-                return value;
-            }
+        Message::PropertyName(name) => {
+            state.property_name = name;
+            Task::none()
         }
-        Message::ClearBinding => {
-            if let Some(value) = handle_clear_binding(state) {
-                return value;
-            }
+        Message::PropertyValue(value) => {
+            state.property_value = value;
+            Task::none()
         }
+        Message::CommitProperty => handle_commit_property(state).unwrap_or_else(Task::none),
+        Message::ClearBinding => handle_clear_binding(state).unwrap_or_else(Task::none),
         Message::TableFilter(text) => {
             handle_table_filter(state, text);
+            Task::none()
         }
         Message::TableSort(column) => {
             handle_table_sort(state, column);
+            Task::none()
         }
         Message::TablePrev => {
             handle_table_prev(state);
+            Task::none()
         }
         Message::TableNext => {
             handle_table_next(state);
+            Task::none()
         }
         Message::TableCell { row, column } => {
             handle_table_cell(state, row, column);
+            Task::none()
         }
-        Message::TableValue(value) => state.table_value = value,
-        Message::CommitTableCell => {
-            if let Some(value) = handle_commit_table_cell(state) {
-                return value;
-            }
+        Message::TableValue(value) => {
+            state.table_value = value;
+            Task::none()
         }
+        Message::CommitTableCell => handle_commit_table_cell(state).unwrap_or_else(Task::none),
         Message::GraphNode(node) => {
             handle_graph_node(state, node);
+            Task::none()
         }
         Message::GraphEdge(edge) => {
             handle_graph_edge(state, edge);
+            Task::none()
         }
         Message::InspectClaim(claim) => {
             handle_inspect_claim(state, claim);
+            Task::none()
         }
         Message::InspectEvidence(evidence) => {
             handle_inspect_evidence(state, evidence);
+            Task::none()
         }
         Message::InspectCheckpoint(checkpoint) => {
             handle_inspect_checkpoint(state, checkpoint);
+            Task::none()
         }
-        Message::RecallQuery(query) => state.recall_query = query,
-        Message::RunRecall => {
-            if let Some(value) = handle_run_recall(state) {
-                return value;
-            }
+        Message::RecallQuery(query) => {
+            state.recall_query = query;
+            Task::none()
         }
+        Message::RunRecall => handle_run_recall(state).unwrap_or_else(Task::none),
         Message::CancelRecall => {
             handle_cancel_recall(state);
+            Task::none()
         }
         Message::RecallFinished {
             query_id,
@@ -1088,12 +1095,50 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             result,
         } => {
             handle_recall_finished(state, query_id, query, result);
+            Task::none()
         }
-        Message::ProposalRationale(rationale) => state.proposal_rationale = rationale,
-        Message::AcceptProposal => decide_proposal(state, true),
-        Message::RejectProposal => decide_proposal(state, false),
+        Message::ProposalRationale(rationale) => {
+            state.proposal_rationale = rationale;
+            Task::none()
+        }
+        Message::AcceptProposal => {
+            decide_proposal(state, true);
+            Task::none()
+        }
+        Message::RejectProposal => {
+            decide_proposal(state, false);
+            Task::none()
+        }
     }
-    Task::none()
+}
+
+fn open_note(state: &mut State, document: mneme_core::RecordId) -> Task<Message> {
+    match state.load_note(document) {
+        Ok(()) => {
+            let title = state
+                .controller
+                .as_ref()
+                .map(|controller| controller.state().title.clone())
+                .unwrap_or_else(|| document.to_hex());
+            state.message = format!("opened \"{title}\"");
+            state.focus_status = "focus: source editor".to_owned();
+            operation::focus(FocusTarget::Editor.id())
+        }
+        Err(error) => {
+            state.message = error.to_string();
+            Task::none()
+        }
+    }
+}
+
+fn open_link(state: &mut State, target: String) -> Task<Message> {
+    match state.resolve_link(&target) {
+        Ok(document) => update(state, Message::OpenNote(document)),
+        Err(message) => {
+            state.message = message;
+            Task::none()
+        }
+    }
 }
 
 fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<Task<Message>> {
