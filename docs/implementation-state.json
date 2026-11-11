@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "status": "complete",
-  "updatedAt": "2026-11-11T23:28:38.615Z",
+  "updatedAt": "2026-11-11T23:37:28.692Z",
   "blocker": null,
   "verification": {
     "recordedBy": "scripts/loop-state.mjs verify",
-    "runId": "2026-11-11T23-20-59-759Z-b1f6eb9e",
+    "runId": "2026-11-11T23-30-42-831Z-f89c5b35",
     "fingerprintAlgorithm": "sha256-source-v1",
-    "sourceFingerprint": "fb4d8cc64165b791f1e437c889268c3de54d16236ce833d8eb34e26d64c54d5c",
-    "startedAt": "2026-11-11T23:20:59.759Z",
-    "completedAt": "2026-11-11T23:28:38.615Z",
+    "sourceFingerprint": "6ec34089634c866ceb63793e7e09142f289f80442a55e8388c5e48d1c68855a5",
+    "startedAt": "2026-11-11T23:30:42.831Z",
+    "completedAt": "2026-11-11T23:37:28.692Z",
     "capabilities": [
       {
         "id": "add-agent-memory-api",
@@ -118,10 +118,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:20:59.853Z",
-        "completedAt": "2026-11-11T23:21:04.232Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/specifications.log",
-        "logSha256": "df8f25c708a7c51140f7216e88ba9ffa2f9478cbac8f3c18e8b215d8cfdc4cf9"
+        "startedAt": "2026-11-11T23:30:42.952Z",
+        "completedAt": "2026-11-11T23:30:47.287Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/specifications.log",
+        "logSha256": "99e5f5655d37ca1f4710867268a1bf0412b98ad7c08938e8769a0b249de71513"
       },
       {
         "id": "format",
@@ -135,10 +135,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:21:04.233Z",
-        "completedAt": "2026-11-11T23:21:06.634Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/format.log",
-        "logSha256": "bda8f562e90fb25310380be8bfcd9c0fbe549f02382d2c004d172bed087f569c"
+        "startedAt": "2026-11-11T23:30:47.288Z",
+        "completedAt": "2026-11-11T23:30:49.626Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/format.log",
+        "logSha256": "f3a4c5b8f6666466e9ec6db05ed508abd34342aa70b7695fb1f1c206f83a2fbf"
       },
       {
         "id": "clippy",
@@ -156,10 +156,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:21:06.634Z",
-        "completedAt": "2026-11-11T23:21:06.820Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/clippy.log",
-        "logSha256": "92d87ee55a2afa1f1f471f6184c89b5280f10538094dae812e7f86188493b142"
+        "startedAt": "2026-11-11T23:30:49.626Z",
+        "completedAt": "2026-11-11T23:30:49.853Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/clippy.log",
+        "logSha256": "36a68cd8c4c6639ac4cda716847ea996be4fa8dfc01e2f663cc3475ee85c8dc6"
       },
       {
         "id": "tests",
@@ -174,10 +174,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:21:06.820Z",
-        "completedAt": "2026-11-11T23:21:16.950Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/tests.log",
-        "logSha256": "882ecb196cebfbcd50b8dbb26e6ae591675efa93008de6b537f9449fcbbbe64f"
+        "startedAt": "2026-11-11T23:30:49.853Z",
+        "completedAt": "2026-11-11T23:30:59.313Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/tests.log",
+        "logSha256": "2b387a97b1732451b43fd7f89aa7717350ec87afaf942d93aa4cb9899e40394a"
       },
       {
         "id": "doctests",
@@ -192,10 +192,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:21:16.951Z",
-        "completedAt": "2026-11-11T23:21:18.367Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/doctests.log",
-        "logSha256": "051973951ced774733e011bfde5ce62fb908b5f38097c446a00db6f95fc31e49"
+        "startedAt": "2026-11-11T23:30:59.313Z",
+        "completedAt": "2026-11-11T23:31:00.682Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/doctests.log",
+        "logSha256": "fc87ca3508c8c09ec28d4ec4d2bc156dd56136a959bc7ddc66cb60b36334756f"
       },
       {
         "id": "acceptance",
@@ -206,10 +206,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:21:18.367Z",
-        "completedAt": "2026-11-11T23:21:21.928Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/acceptance.log",
-        "logSha256": "93039bed686c0468be6b0e346190ef3665d997ae80e3ebb0cb63d31c82577a7c"
+        "startedAt": "2026-11-11T23:31:00.682Z",
+        "completedAt": "2026-11-11T23:31:04.060Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/acceptance.log",
+        "logSha256": "b49e9085a116bb78e0e6c01849e934d1ff26428d84c718df6286150d4ee69663"
       },
       {
         "id": "nix-package",
@@ -222,10 +222,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:21:21.928Z",
-        "completedAt": "2026-11-11T23:23:10.950Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/nix-package.log",
-        "logSha256": "4f12e4ea3380030f1ca86e0381abae0d4afcaadd5e239420c0dd1fd09850dd05"
+        "startedAt": "2026-11-11T23:31:04.060Z",
+        "completedAt": "2026-11-11T23:32:53.593Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/nix-package.log",
+        "logSha256": "a0a15e2faf2aecbf31b8789be3f76f004659ab99d6b6b67bfbb2ea04f9d25d96"
       },
       {
         "id": "nix-checks",
@@ -238,17 +238,17 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-11T23:23:10.950Z",
-        "completedAt": "2026-11-11T23:28:38.494Z",
-        "log": ".mneme-loop/verification/2026-11-11T23-20-59-759Z-b1f6eb9e/nix-checks.log",
-        "logSha256": "cd9b27ba0eb80263025006065baa82abfe69c91c884e43c8be46e355f564874a"
+        "startedAt": "2026-11-11T23:32:53.593Z",
+        "completedAt": "2026-11-11T23:37:28.637Z",
+        "log": ".mneme-loop/verification/2026-11-11T23-30-42-831Z-f89c5b35/nix-checks.log",
+        "logSha256": "83dfcb78b3790f06e0b53cfae95999e0340343a5282c0febd70655cdf5351e44"
       }
     ]
   },
   "lastAttempt": {
-    "runId": "2026-11-11T23-20-59-759Z-b1f6eb9e",
-    "startedAt": "2026-11-11T23:20:59.759Z",
-    "completedAt": "2026-11-11T23:28:38.615Z",
+    "runId": "2026-11-11T23-30-42-831Z-f89c5b35",
+    "startedAt": "2026-11-11T23:30:42.831Z",
+    "completedAt": "2026-11-11T23:37:28.692Z",
     "outcome": "passed"
   }
 }
