@@ -112,6 +112,8 @@ async function writeState(state) {
 function excluded(relative, entry) {
   const parts = relative.split('/');
   if (parts.some((part) => ['.git', 'node_modules', 'target', '.direnv'].includes(part))) return true;
+  // Nix supplies the pinned Rats source; the local vendor link is environment.
+  if (parts[0] === 'vendor' && parts[1] === 'rats') return true;
   if (['.mneme-loop', '.runtime', '.local', 'coverage', 'playwright-report', 'test-results', 'dist'].includes(parts[0])) return true;
   if (relative === statePath || relative === progressPath || relative.startsWith(`${statePath}.tmp-`)) return true;
   return parts.length === 1 && /^result(?:-[\w.-]+)?$/.test(relative) && entry.isSymbolicLink();

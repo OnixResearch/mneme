@@ -1816,6 +1816,20 @@ The Prolog change is archived as
 and the plan state is complete.
 
 
+
+
+## Final completion verification: 2026-11-11
+
+All twelve planned capabilities are archived with baselines. The source-bound
+completion controller passed the full gate set:
+
+- specifications, formatting, Clippy, workspace tests, doctests;
+- strict acceptance (`173` cases, all required capabilities satisfied);
+- Nix package build and full flake checks.
+
+The controller recorded `status: complete` in `docs/implementation-state.json`
+against the exact source fingerprint.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
