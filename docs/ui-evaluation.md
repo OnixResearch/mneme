@@ -330,16 +330,52 @@ and shows the first five ranked candidates; query results are UI-session state,
 not durable records. The background runner uses the local workspace and does
 not provide network cancellation semantics.
 
+## Keyboard navigation, labels, and focus return (task 3.4)
+
+The application subscribes to physical keyboard events and maps explicit
+shortcuts to focusable controls and actions. Text editor, property name, property
+value, table filter, graph filter, and recall query have stable widget IDs.
+Shortcuts focus those controls or drive panel actions:
+
+- `Ctrl+1` editor, `Ctrl+2` property name, `Ctrl+3` property value,
+  `Ctrl+4` table filter, `Ctrl+5` graph filter, `Ctrl+6` recall query;
+- `Ctrl+Tab`/`Ctrl+Shift+Tab` focus next/previous focusable control;
+- `Ctrl+S` save, `Ctrl+Shift+R` refresh, `Ctrl+Enter` run recall;
+- `Alt+J`/`Alt+K` previous/next graph node, `Alt+C`/`Alt+V` previous/next table
+  cell, `Alt+Enter` open the selected graph node’s claim/evidence,
+  `Alt+A`/`Alt+R` explicit proposal accept/reject, `Alt+N`/`Alt+P` table pages;
+- `Alt+Left` or `Escape` returns from a claim/evidence inspector to the
+  originating graph result and focuses the graph filter.
+
+The header displays the current keyboard focus textually, lists shortcuts, and
+states that status cues are textual rather than color-only. Text fields and the
+editor use native focus visuals. Table buttons include their column label and
+read-only marker; property inputs have visible labels; graph nodes/edges and
+proposal actions have explicit textual labels. Claim/evidence status,
+withdrawn/eligible flags, unavailable states, validation issues, recall status,
+coverage, and truncation all have text indicators.
+
+The pinned Iced release exposes no native accessibility tree. Buttons are not
+focusable widgets, so keyboard equivalents drive the same actions rather than
+tabbing to each button; the focus status and shortcut guide make this explicit.
+The app does not claim OS screen-reader support.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 3.4 | Stable focus targets and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`; `return_to_result_clears_evidence_and_sets_focus_target`; existing headless panel render tests | passed |
+
+Known limits: OS screen-reader/accessibility-tree support remains unsupported by
+the pinned Iced release; keyboard operation is verified by shortcut mapping,
+state transitions, and rendering tests rather than a native accessibility API.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
   backend. It has no verified Windows, macOS, browser, or mobile evidence.
 - Native Iced accessibility metadata is not available in this pinned fork; the
-  source editor, keyboard focus, typed controls, and status text work, but the
-  full "accessible without color or pointer" requirement remains unverified.
-- Complete accessibility and public-screen effects remain task 3.4. Do not
-  claim `add-workspace-ui` complete until those tasks and their scenarios are
-  implemented and evidenced.
+  source editor, keyboard shortcuts, text fields, typed controls, and textual
+  status cues work, but OS screen-reader support remains unsupported and is not
+  claimed.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault
   boundary with no external publication intent because this local slice has no
   publication-facing control. The desktop save path now consults the committed

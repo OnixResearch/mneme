@@ -908,6 +908,46 @@ local workspace; no network cancellation semantics are implied.
 Next concrete action: implement task 3.4, keyboard navigation, focus return
 from evidence, meaningful labels, and non-color status cues across panels.
 
+## Workspace UI keyboard and focus accessibility: 2026-11-11
+
+Implemented task 3.4. Added an Iced keyboard subscription and stable focus IDs
+for editor, property name/value, table filter, graph filter, and recall query.
+Shortcuts focus controls and drive actions: Ctrl+1–6, Ctrl+Tab/Shift+Tab,
+Ctrl+S, Ctrl+Shift+R, Ctrl+Enter, Alt+J/K graph nodes, Alt+C/V table cells,
+Alt+Enter open selected result, Alt+A/R proposal decisions, Alt+N/P table
+pages, and Alt+Left/Escape return from evidence.
+
+Claim/evidence inspection records the graph result as its return target. The
+inspector shows a Return to result control and the shortcut clears the inspector
+then focuses the graph filter while preserving the graph selection. The header
+shows current keyboard focus and shortcut help text. Text fields/editor use
+native focus visuals; property inputs and filters have labels; table cell
+buttons include column labels and read-only markers. Claim, coverage,
+withdrawn/eligible, unavailable, validation, recall, and truncation states all
+have textual cues rather than relying on color.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 22 model tests, one
+  headless library render test, and seven panel/shortcut render/state tests,
+  including:
+  - `keyboard_shortcuts_cover_focus_save_recall_and_return`
+  - `return_to_result_clears_evidence_and_sets_focus_target`
+- `cargo test --locked --workspace --all-targets --all-features` — 258
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Limitations: the pinned Iced release exposes no native accessibility tree and
+buttons are not focusable widgets; keyboard equivalents drive actions and focus
+status is textual. OS screen-reader support is not claimed.
+`add-workspace-ui` tasks are all checked; the change still needs archival and
+the remaining repository capabilities remain outside this slice.
+
+Next concrete action: add the required `ui/snapshot`, `ui/edit`, `ui/evidence`,
+and `ui/render` acceptance suites, run strict acceptance, then archive
+`add-workspace-ui` and update the implementation plan/coverage links.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

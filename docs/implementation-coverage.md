@@ -545,11 +545,12 @@ transport, reuse, and operation limits.
 
 The change remains active; the local editing slice (tasks 1.1–1.5), shared
 revision/scope/erasure state (task 2.1), bounded entity table (task 2.2),
-bounded entity graph (task 2.3), claim/evidence inspection (task 2.4), and
-proposal decisions (task 3.1), checkpoint/resume context (task 3.2), and
-recall execution/cancellation feedback (task 3.3) are implemented. The
+bounded entity graph (task 2.3), claim/evidence inspection (task 2.4),
+proposal decisions (task 3.1), checkpoint/resume context (task 3.2), recall
+execution/cancellation feedback (task 3.3), and keyboard accessibility
+(task 3.4) are implemented. The
 [desktop UI evaluation](ui-evaluation.md) records the Rats
-foundation, Nix source pin, native smoke, draft storage, and limitations. The remaining task 3 behavior is not claimed here.
+foundation, Nix source pin, native smoke, draft storage, and limitations.
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -564,10 +565,10 @@ foundation, Nix source pin, native smoke, draft storage, and limitations. The re
 | Proposals and task checkpoints are not completed work | read-only proposal view with proposed change, evidence/base revision/affected entity/validation; explicit deterministic accept or retract; stale inspection conflicts without mutation | `proposal_inspection_does_not_mutate_and_accept_is_explicit`, `proposal_reject_is_explicit_and_retains_the_retracted_claim`, `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation` | partial: separate proposal and read-only checkpoint workflows |
 | Checkpoint and resume context | read-only checkpoint list with goal/state/revisions; planned, attempted, observed, outcome, other and verified separation; unresolved-attempt warning; no execution path | `checkpoint_resume_separates_states_and_never_executes_an_attempt`, `checkpoint_panel_renders_uncertain_attempts_without_execution` | partial: no external environment reconstruction |
 | Execution status separate from result coverage | async lexical recall runner; explicit running/complete/partial/timeout/cancelled/failed status; served revision, exhaustive, absence, truncation, omissions, modes, top-k candidates; cancel token; superseded responses retained with own labels | `recall_session_suppresses_stale_responses_and_cancels_active_work`, `recall_panel_renders_timeout_and_coverage_separately` | partial: fixed 500 ms UI budget and transient UI-session history |
+| Core interactions are keyboard operable without color or pointer | stable focus IDs and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`, `return_to_result_clears_evidence_and_sets_focus_target`, panel render tests | partial: native screen-reader/accessibility tree unsupported by pinned Iced |
 
-The native package builds with `nix build --no-link .#default`. Complete
-accessibility behavior remains
-unimplemented. The change is not
+The native package builds with `nix build --no-link .#default`. Native
+screen-reader support remains unsupported by the pinned Iced release. The change is not
 archived, and strict acceptance still reports
 the `ui/*` suites unimplemented.
 
@@ -694,3 +695,23 @@ the unimplemented `ui/*` acceptance suites.
 | Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window with recall execution/cancellation controls; stopped after capture |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
 | `nix build --no-link .#default` | passed: native `mneme-0.1.0` package with recall execution/cancellation |
+
+## Verification log (2026-11-11 keyboard accessibility)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-desktop --all-targets` | passed: 22 model tests, one headless library render test, and seven panel/shortcut render/state tests |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 258 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window with keyboard focus/status help; stopped after capture |
+
+## Verification log (2026-11-11 keyboard accessibility)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo test --locked -p mneme-desktop --all-targets` | passed: 22 model tests, one headless library render test, and seven panel/shortcut render/state tests |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 258 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| Xvfb application smoke with the host `WAYLAND_DISPLAY` unset | mapped `Mneme` window with keyboard focus/status help; stopped after capture |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked Rust checks |
+| `nix build --no-link .#default` | passed: native `mneme-0.1.0` package with keyboard/focus accessibility |

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use iced::widget::{button, column, row, scrollable, text, text_editor, text_input};
+use iced::widget::{button, column, operation, row, scrollable, text, text_editor, text_input};
 use iced::{Element, Task};
 use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value, text as value_text};
 use mneme_desktop::model::{
@@ -16,6 +16,47 @@ use mneme_desktop::model::{
     UiError, UiIntent, WorkspaceController, preview_label, property_text, selection_label,
 };
 use mneme_recall::RecallResponse;
+
+const FOCUS_EDITOR: &str = "mneme.focus.editor";
+const FOCUS_PROPERTY_NAME: &str = "mneme.focus.property-name";
+const FOCUS_PROPERTY_VALUE: &str = "mneme.focus.property-value";
+const FOCUS_TABLE_FILTER: &str = "mneme.focus.table-filter";
+const FOCUS_GRAPH_FILTER: &str = "mneme.focus.graph-filter";
+const FOCUS_RECALL_QUERY: &str = "mneme.focus.recall-query";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusTarget {
+    Editor,
+    PropertyName,
+    PropertyValue,
+    TableFilter,
+    GraphFilter,
+    RecallQuery,
+}
+
+impl FocusTarget {
+    fn id(self) -> &'static str {
+        match self {
+            FocusTarget::Editor => FOCUS_EDITOR,
+            FocusTarget::PropertyName => FOCUS_PROPERTY_NAME,
+            FocusTarget::PropertyValue => FOCUS_PROPERTY_VALUE,
+            FocusTarget::TableFilter => FOCUS_TABLE_FILTER,
+            FocusTarget::GraphFilter => FOCUS_GRAPH_FILTER,
+            FocusTarget::RecallQuery => FOCUS_RECALL_QUERY,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            FocusTarget::Editor => "source editor",
+            FocusTarget::PropertyName => "property name",
+            FocusTarget::PropertyValue => "property value",
+            FocusTarget::TableFilter => "table filter",
+            FocusTarget::GraphFilter => "graph filter",
+            FocusTarget::RecallQuery => "recall query",
+        }
+    }
+}
 
 fn main() -> iced::Result {
     let config = Config::from_args();
@@ -27,7 +68,10 @@ fn main() -> iced::Result {
 }
 
 fn subscription(_state: &State) -> iced::Subscription<Message> {
-    iced::time::every(Duration::from_secs(2)).map(|_| Message::Revalidate)
+    iced::Subscription::batch([
+        iced::time::every(Duration::from_secs(2)).map(|_| Message::Revalidate),
+        iced::keyboard::listen().map(Message::Keyboard),
+    ])
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +121,9 @@ struct State {
     graph: Option<GraphPage>,
     graph_selection: Option<GraphSelection>,
     graph_message: String,
+    graph_filter: String,
+    focus_status: String,
+    focus_return: Option<FocusTarget>,
     claim_inspector: Option<ClaimInspector>,
     claim_message: String,
     proposal_rationale: String,
@@ -154,6 +201,9 @@ impl State {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: None,
             claim_inspector: None,
             claim_message: String::new(),
             proposal_rationale: String::new(),
@@ -201,6 +251,16 @@ enum Message {
     Save,
     Refresh,
     Revalidate,
+    Keyboard(iced::keyboard::Event),
+    Focus(FocusTarget),
+    FocusNext(bool),
+    ReturnToResult,
+    GraphFilter(String),
+    GraphNextNode,
+    GraphPrevNode,
+    InspectSelectedResult,
+    TableNextCell,
+    TablePrevCell,
     PropertyName(String),
     PropertyValue(String),
     CommitProperty,
@@ -231,6 +291,59 @@ enum Message {
     ProposalRationale(String),
     AcceptProposal,
     RejectProposal,
+}
+
+fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
+    let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return None;
+    };
+    let key = key.as_ref();
+    if modifiers.alt() && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) {
+        return Some(Message::ReturnToResult);
+    }
+    if modifiers.alt() {
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) {
+            return Some(Message::InspectSelectedResult);
+        }
+        if let iced::keyboard::Key::Character(character) = key {
+            match character.to_lowercase().as_str() {
+                "a" => return Some(Message::AcceptProposal),
+                "r" => return Some(Message::RejectProposal),
+                "j" => return Some(Message::GraphNextNode),
+                "k" => return Some(Message::GraphPrevNode),
+                "n" => return Some(Message::TableNext),
+                "p" => return Some(Message::TablePrev),
+                "c" => return Some(Message::TableNextCell),
+                "v" => return Some(Message::TablePrevCell),
+                _ => {}
+            }
+        }
+    }
+    if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
+        return Some(Message::ReturnToResult);
+    }
+    if modifiers.control() {
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) {
+            return Some(Message::RunRecall);
+        }
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) {
+            return Some(Message::FocusNext(!modifiers.shift()));
+        }
+        if let iced::keyboard::Key::Character(character) = key {
+            return match character.to_lowercase().as_str() {
+                "s" if !modifiers.shift() => Some(Message::Save),
+                "r" if modifiers.shift() => Some(Message::Refresh),
+                "1" => Some(Message::Focus(FocusTarget::Editor)),
+                "2" => Some(Message::Focus(FocusTarget::PropertyName)),
+                "3" => Some(Message::Focus(FocusTarget::PropertyValue)),
+                "4" => Some(Message::Focus(FocusTarget::TableFilter)),
+                "5" => Some(Message::Focus(FocusTarget::GraphFilter)),
+                "6" => Some(Message::Focus(FocusTarget::RecallQuery)),
+                _ => None,
+            };
+        }
+    }
+    None
 }
 
 fn reload_table(state: &mut State) {
@@ -363,6 +476,81 @@ fn reload_checkpoints(state: &mut State) {
     }
 }
 
+fn select_graph_node(state: &mut State, forward: bool) {
+    let Some(graph) = state.graph.as_ref() else {
+        state.graph_message = "no graph page is loaded".to_owned();
+        return;
+    };
+    if graph.nodes.is_empty() {
+        state.graph_message = "graph has no nodes".to_owned();
+        return;
+    }
+    let current = match &state.graph_selection {
+        Some(GraphSelection::Node(node)) => graph
+            .nodes
+            .iter()
+            .position(|candidate| candidate.canonical == *node),
+        _ => None,
+    };
+    let index = match (current, forward) {
+        (Some(index), true) => (index + 1) % graph.nodes.len(),
+        (Some(index), false) => (index + graph.nodes.len() - 1) % graph.nodes.len(),
+        (None, _) => 0,
+    };
+    let node = graph.nodes[index].canonical;
+    state.graph_selection = Some(GraphSelection::Node(node));
+    state.graph_message = format!("keyboard-selected graph node {node}");
+    state.focus_status = "focus: graph node selection".to_owned();
+}
+
+fn move_table_cell(state: &mut State, forward: bool) {
+    let Some(page) = state.table.as_ref() else {
+        state.table_message = "no table page is loaded".to_owned();
+        return;
+    };
+    let cells = page
+        .rows
+        .iter()
+        .flat_map(|row| {
+            row.cells.iter().map(move |cell| {
+                (
+                    row.canonical,
+                    cell.column.clone(),
+                    cell.display.clone(),
+                    cell.mapping.is_some(),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    if cells.is_empty() {
+        state.table_message = "table page has no cells".to_owned();
+        return;
+    }
+    let current = state.table_selection.as_ref().and_then(|(row, column)| {
+        cells
+            .iter()
+            .position(|(candidate, key, _, _)| candidate == row && key == column)
+    });
+    let index = match (current, forward) {
+        (Some(index), true) => (index + 1) % cells.len(),
+        (Some(index), false) => (index + cells.len() - 1) % cells.len(),
+        (None, _) => 0,
+    };
+    let (row, column, display, editable) = &cells[index];
+    state.table_selection = Some((*row, column.clone()));
+    state.table_value = if *editable {
+        display.clone()
+    } else {
+        String::new()
+    };
+    state.table_message = if *editable {
+        format!("keyboard-selected authored cell {column}")
+    } else {
+        format!("keyboard-selected read-only cell {column}")
+    };
+    state.focus_status = "focus: table cell selection".to_owned();
+}
+
 fn decide_proposal(state: &mut State, accept: bool) {
     let Some(inspector) = state.claim_inspector.clone() else {
         state.proposal_message = "open a proposal before deciding".to_owned();
@@ -391,6 +579,61 @@ fn decide_proposal(state: &mut State, accept: bool) {
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
+        Message::Keyboard(event) => {
+            if let Some(shortcut) = shortcut_for(&event) {
+                return update(state, shortcut);
+            }
+        }
+        Message::Focus(target) => {
+            state.focus_status = format!("focus: {}", target.label());
+            return operation::focus(target.id());
+        }
+        Message::FocusNext(forward) => {
+            state.focus_status = if forward {
+                "focus: next control".to_owned()
+            } else {
+                "focus: previous control".to_owned()
+            };
+            return if forward {
+                operation::focus_next()
+            } else {
+                operation::focus_previous()
+            };
+        }
+        Message::ReturnToResult => {
+            let target = state.focus_return.unwrap_or(FocusTarget::GraphFilter);
+            state.claim_inspector = None;
+            state.claim_message = "returned to the originating result".to_owned();
+            state.focus_status = format!("focus: {}", target.label());
+            return operation::focus(target.id());
+        }
+        Message::GraphFilter(filter) => state.graph_filter = filter,
+        Message::GraphNextNode => select_graph_node(state, true),
+        Message::GraphPrevNode => select_graph_node(state, false),
+        Message::TableNextCell => move_table_cell(state, true),
+        Message::TablePrevCell => move_table_cell(state, false),
+        Message::InspectSelectedResult => {
+            let Some(graph) = state.graph.as_ref() else {
+                state.graph_message = "no graph page is loaded".to_owned();
+                return Task::none();
+            };
+            let Some(GraphSelection::Node(node_id)) = &state.graph_selection else {
+                state.graph_message =
+                    "select a graph node before opening its claim/evidence".to_owned();
+                return Task::none();
+            };
+            let Some(node) = graph.nodes.iter().find(|node| node.canonical == *node_id) else {
+                state.graph_message = "selected graph node is no longer loaded".to_owned();
+                return Task::none();
+            };
+            if let Some(claim) = node.assertions.first() {
+                return update(state, Message::InspectClaim(*claim));
+            }
+            if let Some(evidence) = node.evidence.first() {
+                return update(state, Message::InspectEvidence(*evidence));
+            }
+            state.graph_message = "selected graph node has no linked claim or evidence".to_owned();
+        }
         Message::Edit(action) => {
             state.editor.perform(action);
             if let Some(controller) = state.controller.as_mut()
@@ -664,6 +907,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.claim_message.clear();
                     state.proposal_message.clear();
                     state.proposal_rationale.clear();
+                    state.focus_return = Some(FocusTarget::GraphFilter);
                 }
                 Some(Err(error)) => {
                     state.claim_inspector = None;
@@ -683,6 +927,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.claim_message.clear();
                     state.proposal_message.clear();
                     state.proposal_rationale.clear();
+                    state.focus_return = Some(FocusTarget::GraphFilter);
                 }
                 Some(Err(error)) => {
                     state.claim_inspector = None;
@@ -775,6 +1020,17 @@ fn view(state: &State) -> Element<'_, Message> {
     ]
     .spacing(10)
     .padding(16);
+    content = content.push(text(format!(
+        "Keyboard focus: {}",
+        if state.focus_status.is_empty() {
+            "none (Ctrl+1 editor, Ctrl+2 property name, Ctrl+3 property value, Ctrl+4 table filter, Ctrl+5 graph filter, Ctrl+6 recall)"
+        } else {
+            &state.focus_status
+        }
+    )));
+    content = content.push(text(
+        "Shortcuts: Ctrl+S save · Ctrl+Shift+R refresh · Ctrl+Enter recall · Ctrl+Tab/Shift+Tab focus · Alt+J/K graph node · Alt+C/V table cell · Alt+Enter open selected result · Alt+A/R proposal decision · Alt+N/P table pages · Alt+Left/Escape return to result. Text status cues are used instead of color alone.",
+    ));
     if let Some(controller) = state.controller.as_ref() {
         let document = controller.state();
         content = content.push(text(format!(
@@ -823,6 +1079,7 @@ fn view(state: &State) -> Element<'_, Message> {
                     column![
                         text("Source editor").size(18),
                         text_editor(&state.editor)
+                            .id(FOCUS_EDITOR)
                             .placeholder("AsciiDoc source")
                             .on_action(Message::Edit)
                             .height(260.0),
@@ -850,10 +1107,14 @@ fn view(state: &State) -> Element<'_, Message> {
             }
             content = content.push(
                 row![
+                    text("Property name"),
                     text_input("property name", &state.property_name)
+                        .id(FOCUS_PROPERTY_NAME)
                         .on_input(Message::PropertyName)
                         .width(180.0),
+                    text("Property value"),
                     text_input("typed string value", &state.property_value)
+                        .id(FOCUS_PROPERTY_VALUE)
                         .on_input(Message::PropertyValue)
                         .width(280.0),
                     button("Commit string property").on_press(Message::CommitProperty),
@@ -883,7 +1144,9 @@ fn table_section(state: &State) -> Element<'_, Message> {
         text("Entity table").size(18),
         text("Bounded typed table; authored cells map to explicit property commands."),
         row![
+            text("Table filter"),
             text_input("filter label or cell text", &state.table_filter)
+                .id(FOCUS_TABLE_FILTER)
                 .on_input(Message::TableFilter)
                 .width(320.0),
             button("Previous").on_press(Message::TablePrev),
@@ -926,10 +1189,15 @@ fn table_section(state: &State) -> Element<'_, Message> {
         let mut line =
             row![text(format!("{} · {}", table_row.label, table_row.canonical)).width(220.0)];
         for cell in &table_row.cells {
+            let column_label = page
+                .columns
+                .iter()
+                .find(|column| column.id == cell.column)
+                .map_or(cell.column.as_str(), |column| column.label.as_str());
             let label = if cell.mapping.is_some() {
-                cell.display.clone()
+                format!("{column_label}: {}", cell.display)
             } else {
-                format!("{} [read-only]", cell.display)
+                format!("{column_label}: {} [read-only]", cell.display)
             };
             line = line.push(button(text(label)).on_press(Message::TableCell {
                 row: table_row.canonical,
@@ -986,8 +1254,23 @@ fn graph_section(state: &State) -> Element<'_, Message> {
         graph.metadata.rule_version,
         graph.metadata.index_version
     )));
+    section = section.push(text("Graph filter"));
+    section = section.push(
+        text_input("filter node or edge labels", &state.graph_filter)
+            .id(FOCUS_GRAPH_FILTER)
+            .on_input(Message::GraphFilter)
+            .width(320.0),
+    );
+    let graph_filter = state.graph_filter.trim().to_lowercase();
     section = section.push(text("Nodes (select to inspect entity and evidence)"));
     for node in &graph.nodes {
+        if !graph_filter.is_empty()
+            && !format!("{} {}", node.label, node.canonical)
+                .to_lowercase()
+                .contains(&graph_filter)
+        {
+            continue;
+        }
         section = section.push(
             button(text(format!(
                 "{} · {} · depth {}",
@@ -998,6 +1281,16 @@ fn graph_section(state: &State) -> Element<'_, Message> {
     }
     section = section.push(text("Edges (select to inspect provenance)"));
     for edge in &graph.edges {
+        if !graph_filter.is_empty()
+            && !format!(
+                "{} {} {} {}",
+                edge.provenance.relation_type, edge.canonical, edge.from, edge.to
+            )
+            .to_lowercase()
+            .contains(&graph_filter)
+        {
+            continue;
+        }
         let from = graph
             .nodes
             .iter()
@@ -1104,6 +1397,13 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
         }
         return section.into();
     };
+    section = section.push(
+        row![
+            button("Return to result (Alt+Left)").on_press(Message::ReturnToResult),
+            text("Focus returns to the graph filter that opened this inspector."),
+        ]
+        .spacing(8),
+    );
     match inspector {
         ClaimInspector::Unavailable { target, reason, .. } => {
             section = section.push(text(format!("Unavailable target {target}: {reason}")));
@@ -1432,7 +1732,9 @@ fn recall_section(state: &State) -> Element<'_, Message> {
         text("Recall execution").size(18),
         text("Execution status is separate from ranked result coverage; a top-k result never establishes absence."),
         row![
+            text("Recall query"),
             text_input("recall query", &state.recall_query)
+                .id(FOCUS_RECALL_QUERY)
                 .on_input(Message::RecallQuery)
                 .on_submit(Message::RunRecall)
                 .width(420.0),
@@ -1561,6 +1863,10 @@ mod tests {
 
     use super::*;
     use iced::Color;
+    use iced::keyboard::{
+        Event, Key, Location, Modifiers,
+        key::{Code, Named, Physical},
+    };
     use iced_widgets::headless::HeadlessSurface;
     use mneme_core::{Symbol, Timestamp};
     use mneme_desktop::model::{
@@ -1646,6 +1952,9 @@ mod tests {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: None,
             claim_inspector: None,
             claim_message: String::new(),
             proposal_rationale: String::new(),
@@ -1750,6 +2059,9 @@ mod tests {
             graph: Some(graph),
             graph_selection: Some(GraphSelection::Edge(relation)),
             graph_message: "edge selected".to_owned(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: None,
             claim_inspector: None,
             claim_message: String::new(),
             proposal_rationale: String::new(),
@@ -1814,6 +2126,9 @@ mod tests {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: None,
             claim_inspector: Some(ClaimInspector::Available {
                 metadata,
                 explanation: Box::new(explanation),
@@ -1898,6 +2213,9 @@ mod tests {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: None,
             claim_inspector: None,
             claim_message: String::new(),
             proposal_rationale: String::new(),
@@ -1969,6 +2287,9 @@ mod tests {
             graph: None,
             graph_selection: None,
             graph_message: String::new(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: None,
             claim_inspector: None,
             claim_message: String::new(),
             proposal_rationale: String::new(),
@@ -1989,5 +2310,104 @@ mod tests {
         assert_eq!(capture.height(), 500);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
+    }
+
+    fn key_event(key: Key, modifiers: Modifiers) -> Event {
+        Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(Code::KeyS),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn keyboard_shortcuts_cover_focus_save_recall_and_return() {
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Character("s".into()), Modifiers::CTRL)),
+            Some(Message::Save)
+        ));
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Character("2".into()), Modifiers::CTRL)),
+            Some(Message::Focus(FocusTarget::PropertyName))
+        ));
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Named(Named::Enter), Modifiers::CTRL)),
+            Some(Message::RunRecall)
+        ));
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Named(Named::ArrowLeft), Modifiers::ALT)),
+            Some(Message::ReturnToResult)
+        ));
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Character("j".into()), Modifiers::ALT)),
+            Some(Message::GraphNextNode)
+        ));
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Named(Named::Enter), Modifiers::ALT)),
+            Some(Message::InspectSelectedResult)
+        ));
+        assert!(matches!(
+            shortcut_for(&key_event(Key::Character("a".into()), Modifiers::ALT)),
+            Some(Message::AcceptProposal)
+        ));
+        assert!(shortcut_for(&key_event(Key::Character("x".into()), Modifiers::NONE)).is_none());
+    }
+
+    #[test]
+    fn return_to_result_clears_evidence_and_sets_focus_target() {
+        let scope = parse_scope("project:cedar").expect("scope");
+        let metadata = ViewMetadata {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            generation: 1,
+            scope,
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "direct-workspace".to_owned(),
+        };
+        let mut state = State {
+            controller: None,
+            editor: text_editor::Content::new(),
+            property_name: String::new(),
+            property_value: String::new(),
+            table: None,
+            table_filter: String::new(),
+            table_sort: None,
+            table_offset: 0,
+            table_limit: 10,
+            table_selection: None,
+            table_value: String::new(),
+            table_message: String::new(),
+            graph: None,
+            graph_selection: None,
+            graph_message: String::new(),
+            graph_filter: String::new(),
+            focus_status: String::new(),
+            focus_return: Some(FocusTarget::GraphFilter),
+            claim_inspector: Some(ClaimInspector::Unavailable {
+                metadata,
+                target: RecordId::from_bytes([0x71; 16]),
+                reason: "unavailable".to_owned(),
+            }),
+            claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
+            checkpoints: Vec::new(),
+            checkpoint: None,
+            checkpoint_message: String::new(),
+            recall: RecallSession::default(),
+            recall_runner: None,
+            recall_query: String::new(),
+            recall_message: String::new(),
+            message: "ready".to_owned(),
+            themes: 0,
+        };
+        let _ = update(&mut state, Message::ReturnToResult);
+        assert!(state.claim_inspector.is_none());
+        assert_eq!(state.focus_status, "focus: graph filter");
+        assert_eq!(state.claim_message, "returned to the originating result");
     }
 }
