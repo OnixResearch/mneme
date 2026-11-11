@@ -2142,6 +2142,48 @@ Archived:
 `openspec/changes/archive/2026-11-11-expand-octet-full-workspace` with the
 `octet-workspace-gate` baseline.
 
+## All-lint Octet ratchet: 2026-11-11
+
+Turned on the complete Octet lint catalog as a required, baseline-ratcheted
+check instead of leaving 55 families disabled.
+
+- `dylint-all.toml` registers all 72 lints at their default levels.
+  `octet-baseline.json` (1.3 MB) records the current accepted findings by
+  stable identity; `octet-all` runs
+  `cargo octet check --workspace --baseline octet-baseline.json -- --all-targets
+  --all-features --ignore-rust-version --offline` over the full workspace.
+- The all-lint check uses the `crane` flake input to vendor `Cargo.lock`
+  offline, Octet's wrapped runner/toolchain, and native UI inputs for the
+  desktop targets. It is a required `nix flake check` gate alongside the
+  clean strict `octet` check.
+- A new finding fails `octet-all`; accepted findings are reported as accepted
+  and disappearing findings as stale. The strict `octet` profile remains zero
+  findings.
+
+Measured after the strict-profile fixes: **3216 occurrences / 2768 stable
+identities** accepted. Largest families: `non_trait_imports` 2079,
+`no_unwrap` 219, `explicit_defaults` 171, `path_segment_repetition` 149,
+`unbounded_collection_growth` 141, `function_length` 119, `bool_naming` 107,
+`excessive_file_length` 72, and smaller families. This is explicit debt, not a
+clean all-lint result.
+
+Executed evidence:
+
+- Local `cargo octet check --workspace --baseline octet-baseline.json -- …`
+  passed with 2768 accepted, 0 new, 0 stale; a temporary raw-bool/compound-
+  assertion probe produced new findings and exited 1, then was removed.
+- `nix build --no-link .#checks.x86_64-linux.octet-all` passed with the
+  committed baseline; the strict `octet` check remains clean.
+
+Remaining limits: 3216 accepted lint occurrences still exist; they can only be
+removed by real source edits, family by family. The baseline must be regenerated
+deliberately as debt shrinks, and any config/arg drift produces zero accepted
+matches (all new), which is why both checks fix the offline argument set.
+
+Archived:
+`openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet` with the
+`octet-all-lint-ratchet` baseline.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

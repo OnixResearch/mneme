@@ -158,17 +158,21 @@ skipped and unimplemented capabilities without claiming completion; strict
 cargo octet check
 nix run .#octet -- check
 nix build .#checks.x86_64-linux.octet
+nix build .#checks.x86_64-linux.octet-all
 ```
 
-Octet is pinned by revision in `flake.lock` and is a required
-`nix flake check` gate. The scope is the full workspace with
-`--all-targets --all-features` via `[workspace.metadata.octet]`.
-`dylint.toml` is consumer-owned and records the enabled deny-level lints plus
-every disabled family with its rollout reason. The all-72 catalog currently
-reports 3343 findings (dominated by `non_trait_imports`); those families stay
-explicit rollout debt rather than being silently claimed. Octet is
-AGPL-3.0-or-later tooling used only as an external lint runner; its source is
-not copied into Mneme.
+Octet is pinned by revision in `flake.lock` and provides two required
+`nix flake check` gates over the full workspace with
+`--all-targets --all-features`:
+
+- `octet` runs the consumer deny profile in `dylint.toml` and must stay clean.
+- `octet-all` registers all 72 lints (`dylint-all.toml`) and compares against
+  the committed `octet-baseline.json`. New findings fail; the current baseline
+  accepts 2768 stable identities (3216 occurrences). That baseline is explicit
+  debt, not a clean result.
+
+Octet is AGPL-3.0-or-later tooling used only as an external lint runner; its
+source is not copied into Mneme.
 
 The `mneme` binary can be exercised directly:
 

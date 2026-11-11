@@ -657,6 +657,18 @@ is [`openspec/specs/octet-workspace-gate/spec.md`](../openspec/specs/octet-works
 | Timing shells explicit | narrow `ambient_clock` allowances on named shell functions; clocks/limits injected elsewhere | full-workspace Octet clean; tests | passed with documented limits |
 | Full lint catalog rollout boundary | all-72 measurement 3343 findings recorded; disabled families remain explicit in `dylint.toml` | measured `--output-format json` run; config review | documented debt |
 
+## Octet all-lint ratchet (`add-octet-all-lint-ratchet`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet`; the baseline
+is [`openspec/specs/octet-all-lint-ratchet/spec.md`](../openspec/specs/octet-all-lint-ratchet/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| All lints registered and checked | `dylint-all.toml` (empty config, 72 lints); `octet-all` Nix check over `--workspace --all-targets --all-features` with crane-vendored offline deps | `nix build .#checks.x86_64-linux.octet-all`; local baseline run | passed |
+| New finding fails | committed `octet-baseline.json` (2768 stable identities / 3216 occurrences); baseline comparison fails on new IDs | temporary probe produced new findings and exit 1; current baseline 0 new | passed |
+| Baseline is explicit debt | accepted/stale counts reported; strict `octet` profile remains clean; remaining families documented | local and Nix runs; progress/coverage measurement | documented debt |
+
 ## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
@@ -685,7 +697,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All eighteen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All nineteen planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -695,8 +707,9 @@ has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
 workspace-interface, notes-vault, note-management, desktop-visual-system,
-desktop-launcher, octet-lint-gate, octet-workspace-gate, memory-evaluation,
-memory-consolidation, and prolog-reasoning capabilities are archived.
+desktop-launcher, octet-lint-gate, octet-workspace-gate, octet-all-lint-ratchet,
+memory-evaluation, memory-consolidation, and prolog-reasoning capabilities are
+archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

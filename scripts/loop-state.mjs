@@ -32,6 +32,7 @@ const expectedCapabilities = {
   'add-desktop-launcher': 'desktop-launcher',
   'add-octet-lint-gate': 'octet-lint-gate',
   'expand-octet-full-workspace': 'octet-workspace-gate',
+  'add-octet-all-lint-ratchet': 'octet-all-lint-ratchet',
 };
 
 const gates = [
