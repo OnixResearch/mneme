@@ -193,94 +193,95 @@ fn plan_registry() -> mneme_prolog::plan::PlanRegistry {
     registry
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_bounds(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "disabled-capability-preserves-baseline" => {
-            let metadata = mneme_prolog::CapabilityMetadata::disabled("Prolog disabled");
-            assert!(
-                metadata
-                    .ensure_request(&request(std::collections::BTreeSet::new()))
-                    .is_err()
-            );
-            let (_temp, workspace) = baseline_workspace()?;
-            if workspace.status().is_err() || workspace.snapshot().is_err() {
-                return Err("baseline workspace failed while Prolog was disabled".to_owned());
-            }
-            Ok(())
-        }
-        "allowlist-and-finite-terms-enforced" => {
-            let metadata = metadata();
-            let mut request = request(std::collections::BTreeSet::from([
-                mneme_prolog::Feature::PositiveQuery,
-            ]));
-            request.goal.predicate = "open".to_owned();
-            if !matches!(
-                metadata.ensure_request(&request),
-                Err(mneme_prolog::CapabilityError::DisallowedPredicate(_))
-            ) {
-                return Err("effectful goal was allowed".to_owned());
-            }
-            request.goal.predicate = "path".to_owned();
-            request.goal.terms = vec![mneme_prolog::Term::List(vec![mneme_prolog::Term::List(
-                vec![mneme_prolog::Term::List(vec![mneme_prolog::Term::List(
-                    vec![mneme_prolog::Term::Integer(1)],
-                )])],
-            )])];
-            if !matches!(
-                metadata.ensure_request(&request),
-                Err(mneme_prolog::CapabilityError::LimitExceeded(_))
-            ) {
-                return Err("oversized term was allowed".to_owned());
-            }
-            Ok(())
-        }
-        "mixed-revision-image-rejected" => {
-            let (_temp, workspace) = baseline_workspace()?;
-            let current = workspace.current_revision().map_err(|e| e.to_string())?;
-            let generation = workspace
-                .eligibility_generation()
-                .map_err(|e| e.to_string())?;
-            let view = mneme_memory::MemoryView::new(
-                workspace.snapshot().map_err(|e| e.to_string())?,
-                workspace.root(),
-            );
-            let mixed = query_result(
-                current,
-                mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]),
-                generation,
-            );
-            if !matches!(
-                mneme_prolog::image::build_input_image(
-                    &view,
-                    &scope(),
-                    current,
-                    generation,
-                    vec![mixed]
-                ),
-                Err(mneme_prolog::image::ImageError::ContextMismatch(_))
-            ) {
-                return Err("mixed-revision image was admitted".to_owned());
-            }
-            Ok(())
-        }
-        "cross-engine-callback-denied" => {
-            let metadata = metadata();
-            let mut request = request(std::collections::BTreeSet::from([
-                mneme_prolog::Feature::PositiveQuery,
-            ]));
-            request.goal.predicate = "datalog".to_owned();
-            if !matches!(
-                metadata.ensure_request(&request),
-                Err(mneme_prolog::CapabilityError::DisallowedPredicate(_))
-            ) {
-                return Err("cross-engine callback predicate was allowed".to_owned());
-            }
-            let _ = other_scope();
-            Ok(())
-        }
+        "disabled-capability-preserves-baseline" => disabled_capability(),
+        "allowlist-and-finite-terms-enforced" => allowlist_terms(),
+        "mixed-revision-image-rejected" => mixed_revision_image(),
+        "cross-engine-callback-denied" => cross_engine_callback(),
         other => Err(format!("unknown prolog/bounds expectation {other:?}")),
     }
+}
+
+fn disabled_capability() -> Result<(), String> {
+    let metadata = mneme_prolog::CapabilityMetadata::disabled("Prolog disabled");
+    assert!(
+        metadata
+            .ensure_request(&request(std::collections::BTreeSet::new()))
+            .is_err()
+    );
+    let (_temp, workspace) = baseline_workspace()?;
+    if workspace.status().is_err() || workspace.snapshot().is_err() {
+        return Err("baseline workspace failed while Prolog was disabled".to_owned());
+    }
+    Ok(())
+}
+
+fn allowlist_terms() -> Result<(), String> {
+    let metadata = metadata();
+    let mut request = request(std::collections::BTreeSet::from([
+        mneme_prolog::Feature::PositiveQuery,
+    ]));
+    request.goal.predicate = "open".to_owned();
+    if !matches!(
+        metadata.ensure_request(&request),
+        Err(mneme_prolog::CapabilityError::DisallowedPredicate(_))
+    ) {
+        return Err("effectful goal was allowed".to_owned());
+    }
+    request.goal.predicate = "path".to_owned();
+    request.goal.terms = vec![mneme_prolog::Term::List(vec![mneme_prolog::Term::List(
+        vec![mneme_prolog::Term::List(vec![mneme_prolog::Term::List(
+            vec![mneme_prolog::Term::Integer(1)],
+        )])],
+    )])];
+    if !matches!(
+        metadata.ensure_request(&request),
+        Err(mneme_prolog::CapabilityError::LimitExceeded(_))
+    ) {
+        return Err("oversized term was allowed".to_owned());
+    }
+    Ok(())
+}
+
+fn mixed_revision_image() -> Result<(), String> {
+    let (_temp, workspace) = baseline_workspace()?;
+    let current = workspace.current_revision().map_err(|e| e.to_string())?;
+    let generation = workspace
+        .eligibility_generation()
+        .map_err(|e| e.to_string())?;
+    let view = mneme_memory::MemoryView::new(
+        workspace.snapshot().map_err(|e| e.to_string())?,
+        workspace.root(),
+    );
+    let mixed = query_result(
+        current,
+        mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]),
+        generation,
+    );
+    if !matches!(
+        mneme_prolog::image::build_input_image(&view, &scope(), current, generation, vec![mixed]),
+        Err(mneme_prolog::image::ImageError::ContextMismatch(_))
+    ) {
+        return Err("mixed-revision image was admitted".to_owned());
+    }
+    Ok(())
+}
+
+fn cross_engine_callback() -> Result<(), String> {
+    let metadata = metadata();
+    let mut request = request(std::collections::BTreeSet::from([
+        mneme_prolog::Feature::PositiveQuery,
+    ]));
+    request.goal.predicate = "datalog".to_owned();
+    if !matches!(
+        metadata.ensure_request(&request),
+        Err(mneme_prolog::CapabilityError::DisallowedPredicate(_))
+    ) {
+        return Err("cross-engine callback predicate was allowed".to_owned());
+    }
+    let _ = other_scope();
+    Ok(())
 }
 
 fn run_cancellation(case: &crate::fixture::Case) -> Result<(), String> {
@@ -355,99 +356,109 @@ fn run_cancellation(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_proposals(case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "plan-acceptance-does-not-execute" => {
-            let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-            let path = temp.path().join("must-not-exist");
-            let mut plan = plan();
-            plan.actions[0].action = format!("write-file:{}", path.display());
-            let mut registry = mneme_prolog::plan::PlanRegistry::new(plan_state());
-            registry.register(plan, 1, plan_state())?;
-            let outcome = registry.accept(plan_command());
-            if !matches!(outcome, mneme_prolog::plan::PlanOutcome::Accepted { .. }) || path.exists()
-            {
-                return Err(format!("plan acceptance had an effect: {outcome:?}"));
-            }
-            Ok(())
-        }
-        "stale-preconditions-conflict" => {
-            let mut registry = plan_registry();
-            registry.current.preconditions.insert("changed".to_owned());
-            if !matches!(
-                registry.accept(plan_command()),
-                mneme_prolog::plan::PlanOutcome::Conflict {
-                    kind: mneme_prolog::plan::PlanConflictKind::ChangedPreconditions,
-                    ..
-                }
-            ) {
-                return Err("changed preconditions were not refused".to_owned());
-            }
-            Ok(())
-        }
-        "forgotten-support-conflict" => {
-            let mut registry = plan_registry();
-            registry.current.forgotten.insert(source().0);
-            if !matches!(
-                registry.accept(plan_command()),
-                mneme_prolog::plan::PlanOutcome::Conflict {
-                    kind: mneme_prolog::plan::PlanConflictKind::ForgottenSource,
-                    ..
-                }
-            ) {
-                return Err("forgotten plan support was accepted".to_owned());
-            }
-            Ok(())
-        }
-        "repeated-acceptance-returns-prior" => {
-            let mut registry = plan_registry();
-            if !matches!(
-                registry.accept(plan_command()),
-                mneme_prolog::plan::PlanOutcome::Accepted { .. }
-            ) {
-                return Err("initial plan acceptance failed".to_owned());
-            }
-            if !matches!(
-                registry.accept(plan_command()),
-                mneme_prolog::plan::PlanOutcome::PriorOutcome { .. }
-            ) {
-                return Err("repeated plan acceptance was not idempotent".to_owned());
-            }
-            Ok(())
-        }
-        "transient-output-is-not-reinserted" => {
-            let (_temp, workspace) = baseline_workspace()?;
-            let before = workspace.status().map_err(|e| e.to_string())?.sequence;
-            let mut registry = plan_registry();
-            if !matches!(
-                registry.accept(plan_command()),
-                mneme_prolog::plan::PlanOutcome::Accepted { .. }
-            ) {
-                return Err("plan acceptance failed".to_owned());
-            }
-            let after = workspace.status().map_err(|e| e.to_string())?.sequence;
-            if before != after {
-                return Err("plan output reinserted into canonical workspace".to_owned());
-            }
-            Ok(())
-        }
-        "rollback-preserves-baseline" => {
-            let metadata = mneme_prolog::CapabilityMetadata::disabled("adapter rolled back");
-            if metadata
-                .ensure_request(&request(std::collections::BTreeSet::new()))
-                .is_ok()
-            {
-                return Err("rolled-back capability accepted a request".to_owned());
-            }
-            let (_temp, workspace) = baseline_workspace()?;
-            if workspace.status().is_err() || workspace.snapshot().is_err() {
-                return Err("baseline workspace failed after rollback".to_owned());
-            }
-            Ok(())
-        }
+        "plan-acceptance-does-not-execute" => plan_acceptance(),
+        "stale-preconditions-conflict" => stale_preconditions(),
+        "forgotten-support-conflict" => forgotten_support(),
+        "repeated-acceptance-returns-prior" => repeated_acceptance(),
+        "transient-output-is-not-reinserted" => transient_output(),
+        "rollback-preserves-baseline" => rollback_baseline(),
         other => Err(format!("unknown prolog/proposals expectation {other:?}")),
     }
+}
+
+fn plan_acceptance() -> Result<(), String> {
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = temp.path().join("must-not-exist");
+    let mut plan = plan();
+    plan.actions[0].action = format!("write-file:{}", path.display());
+    let mut registry = mneme_prolog::plan::PlanRegistry::new(plan_state());
+    registry.register(plan, 1, plan_state())?;
+    let outcome = registry.accept(plan_command());
+    if !matches!(outcome, mneme_prolog::plan::PlanOutcome::Accepted { .. }) || path.exists() {
+        return Err(format!("plan acceptance had an effect: {outcome:?}"));
+    }
+    Ok(())
+}
+
+fn stale_preconditions() -> Result<(), String> {
+    let mut registry = plan_registry();
+    registry.current.preconditions.insert("changed".to_owned());
+    if !matches!(
+        registry.accept(plan_command()),
+        mneme_prolog::plan::PlanOutcome::Conflict {
+            kind: mneme_prolog::plan::PlanConflictKind::ChangedPreconditions,
+            ..
+        }
+    ) {
+        return Err("changed preconditions were not refused".to_owned());
+    }
+    Ok(())
+}
+
+fn forgotten_support() -> Result<(), String> {
+    let mut registry = plan_registry();
+    registry.current.forgotten.insert(source().0);
+    if !matches!(
+        registry.accept(plan_command()),
+        mneme_prolog::plan::PlanOutcome::Conflict {
+            kind: mneme_prolog::plan::PlanConflictKind::ForgottenSource,
+            ..
+        }
+    ) {
+        return Err("forgotten plan support was accepted".to_owned());
+    }
+    Ok(())
+}
+
+fn repeated_acceptance() -> Result<(), String> {
+    let mut registry = plan_registry();
+    if !matches!(
+        registry.accept(plan_command()),
+        mneme_prolog::plan::PlanOutcome::Accepted { .. }
+    ) {
+        return Err("initial plan acceptance failed".to_owned());
+    }
+    if !matches!(
+        registry.accept(plan_command()),
+        mneme_prolog::plan::PlanOutcome::PriorOutcome { .. }
+    ) {
+        return Err("repeated plan acceptance was not idempotent".to_owned());
+    }
+    Ok(())
+}
+
+fn transient_output() -> Result<(), String> {
+    let (_temp, workspace) = baseline_workspace()?;
+    let before = workspace.status().map_err(|e| e.to_string())?.sequence;
+    let mut registry = plan_registry();
+    if !matches!(
+        registry.accept(plan_command()),
+        mneme_prolog::plan::PlanOutcome::Accepted { .. }
+    ) {
+        return Err("plan acceptance failed".to_owned());
+    }
+    let after = workspace.status().map_err(|e| e.to_string())?.sequence;
+    if before != after {
+        return Err("plan output reinserted into canonical workspace".to_owned());
+    }
+    Ok(())
+}
+
+fn rollback_baseline() -> Result<(), String> {
+    let metadata = mneme_prolog::CapabilityMetadata::disabled("adapter rolled back");
+    if metadata
+        .ensure_request(&request(std::collections::BTreeSet::new()))
+        .is_ok()
+    {
+        return Err("rolled-back capability accepted a request".to_owned());
+    }
+    let (_temp, workspace) = baseline_workspace()?;
+    if workspace.status().is_err() || workspace.snapshot().is_err() {
+        return Err("baseline workspace failed after rollback".to_owned());
+    }
+    Ok(())
 }
 
 #[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately

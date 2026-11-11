@@ -188,108 +188,108 @@ pub fn identity(
     )
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_identity(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "distinct-identities" => {
-            let left = crate::suites::resolve_envelope(
-                root,
-                case.left.as_ref(),
-                case.left_file.as_ref(),
-                "left",
-            )?;
-            let right = crate::suites::resolve_envelope(
-                root,
-                case.right.as_ref(),
-                case.right_file.as_ref(),
-                "right",
-            )?;
-            if left.payload_digest() != right.payload_digest() {
-                return Err("fixture is invalid: the two payloads must be equal".to_owned());
-            }
-            if left.record_id == right.record_id {
-                return Err("equal payloads were merged into one record identity".to_owned());
-            }
-            if left.full_digest() == right.full_digest() {
-                return Err("distinct record identities produced the same full digest".to_owned());
-            }
-            Ok(())
-        }
-        "preserves-identity" => {
-            let before_values = crate::suites::resolve_values(
-                root,
-                case.before.as_ref(),
-                case.before_file.as_ref(),
-                case.before_files.as_ref(),
-                "before",
-            )?;
-            let prior =
-                mneme_core::validate_batch(&before_values, &mneme_core::SchemaRegistry::v1(), None)
-                    .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
-            let after_values = crate::suites::resolve_values(
-                root,
-                case.after.as_ref(),
-                case.after_file.as_ref(),
-                case.after_files.as_ref(),
-                "after",
-            )?;
-            let current = mneme_core::validate_batch(
-                &after_values,
-                &mneme_core::SchemaRegistry::v1(),
-                Some(&prior.index),
-            )
-            .map_err(|diagnostics| {
-                format!(
-                    "replacement batch is invalid: {}",
-                    crate::suites::render(&diagnostics)
-                )
-            })?;
-            let record_id = mneme_core::RecordId::from_hex(
-                case.record
-                    .as_ref()
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| "record id is missing".to_owned())?,
-            )
-            .map_err(str::to_owned)?;
-            let previous = prior
-                .records
-                .iter()
-                .find(|record| record.record_id == record_id)
-                .ok_or_else(|| "the renamed record is absent from the before batch".to_owned())?;
-            let renamed = current
-                .records
-                .iter()
-                .find(|record| record.record_id == record_id)
-                .ok_or_else(|| "the renamed record is absent from the after batch".to_owned())?;
-            if renamed.kind != previous.kind {
-                return Err("record kind changed across a rename".to_owned());
-            }
-            if renamed.predecessor != Some(previous.revision_id) {
-                return Err("renamed record does not name its previous revision".to_owned());
-            }
-            if renamed.revision_id == previous.revision_id {
-                return Err("rename reused the previous immutable revision".to_owned());
-            }
-            Ok(())
-        }
-        "invalid" => {
-            let values = crate::suites::resolve_values(
-                root,
-                case.records.as_ref(),
-                case.records_file.as_ref(),
-                case.record_files.as_ref(),
-                "records",
-            )?;
-            match mneme_core::validate_batch(&values, &mneme_core::SchemaRegistry::v1(), None) {
-                Ok(_) => Err("expected the batch to be rejected".to_owned()),
-                Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
-                Err(diagnostics) => Err(format!(
-                    "expected an error matching this case, got {}",
-                    crate::suites::render(&diagnostics)
-                )),
-            }
-        }
+        "distinct-identities" => distinct_identities(root, case),
+        "preserves-identity" => preserves_identity(root, case),
+        "invalid" => invalid_record(root, case),
         other => Err(format!("unknown identity expectation {other:?}")),
+    }
+}
+
+fn distinct_identities(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let left =
+        crate::suites::resolve_envelope(root, case.left.as_ref(), case.left_file.as_ref(), "left")?;
+    let right = crate::suites::resolve_envelope(
+        root,
+        case.right.as_ref(),
+        case.right_file.as_ref(),
+        "right",
+    )?;
+    if left.payload_digest() != right.payload_digest() {
+        return Err("fixture is invalid: the two payloads must be equal".to_owned());
+    }
+    if left.record_id == right.record_id {
+        return Err("equal payloads were merged into one record identity".to_owned());
+    }
+    if left.full_digest() == right.full_digest() {
+        return Err("distinct record identities produced the same full digest".to_owned());
+    }
+    Ok(())
+}
+
+fn preserves_identity(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let before_values = crate::suites::resolve_values(
+        root,
+        case.before.as_ref(),
+        case.before_file.as_ref(),
+        case.before_files.as_ref(),
+        "before",
+    )?;
+    let prior = mneme_core::validate_batch(&before_values, &mneme_core::SchemaRegistry::v1(), None)
+        .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
+    let after_values = crate::suites::resolve_values(
+        root,
+        case.after.as_ref(),
+        case.after_file.as_ref(),
+        case.after_files.as_ref(),
+        "after",
+    )?;
+    let current = mneme_core::validate_batch(
+        &after_values,
+        &mneme_core::SchemaRegistry::v1(),
+        Some(&prior.index),
+    )
+    .map_err(|diagnostics| {
+        format!(
+            "replacement batch is invalid: {}",
+            crate::suites::render(&diagnostics)
+        )
+    })?;
+    let record_id = mneme_core::RecordId::from_hex(
+        case.record
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "record id is missing".to_owned())?,
+    )
+    .map_err(str::to_owned)?;
+    let previous = prior
+        .records
+        .iter()
+        .find(|record| record.record_id == record_id)
+        .ok_or_else(|| "the renamed record is absent from the before batch".to_owned())?;
+    let renamed = current
+        .records
+        .iter()
+        .find(|record| record.record_id == record_id)
+        .ok_or_else(|| "the renamed record is absent from the after batch".to_owned())?;
+    if renamed.kind != previous.kind {
+        return Err("record kind changed across a rename".to_owned());
+    }
+    if renamed.predecessor != Some(previous.revision_id) {
+        return Err("renamed record does not name its previous revision".to_owned());
+    }
+    if renamed.revision_id == previous.revision_id {
+        return Err("rename reused the previous immutable revision".to_owned());
+    }
+    Ok(())
+}
+
+fn invalid_record(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let values = crate::suites::resolve_values(
+        root,
+        case.records.as_ref(),
+        case.records_file.as_ref(),
+        case.record_files.as_ref(),
+        "records",
+    )?;
+    match mneme_core::validate_batch(&values, &mneme_core::SchemaRegistry::v1(), None) {
+        Ok(_) => Err("expected the batch to be rejected".to_owned()),
+        Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
+        Err(diagnostics) => Err(format!(
+            "expected an error matching this case, got {}",
+            crate::suites::render(&diagnostics)
+        )),
     }
 }
 
@@ -383,126 +383,129 @@ pub fn evolution(
     )
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_evolution(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "extension-retained" => {
-            let record = crate::suites::resolve_envelope(
-                root,
-                case.record.as_ref(),
-                case.record_file.as_ref(),
-                "record",
-            )?;
-            let extension = case
-                .extension
-                .as_deref()
-                .ok_or_else(|| "extension field name is missing".to_owned())?;
-            let validated = mneme_core::validate_record_value(
-                &record.to_value(),
-                &mneme_core::SchemaRegistry::v1(),
-                None,
-            )
-            .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
-            if !validated.payload.contains(extension) {
-                return Err(format!(
-                    "extension {extension} was dropped during validation"
-                ));
-            }
-            Ok(())
-        }
-        "editor-refuses" => {
-            let record = crate::suites::resolve_envelope(
-                root,
-                case.record.as_ref(),
-                case.record_file.as_ref(),
-                "record",
-            )?;
-            let extension = case
-                .extension
-                .as_deref()
-                .ok_or_else(|| "extension field name is missing".to_owned())?;
-            let supported = case
-                .supported
-                .as_ref()
-                .ok_or_else(|| "supported field list is missing".to_owned())?;
-            let view = mneme_core::editing::EditorView::new(
-                record.kind,
-                supported.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
-            let mut replacement = record.payload.clone();
-            replacement.remove(extension);
-            match view.replace_payload(&record, replacement) {
-                Ok(_) => Err("the older editor silently dropped a retained extension".to_owned()),
-                Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
-                Err(diagnostics) => Err(format!(
-                    "expected an editor refusal matching this case, got {}",
-                    crate::suites::render(&diagnostics)
-                )),
-            }
-        }
-        "migration-succeeds" => {
-            let record = crate::suites::resolve_envelope(
-                root,
-                case.record.as_ref(),
-                case.record_file.as_ref(),
-                "record",
-            )?;
-            mneme_core::validate_record_value(
-                &record.to_value(),
-                &mneme_core::SchemaRegistry::v1(),
-                None,
-            )
-            .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
-            let target_revision = target_revision(case)?;
-            let recorded = next_recorded(&record);
-            let registry = mneme_core::fixtures::synthetic_v2_registry();
-            let outcome = mneme_core::fixtures::synthetic_v1_to_v2_migration()
-                .execute(&registry, &record, target_revision, recorded)
-                .map_err(|failure| failure.to_string())?;
-            if outcome.target.schema_version != 2 {
-                return Err("migration did not produce version 2".to_owned());
-            }
-            if outcome.target.predecessor != Some(record.revision_id) {
-                return Err("migration target does not name its source revision".to_owned());
-            }
-            mneme_core::validate_record_value(&outcome.target.to_value(), &registry, None)
-                .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
-            if outcome.target.assertion_lifecycle() != record.assertion_lifecycle() {
-                return Err("migration changed the assertion lifecycle".to_owned());
-            }
-            Ok(())
-        }
-        "migration-fails" => {
-            let record = crate::suites::resolve_envelope(
-                root,
-                case.record.as_ref(),
-                case.record_file.as_ref(),
-                "record",
-            )?;
-            let target_revision = target_revision(case)?;
-            let recorded = next_recorded(&record);
-            let registry = mneme_core::fixtures::synthetic_v2_registry();
-            let migration = mneme_core::migration::Migration::new(
-                "fixture-migration",
-                1,
-                case.target_version,
-                |payload: &mneme_core::Payload| Ok(payload.clone()),
-            );
-            match migration.execute(&registry, &record, target_revision, recorded) {
-                Ok(_) => Err("expected the migration to fail".to_owned()),
-                Err(failure) if crate::suites::matches_expected(&failure.diagnostics, case) => {
-                    if failure.source_revision != record.revision_id {
-                        return Err("failure does not identify the source revision".to_owned());
-                    }
-                    Ok(())
-                }
-                Err(failure) => Err(format!(
-                    "expected a migration failure matching this case, got {}",
-                    failure
-                )),
-            }
-        }
+        "extension-retained" => extension_retained(root, case),
+        "editor-refuses" => editor_refuses(root, case),
+        "migration-succeeds" => migration_succeeds(root, case),
+        "migration-fails" => migration_fails(root, case),
         other => Err(format!("unknown evolution expectation {other:?}")),
+    }
+}
+
+fn extension_retained(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let record = crate::suites::resolve_envelope(
+        root,
+        case.record.as_ref(),
+        case.record_file.as_ref(),
+        "record",
+    )?;
+    let extension = case
+        .extension
+        .as_deref()
+        .ok_or_else(|| "extension field name is missing".to_owned())?;
+    let validated = mneme_core::validate_record_value(
+        &record.to_value(),
+        &mneme_core::SchemaRegistry::v1(),
+        None,
+    )
+    .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
+    if !validated.payload.contains(extension) {
+        return Err(format!(
+            "extension {extension} was dropped during validation"
+        ));
+    }
+    Ok(())
+}
+
+fn editor_refuses(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let record = crate::suites::resolve_envelope(
+        root,
+        case.record.as_ref(),
+        case.record_file.as_ref(),
+        "record",
+    )?;
+    let extension = case
+        .extension
+        .as_deref()
+        .ok_or_else(|| "extension field name is missing".to_owned())?;
+    let supported = case
+        .supported
+        .as_ref()
+        .ok_or_else(|| "supported field list is missing".to_owned())?;
+    let view = mneme_core::editing::EditorView::new(
+        record.kind,
+        supported.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let mut replacement = record.payload.clone();
+    replacement.remove(extension);
+    match view.replace_payload(&record, replacement) {
+        Ok(_) => Err("the older editor silently dropped a retained extension".to_owned()),
+        Err(diagnostics) if crate::suites::matches_expected(&diagnostics, case) => Ok(()),
+        Err(diagnostics) => Err(format!(
+            "expected an editor refusal matching this case, got {}",
+            crate::suites::render(&diagnostics)
+        )),
+    }
+}
+
+fn migration_succeeds(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let record = crate::suites::resolve_envelope(
+        root,
+        case.record.as_ref(),
+        case.record_file.as_ref(),
+        "record",
+    )?;
+    mneme_core::validate_record_value(&record.to_value(), &mneme_core::SchemaRegistry::v1(), None)
+        .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
+    let target_revision = target_revision(case)?;
+    let recorded = next_recorded(&record);
+    let registry = mneme_core::fixtures::synthetic_v2_registry();
+    let outcome = mneme_core::fixtures::synthetic_v1_to_v2_migration()
+        .execute(&registry, &record, target_revision, recorded)
+        .map_err(|failure| failure.to_string())?;
+    if outcome.target.schema_version != 2 {
+        return Err("migration did not produce version 2".to_owned());
+    }
+    if outcome.target.predecessor != Some(record.revision_id) {
+        return Err("migration target does not name its source revision".to_owned());
+    }
+    mneme_core::validate_record_value(&outcome.target.to_value(), &registry, None)
+        .map_err(|diagnostics| crate::suites::render(&diagnostics))?;
+    if outcome.target.assertion_lifecycle() != record.assertion_lifecycle() {
+        return Err("migration changed the assertion lifecycle".to_owned());
+    }
+    Ok(())
+}
+
+fn migration_fails(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let record = crate::suites::resolve_envelope(
+        root,
+        case.record.as_ref(),
+        case.record_file.as_ref(),
+        "record",
+    )?;
+    let target_revision = target_revision(case)?;
+    let recorded = next_recorded(&record);
+    let registry = mneme_core::fixtures::synthetic_v2_registry();
+    let migration = mneme_core::migration::Migration::new(
+        "fixture-migration",
+        1,
+        case.target_version,
+        |payload: &mneme_core::Payload| Ok(payload.clone()),
+    );
+    match migration.execute(&registry, &record, target_revision, recorded) {
+        Ok(_) => Err("expected the migration to fail".to_owned()),
+        Err(failure) if crate::suites::matches_expected(&failure.diagnostics, case) => {
+            if failure.source_revision != record.revision_id {
+                return Err("failure does not identify the source revision".to_owned());
+            }
+            Ok(())
+        }
+        Err(failure) => Err(format!(
+            "expected a migration failure matching this case, got {}",
+            failure
+        )),
     }
 }
 

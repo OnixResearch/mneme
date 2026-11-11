@@ -219,180 +219,200 @@ fn check_lifecycle(
     }
     Ok(())
 }
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_commit(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "commits-batch" => {
-            let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            let expected_records = drafts(root, case)?.len();
-            let outcome = workspace
-                .commit(command(
-                    base,
-                    "commit-batch",
-                    drafts(root, case)?,
-                    source_blobs(root, case)?,
-                    publications(root, case)?,
-                ))
-                .map_err(store_text)?;
-            if outcome.sequence != 1 {
-                return Err(format!("expected sequence 1, found {}", outcome.sequence));
-            }
-            let status = workspace.status().map_err(store_text)?;
-            if status.record_count != expected_records {
-                return Err(format!(
-                    "expected {expected_records} records, found {}",
-                    status.record_count
-                ));
-            }
-            for publication in &outcome.publications {
-                if publication.state != mneme_store::PublicationState::Published {
-                    return Err(format!(
-                        "publication {} ended {:?}",
-                        publication.path, publication.state
-                    ));
-                }
-            }
-            if let Some(publication) = publications(root, case)?.first() {
-                let bytes =
-                    mneme_store::blob::read_working_file(workspace.root(), &publication.path)
-                        .map_err(store_text)?;
-                if bytes.as_deref() != Some(publication.bytes.as_slice()) {
-                    return Err("published bytes differ from the committed payload".to_owned());
-                }
-            }
-            check_lifecycle(case, &workspace)
-        }
-        "stale-base" => {
-            let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
-            let genesis = workspace.current_revision().map_err(store_text)?;
-            workspace
-                .commit(command(
-                    genesis,
-                    "winner",
-                    drafts(root, case)?,
-                    source_blobs(root, case)?,
-                    Vec::new(),
-                ))
-                .map_err(store_text)?;
-            let before = workspace.snapshot().map_err(store_text)?;
-            let result = workspace.commit(command(
-                genesis,
-                "loser",
-                drafts(root, case)?,
-                source_blobs(root, case)?,
-                Vec::new(),
-            ));
-            expect_error(result, "stale-base")?;
-            let after = workspace.snapshot().map_err(store_text)?;
-            if after.revision != before.revision || after.records != before.records {
-                return Err("a stale command changed the committed snapshot".to_owned());
-            }
-            Ok(())
-        }
-        "projection-boundaries" => {
-            let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            workspace
-                .commit(command(
-                    base,
-                    "projection-base",
-                    drafts(root, case)?,
-                    source_blobs(root, case)?,
-                    Vec::new(),
-                ))
-                .map_err(store_text)?;
-            let first = workspace.snapshot().map_err(store_text)?;
-            let scope =
-                mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
-            workspace
-                .register_retention_participant(mneme_store::RetentionParticipant {
-                    name: "lexical".to_owned(),
-                    storage_role: "lexical-index".to_owned(),
-                    supports_invalidation: true,
-                    supports_purge: true,
-                    checks_generation: true,
-                    inventory_locator: "index/lexical".to_owned(),
-                })
-                .map_err(store_text)?;
-            workspace
-                .register_projection(mneme_store::ProjectionRegistration {
-                    name: "lexical".to_owned(),
-                    revision: first.revision,
-                    schema_version: 1,
-                    rule_version: "none".to_owned(),
-                    index_version: "v1".to_owned(),
-                    scope: scope.to_string(),
-                })
-                .map_err(store_text)?;
-            match workspace
-                .resolve_projection("lexical", first.revision, &scope)
-                .map_err(store_text)?
-            {
-                mneme_store::ProjectionResolution::Compatible(_) => {}
-                other => return Err(format!("expected a compatible projection, found {other:?}")),
-            }
-            let mut entity = drafts(root, case)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| "projection case needs one entity record".to_owned())?;
-            let previous = entity.revision_id;
-            entity.revision_id = mneme_core::RevisionId::from_bytes([0x72; 16]);
-            entity.predecessor = Some(previous);
-            entity.payload.insert(
-                mneme_core::Symbol::from("label"),
-                mneme_core::Value::string("Second"),
-            );
-            workspace
-                .commit(command(
-                    workspace.current_revision().map_err(store_text)?,
-                    "projection-next",
-                    vec![entity],
-                    Vec::new(),
-                    Vec::new(),
-                ))
-                .map_err(store_text)?;
-            let second = workspace.snapshot().map_err(store_text)?;
-            match workspace
-                .resolve_projection("lexical", second.revision, &scope)
-                .map_err(store_text)?
-            {
-                mneme_store::ProjectionResolution::Behind { .. } => {}
-                other => return Err(format!("expected a lagging projection, found {other:?}")),
-            }
-            match workspace
-                .resolve_projection("lexical", first.revision, &scope)
-                .map_err(store_text)?
-            {
-                mneme_store::ProjectionResolution::Compatible(_) => {}
-                other => {
-                    return Err(format!(
-                        "expected the pinned revision to remain compatible, found {other:?}"
-                    ));
-                }
-            }
-            match workspace
-                .resolve_projection("absent", first.revision, &scope)
-                .map_err(store_text)?
-            {
-                mneme_store::ProjectionResolution::Missing => {}
-                other => return Err(format!("expected a missing projection, found {other:?}")),
-            }
-            workspace
-                .advance_eligibility_barrier()
-                .map_err(store_text)?;
-            match workspace
-                .resolve_projection("lexical", first.revision, &scope)
-                .map_err(store_text)?
-            {
-                mneme_store::ProjectionResolution::BarrierAdvanced { .. } => Ok(()),
-                other => Err(format!(
-                    "expected a barrier to invalidate the projection, found {other:?}"
-                )),
-            }
-        }
+        "commits-batch" => commits_batch(root, case),
+        "stale-base" => stale_base(root, case),
+        "projection-boundaries" => projection_boundaries(root, case),
         other => Err(format!("unknown workspace/commit expectation {other:?}")),
     }
+}
+
+fn commits_batch(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    let expected_records = drafts(root, case)?.len();
+    let outcome = workspace
+        .commit(command(
+            base,
+            "commit-batch",
+            drafts(root, case)?,
+            source_blobs(root, case)?,
+            publications(root, case)?,
+        ))
+        .map_err(store_text)?;
+    if outcome.sequence != 1 {
+        return Err(format!("expected sequence 1, found {}", outcome.sequence));
+    }
+    let status = workspace.status().map_err(store_text)?;
+    if status.record_count != expected_records {
+        return Err(format!(
+            "expected {expected_records} records, found {}",
+            status.record_count
+        ));
+    }
+    for publication in &outcome.publications {
+        if publication.state != mneme_store::PublicationState::Published {
+            return Err(format!(
+                "publication {} ended {:?}",
+                publication.path, publication.state
+            ));
+        }
+    }
+    if let Some(publication) = publications(root, case)?.first() {
+        let bytes = mneme_store::blob::read_working_file(workspace.root(), &publication.path)
+            .map_err(store_text)?;
+        if bytes.as_deref() != Some(publication.bytes.as_slice()) {
+            return Err("published bytes differ from the committed payload".to_owned());
+        }
+    }
+    check_lifecycle(case, &workspace)
+}
+
+fn stale_base(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let genesis = workspace.current_revision().map_err(store_text)?;
+    workspace
+        .commit(command(
+            genesis,
+            "winner",
+            drafts(root, case)?,
+            source_blobs(root, case)?,
+            Vec::new(),
+        ))
+        .map_err(store_text)?;
+    let before = workspace.snapshot().map_err(store_text)?;
+    let result = workspace.commit(command(
+        genesis,
+        "loser",
+        drafts(root, case)?,
+        source_blobs(root, case)?,
+        Vec::new(),
+    ));
+    expect_error(result, "stale-base")?;
+    let after = workspace.snapshot().map_err(store_text)?;
+    if after.revision != before.revision || after.records != before.records {
+        return Err("a stale command changed the committed snapshot".to_owned());
+    }
+    Ok(())
+}
+
+fn projection_boundaries(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    workspace
+        .commit(command(
+            base,
+            "projection-base",
+            drafts(root, case)?,
+            source_blobs(root, case)?,
+            Vec::new(),
+        ))
+        .map_err(store_text)?;
+    let first = workspace.snapshot().map_err(store_text)?;
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+    register_projections(&mut workspace, &first, &scope)?;
+    let mut entity = drafts(root, case)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "projection case needs one entity record".to_owned())?;
+    let previous = entity.revision_id;
+    entity.revision_id = mneme_core::RevisionId::from_bytes([0x72; 16]);
+    entity.predecessor = Some(previous);
+    entity.payload.insert(
+        mneme_core::Symbol::from("label"),
+        mneme_core::Value::string("Second"),
+    );
+    workspace
+        .commit(command(
+            workspace.current_revision().map_err(store_text)?,
+            "projection-next",
+            vec![entity],
+            Vec::new(),
+            Vec::new(),
+        ))
+        .map_err(store_text)?;
+    let second = workspace.snapshot().map_err(store_text)?;
+    match workspace
+        .resolve_projection("lexical", second.revision, &scope)
+        .map_err(store_text)?
+    {
+        mneme_store::ProjectionResolution::Behind { .. } => {}
+        other => return Err(format!("expected a lagging projection, found {other:?}")),
+    }
+    match workspace
+        .resolve_projection("lexical", first.revision, &scope)
+        .map_err(store_text)?
+    {
+        mneme_store::ProjectionResolution::Compatible(_) => {}
+        other => {
+            return Err(format!(
+                "expected the pinned revision to remain compatible, found {other:?}"
+            ));
+        }
+    }
+    barrier_invalidation(workspace, first, scope)
+}
+
+fn barrier_invalidation(
+    mut workspace: mneme_store::Workspace,
+    first: mneme_store::Snapshot,
+    scope: mneme_core::ScopeId,
+) -> Result<(), String> {
+    match workspace
+        .resolve_projection("absent", first.revision, &scope)
+        .map_err(store_text)?
+    {
+        mneme_store::ProjectionResolution::Missing => {}
+        other => return Err(format!("expected a missing projection, found {other:?}")),
+    }
+    workspace
+        .advance_eligibility_barrier()
+        .map_err(store_text)?;
+    match workspace
+        .resolve_projection("lexical", first.revision, &scope)
+        .map_err(store_text)?
+    {
+        mneme_store::ProjectionResolution::BarrierAdvanced { .. } => Ok(()),
+        other => Err(format!(
+            "expected a barrier to invalidate the projection, found {other:?}"
+        )),
+    }
+}
+
+fn register_projections(
+    workspace: &mut mneme_store::Workspace,
+    first: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), String> {
+    workspace
+        .register_retention_participant(mneme_store::RetentionParticipant {
+            name: "lexical".to_owned(),
+            storage_role: "lexical-index".to_owned(),
+            supports_invalidation: true,
+            supports_purge: true,
+            checks_generation: true,
+            inventory_locator: "index/lexical".to_owned(),
+        })
+        .map_err(store_text)?;
+    workspace
+        .register_projection(mneme_store::ProjectionRegistration {
+            name: "lexical".to_owned(),
+            revision: first.revision,
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "v1".to_owned(),
+            scope: scope.to_string(),
+        })
+        .map_err(store_text)?;
+    match workspace
+        .resolve_projection("lexical", first.revision, scope)
+        .map_err(store_text)?
+    {
+        mneme_store::ProjectionResolution::Compatible(_) => {}
+        other => return Err(format!("expected a compatible projection, found {other:?}")),
+    }
+    Ok(())
 }
 fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
@@ -446,108 +466,113 @@ fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
         )),
     }
 }
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {
-        "crash-before-commit" => {
-            let (temp, mut workspace) = fresh(Box::new(mneme_store::FaultAt(
-                mneme_store::FaultPoint::AfterBlobStaging,
-            )))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            let result = workspace.commit(command(
-                base,
-                "crash-before",
-                drafts(root, case)?,
-                source_blobs(root, case)?,
-                publications(root, case)?,
-            ));
-            expect_error(result, "injected-fault")?;
-            if workspace.current_revision().map_err(store_text)? != base {
-                return Err("a pre-commit crash exposed a new revision".to_owned());
-            }
-            drop(workspace);
-            let mut reopened = reopen(temp.path())?;
-            let report = reopened.recover().map_err(store_text)?;
-            if report.staged_files_removed + report.orphan_blobs_removed == 0 {
-                return Err("recovery did not clean staged orphan content".to_owned());
-            }
-            if report.revision != base {
-                return Err("recovery changed the current revision".to_owned());
-            }
-            let base = reopened.current_revision().map_err(store_text)?;
-            reopened
-                .commit(command(
-                    base,
-                    "after-recovery",
-                    drafts(root, case)?,
-                    source_blobs(root, case)?,
-                    Vec::new(),
-                ))
-                .map_err(store_text)?;
-            Ok(())
-        }
-        "crash-after-commit" => {
-            let (temp, mut workspace) = fresh(Box::new(mneme_store::FaultAt(
-                mneme_store::FaultPoint::AfterCommit,
-            )))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            let result = workspace.commit(command(
-                base,
-                "crash-after",
-                drafts(root, case)?,
-                source_blobs(root, case)?,
-                publications(root, case)?,
-            ));
-            expect_error(result, "injected-fault")?;
-            let status = workspace.status().map_err(store_text)?;
-            if status.sequence != 1 || status.pending_publications == 0 {
-                return Err(format!(
-                    "expected a committed revision with pending publication, found {status:?}"
-                ));
-            }
-            drop(workspace);
-            let mut reopened = reopen(temp.path())?;
-            let report = reopened.recover().map_err(store_text)?;
-            if report
-                .publications
-                .iter()
-                .any(|publication| publication.state != mneme_store::PublicationState::Published)
-            {
-                return Err("recovery did not publish the pending intent".to_owned());
-            }
-            if let Some(publication) = publications(root, case)?.first() {
-                let bytes = mneme_store::blob::read_working_file(temp.path(), &publication.path)
-                    .map_err(store_text)?;
-                if bytes.as_deref() != Some(publication.bytes.as_slice()) {
-                    return Err("recovered file bytes differ from the committed payload".to_owned());
-                }
-            }
-            Ok(())
-        }
-        "missing-required-blob" => {
-            let (temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
-            let base = workspace.current_revision().map_err(store_text)?;
-            let blobs = source_blobs(root, case)?;
-            let digest = blobs
-                .first()
-                .ok_or_else(|| "missing-required-blob fixture has no source blob".to_owned())?
-                .digest();
-            workspace
-                .commit(command(
-                    base,
-                    "missing-blob",
-                    drafts(root, case)?,
-                    blobs,
-                    Vec::new(),
-                ))
-                .map_err(store_text)?;
-            std::fs::remove_file(mneme_store::blob::blob_path(temp.path(), digest))
-                .map_err(|error| error.to_string())?;
-            let result = workspace.snapshot();
-            expect_error(result, "integrity")
-        }
+        "crash-before-commit" => crash_before_commit(root, case),
+        "crash-after-commit" => crash_after_commit(root, case),
+        "missing-required-blob" => missing_required_blob(root, case),
         other => Err(format!("unknown workspace/recovery expectation {other:?}")),
     }
+}
+
+fn crash_before_commit(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (temp, mut workspace) = fresh(Box::new(mneme_store::FaultAt(
+        mneme_store::FaultPoint::AfterBlobStaging,
+    )))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    let result = workspace.commit(command(
+        base,
+        "crash-before",
+        drafts(root, case)?,
+        source_blobs(root, case)?,
+        publications(root, case)?,
+    ));
+    expect_error(result, "injected-fault")?;
+    if workspace.current_revision().map_err(store_text)? != base {
+        return Err("a pre-commit crash exposed a new revision".to_owned());
+    }
+    drop(workspace);
+    let mut reopened = reopen(temp.path())?;
+    let report = reopened.recover().map_err(store_text)?;
+    if report.staged_files_removed + report.orphan_blobs_removed == 0 {
+        return Err("recovery did not clean staged orphan content".to_owned());
+    }
+    if report.revision != base {
+        return Err("recovery changed the current revision".to_owned());
+    }
+    let base = reopened.current_revision().map_err(store_text)?;
+    reopened
+        .commit(command(
+            base,
+            "after-recovery",
+            drafts(root, case)?,
+            source_blobs(root, case)?,
+            Vec::new(),
+        ))
+        .map_err(store_text)?;
+    Ok(())
+}
+
+fn crash_after_commit(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (temp, mut workspace) = fresh(Box::new(mneme_store::FaultAt(
+        mneme_store::FaultPoint::AfterCommit,
+    )))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    let result = workspace.commit(command(
+        base,
+        "crash-after",
+        drafts(root, case)?,
+        source_blobs(root, case)?,
+        publications(root, case)?,
+    ));
+    expect_error(result, "injected-fault")?;
+    let status = workspace.status().map_err(store_text)?;
+    if status.sequence != 1 || status.pending_publications == 0 {
+        return Err(format!(
+            "expected a committed revision with pending publication, found {status:?}"
+        ));
+    }
+    drop(workspace);
+    let mut reopened = reopen(temp.path())?;
+    let report = reopened.recover().map_err(store_text)?;
+    if report
+        .publications
+        .iter()
+        .any(|publication| publication.state != mneme_store::PublicationState::Published)
+    {
+        return Err("recovery did not publish the pending intent".to_owned());
+    }
+    if let Some(publication) = publications(root, case)?.first() {
+        let bytes = mneme_store::blob::read_working_file(temp.path(), &publication.path)
+            .map_err(store_text)?;
+        if bytes.as_deref() != Some(publication.bytes.as_slice()) {
+            return Err("recovered file bytes differ from the committed payload".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn missing_required_blob(root: &std::path::Path, case: &crate::Case) -> Result<(), String> {
+    let (temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
+    let base = workspace.current_revision().map_err(store_text)?;
+    let blobs = source_blobs(root, case)?;
+    let digest = blobs
+        .first()
+        .ok_or_else(|| "missing-required-blob fixture has no source blob".to_owned())?
+        .digest();
+    workspace
+        .commit(command(
+            base,
+            "missing-blob",
+            drafts(root, case)?,
+            blobs,
+            Vec::new(),
+        ))
+        .map_err(store_text)?;
+    std::fs::remove_file(mneme_store::blob::blob_path(temp.path(), digest))
+        .map_err(|error| error.to_string())?;
+    let result = workspace.snapshot();
+    expect_error(result, "integrity")
 }
 fn run_publication(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
     match case.expect.as_str() {

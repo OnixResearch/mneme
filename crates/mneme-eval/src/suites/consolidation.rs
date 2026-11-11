@@ -96,122 +96,123 @@ impl Extractor for UnsupportedExtractor {
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
     let fixture = fixture()?;
     match case.expect.as_str() {
-        "supported-extraction-preserves-evidence" => {
-            let input = mneme_consolidation::generator::GeneratorInput {
-                key: source_key(),
-                text: "The Cedar project uses SQLite.".to_owned(),
-                span: mneme_core::SourceSpan::new(0, 29).ok(),
-            };
-            let proposals = mneme_consolidation::generator::DeterministicGenerator.generate(
-                &fixture.job,
-                &fixture.job.batch,
-                std::slice::from_ref(&input),
-            )?;
-            let proposal = proposals.first().ok_or("missing summary")?;
-            mneme_consolidation::validate_proposal_against_batch(proposal, &fixture.job.batch)?;
-            let premise = proposal.premises.first().ok_or("missing premise")?;
-            if premise.record_id != input.key.record_id
-                || premise.revision_id != input.key.revision_id
-                || !premise.ancestry_roots.contains(&input.key)
-                || !matches!(
-                    proposal.operation,
-                    mneme_consolidation::ProposalOperation::Summary(_)
-                )
-            {
-                return Err("summary lost exact source ancestry".to_owned());
-            }
-            if proposal.support.outcome
-                != mneme_consolidation::SupportOutcome::UnsupportedHypothesis
-                || !matches!(
-                    proposal.disposition,
-                    mneme_consolidation::ProposalDisposition::Pending
-                )
-            {
-                return Err("deterministic extraction was treated as reviewed".to_owned());
-            }
-            Ok(())
-        }
-        "unsupported-detail-cannot-be-certified" => {
-            let input = mneme_consolidation::generator::GeneratorInput {
-                key: source_key(),
-                text: "The Cedar project uses SQLite.".to_owned(),
-                span: mneme_core::SourceSpan::new(0, 29).ok(),
-            };
-            let mut proposal = mneme_consolidation::generator::generate_extracted(
-                &fixture.job,
-                &fixture.job.batch,
-                std::slice::from_ref(&input),
-                &UnsupportedExtractor,
-            )?
-            .remove(0);
-            mneme_consolidation::generator::record_support_review(
-                &mut proposal,
-                mneme_consolidation::SupportReview {
-                    actor: "evaluation-reviewer".to_owned(),
-                    policy: "semantic-support/v1".to_owned(),
-                    outcome: mneme_consolidation::SupportOutcome::Rejected,
-                    detail: "cited bytes say SQLite, not PostgreSQL".to_owned(),
-                },
-            )?;
-            if proposal.support.outcome != mneme_consolidation::SupportOutcome::Rejected
-                || !matches!(
-                    proposal.disposition,
-                    mneme_consolidation::ProposalDisposition::Pending
-                )
-            {
-                return Err("unsupported detail was promoted".to_owned());
-            }
-            if proposal.validate().is_err() {
-                return Err("rejected proposal should remain inspectable and pending".to_owned());
-            }
-            Ok(())
-        }
-        "partial-run-retains-validated-evidence" => {
-            let inputs = fixture
-                .job
-                .batch
-                .units
-                .iter()
-                .map(|unit| mneme_consolidation::generator::GeneratorInput {
-                    key: unit.key,
-                    text: format!("reviewed evidence {}", unit.key.record_id.to_hex()),
-                    span: None,
-                })
-                .collect::<Vec<_>>();
-            let control = mneme_consolidation::job::JobControl::new();
-            let mut runner = mneme_consolidation::job::JobRunner::start(fixture.job.clone())?;
-            let first = runner.process_summary(&inputs[0], &control, 10)?;
-            if first.is_empty()
-                || runner.progress().status != mneme_consolidation::JobStatus::Partial
-            {
-                return Err("partial run did not retain a proposal".to_owned());
-            }
-            let progress = runner.progress().clone();
-            let mut resumed =
-                mneme_consolidation::job::JobRunner::resume(fixture.job.clone(), progress)?;
-            if !resumed
-                .process_summary(&inputs[0], &control, 10)?
-                .is_empty()
-            {
-                return Err("retry duplicated a partial-run proposal".to_owned());
-            }
-            resumed.process_summary(&inputs[1], &control, 10)?;
-            if resumed.progress().status != mneme_consolidation::JobStatus::Complete
-                || resumed.progress().completed.len() != inputs.len()
-                || resumed.progress().proposal_ids.len() != inputs.len()
-            {
-                return Err("partial-run resume lost coverage".to_owned());
-            }
-            Ok(())
-        }
+        "supported-extraction-preserves-evidence" => supported_extraction(&fixture),
+        "unsupported-detail-cannot-be-certified" => unsupported_detail(&fixture),
+        "partial-run-retains-validated-evidence" => partial_run(fixture),
         other => Err(format!(
             "unknown consolidation/summary expectation {other:?}"
         )),
     }
+}
+
+fn supported_extraction(fixture: &mneme_consolidation::ConsolidationFixture) -> Result<(), String> {
+    let input = mneme_consolidation::generator::GeneratorInput {
+        key: source_key(),
+        text: "The Cedar project uses SQLite.".to_owned(),
+        span: mneme_core::SourceSpan::new(0, 29).ok(),
+    };
+    let proposals = mneme_consolidation::generator::DeterministicGenerator.generate(
+        &fixture.job,
+        &fixture.job.batch,
+        std::slice::from_ref(&input),
+    )?;
+    let proposal = proposals.first().ok_or("missing summary")?;
+    mneme_consolidation::validate_proposal_against_batch(proposal, &fixture.job.batch)?;
+    let premise = proposal.premises.first().ok_or("missing premise")?;
+    if premise.record_id != input.key.record_id
+        || premise.revision_id != input.key.revision_id
+        || !premise.ancestry_roots.contains(&input.key)
+        || !matches!(
+            proposal.operation,
+            mneme_consolidation::ProposalOperation::Summary(_)
+        )
+    {
+        return Err("summary lost exact source ancestry".to_owned());
+    }
+    if proposal.support.outcome != mneme_consolidation::SupportOutcome::UnsupportedHypothesis
+        || !matches!(
+            proposal.disposition,
+            mneme_consolidation::ProposalDisposition::Pending
+        )
+    {
+        return Err("deterministic extraction was treated as reviewed".to_owned());
+    }
+    Ok(())
+}
+
+fn unsupported_detail(fixture: &mneme_consolidation::ConsolidationFixture) -> Result<(), String> {
+    let input = mneme_consolidation::generator::GeneratorInput {
+        key: source_key(),
+        text: "The Cedar project uses SQLite.".to_owned(),
+        span: mneme_core::SourceSpan::new(0, 29).ok(),
+    };
+    let mut proposal = mneme_consolidation::generator::generate_extracted(
+        &fixture.job,
+        &fixture.job.batch,
+        std::slice::from_ref(&input),
+        &UnsupportedExtractor,
+    )?
+    .remove(0);
+    mneme_consolidation::generator::record_support_review(
+        &mut proposal,
+        mneme_consolidation::SupportReview {
+            actor: "evaluation-reviewer".to_owned(),
+            policy: "semantic-support/v1".to_owned(),
+            outcome: mneme_consolidation::SupportOutcome::Rejected,
+            detail: "cited bytes say SQLite, not PostgreSQL".to_owned(),
+        },
+    )?;
+    if proposal.support.outcome != mneme_consolidation::SupportOutcome::Rejected
+        || !matches!(
+            proposal.disposition,
+            mneme_consolidation::ProposalDisposition::Pending
+        )
+    {
+        return Err("unsupported detail was promoted".to_owned());
+    }
+    if proposal.validate().is_err() {
+        return Err("rejected proposal should remain inspectable and pending".to_owned());
+    }
+    Ok(())
+}
+
+fn partial_run(fixture: mneme_consolidation::ConsolidationFixture) -> Result<(), String> {
+    let inputs = fixture
+        .job
+        .batch
+        .units
+        .iter()
+        .map(|unit| mneme_consolidation::generator::GeneratorInput {
+            key: unit.key,
+            text: format!("reviewed evidence {}", unit.key.record_id.to_hex()),
+            span: None,
+        })
+        .collect::<Vec<_>>();
+    let control = mneme_consolidation::job::JobControl::new();
+    let mut runner = mneme_consolidation::job::JobRunner::start(fixture.job.clone())?;
+    let first = runner.process_summary(&inputs[0], &control, 10)?;
+    if first.is_empty() || runner.progress().status != mneme_consolidation::JobStatus::Partial {
+        return Err("partial run did not retain a proposal".to_owned());
+    }
+    let progress = runner.progress().clone();
+    let mut resumed = mneme_consolidation::job::JobRunner::resume(fixture.job.clone(), progress)?;
+    if !resumed
+        .process_summary(&inputs[0], &control, 10)?
+        .is_empty()
+    {
+        return Err("retry duplicated a partial-run proposal".to_owned());
+    }
+    resumed.process_summary(&inputs[1], &control, 10)?;
+    if resumed.progress().status != mneme_consolidation::JobStatus::Complete
+        || resumed.progress().completed.len() != inputs.len()
+        || resumed.progress().proposal_ids.len() != inputs.len()
+    {
+        return Err("partial-run resume lost coverage".to_owned());
+    }
+    Ok(())
 }
 
 fn run_promotion(case: &crate::fixture::Case) -> Result<(), String> {
