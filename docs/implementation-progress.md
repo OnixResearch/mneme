@@ -1029,6 +1029,30 @@ Tasks 2.1–3.4 remain open; the `evaluation/*` acceptance suites are still
 unimplemented. Next concrete action: implement task 2.1, schema and tagged
 transport conformance cases through the supported interfaces.
 
+## Schema and transport conformance: 2026-11-11
+
+Implemented task 2.1. The existing `typed-records/schema` and
+`typed-records/transport` suites cover valid envelopes/round trips, unsupported
+schema versions, unknown kinds, invalid time, reference mismatches, unknown
+tags, malformed base64/integers, and document rejection. Added CLI conformance
+cases to `api/cli` that run the installed `transport check` path against a
+valid record document and a malformed transport file; the valid path must report
+canonical encoding and the malformed path must fail without being treated as a
+pass.
+
+Executed evidence:
+
+- Acceptance development run: `typed-records/schema` 6, `typed-records/transport`
+  15, `api/cli` 4 cases passed; totals 121 passed, 0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Tasks 2.2–3.4 remain open; `evaluation/*` acceptance suites are still
+unimplemented. Next concrete action: implement task 2.2, stale-writer,
+idempotent-retry, and fault-injected publication/recovery cases.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

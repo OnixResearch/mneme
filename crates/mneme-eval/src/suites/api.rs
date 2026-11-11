@@ -5,7 +5,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 use mneme_api::{ApiCommand, ApiService, LocalSession, decode_command};
 use mneme_core::{
@@ -136,6 +136,18 @@ impl Harness {
                 self.session.to_str().expect("session"),
                 path.to_str().expect("command"),
             ])
+            .output()
+            .map_err(|error| error.to_string())?;
+        Ok((
+            output.status,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ))
+    }
+
+    fn cli_args(&self, args: &[&str]) -> Result<(ExitStatus, String, String), String> {
+        let output = Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
+            .args(args)
             .output()
             .map_err(|error| error.to_string())?;
         Ok((
@@ -350,7 +362,7 @@ fn decode_direct(document: &Json) -> Result<ApiCommand, String> {
     decode_command(&text).map_err(|error| error.to_string())
 }
 
-fn run_cli(_root: &Path, case: &Case) -> Result<(), String> {
+fn run_cli(root: &Path, case: &Case) -> Result<(), String> {
     match case.expect.as_str() {
         "direct-and-cli-recall-match" => {
             let harness = Harness::new()?;
@@ -377,6 +389,36 @@ fn run_cli(_root: &Path, case: &Case) -> Result<(), String> {
             }
             if harness.revision() != base {
                 return Err("invalid command mutated the workspace".to_owned());
+            }
+            Ok(())
+        }
+        "transport-check-roundtrip" => {
+            let harness = Harness::new()?;
+            let file = case
+                .value_file
+                .as_deref()
+                .ok_or_else(|| "transport case missing valueFile".to_owned())?;
+            let path = root.join(file);
+            let (status, stdout, stderr) =
+                harness.cli_args(&["transport", "check", path.to_str().expect("fixture path")])?;
+            if !status.success() || !stdout.contains("canonical") {
+                return Err(format!(
+                    "CLI transport check failed: status={status:?} stdout={stdout:?} stderr={stderr:?}"
+                ));
+            }
+            Ok(())
+        }
+        "transport-check-malformed-is-rejected" => {
+            let harness = Harness::new()?;
+            let file = case
+                .value_file
+                .as_deref()
+                .ok_or_else(|| "transport case missing valueFile".to_owned())?;
+            let path = root.join(file);
+            let (status, stdout, stderr) =
+                harness.cli_args(&["transport", "check", path.to_str().expect("fixture path")])?;
+            if status.success() || (!stderr.is_empty() && stdout.contains("canonical")) {
+                return Err("CLI transport accepted malformed input".to_owned());
             }
             Ok(())
         }

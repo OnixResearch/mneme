@@ -3,6 +3,16 @@
   "version": 1,
   "suite": "api/cli",
   "cases": [
+    {
+      "id": "transport-check-roundtrip",
+      "expect": "transport-check-roundtrip",
+      "valueFile": "typed-records/records/entity.json"
+    },
+    {
+      "id": "transport-check-malformed-is-rejected",
+      "expect": "transport-check-malformed-is-rejected",
+      "valueFile": "typed-records/invalid-transport.txt"
+    },
     {"id": "direct-and-cli-recall-match", "expect": "direct-and-cli-recall-match"},
     {"id": "invalid-command-is-structured", "expect": "invalid-command-is-structured"}
   ]

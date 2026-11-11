@@ -590,10 +590,11 @@ shapes and boundaries.
 | --- | --- | --- | --- |
 | 1.2 | Versioned fixture/report envelopes plus backend-adapter and run-manifest schemas; explicit non-pass availability mapping; round-trip/validation tests | `run_manifest::tests::absent_or_unlicensed_backend_is_never_a_pass`; `run_manifest::tests::run_manifest_roundtrips_and_rejects_bad_bounds`; existing harness honesty tests | passed |
 | 1.3 | Independently authored synthetic histories with exact source bytes, stable event IDs, recorded/valid time bounds, scopes, expected spans/quotes, and explicit unknown/unscored labels; deterministic normalization and rejection tests | `histories_load_deterministically_with_exact_bytes_and_labels`; `history::tests::*` | passed |
+| 2.1 | Schema and tagged-transport conformance across core fixtures and CLI `transport check`; valid round trips and deterministic malformed/incompatible rejections | existing `typed-records/schema` and `typed-records/transport` suites; `api/cli` cases `transport-check-roundtrip`, `transport-check-malformed-is-rejected` | passed |
 
-Tasks 2.1–3.4 remain open. The `evaluation/*` acceptance suites are
-still unimplemented; this partial schema/history work does not make the capability
-complete.
+Tasks 2.2–3.4 remain open. The `evaluation/*` acceptance suites are
+still unimplemented; this partial schema/history/interface work does not make
+the capability complete.
 
 ## Incomplete capabilities
 
@@ -763,6 +764,16 @@ the unimplemented `ui/*` acceptance suites.
 | Command | Observed result |
 | --- | --- |
 | `cargo test --locked -p mneme-eval` | passed: history schema/loading tests, schema tests, and 4 harness honesty tests |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `nix flake check --no-write-lock-file` | passed |
+| `nix build --no-link .#default` | passed |
+
+## Verification log (2026-11-11 schema/transport conformance)
+
+| Command | Observed result |
+| --- | --- |
+| `cargo run --locked -q -p mneme-cli -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report /tmp/transport-acceptance.json --allow-incomplete` | `typed-records/schema` 6, `typed-records/transport` 15, `api/cli` 4 cases passed; totals 121 passed, 0 failed |
 | `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
 | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
 | `nix flake check --no-write-lock-file` | passed |
