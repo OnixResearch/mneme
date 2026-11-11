@@ -1870,6 +1870,11 @@ Executed evidence:
 - Xvfb visual review of the compiled binary: sidebar listing, rendered preview,
   backlinks (2), wiki-link click navigation from Ideas to Mneme kickoff, and the
   Memory tab with the existing bounded panels.
+- `node scripts/loop-state.mjs verify` — all required gates passed against the
+  committed source fingerprint: specifications, formatting, Clippy, workspace
+  tests, doctests, strict acceptance, `nix build --no-link .#default`, and
+  `nix flake check --no-write-lock-file` (remote builder `leviathan`). The
+  controller recorded `status: complete`.
 
 Remaining limitations: wiki links are presentation state, not canonical records;
 backlinks are recomputed per open note under the declared bounds rather than
@@ -1877,12 +1882,12 @@ served from a persistent index; note rename/delete stays a document move or a
 retention operation; the preview is the documented subset, not general
 AsciiDoc; link targets are title/path based and do not follow AsciiDoc xrefs.
 
-Host constraint: `zroot` was at its ZFS slop limit (`zfree` 0 B) during this
-slice. Cargo gates ran with `CARGO_TARGET_DIR=/tmp/mneme-target`, and the CLI
-acceptance test now writes its machine report to the system temp directory
-instead of the source tree. Nix package and flake checks were not rerun; they
-require multi-gigabyte store headroom that this host did not have. This is an
-environment blocker, not passing Nix evidence.
+Host note: `zroot` was at its ZFS slop limit (`zfs get available` = 0 B) for
+most of this slice, then recovered headroom mid-slice. Cargo gates ran with
+`CARGO_TARGET_DIR=/tmp/mneme-target` throughout, and the CLI acceptance test
+now writes its machine report to the system temp directory instead of the
+source tree so the repository does not need build headroom. Nix gates ran once
+headroom existed and passed on the configured remote builder.
 
 Archived:
 `openspec/changes/archive/2026-11-11-add-notes-vault` with the
