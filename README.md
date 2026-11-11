@@ -88,6 +88,7 @@ open.
 | [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
 | [add-workspace-ui](openspec/changes/archive/2026-11-11-add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
 | [add-notes-vault](openspec/changes/archive/2026-11-11-add-notes-vault/proposal.md) | Vault sidebar, note creation, rendered preview, wiki backlinks |
+| [add-note-management](openspec/changes/archive/2026-11-11-add-note-management/proposal.md) | Rename, reversible archive/restore, bounded content search |
 | [add-memory-evaluation](openspec/changes/archive/2026-11-11-add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
 Implemented baselines are
@@ -102,8 +103,9 @@ Implemented baselines are
 [`openspec/specs/memory-evaluation`](openspec/specs/memory-evaluation/spec.md),
 [`openspec/specs/memory-consolidation`](openspec/specs/memory-consolidation/spec.md),
 [`openspec/specs/prolog-reasoning`](openspec/specs/prolog-reasoning/spec.md),
-[`openspec/specs/workspace-interface`](openspec/specs/workspace-interface/spec.md), and
-[`openspec/specs/notes-vault`](openspec/specs/notes-vault/spec.md);
+[`openspec/specs/workspace-interface`](openspec/specs/workspace-interface/spec.md),
+[`openspec/specs/notes-vault`](openspec/specs/notes-vault/spec.md), and
+[`openspec/specs/note-management`](openspec/specs/note-management/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Develop with Nix

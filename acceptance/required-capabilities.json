@@ -121,6 +121,13 @@
       ]
     },
     {
+      "capability": "note-management",
+      "change": "add-note-management",
+      "suites": [
+        "ui/note-management"
+      ]
+    },
+    {
       "capability": "memory-evaluation",
       "change": "add-memory-evaluation",
       "suites": [

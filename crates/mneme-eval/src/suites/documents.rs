@@ -125,6 +125,7 @@ fn run_import(_root: &Path, case: &Case) -> Result<(), String> {
                     base_revision: base,
                     idempotency_key: "move".to_owned(),
                     document_id: first.document_id,
+                    title: None,
                     path: "docs/moved.adoc".to_owned(),
                 })
                 .map_err(document_text)?;

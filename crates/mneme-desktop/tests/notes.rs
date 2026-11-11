@@ -273,3 +273,172 @@ fn link_targets_normalize_whitespace_and_case() {
     assert_eq!(normalize_link_target("  Mneme   Kickoff "), "mneme kickoff");
     assert_eq!(normalize_link_target("mneme kickoff"), "mneme kickoff");
 }
+
+#[test]
+fn rename_preserves_identity_source_and_working_file() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    let original = vault.open_note(alpha).expect("open").state().source.clone();
+    let change = vault
+        .rename_note(alpha, "Renamed note", "notes/renamed.adoc")
+        .expect("rename");
+    assert_eq!(change.document, alpha);
+    assert_eq!(change.title, "Renamed note");
+    assert_eq!(change.path, "notes/renamed.adoc");
+    let controller = vault.open_note(alpha).expect("reopen");
+    assert_eq!(controller.state().title, "Renamed note");
+    assert_eq!(controller.state().path, "notes/renamed.adoc");
+    assert_eq!(controller.state().source, original);
+    assert_eq!(
+        std::fs::read(temp.path().join("working/notes/renamed.adoc")).expect("new working file"),
+        original.as_bytes()
+    );
+    assert!(!temp.path().join("working/alpha.adoc").exists());
+
+    // Unchanged title and path is not a new revision.
+    assert!(matches!(
+        vault.rename_note(alpha, "Renamed note", "notes/renamed.adoc"),
+        Err(UiError::State(_))
+    ));
+    assert!(matches!(
+        vault.rename_note(alpha, "   ", "notes/renamed.adoc"),
+        Err(UiError::State(_))
+    ));
+}
+
+#[test]
+fn archive_and_restore_are_reversible_path_moves() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    let source = vault.open_note(alpha).expect("open").state().source.clone();
+    let archived = vault.archive_note(alpha).expect("archive");
+    assert_eq!(archived.document, alpha);
+    assert_eq!(archived.path, "archive/alpha.adoc");
+    assert!(mneme_desktop::notes::is_archived_path(&archived.path));
+    assert_eq!(
+        vault
+            .open_note(alpha)
+            .expect("archived view")
+            .state()
+            .source,
+        source
+    );
+    assert!(matches!(vault.archive_note(alpha), Err(UiError::State(_))));
+
+    let restored = vault.restore_note(alpha).expect("restore");
+    assert_eq!(restored.document, alpha);
+    assert_eq!(restored.path, "alpha.adoc");
+    assert!(!mneme_desktop::notes::is_archived_path(&restored.path));
+    assert!(matches!(vault.restore_note(alpha), Err(UiError::State(_))));
+}
+
+#[test]
+fn archive_collision_is_refused_without_overwriting() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    let beta = vault.create_note("Beta").expect("beta");
+    vault
+        .rename_note(beta, "Beta", "archive/alpha.adoc")
+        .expect("beta occupies archive path");
+    assert!(matches!(
+        vault.archive_note(alpha),
+        Err(UiError::Conflict(_))
+    ));
+    let beta_source = vault.open_note(beta).expect("beta").state().source.clone();
+    assert_eq!(
+        std::fs::read(temp.path().join("working/archive/alpha.adoc")).expect("beta file"),
+        beta_source.as_bytes()
+    );
+}
+
+#[test]
+fn search_matches_title_path_and_committed_source_with_snippets() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    let mut controller = vault.open_note(alpha).expect("open");
+    controller
+        .set_draft("= Alpha\n\nThe quick brown fox jumps.\n")
+        .expect("draft");
+    controller.save_draft().expect("save");
+
+    let title = vault.search_notes("alpha", 20).expect("title search");
+    assert_eq!(title.hits.len(), 1);
+    assert_eq!(title.hits[0].kind, mneme_desktop::notes::MatchKind::Title);
+    assert!(title.exhaustive);
+
+    let path = vault.search_notes("alpha.adoc", 20).expect("path search");
+    assert_eq!(path.hits[0].kind, mneme_desktop::notes::MatchKind::Path);
+
+    let source = vault
+        .search_notes("quick brown", 20)
+        .expect("source search");
+    assert_eq!(source.hits.len(), 1);
+    assert_eq!(source.hits[0].kind, mneme_desktop::notes::MatchKind::Source);
+    let snippet = source.hits[0].snippet.as_deref().expect("snippet");
+    assert!(snippet.contains("quick brown"));
+
+    let none = vault.search_notes("zzz-not-present", 20).expect("no hit");
+    assert!(none.hits.is_empty());
+    assert!(none.exhaustive);
+    assert!(matches!(
+        vault.search_notes(" ", 20),
+        Err(UiError::State(_))
+    ));
+    assert!(matches!(
+        vault.search_notes(&"q".repeat(201), 20),
+        Err(UiError::State(_))
+    ));
+}
+
+#[test]
+fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    let mut controller = vault.open_note(alpha).expect("open");
+    controller
+        .set_draft("= Alpha\n\nquick match\n")
+        .expect("draft");
+    controller.save_draft().expect("save");
+    let beta = vault.create_note("Beta").expect("beta");
+    let mut controller = vault.open_note(beta).expect("open beta");
+    controller
+        .set_draft("= Beta\n\nquick match too\n")
+        .expect("draft");
+    controller.save_draft().expect("save");
+
+    let limited = vault.search_notes("quick", 1).expect("limited");
+    assert_eq!(limited.hits.len(), 1);
+    assert!(limited.truncated);
+    assert!(!limited.exhaustive);
+
+    let mut huge = format!("= Huge\n\n{}\nquick\n", "x".repeat(LINK_SOURCE_LIMIT));
+    huge.truncate(LINK_SOURCE_LIMIT + 64);
+    write_note(temp.path(), "huge.adoc", &huge);
+    let base = Workspace::open(temp.path(), WorkspaceConfig::default())
+        .expect("workspace")
+        .current_revision()
+        .expect("base");
+    let mut workspace = Workspace::open(temp.path(), WorkspaceConfig::default()).expect("reopen");
+    mneme_doc::Documents::new(&mut workspace)
+        .import_working_file(mneme_doc::ImportRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "huge-search".to_owned(),
+            document_id: None,
+            path: "huge.adoc".to_owned(),
+            title: Some("Huge".to_owned()),
+            policy: mneme_doc::DocumentPolicy::default(),
+            render_config: mneme_doc::RenderConfig::default(),
+        })
+        .expect("huge document");
+    let search = vault.search_notes("quick", 20).expect("bounded search");
+    assert_eq!(search.hits.len(), 2);
+    assert!(search.skipped.iter().any(|line| line.contains("Huge")));
+    assert!(!search.exhaustive);
+}

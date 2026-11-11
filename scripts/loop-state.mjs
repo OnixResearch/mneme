@@ -27,6 +27,7 @@ const expectedCapabilities = {
   'add-workspace-ui': 'workspace-interface',
   'add-memory-evaluation': 'memory-evaluation',
   'add-notes-vault': 'notes-vault',
+  'add-note-management': 'note-management',
 };
 
 const gates = [

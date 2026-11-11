@@ -1894,6 +1894,59 @@ Archived:
 `notes-vault` baseline. `docs/plan.json` records the change as implemented and
 state complete.
 
+## Note management and content search: 2026-11-11
+
+Implemented `add-note-management` to make notes mutable and findable without
+adding a deletion path.
+
+- `mneme-doc`: `MoveRequest` gained an optional `title`, committed in the same
+  document revision as the path. Identity, predecessor, source pin, includes,
+  binding, anchors, and exact source bytes are unchanged. Empty titles and
+  occupied destination paths are refused before a commit. CLI
+  `document move --title` exposes it.
+- `mneme-desktop::notes`: `rename_note`, `archive_note`, and `restore_note` are
+  document moves with working-file relocation; archive uses an `archive/`
+  prefix and restore removes it. Both refuse destination working-file
+  collisions and preserve note identity and source.
+- `Vault::search_notes`: one bounded snapshot scan over titles, paths, and
+  retained committed sources. It returns one hit per note with the strongest
+  match, match count, a bounded surrounding snippet, skipped-source labels, and
+  explicit result/scan non-exhaustiveness. Query 200 chars, scan 500 notes,
+  20 results, 512 KiB per source.
+- Shell: Properties now has note settings (title, path, Rename, Archive or
+  Restore) and refuses rename/archive while a draft exists. The sidebar filters
+  archived notes by default, counts and toggles them, and shows submitted search
+  results with snippets; Enter in the filter or the Search button submits.
+
+Executed evidence:
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -D warnings` —
+  passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 355 tests
+  passed, including document rename/source-preservation/empty-title tests, 5 new
+  vault rename/archive/search integration tests, and shell rename, draft
+  refusal, archive/restore, and search-open tests.
+- `ui/note-management` acceptance suite (7 cases); development acceptance totals
+  187 passed, 0 failed.
+- Xvfb visual review: note-settings rename changed the title/path while source
+  bytes stayed exact; archive moved the note to `archive/ideas.adoc`, hid it
+  from the default list, showed `Archived 1`, and offered Restore; submitted
+  content search for `kickoff` returned 3 notes with snippets and opened a hit.
+
+Remaining limitations: renaming changes note metadata and path but not the
+AsciiDoc `= ...` source title line; the properties panel states the divergence.
+Renaming does not rewrite inbound wiki links, so old links report unresolved
+until edited. Archive is a recoverable path convention, not a trash store, and
+there is no delete/forget control because retention has no record-level
+selector for a document; erasure remains the explicit CLI retention operation.
+Search is substring matching over committed bytes, not ranked or semantic
+recall, and runs only on submit.
+
+Archived:
+`openspec/changes/archive/2026-11-11-add-note-management` with the
+`note-management` baseline.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

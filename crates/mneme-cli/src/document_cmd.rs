@@ -54,6 +54,7 @@ pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
             root,
             document,
             path,
+            title,
             scope,
             actor,
             idempotency_key,
@@ -66,6 +67,7 @@ pub(crate) fn run(command: DocumentCmd) -> Result<ExitCode, CliError> {
                 idempotency_key,
                 document_id: parse_record(&document)?,
                 path,
+                title,
             };
             let revision = Documents::new(&mut workspace)
                 .move_document(request)

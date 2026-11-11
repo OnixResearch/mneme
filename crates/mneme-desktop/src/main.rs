@@ -19,7 +19,8 @@ use mneme_desktop::model::{
     UiError, UiIntent, WorkspaceController, property_text, selection_label,
 };
 use mneme_desktop::notes::{
-    LinkProblem, NoteLink, NoteLinks, NoteSummary, Vault, normalize_link_target, resolve_note,
+    LinkProblem, NoteLink, NoteLinks, NoteSearch, NoteSummary, SEARCH_RESULT_LIMIT, Vault,
+    is_archived_path, normalize_link_target, resolve_note,
 };
 use mneme_desktop::preview::{self, AdmonitionKind, Block, ListKind, PREVIEW_SOURCE_LIMIT, Span};
 use mneme_recall::RecallResponse;
@@ -135,6 +136,13 @@ struct State {
     notes_message: String,
     note_filter: String,
     new_note_title: String,
+    show_archived: bool,
+    archived_count: usize,
+    rename_title: String,
+    rename_path: String,
+    settings_message: String,
+    search: Option<NoteSearch>,
+    search_message: String,
     controller: Option<WorkspaceController>,
     editor: text_editor::Content,
     preview: Vec<Block>,
@@ -183,6 +191,13 @@ impl Default for State {
             notes_message: String::new(),
             note_filter: String::new(),
             new_note_title: String::new(),
+            show_archived: false,
+            archived_count: 0,
+            rename_title: String::new(),
+            rename_path: String::new(),
+            settings_message: String::new(),
+            search: None,
+            search_message: String::new(),
             controller: None,
             editor: text_editor::Content::new(),
             preview: Vec::new(),
@@ -271,14 +286,33 @@ impl State {
         };
         match vault.notes() {
             Ok(listing) => {
+                self.archived_count = listing
+                    .notes
+                    .iter()
+                    .filter(|note| is_archived_path(&note.path))
+                    .count();
                 self.notes = listing.notes;
                 self.notes_total = listing.total;
                 self.notes_truncated = listing.truncated;
                 self.notes_message.clear();
+                if self
+                    .controller
+                    .as_ref()
+                    .is_some_and(|controller| controller.state().draft.is_none())
+                {
+                    self.sync_settings();
+                }
             }
             Err(error) => {
                 self.notes_message = error.to_string();
             }
+        }
+    }
+
+    fn sync_settings(&mut self) {
+        if let Some(controller) = self.controller.as_ref() {
+            self.rename_title = controller.state().title.clone();
+            self.rename_path = controller.state().path.clone();
         }
     }
 
@@ -318,6 +352,8 @@ impl State {
         self.proposal_message.clear();
         self.proposal_rationale.clear();
         self.checkpoint = None;
+        self.sync_settings();
+        self.settings_message.clear();
         self.refresh_preview();
         self.reload_links();
         reload_panels(self);
@@ -419,6 +455,13 @@ enum Message {
     OpenLink(String),
     TogglePreview,
     SetContextTab(ContextTab),
+    ToggleArchived,
+    SearchNotes,
+    RenameTitle(String),
+    RenamePath(String),
+    RenameNote,
+    ArchiveNote,
+    RestoreNote,
     Edit(text_editor::Action),
     Save,
     Refresh,
@@ -759,6 +802,58 @@ fn decide_proposal(state: &mut State, accept: bool) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteSettingsAction {
+    Rename,
+    Archive,
+    Restore,
+}
+
+fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
+    let Some(vault) = state.vault.clone() else {
+        state.settings_message = "no workspace is open".to_owned();
+        return;
+    };
+    let Some(controller) = state.controller.as_ref() else {
+        state.settings_message = "no note is open".to_owned();
+        return;
+    };
+    let document = controller.state().document;
+    if controller.state().draft.is_some() {
+        state.settings_message =
+            "Save or discard the draft before renaming, archiving, or restoring.".to_owned();
+        return;
+    }
+    let result = match action {
+        NoteSettingsAction::Rename => {
+            vault.rename_note(document, &state.rename_title, &state.rename_path)
+        }
+        NoteSettingsAction::Archive => vault.archive_note(document),
+        NoteSettingsAction::Restore => vault.restore_note(document),
+    };
+    let label = match action {
+        NoteSettingsAction::Rename => "renamed",
+        NoteSettingsAction::Archive => "archived",
+        NoteSettingsAction::Restore => "restored",
+    };
+    match result {
+        Ok(change) => {
+            state.reload_notes();
+            if let Err(error) = state.load_note(document) {
+                state.message = error.to_string();
+                return;
+            }
+            state.message = format!(
+                "note {label} · {} · revision {}",
+                change.path, change.revision
+            );
+            state.settings_message = format!("{} · {}", change.title, change.path);
+            state.focus_status = "focus: source editor".to_owned();
+        }
+        Err(error) => state.settings_message = error.to_string(),
+    }
+}
+
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Keyboard(event) => {
@@ -816,7 +911,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
             state.graph_message = "selected graph node has no linked claim or evidence".to_owned();
         }
-        Message::NoteFilter(text) => state.note_filter = text,
+        Message::NoteFilter(text) => {
+            state.note_filter = text;
+            state.search = None;
+            state.search_message.clear();
+        }
         Message::NewNoteTitle(title) => state.new_note_title = title,
         Message::CreateNote => {
             let Some(vault) = state.vault.clone() else {
@@ -868,6 +967,38 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             return operation::focus(FocusTarget::Editor.id());
         }
         Message::SetContextTab(tab) => state.context_tab = tab,
+        Message::ToggleArchived => state.show_archived = !state.show_archived,
+        Message::SearchNotes => {
+            let Some(vault) = state.vault.clone() else {
+                state.search_message = "no workspace is open".to_owned();
+                return Task::none();
+            };
+            match vault.search_notes(&state.note_filter, SEARCH_RESULT_LIMIT) {
+                Ok(search) => {
+                    let bounded = if search.exhaustive {
+                        String::new()
+                    } else {
+                        " · bounded, may be incomplete".to_owned()
+                    };
+                    state.search_message = format!(
+                        "{} matches · scanned {} notes · {} skipped{bounded}",
+                        search.hits.len(),
+                        search.scanned,
+                        search.skipped.len()
+                    );
+                    state.search = Some(search);
+                }
+                Err(error) => {
+                    state.search = None;
+                    state.search_message = error.to_string();
+                }
+            }
+        }
+        Message::RenameTitle(title) => state.rename_title = title,
+        Message::RenamePath(path) => state.rename_path = path,
+        Message::RenameNote => apply_note_settings(state, NoteSettingsAction::Rename),
+        Message::ArchiveNote => apply_note_settings(state, NoteSettingsAction::Archive),
+        Message::RestoreNote => apply_note_settings(state, NoteSettingsAction::Restore),
         Message::Edit(action) => {
             state.editor.perform(action);
             let mut refresh = false;
@@ -1341,6 +1472,10 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     let mut note_rows = column![].spacing(2);
     let mut visible = 0;
     for note in &state.notes {
+        let archived = is_archived_path(&note.path);
+        if archived && !state.show_archived {
+            continue;
+        }
         if !filter.is_empty()
             && !note.title.to_lowercase().contains(&filter)
             && !note.path.to_lowercase().contains(&filter)
@@ -1362,6 +1497,11 @@ fn sidebar(state: &State) -> Element<'_, Message> {
         } else {
             label
         };
+        let label = if archived {
+            format!("{label} · archived")
+        } else {
+            label
+        };
         note_rows = note_rows.push(
             button(text(label).size(14))
                 .width(Length::Fill)
@@ -1371,7 +1511,14 @@ fn sidebar(state: &State) -> Element<'_, Message> {
         );
     }
     if visible == 0 {
-        note_rows = note_rows.push(text("No matching notes.").size(12));
+        note_rows = note_rows.push(text("No notes match.").size(12));
+    }
+    let mut listing = column![note_rows].spacing(6);
+    if let Some(search) = state.search.as_ref() {
+        listing = listing.push(search_results(search));
+    }
+    if !state.search_message.is_empty() {
+        listing = listing.push(text(&state.search_message).size(11));
     }
     let summary = if state.notes_truncated {
         format!(
@@ -1387,14 +1534,29 @@ fn sidebar(state: &State) -> Element<'_, Message> {
         .as_ref()
         .map(|vault| vault.scope().to_string())
         .unwrap_or_default();
+    let archived_label = if state.show_archived {
+        format!("Hide archived {}", state.archived_count)
+    } else {
+        format!("Archived {}", state.archived_count)
+    };
     container(
         column![
             text("Mneme").size(24),
             text(scope).size(11),
             text_input("Filter notes (Ctrl+P)", &state.note_filter)
                 .id(FOCUS_NOTE_FILTER)
-                .on_input(Message::NoteFilter),
-            scrollable(note_rows).height(Length::Fill),
+                .on_input(Message::NoteFilter)
+                .on_submit(Message::SearchNotes),
+            row![
+                button(text("Search").size(12))
+                    .style(button::text)
+                    .on_press(Message::SearchNotes),
+                button(text(archived_label).size(12))
+                    .style(button::text)
+                    .on_press(Message::ToggleArchived),
+            ]
+            .spacing(4),
+            scrollable(listing).height(Length::Fill),
             text(summary).size(11),
             text_input("New note title (Ctrl+N)", &state.new_note_title)
                 .id(FOCUS_NEW_NOTE)
@@ -1412,6 +1574,40 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     .height(Length::Fill)
     .style(sidebar_style)
     .into()
+}
+
+fn search_results(search: &NoteSearch) -> Element<'_, Message> {
+    let mut results = column![text("Content search").size(12)].spacing(3);
+    if search.hits.is_empty() {
+        results = results.push(text("No matches under the search bounds.").size(11));
+    }
+    for hit in &search.hits {
+        let mut entry = column![
+            text(hit.note.title.clone()).size(13),
+            text(format!("{} · {} match(es)", hit.kind.label(), hit.matches)).size(10),
+        ]
+        .spacing(1);
+        if let Some(snippet) = &hit.snippet {
+            entry = entry.push(text(snippet.clone()).size(10));
+        }
+        if is_archived_path(&hit.note.path) {
+            entry = entry.push(text(hit.note.path.clone()).size(10));
+        }
+        results = results.push(
+            button(entry)
+                .width(Length::Fill)
+                .padding([3, 5])
+                .style(button::text)
+                .on_press(Message::OpenNote(hit.note.document)),
+        );
+    }
+    if !search.exhaustive {
+        results = results.push(text("Bounded search: results may be incomplete.").size(10));
+    }
+    for skipped in &search.skipped {
+        results = results.push(text(skipped.clone()).size(10));
+    }
+    results.into()
 }
 
 fn main_pane(state: &State) -> Element<'_, Message> {
@@ -1441,6 +1637,12 @@ fn main_pane(state: &State) -> Element<'_, Message> {
                         "DRAFT"
                     } else {
                         "COMMITTED"
+                    })
+                    .size(12),
+                    text(if is_archived_path(&document.path) {
+                        "ARCHIVED"
+                    } else {
+                        ""
                     })
                     .size(12),
                 ]
@@ -1636,6 +1838,53 @@ fn properties_section(state: &State) -> Element<'_, Message> {
         return content.push(text("No note is open.").size(12)).into();
     };
     let document = controller.state();
+    content = content.push(text("Note settings").size(14));
+    content = content.push(text("Title").size(11));
+    content = content.push(
+        text_input("note title", &state.rename_title)
+            .on_input(Message::RenameTitle)
+            .width(Length::Fill),
+    );
+    content = content.push(text("Path").size(11));
+    content = content.push(
+        text_input("notes/name.adoc", &state.rename_path)
+            .on_input(Message::RenamePath)
+            .width(Length::Fill),
+    );
+    let archived = is_archived_path(&document.path);
+    content = content.push(
+        row![
+            button("Rename").on_press(Message::RenameNote),
+            if archived {
+                button("Restore").on_press(Message::RestoreNote)
+            } else {
+                button("Archive").on_press(Message::ArchiveNote)
+            },
+        ]
+        .spacing(6),
+    );
+    if document.draft.is_some() {
+        content =
+            content.push(text("Save or discard the draft before renaming or archiving.").size(11));
+    }
+    if !state.settings_message.is_empty() {
+        content = content.push(text(&state.settings_message).size(11));
+    }
+    let source_title = document
+        .source
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("= "))
+        .map(str::trim)
+        .unwrap_or_default();
+    if !source_title.is_empty() && source_title != document.title {
+        content = content.push(
+            text(format!(
+                "Source title line is \"= {source_title}\"; rename changes the note title, not source bytes."
+            ))
+            .size(11),
+        );
+    }
     if let Some(entity) = document.entity {
         content = content.push(text(format!("Bound entity: {entity}")).size(12));
     }
@@ -3093,5 +3342,134 @@ mod tests {
         assert_eq!(capture.height(), 800);
         assert!(capture.rgba().iter().any(|byte| *byte != 255));
         assert!(!capture.blake3().is_empty());
+    }
+
+    #[test]
+    fn shell_rename_updates_title_path_and_identity() {
+        let (_temp, mut state) = demo_state();
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(alpha));
+        state.rename_title = "Renamed Alpha".to_owned();
+        state.rename_path = "notes/renamed-alpha.adoc".to_owned();
+        let _ = update(&mut state, Message::RenameNote);
+        let controller = state.controller.as_ref().expect("controller");
+        assert_eq!(controller.state().document, alpha);
+        assert_eq!(controller.state().title, "Renamed Alpha");
+        assert_eq!(controller.state().path, "notes/renamed-alpha.adoc");
+        let note = state
+            .notes
+            .iter()
+            .find(|note| note.document == alpha)
+            .expect("renamed note");
+        assert_eq!(note.path, "notes/renamed-alpha.adoc");
+        assert!(state.message.contains("renamed"));
+    }
+
+    #[test]
+    fn shell_refuses_rename_or_archive_with_a_draft() {
+        let (_temp, mut state) = demo_state();
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(alpha));
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Alpha\n\nunsaved\n")
+            .expect("draft");
+        state.refresh_preview();
+        state.rename_title = "Renamed".to_owned();
+        let _ = update(&mut state, Message::RenameNote);
+        assert!(state.settings_message.contains("Save or discard"));
+        let _ = update(&mut state, Message::ArchiveNote);
+        assert!(state.settings_message.contains("Save or discard"));
+        let note = state
+            .notes
+            .iter()
+            .find(|note| note.document == alpha)
+            .expect("alpha note");
+        assert_eq!(note.path, "alpha.adoc");
+    }
+
+    #[test]
+    fn shell_archive_and_restore_move_the_note_path() {
+        let (_temp, mut state) = demo_state();
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(alpha));
+        let _ = update(&mut state, Message::ArchiveNote);
+        assert_eq!(
+            state.controller.as_ref().expect("controller").state().path,
+            "archive/alpha.adoc"
+        );
+        assert_eq!(state.archived_count, 1);
+        assert!(!state.show_archived);
+        let _ = update(&mut state, Message::ToggleArchived);
+        assert!(state.show_archived);
+        let _ = update(&mut state, Message::RestoreNote);
+        assert_eq!(
+            state.controller.as_ref().expect("controller").state().path,
+            "alpha.adoc"
+        );
+        assert_eq!(state.archived_count, 0);
+    }
+
+    #[test]
+    fn shell_content_search_opens_a_hit() {
+        let (_temp, mut state) = demo_state();
+        let alpha = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Alpha")
+            .expect("alpha")
+            .document;
+        let beta = state
+            .notes
+            .iter()
+            .find(|note| note.title == "Beta")
+            .expect("beta")
+            .document;
+        let _ = update(&mut state, Message::OpenNote(alpha));
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Alpha\n\nthe quick brown fox\n")
+            .expect("draft");
+        state.refresh_preview();
+        let _ = update(&mut state, Message::Save);
+        let _ = update(&mut state, Message::OpenNote(beta));
+        state.note_filter = "quick brown".to_owned();
+        let _ = update(&mut state, Message::SearchNotes);
+        let hit = {
+            let search = state.search.as_ref().expect("search");
+            assert_eq!(search.hits.len(), 1);
+            assert_eq!(search.hits[0].note.document, alpha);
+            assert!(search.hits[0].snippet.is_some());
+            search.hits[0].note.document
+        };
+        let _ = update(&mut state, Message::OpenNote(hit));
+        assert_eq!(
+            state
+                .controller
+                .as_ref()
+                .expect("controller")
+                .state()
+                .document,
+            alpha
+        );
     }
 }

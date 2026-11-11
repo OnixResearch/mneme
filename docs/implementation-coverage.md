@@ -593,6 +593,18 @@ limits.
 | Three-pane notes shell | persistent sidebar/editor/preview/context layout; note switching keeps vault; unavailable note clears dependent panes; `--document` optional | `notes_shell_renders_sidebar_editor_and_context`; `shell_creates_and_opens_a_note`; `save_conflict_keeps_the_draft_and_rendered_preview`; Xvfb visual review with link navigation | passed |
 | Vault interaction and failure states | Ctrl+P/Ctrl+N/Ctrl+E/Ctrl+S; draft conflict retention; unresolved/ambiguous/incomplete labels; scope denial keeps the previous authorized view | `preview_link_opens_the_resolved_note`, `save_conflict_keeps_the_draft_and_rendered_preview`, `out_of_scope_documents_are_denied`; `ui/notes` case `out-of-scope-note-denied` | passed with documented limits |
 
+## Note management (`add-note-management`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-note-management`; the baseline is
+[`openspec/specs/note-management/spec.md`](../openspec/specs/note-management/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Rename preserves document identity and source | optional `MoveRequest.title` committed with the path; empty title and path collision refused; working file relocated | `move_can_rename_title_without_changing_identity_or_source`, `move_refuses_an_empty_title_without_a_commit`; `rename_preserves_identity_source_and_working_file`; `ui/note-management` cases `rename-preserves-identity-source`, `rename-collision-refused`; shell `shell_rename_updates_title_path_and_identity`, `shell_refuses_rename_or_archive_with_a_draft` | passed |
+| Reversible archive and restore | `archive/` path moves with identity/source preserved; archived hidden by default with count and toggle; destination collision refused | `archive_and_restore_are_reversible_path_moves`, `archive_collision_is_refused_without_overwriting`; `ui/note-management` cases `archive-restore-reversible`, `archive-collision-refused`; shell `shell_archive_and_restore_move_the_note_path` | passed |
+| Bounded committed-source search | title/path/source substring matching, strongest-field hit, match count, bounded snippet, 200-char query/500-note scan/20-result/512 KiB bounds, skipped and non-exhaustive labels, submit-only | `search_matches_title_path_and_committed_source_with_snippets`, `search_bounds_are_labeled_and_oversized_sources_are_skipped`; `ui/note-management` cases `search-title-path-source`, `search-bounds-labeled`, `search-scope-isolated`; shell `shell_content_search_opens_a_hit`; Xvfb submit review | passed with documented limits |
+
 ## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
@@ -621,7 +633,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All thirteen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All fourteen planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -630,8 +642,8 @@ No capability remains incomplete. Every capability listed in
 has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
-workspace-interface, notes-vault, memory-evaluation, memory-consolidation, and
-prolog-reasoning capabilities are archived.
+workspace-interface, notes-vault, note-management, memory-evaluation,
+memory-consolidation, and prolog-reasoning capabilities are archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

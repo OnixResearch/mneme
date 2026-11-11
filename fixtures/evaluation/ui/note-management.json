@@ -1,0 +1,14 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/note-management",
+  "cases": [
+    { "id": "rename-preserves-identity-source", "expect": "rename-preserves-identity-source" },
+    { "id": "rename-collision-refused", "expect": "rename-collision-refused" },
+    { "id": "archive-restore-reversible", "expect": "archive-restore-reversible" },
+    { "id": "archive-collision-refused", "expect": "archive-collision-refused" },
+    { "id": "search-title-path-source", "expect": "search-title-path-source" },
+    { "id": "search-bounds-labeled", "expect": "search-bounds-labeled" },
+    { "id": "search-scope-isolated", "expect": "search-scope-isolated" }
+  ]
+}

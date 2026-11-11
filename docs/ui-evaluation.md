@@ -1,10 +1,11 @@
 # Desktop UI evaluation
 
-Status: 2026-11-11. `add-workspace-ui` and `add-notes-vault` are implemented,
-their `ui/*` and `ui/notes` acceptance suites pass, and both are archived. This
-document records the evaluated foundation, all implemented slices, and the
-remaining explicit limitations (notably the pinned Iced release's lack of a
-native accessibility tree).
+Status: 2026-11-11. `add-workspace-ui`, `add-notes-vault`, and
+`add-note-management` are implemented, their `ui/*`, `ui/notes`, and
+`ui/note-management` acceptance suites pass, and all are archived. This document
+records the evaluated foundation, all implemented slices, and the remaining
+explicit limitations (notably the pinned Iced release's lack of a native
+accessibility tree).
 
 ## Foundation choice
 
@@ -409,7 +410,43 @@ Known limits: wiki links and backlinks are presentation state rather than
 canonical records; backlinks are recomputed per open note instead of a durable
 index; the preview is the documented subset, not general AsciiDoc or a lossless
 round trip; AsciiDoc `xref:` and `include::` navigation are not wired to the
-link panel; note rename/delete remains a document move or retention operation.
+link panel; delete remains a retention operation, not a UI control.
+
+## Note management (`add-note-management`)
+
+Archived 2026-11-11 as `openspec/changes/archive/2026-11-11-add-note-management`.
+
+- **Note settings (Properties tab):** title and path fields, Rename, and Archive
+  or Restore. Rename and archive are refused while the open note has a draft;
+  the panel states the refusal and keeps the draft. When the AsciiDoc `= ...`
+  source title differs from the note title, the panel says rename does not
+  rewrite source bytes.
+- **Sidebar:** archived notes are hidden by default; `Archived N` toggles them
+  and hides them again. The filter input submits a content search on Enter and
+  a Search button does the same. Hits show the strongest matching field, match
+  count, a bounded snippet, and explicit bounded/incomplete and skipped-source
+  labels.
+- **Identity:** rename and archive are document moves; the note keeps its
+  canonical document ID and exact source bytes. The working file is relocated,
+  and an occupied destination working file or path is refused without
+  overwriting.
+
+Executed evidence:
+
+- Xvfb review at 1400×950: renamed Ideas to `Ideas renamed` and observed the
+  title, sidebar entry, and document revision change with unchanged source;
+  archived to `archive/ideas.adoc`, observed the `ARCHIVED` badge, hidden note,
+  `Archived 1`, and Restore; submitted `kickoff` search, observed 3 hits with
+  snippets, and opened one.
+- `ui/note-management` acceptance suite (7 cases), shell tests for rename,
+  draft refusal, archive/restore, and search-open, and document tests for
+  title moves and empty-title refusal.
+
+Known limits: rename does not rewrite the AsciiDoc source title line or inbound
+wiki links; archive is a recoverable path convention, not a trash store; no
+delete/forget control is exposed because retention lacks a document-record
+selector. Content search is bounded substring matching, not ranked/semantic
+recall, and only runs on submit.
 
 ## Known limitations and next work
 

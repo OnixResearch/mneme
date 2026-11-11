@@ -665,3 +665,234 @@ fn run_notes(case: &Case) -> Result<(), String> {
         other => Err(format!("unknown notes acceptance case {other}")),
     }
 }
+
+/// The note-management vault model over real workspaces and commits.
+pub fn note_management(
+    root: &Path,
+    fixtures: &[ResolvedFixture],
+) -> Result<SuiteOutcome, HarnessError> {
+    load_and_run_as(
+        root,
+        fixtures,
+        "ui/note-management",
+        "note-management",
+        |_, case| run_note_management(case),
+    )
+}
+
+fn run_note_management(case: &Case) -> Result<(), String> {
+    use mneme_desktop::notes::{MatchKind, SEARCH_RESULT_LIMIT, Vault, is_archived_path};
+
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    Workspace::create(temp.path(), WorkspaceConfig::default())
+        .map_err(|error| error.to_string())?;
+    let vault = Vault::open(temp.path(), "ui-eval", scope());
+    let other = Vault::open(temp.path(), "ui-eval", other_scope());
+    let save = |document, source: &str| -> Result<(), String> {
+        let mut controller = vault
+            .open_note(document)
+            .map_err(|error| error.to_string())?;
+        controller
+            .set_draft(source)
+            .map_err(|error| error.to_string())?;
+        controller.save_draft().map_err(|error| error.to_string())?;
+        Ok(())
+    };
+    match case.id.as_str() {
+        "rename-preserves-identity-source" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            save(alpha, "= Alpha\n\nkept bytes\n")?;
+            let original = vault
+                .open_note(alpha)
+                .map_err(|error| error.to_string())?
+                .state()
+                .source
+                .clone();
+            let change = vault
+                .rename_note(alpha, "Renamed", "notes/renamed.adoc")
+                .map_err(|error| error.to_string())?;
+            if change.document != alpha || change.path != "notes/renamed.adoc" {
+                return Err("rename changed identity or path incorrectly".to_owned());
+            }
+            let controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
+            if controller.state().title != "Renamed"
+                || controller.state().path != "notes/renamed.adoc"
+                || controller.state().source != original
+            {
+                return Err("rename did not preserve title/path/source invariants".to_owned());
+            }
+            Ok(())
+        }
+        "rename-collision-refused" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            let beta = vault
+                .create_note("Beta")
+                .map_err(|error| error.to_string())?;
+            if vault.rename_note(beta, "Beta", "alpha.adoc").is_ok() {
+                return Err("rename accepted an occupied path".to_owned());
+            }
+            let alpha_view = vault.open_note(alpha).map_err(|error| error.to_string())?;
+            let beta_view = vault.open_note(beta).map_err(|error| error.to_string())?;
+            if alpha_view.state().path != "alpha.adoc" || beta_view.state().path != "beta.adoc" {
+                return Err("collision refusal changed a note path".to_owned());
+            }
+            Ok(())
+        }
+        "archive-restore-reversible" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            let source = vault
+                .open_note(alpha)
+                .map_err(|error| error.to_string())?
+                .state()
+                .source
+                .clone();
+            let archived = vault
+                .archive_note(alpha)
+                .map_err(|error| error.to_string())?;
+            if archived.path != "archive/alpha.adoc" || !is_archived_path(&archived.path) {
+                return Err("archive path is not under the archive prefix".to_owned());
+            }
+            let restored = vault
+                .restore_note(alpha)
+                .map_err(|error| error.to_string())?;
+            if restored.path != "alpha.adoc"
+                || vault
+                    .open_note(alpha)
+                    .map_err(|error| error.to_string())?
+                    .state()
+                    .source
+                    != source
+            {
+                return Err("restore did not return the note to its path/source".to_owned());
+            }
+            Ok(())
+        }
+        "archive-collision-refused" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            let beta = vault
+                .create_note("Beta")
+                .map_err(|error| error.to_string())?;
+            vault
+                .rename_note(beta, "Beta", "archive/alpha.adoc")
+                .map_err(|error| error.to_string())?;
+            if vault.archive_note(alpha).is_ok() {
+                return Err("archive overwrote an occupied destination".to_owned());
+            }
+            let beta_view = vault.open_note(beta).map_err(|error| error.to_string())?;
+            if beta_view.state().path != "archive/alpha.adoc" {
+                return Err("archive collision changed the existing note".to_owned());
+            }
+            Ok(())
+        }
+        "search-title-path-source" => {
+            let alpha = vault
+                .create_note("Alpha")
+                .map_err(|error| error.to_string())?;
+            save(alpha, "= Alpha\n\nthe quick brown fox\n")?;
+            let title = vault
+                .search_notes("alpha", SEARCH_RESULT_LIMIT)
+                .map_err(|error| error.to_string())?;
+            if title.hits.first().map(|hit| hit.kind) != Some(MatchKind::Title) {
+                return Err("title search did not rank a title hit".to_owned());
+            }
+            let path = vault
+                .search_notes("alpha.adoc", SEARCH_RESULT_LIMIT)
+                .map_err(|error| error.to_string())?;
+            if path.hits.first().map(|hit| hit.kind) != Some(MatchKind::Path) {
+                return Err("path search did not report a path hit".to_owned());
+            }
+            let source = vault
+                .search_notes("quick brown", SEARCH_RESULT_LIMIT)
+                .map_err(|error| error.to_string())?;
+            let hit = source
+                .hits
+                .first()
+                .ok_or_else(|| "source search returned no hit".to_owned())?;
+            if hit.kind != MatchKind::Source
+                || !hit
+                    .snippet
+                    .as_deref()
+                    .is_some_and(|snippet| snippet.contains("quick brown"))
+            {
+                return Err("source search did not return a matching snippet".to_owned());
+            }
+            Ok(())
+        }
+        "search-bounds-labeled" => {
+            for title in ["Alpha", "Beta"] {
+                let document = vault
+                    .create_note(title)
+                    .map_err(|error| error.to_string())?;
+                save(document, &format!("= {title}\n\nquick match\n"))?;
+            }
+            let limited = vault
+                .search_notes("quick", 1)
+                .map_err(|error| error.to_string())?;
+            if limited.hits.len() != 1 || !limited.truncated || limited.exhaustive {
+                return Err("search result bound was not labeled".to_owned());
+            }
+            let mut huge = format!("= Huge\n\n{}\nquick\n", "x".repeat(600 * 1024));
+            huge.truncate(600 * 1024);
+            blob::publish_working_file(temp.path(), "huge.adoc", huge.as_bytes())
+                .map_err(|error| error.to_string())?;
+            let base = Workspace::open(temp.path(), WorkspaceConfig::default())
+                .map_err(|error| error.to_string())?
+                .current_revision()
+                .map_err(|error| error.to_string())?;
+            let mut workspace = Workspace::open(temp.path(), WorkspaceConfig::default())
+                .map_err(|error| error.to_string())?;
+            Documents::new(&mut workspace)
+                .import_working_file(ImportRequest {
+                    actor: "ui-eval".to_owned(),
+                    scope: scope(),
+                    base_revision: base,
+                    idempotency_key: "huge".to_owned(),
+                    document_id: None,
+                    path: "huge.adoc".to_owned(),
+                    title: Some("Huge".to_owned()),
+                    policy: DocumentPolicy::default(),
+                    render_config: RenderConfig::default(),
+                })
+                .map_err(|error| error.to_string())?;
+            let bounded = vault
+                .search_notes("quick", SEARCH_RESULT_LIMIT)
+                .map_err(|error| error.to_string())?;
+            if bounded.skipped.is_empty() || bounded.exhaustive {
+                return Err("oversized source was not reported as skipped".to_owned());
+            }
+            Ok(())
+        }
+        "search-scope-isolated" => {
+            let cedar = vault
+                .create_note("Cedar note")
+                .map_err(|error| error.to_string())?;
+            save(cedar, "= Cedar note\n\nshared phrase\n")?;
+            let birch = other
+                .create_note("Birch note")
+                .map_err(|error| error.to_string())?;
+            {
+                let mut controller = other.open_note(birch).map_err(|error| error.to_string())?;
+                controller
+                    .set_draft("= Birch note\n\nshared phrase\n")
+                    .map_err(|error| error.to_string())?;
+                controller.save_draft().map_err(|error| error.to_string())?;
+            }
+            let search = vault
+                .search_notes("shared phrase", SEARCH_RESULT_LIMIT)
+                .map_err(|error| error.to_string())?;
+            if search.hits.len() != 1 || search.hits[0].note.document != cedar {
+                return Err("search returned an out-of-scope note".to_owned());
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown note-management acceptance case {other}")),
+    }
+}

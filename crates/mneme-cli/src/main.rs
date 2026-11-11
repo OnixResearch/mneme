@@ -270,6 +270,9 @@ pub(crate) enum DocumentCmd {
         root: PathBuf,
         document: String,
         path: String,
+        /// Optional new title committed with the move.
+        #[arg(long)]
+        title: Option<String>,
         #[arg(long)]
         scope: String,
         #[arg(long)]

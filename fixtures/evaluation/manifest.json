@@ -33,6 +33,12 @@
       "description": "Notes vault listing, creation, rendered preview, and derived links."
     },
     {
+      "id": "ui-note-management",
+      "suite": "ui/note-management",
+      "path": "ui/note-management.json",
+      "description": "Note rename, archive/restore, and bounded content search."
+    },
+    {
       "id": "typed-records-transport",
       "suite": "typed-records/transport",
       "path": "typed-records/transport.json",

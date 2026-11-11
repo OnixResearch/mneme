@@ -42,6 +42,66 @@ pub struct NoteListing {
     pub truncated: bool,
 }
 
+/// Prefix used for archived note paths.
+pub const ARCHIVE_PREFIX: &str = "archive/";
+/// Maximum submitted search query length.
+pub const SEARCH_QUERY_LIMIT: usize = 200;
+/// Maximum notes scanned for one search.
+pub const SEARCH_SCAN_LIMIT: usize = 500;
+/// Maximum search hits returned.
+pub const SEARCH_RESULT_LIMIT: usize = 20;
+/// Maximum characters in one search snippet.
+pub const SEARCH_SNIPPET_CHARS: usize = 160;
+
+/// A committed note after a rename, archive, or restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteChange {
+    pub document: RecordId,
+    pub title: String,
+    pub path: String,
+    pub revision: mneme_core::WorkspaceRevisionId,
+}
+
+/// Which field produced a search match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchKind {
+    Title,
+    Path,
+    Source,
+}
+
+impl MatchKind {
+    /// Stable label used by the shell.
+    pub fn label(self) -> &'static str {
+        match self {
+            MatchKind::Title => "title",
+            MatchKind::Path => "path",
+            MatchKind::Source => "content",
+        }
+    }
+}
+
+/// One bounded search hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteSearchHit {
+    pub note: NoteSummary,
+    pub kind: MatchKind,
+    pub matches: usize,
+    pub snippet: Option<String>,
+}
+
+/// One bounded committed-source search result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteSearch {
+    pub metadata: ViewMetadata,
+    pub query: String,
+    pub hits: Vec<NoteSearchHit>,
+    pub scanned: usize,
+    pub skipped: Vec<String>,
+    pub truncated: bool,
+    pub exhaustive: bool,
+}
+
 /// One wiki link observed in a committed note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkProblem {
@@ -204,6 +264,237 @@ impl Vault {
                 Err(error.into())
             }
         }
+    }
+
+    /// Rename a note's title and logical path in one committed revision.
+    pub fn rename_note(
+        &self,
+        document: RecordId,
+        title: &str,
+        path: &str,
+    ) -> Result<NoteChange, UiError> {
+        let title = validate_title(title)?;
+        let path = validate_note_path(path)?;
+        self.move_note(document, &path, Some(title))
+    }
+
+    /// Move a note under the archive prefix without changing identity or source.
+    pub fn archive_note(&self, document: RecordId) -> Result<NoteChange, UiError> {
+        let view = self.scoped_document(document)?;
+        let path = view
+            .path
+            .ok_or_else(|| UiError::State("note has no logical path".to_owned()))?;
+        if is_archived_path(&path) {
+            return Err(UiError::State("note is already archived".to_owned()));
+        }
+        let destination = format!("{ARCHIVE_PREFIX}{path}");
+        self.move_note(document, &destination, None)
+    }
+
+    /// Restore an archived note to the path without the archive prefix.
+    pub fn restore_note(&self, document: RecordId) -> Result<NoteChange, UiError> {
+        let view = self.scoped_document(document)?;
+        let path = view
+            .path
+            .ok_or_else(|| UiError::State("note has no logical path".to_owned()))?;
+        let restored = path
+            .strip_prefix(ARCHIVE_PREFIX)
+            .ok_or_else(|| UiError::State("note is not archived".to_owned()))?;
+        let restored = validate_note_path(restored)?;
+        self.move_note(document, &restored, None)
+    }
+
+    fn scoped_document(&self, document: RecordId) -> Result<mneme_doc::DocumentView, UiError> {
+        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())?;
+        let view = Documents::new(&mut workspace).document(document)?;
+        if view.record.scope != self.scope {
+            return Err(UiError::Denied);
+        }
+        Ok(view)
+    }
+
+    fn move_note(
+        &self,
+        document: RecordId,
+        path: &str,
+        title: Option<String>,
+    ) -> Result<NoteChange, UiError> {
+        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())?;
+        let (current_path, current_title, source) = {
+            let documents = Documents::new(&mut workspace);
+            let view = documents.document(document)?;
+            if view.record.scope != self.scope {
+                return Err(UiError::Denied);
+            }
+            (
+                view.path
+                    .ok_or_else(|| UiError::State("note has no logical path".to_owned()))?,
+                view.title.clone(),
+                documents.source_bytes(document)?,
+            )
+        };
+        let title_changed = title.as_deref().is_some_and(|title| title != current_title);
+        if path == current_path && !title_changed {
+            return Err(UiError::State("title and path are unchanged".to_owned()));
+        }
+        let working_root = self.root.join("working");
+        let destination = working_root.join(path);
+        if destination.exists() {
+            let existing =
+                std::fs::read(&destination).map_err(|error| UiError::Io(error.to_string()))?;
+            if existing != source {
+                return Err(UiError::Conflict(format!(
+                    "a working file already exists at {path}"
+                )));
+            }
+        }
+        let base = workspace.current_revision()?;
+        let digest = mneme_core::ContentDigest::of_source_bytes(
+            format!("{}\u{0}{path}", title.clone().unwrap_or_default()).as_bytes(),
+        );
+        let request = mneme_doc::MoveRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: base,
+            idempotency_key: format!("ui-move-{document}-{}", digest.to_hex()),
+            document_id: document,
+            path: path.to_owned(),
+            title: title.clone(),
+        };
+        let revision = Documents::new(&mut workspace).move_document(request)?;
+        blob::publish_working_file(&self.root, path, &source)
+            .map_err(|error| UiError::Io(error.to_string()))?;
+        let old = working_root.join(&current_path);
+        if old != destination
+            && old.exists()
+            && std::fs::read(&old).ok().as_deref() == Some(source.as_slice())
+        {
+            let _ = std::fs::remove_file(&old);
+        }
+        Ok(NoteChange {
+            document,
+            title: title.unwrap_or(current_title),
+            path: path.to_owned(),
+            revision: revision.workspace_revision,
+        })
+    }
+
+    /// Search titles, paths, and committed sources under explicit bounds.
+    ///
+    /// Results are one hit per note with the strongest matching field. The
+    /// result reports skipped notes and whether the scan or result set was
+    /// bounded; it never claims factual absence.
+    pub fn search_notes(&self, query: &str, limit: usize) -> Result<NoteSearch, UiError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err(UiError::State("search query is required".to_owned()));
+        }
+        if query.chars().count() > SEARCH_QUERY_LIMIT {
+            return Err(UiError::State(format!(
+                "search query exceeds {SEARCH_QUERY_LIMIT} characters"
+            )));
+        }
+        let limit = limit.clamp(1, SEARCH_RESULT_LIMIT);
+        let mut workspace = Workspace::open(&self.root, WorkspaceConfig::default())?;
+        let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
+        let sources = Documents::new(&mut workspace).list_sources()?;
+        let in_scope = sources
+            .iter()
+            .filter(|source| source.scope == self.scope)
+            .count();
+        let needle = query.to_lowercase();
+        let mut hits = Vec::new();
+        let mut skipped = Vec::new();
+        let mut scanned = 0;
+        let mut truncated = false;
+        let mut exhaustive = true;
+        for source in sources
+            .into_iter()
+            .filter(|source| source.scope == self.scope)
+        {
+            if scanned >= SEARCH_SCAN_LIMIT {
+                truncated = true;
+                exhaustive = false;
+                break;
+            }
+            let path = source
+                .path
+                .clone()
+                .unwrap_or_else(|| format!("<{}>", source.document_id));
+            let Some(bytes) = source.source.as_deref() else {
+                skipped.push(format!("{}: source unavailable", source.title));
+                exhaustive = false;
+                continue;
+            };
+            if bytes.len() > LINK_SOURCE_LIMIT {
+                skipped.push(format!("{}: exceeds search byte bound", source.title));
+                exhaustive = false;
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(bytes) else {
+                skipped.push(format!("{}: source is not UTF-8", source.title));
+                exhaustive = false;
+                continue;
+            };
+            scanned += 1;
+            let title_matches = source.title.to_lowercase().match_indices(&needle).count();
+            let path_matches = path.to_lowercase().match_indices(&needle).count();
+            let source_matches = text.to_lowercase().match_indices(&needle).count();
+            let (kind, matches) = if title_matches > 0 {
+                (MatchKind::Title, title_matches)
+            } else if path_matches > 0 {
+                (MatchKind::Path, path_matches)
+            } else if source_matches > 0 {
+                (MatchKind::Source, source_matches)
+            } else {
+                continue;
+            };
+            let snippet = match kind {
+                MatchKind::Source => snippet_for(text, &needle, query),
+                MatchKind::Title | MatchKind::Path => None,
+            };
+            hits.push(NoteSearchHit {
+                note: NoteSummary {
+                    document: source.document_id,
+                    title: source.title,
+                    path,
+                    pending_draft: false,
+                },
+                kind,
+                matches,
+                snippet,
+            });
+            if hits.len() > limit {
+                truncated = true;
+                exhaustive = false;
+                break;
+            }
+        }
+        hits.sort_by(|left, right| {
+            match_kind_rank(left.kind)
+                .cmp(&match_kind_rank(right.kind))
+                .then_with(|| normalize(&left.note.title).cmp(&normalize(&right.note.title)))
+                .then_with(|| left.note.path.cmp(&right.note.path))
+                .then_with(|| {
+                    left.note
+                        .document
+                        .to_hex()
+                        .cmp(&right.note.document.to_hex())
+                })
+        });
+        hits.truncate(limit);
+        if scanned < in_scope && skipped.is_empty() && !truncated {
+            exhaustive = false;
+        }
+        Ok(NoteSearch {
+            metadata,
+            query: query.to_owned(),
+            hits,
+            scanned,
+            skipped,
+            truncated,
+            exhaustive,
+        })
     }
 
     /// Derive outgoing links and backlinks for one committed note.
@@ -481,6 +772,67 @@ pub fn resolve_note(notes: &[NoteSummary], target: &str) -> Result<RecordId, Lin
         0 => Err(LinkProblem::Unresolved),
         _ => Err(LinkProblem::Ambiguous),
     }
+}
+
+/// Validate a logical note path for rename, archive, or restore.
+fn validate_note_path(path: &str) -> Result<String, UiError> {
+    let path = path.trim().trim_start_matches('/');
+    if path.is_empty() {
+        return Err(UiError::State("note path is required".to_owned()));
+    }
+    if path.chars().count() > 300 {
+        return Err(UiError::State(
+            "note path exceeds 300 characters".to_owned(),
+        ));
+    }
+    blob::validate_relative_path(path).map_err(|error| UiError::State(error.to_string()))?;
+    Ok(path.to_owned())
+}
+
+/// Whether one logical path is under the archive prefix.
+pub fn is_archived_path(path: &str) -> bool {
+    path.strip_prefix(ARCHIVE_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+fn match_kind_rank(kind: MatchKind) -> u8 {
+    match kind {
+        MatchKind::Title => 0,
+        MatchKind::Path => 1,
+        MatchKind::Source => 2,
+    }
+}
+
+fn lowercase_with_map(text: &str) -> (String, Vec<usize>) {
+    let mut lower = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    for (index, character) in text.chars().enumerate() {
+        for lower_character in character.to_lowercase() {
+            lower.push(lower_character);
+            map.push(index);
+        }
+    }
+    (lower, map)
+}
+
+fn snippet_for(text: &str, needle: &str, query: &str) -> Option<String> {
+    let (lower, map) = lowercase_with_map(text);
+    let byte = lower.find(needle)?;
+    let lowered_char = lower.get(..byte)?.chars().count();
+    let original = *map.get(lowered_char)?;
+    let characters: Vec<char> = text.chars().collect();
+    let context = SEARCH_SNIPPET_CHARS / 2;
+    let start = original.saturating_sub(context);
+    let end = (original + query.chars().count() + context).min(characters.len());
+    let snippet: String = characters[start..end].iter().collect();
+    let mut snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        snippet = format!("… {snippet}");
+    }
+    if end < characters.len() {
+        snippet.push_str(" …");
+    }
+    Some(snippet)
 }
 
 fn validate_title(title: &str) -> Result<String, UiError> {
