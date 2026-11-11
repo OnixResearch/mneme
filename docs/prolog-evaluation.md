@@ -80,3 +80,13 @@ subset: cyclic/rational terms are not representable, variables are invalid input
 and depth/collection/reference rules are checked. Encoding and solution
 serialization enforce an output-byte budget. These checks are host-side and do
 not claim that the engine is sandboxed.
+
+## Bounded worker
+
+`mneme_prolog::worker` runs each request in a fresh external process with a
+temporary script and separate stdout/stderr files. Host polling enforces
+wall-clock and output limits, cooperative cancellation kills and reaps the
+child, and reset discards the process/temp directory. Output is read through a
+bounded reader. Outcomes distinguish complete, partial (output budget),
+timeout, cancelled, and failed; timeout leaves ordinary workspace operations
+available.

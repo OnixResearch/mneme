@@ -1688,6 +1688,35 @@ cancellation, and reset, with nontermination/budget outcomes not blocking
 coordinator or recall operations.
 
 
+## Prolog isolated worker: 2026-11-11
+
+Implemented task 2.3:
+- added a per-request external worker with a temporary script and stdout/stderr
+  files;
+- enforced host wall-clock and output budgets, cooperative cancellation,
+  process termination/reaping, and fresh reset;
+- qualified outcomes distinguish complete, partial (output budget), timeout,
+  cancelled, and failed;
+- bounded output reads avoid unbounded host memory;
+- fake-engine tests cover completion, cancellation, timeout, output limits,
+  reset, and workspace responsiveness; a gated real-Scryer test exercises a
+  successful goal and nontermination timeout when `MNEME_SCRYER_PROLOG` is set.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 15 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 310 passed
+  across repeated runs; one initial run showed a transient failure but three
+  subsequent full runs passed cleanly.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 2.4, conditional support instrumentation
+and typed hypothetical assumptions, including complete premise chains,
+independent support, unavailable-byte disclosure, and uncertified fallback.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

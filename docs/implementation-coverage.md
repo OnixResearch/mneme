@@ -892,7 +892,7 @@ the unimplemented `ui/*` acceptance suites.
 | --- | --- | --- | --- |
 | 1.1 | Prolog-specific memory-ir reuse/license assessment maps immutable context, restriction/effects, completeness, negative reasoning, evidence/proposals, and the no-cross-engine-callback boundary; no engine selection or source import is assumed | [reuse assessment](reuse.md#prolog-reasoning-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |
 
-## Prolog reasoning (`add-prolog-reasoning`, tasks 1.1–2.2)
+## Prolog reasoning (`add-prolog-reasoning`, tasks 1.1–2.3)
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -900,3 +900,4 @@ the unimplemented `ui/*` acceptance suites.
 | 1.3 | Disabled-by-default capability metadata, exact engine/profile identity, advertised features, finite term profile, engine-neutral goals/rules/assumptions/limits, qualified result envelopes, premises/assumptions/certification, and reviewable plan/fact proposals; unadvertised features and oversized/non-finite terms are refused | `mneme-prolog::{CapabilityMetadata, PrologRequest, PrologResult, PrologProposal, Term}`; 6 crate tests; `disabled_capability_leaves_baseline_workspace_usable` | passed |
 | 2.1 | Immutable input-image construction from one memory view and selected Datalog results; verifies view/revision, scope, eligibility generation, rule context, derivation scope/revision, and every canonical premise; rejects mixed revisions, stale barriers, hidden-scope premises, missing premises, and mixed rule contexts | `mneme_prolog::image::{build_input_image, InputImage}`; tests `builds_one_immutable_image_with_context_and_coverage`, `mixed_revision_and_stale_generation_are_rejected`, `hidden_scope_premise_is_rejected` | passed |
 | 2.2 | Advertised predicate allowlists plus explicit forbidden effect/dynamic/meta predicates; finite typed encoding and solution serialization enforce depth, collection, and output budgets; unadvertised/effectful goals and oversized output fail before host effects | `CapabilityMetadata::ensure_request`, `is_forbidden_predicate`, `encode_term`, `encode_atom`, `serialize_solution`; tests `effectful_and_unadvertised_predicates_are_refused`, `finite_encoding_and_output_budgets_are_enforced` | passed |
+| 2.3 | Per-request external Prolog worker with temporary script/output files, host wall-clock and output budgets, cooperative cancellation, process termination/reaping, and fresh reset; outcomes distinguish complete, partial, timeout, cancelled, and failed; timeout tests leave workspace operations usable | `mneme_prolog::worker::{run_worker, WorkerControl, WorkerLimits, WorkerOutcome}`; fake-engine tests plus real Scryer when `MNEME_SCRYER_PROLOG` is set | passed |
