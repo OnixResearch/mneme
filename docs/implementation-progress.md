@@ -2263,6 +2263,8 @@ Tenth pass: named 29 desktop message handlers and compacted `update` dispatch to
 
 Eleventh pass: split desktop `update` into three dispatch groups (`update`, `update_middle`, `update_tail`) with one-line handler calls; each is under 70 lines and the `update` function-length exception is gone. 188 scoped exceptions remain.
 
+Twelfth pass: extracted `code_block` and `quote_block` from the desktop preview renderer; `preview_block` now renders below the 70-line limit and its exception is gone. 187 scoped exceptions remain.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps

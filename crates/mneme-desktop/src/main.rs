@@ -2479,7 +2479,6 @@ fn preview_content(state: &State) -> Element<'_, Message> {
     content.into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn preview_block(block: &Block) -> Element<'_, Message> {
     match block {
         Block::Heading {
@@ -2519,37 +2518,8 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
             }
             list.into()
         }
-        Block::Code { language, lines } => {
-            let mut body = column![].spacing(2);
-            if let Some(language) = language {
-                body = body.push(
-                    text(language.clone())
-                        .size(design::TEXT_XS)
-                        .style(design::faint_text),
-                );
-            }
-            body = body.push(
-                text(lines.join("\n"))
-                    .size(design::TEXT_BODY)
-                    .font(Font::MONOSPACE),
-            );
-            container(body)
-                .padding(design::SPACE_SM)
-                .width(Length::Fill)
-                .style(design::raised_surface)
-                .into()
-        }
-        Block::Quote(lines) => {
-            let mut body = column![].spacing(4);
-            for line in lines {
-                body = body.push(rich_spans(line));
-            }
-            container(body)
-                .padding([design::SPACE_XS, design::SPACE_MD])
-                .width(Length::Fill)
-                .style(design::quote)
-                .into()
-        }
+        Block::Code { language, lines } => code_block(language.as_ref(), lines),
+        Block::Quote(lines) => quote_block(lines),
         Block::Admonition { kind, spans } => container(
             column![
                 text(admonition_label(*kind))
@@ -2570,6 +2540,39 @@ fn preview_block(block: &Block) -> Element<'_, Message> {
             .style(design::rule)
             .into(),
     }
+}
+
+fn code_block<'a>(language: Option<&'a String>, lines: &'a [String]) -> Element<'a, Message> {
+    let mut body = column![].spacing(2);
+    if let Some(language) = language {
+        body = body.push(
+            text(language.clone())
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
+        );
+    }
+    body = body.push(
+        text(lines.join("\n"))
+            .size(design::TEXT_BODY)
+            .font(Font::MONOSPACE),
+    );
+    container(body)
+        .padding(design::SPACE_SM)
+        .width(Length::Fill)
+        .style(design::raised_surface)
+        .into()
+}
+
+fn quote_block<'a>(lines: &'a [Vec<Span>]) -> Element<'a, Message> {
+    let mut body = column![].spacing(4);
+    for line in lines {
+        body = body.push(rich_spans(line));
+    }
+    container(body)
+        .padding([design::SPACE_XS, design::SPACE_MD])
+        .width(Length::Fill)
+        .style(design::quote)
+        .into()
 }
 
 fn admonition_label(kind: AdmonitionKind) -> &'static str {
