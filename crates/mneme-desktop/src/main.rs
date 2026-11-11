@@ -78,6 +78,8 @@ struct State {
     graph_message: String,
     claim_inspector: Option<ClaimInspector>,
     claim_message: String,
+    proposal_rationale: String,
+    proposal_message: String,
     message: String,
     themes: usize,
 }
@@ -145,6 +147,8 @@ impl State {
             graph_message: String::new(),
             claim_inspector: None,
             claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
             message,
             themes,
         };
@@ -196,6 +200,9 @@ enum Message {
     GraphEdge(RecordId),
     InspectClaim(RecordId),
     InspectEvidence(RecordId),
+    ProposalRationale(String),
+    AcceptProposal,
+    RejectProposal,
 }
 
 fn reload_table(state: &mut State) {
@@ -281,6 +288,32 @@ fn reload_panels(state: &mut State) {
     reload_graph(state);
     state.claim_inspector = None;
     state.claim_message.clear();
+}
+
+fn decide_proposal(state: &mut State, accept: bool) {
+    let Some(inspector) = state.claim_inspector.clone() else {
+        state.proposal_message = "open a proposal before deciding".to_owned();
+        return;
+    };
+    let Some(controller) = state.controller.as_mut() else {
+        state.proposal_message = "no workspace is open".to_owned();
+        return;
+    };
+    let result = if accept {
+        controller.accept_proposal(&inspector, &state.proposal_rationale)
+    } else {
+        controller.reject_proposal(&inspector, &state.proposal_rationale)
+    };
+    match result {
+        Ok(outcome) => {
+            state.proposal_message = format!(
+                "{} at revision {} generation {}",
+                outcome.status, outcome.revision, outcome.generation
+            );
+            reload_panels(state);
+        }
+        Err(error) => state.proposal_message = error.to_string(),
+    }
 }
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -556,6 +589,8 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Some(Ok(inspector)) => {
                     state.claim_inspector = Some(inspector);
                     state.claim_message.clear();
+                    state.proposal_message.clear();
+                    state.proposal_rationale.clear();
                 }
                 Some(Err(error)) => {
                     state.claim_inspector = None;
@@ -573,6 +608,8 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 Some(Ok(inspector)) => {
                     state.claim_inspector = Some(inspector);
                     state.claim_message.clear();
+                    state.proposal_message.clear();
+                    state.proposal_rationale.clear();
                 }
                 Some(Err(error)) => {
                     state.claim_inspector = None;
@@ -581,6 +618,9 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 None => state.claim_message = "no workspace is open".to_owned(),
             }
         }
+        Message::ProposalRationale(rationale) => state.proposal_rationale = rationale,
+        Message::AcceptProposal => decide_proposal(state, true),
+        Message::RejectProposal => decide_proposal(state, false),
     }
     Task::none()
 }
@@ -918,6 +958,9 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
         if !state.claim_message.is_empty() {
             section = section.push(text(&state.claim_message));
         }
+        if !state.proposal_message.is_empty() {
+            section = section.push(text(&state.proposal_message));
+        }
         return section.into();
     };
     match inspector {
@@ -925,10 +968,10 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
             section = section.push(text(format!("Unavailable target {target}: {reason}")));
         }
         ClaimInspector::Available {
+            metadata,
             explanation,
             evidence,
             ancestry_roots,
-            ..
         } => {
             let assertion = &explanation.assertion;
             let stance = match assertion.stance {
@@ -972,6 +1015,53 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
                     decision.actor,
                     decision.rationale
                 )));
+            }
+            if assertion.lifecycle == mneme_core::Lifecycle::Proposed {
+                section = section.push(text(format!(
+                    "Proposal base revision {} · affected entity {}",
+                    metadata.revision, assertion.subject
+                )));
+                let mut validation = Vec::new();
+                if evidence.is_empty() {
+                    validation.push("no supporting evidence records".to_owned());
+                }
+                for item in evidence {
+                    if !item.explanation.eligible || item.explanation.withdrawn {
+                        validation.push(format!(
+                            "evidence {} is not eligible to support the proposal",
+                            item.evidence
+                        ));
+                    }
+                    if item.explanation.availability.name() != "retained" {
+                        validation.push(format!(
+                            "source {} is {}",
+                            item.explanation.source,
+                            item.explanation.availability.name()
+                        ));
+                    }
+                }
+                if explanation.truncated {
+                    validation.push(
+                        "explanation is truncated; validation context is incomplete".to_owned(),
+                    );
+                }
+                section = section.push(text(if validation.is_empty() {
+                    "Validation: no issues detected in the bounded proposal context".to_owned()
+                } else {
+                    format!("Validation issues: {}", validation.join("; "))
+                }));
+                section = section.push(
+                    text_input("decision rationale", &state.proposal_rationale)
+                        .on_input(Message::ProposalRationale)
+                        .width(420.0),
+                );
+                section = section.push(
+                    row![
+                        button("Accept proposal").on_press(Message::AcceptProposal),
+                        button("Reject proposal").on_press(Message::RejectProposal),
+                    ]
+                    .spacing(8),
+                );
             }
             section = section.push(text("Evidence and exact sources"));
             if evidence.is_empty() {
@@ -1061,6 +1151,9 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
     }
     if !state.claim_message.is_empty() {
         section = section.push(text(&state.claim_message));
+    }
+    if !state.proposal_message.is_empty() {
+        section = section.push(text(&state.proposal_message));
     }
     section.into()
 }
@@ -1204,6 +1297,8 @@ mod tests {
             graph_message: String::new(),
             claim_inspector: None,
             claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1299,6 +1394,8 @@ mod tests {
             graph_message: "edge selected".to_owned(),
             claim_inspector: None,
             claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };
@@ -1359,6 +1456,8 @@ mod tests {
                 ancestry_roots: Vec::new(),
             }),
             claim_message: String::new(),
+            proposal_rationale: String::new(),
+            proposal_message: String::new(),
             message: "ready".to_owned(),
             themes: 0,
         };

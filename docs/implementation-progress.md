@@ -797,6 +797,46 @@ feedback/cancellation, and accessibility pass) is still open.
 Next concrete action: implement task 3.1, proposal inspection and explicit
 accept/reject commands without mutation on open.
 
+## Workspace UI proposal decisions: 2026-11-11
+
+Implemented task 3.1. The read-only proposal view is the claim inspector for a
+proposed assertion; opening it only reads the pinned snapshot. It shows the
+proposed change, base/workspace revision, supporting evidence and source
+availability, affected entity, decisions, and validation findings (missing,
+ineligible, withdrawn, or non-retained evidence; truncated explanation context).
+
+Accept and Reject require explicit controls and an optional rationale. The
+controller builds a decision plus the next assertion revision and commits both
+through `Memory::commit_at_base` at the inspected revision, with deterministic
+decision/revision IDs and idempotency key. Accept produces lifecycle `accepted`;
+Reject produces an inspectable `retracted` claim with a retraction decision and
+audit rationale, not a forget. Stale revision or erasure generation returns an
+actionable conflict before mutation; the stale inspector stays visible for the
+user to reopen. Success reloads table/graph panels and clears the stale
+inspector.
+
+Executed evidence:
+
+- `cargo test --locked -p mneme-desktop --all-targets` — 20 model tests, one
+  headless library render test, and three panel render tests, including:
+  - `proposal_inspection_does_not_mutate_and_accept_is_explicit`
+  - `proposal_reject_is_explicit_and_retains_the_retracted_claim`
+  - `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation`
+- `cargo test --locked --workspace --all-targets --all-features` — 252
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+
+Limitations: this view treats a proposed assertion as the proposal, matching
+the existing `proposal.inspect` API; separate `Proposal` candidate records are
+not surfaced as a distinct workflow. `add-workspace-ui` remains `in_progress`
+for checkpoint/resume, execution/coverage feedback, cancellation, and the
+accessibility pass.
+
+Next concrete action: implement task 3.2, checkpoint/resume views that separate
+planned, attempted, observed, and verified states and never execute an
+uncertain action on resume.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

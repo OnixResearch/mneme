@@ -4,10 +4,14 @@ use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use mneme_core::{
-    ContentDigest, RecordId, RecordedTime, RevisionId, ScopeId, Value, WorkspaceRevisionId, text,
+    ContentDigest, Lifecycle, RecordId, RecordedTime, Reference, RevisionId, ScopeId, Value,
+    WorkspaceRevisionId, text,
 };
 use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
-use mneme_memory::{EvidenceExplanation, Explanation, Memory, MemoryError, Policy};
+use mneme_memory::{
+    DecisionKind, EvidenceExplanation, Explanation, Memory, MemoryBatch, MemoryError, Policy,
+    build_assertion_revision, build_decision,
+};
 use mneme_store::{
     PublicationOutcome, PublicationState, StoreError, SuppressionMode, Workspace, WorkspaceConfig,
     blob,
@@ -392,6 +396,15 @@ impl ClaimInspector {
         match self {
             ClaimInspector::Available { metadata, .. }
             | ClaimInspector::Unavailable { metadata, .. } => metadata,
+        }
+    }
+
+    pub fn claim(&self) -> Option<RecordId> {
+        match self {
+            ClaimInspector::Available { explanation, .. } => {
+                Some(explanation.assertion.record.record_id)
+            }
+            ClaimInspector::Unavailable { .. } => None,
         }
     }
 }
@@ -1222,6 +1235,135 @@ impl WorkspaceController {
         self.claim_inspector(evidence.assertion)
     }
 
+    /// Accept one proposal inspected at an exact revision and generation.
+    pub fn accept_proposal(
+        &mut self,
+        inspector: &ClaimInspector,
+        rationale: &str,
+    ) -> Result<UiOutcome, UiError> {
+        self.decide_proposal(inspector, true, rationale)
+    }
+
+    /// Reject one proposal, preserving it as a retracted claim with a decision.
+    pub fn reject_proposal(
+        &mut self,
+        inspector: &ClaimInspector,
+        rationale: &str,
+    ) -> Result<UiOutcome, UiError> {
+        self.decide_proposal(inspector, false, rationale)
+    }
+
+    fn decide_proposal(
+        &mut self,
+        inspector: &ClaimInspector,
+        accept: bool,
+        rationale: &str,
+    ) -> Result<UiOutcome, UiError> {
+        let ClaimInspector::Available {
+            metadata,
+            explanation,
+            ..
+        } = inspector
+        else {
+            return Err(UiError::Conflict(
+                "proposal is unavailable under the current access policy".to_owned(),
+            ));
+        };
+        let claim = explanation.assertion.record.record_id;
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let current_metadata = ViewMetadata::capture(&workspace, &self.scope)?;
+        if current_metadata.revision != metadata.revision
+            || current_metadata.generation != metadata.generation
+        {
+            return Err(UiError::Conflict(
+                "proposal base revision or erasure generation is stale; reopen the proposal"
+                    .to_owned(),
+            ));
+        }
+        let mut memory = Memory::new(&mut workspace);
+        let view = memory.view()?;
+        let current = view.assertion(claim)?;
+        if current.record.scope != self.scope {
+            return Err(UiError::Denied);
+        }
+        if current.lifecycle != Lifecycle::Proposed {
+            return Err(UiError::Conflict(
+                "proposal is no longer proposed; reopen the current claim".to_owned(),
+            ));
+        }
+        if current.record.revision_id != explanation.assertion.record.revision_id {
+            return Err(UiError::Conflict(
+                "proposal revision changed; reopen the proposal".to_owned(),
+            ));
+        }
+        let action = if accept { "accept" } else { "reject" };
+        let rationale = if rationale.trim().is_empty() {
+            if accept {
+                "accepted from the desktop proposal view"
+            } else {
+                "rejected from the desktop proposal view"
+            }
+        } else {
+            rationale.trim()
+        };
+        let seed = format!("{action}:{claim}:{}:{}", metadata.revision, self.actor);
+        let decision_id = derived_record_id(&format!("proposal-decision:{seed}"));
+        let decision_revision = derived_revision_id(&format!("proposal-decision-rev:{seed}"));
+        let revised_revision = derived_revision_id(&format!("proposal-revised-rev:{seed}"));
+        let (decision_kind, lifecycle, outcome) = if accept {
+            (DecisionKind::Acceptance, Lifecycle::Accepted, "accepted")
+        } else {
+            (DecisionKind::Retraction, Lifecycle::Retracted, "retracted")
+        };
+        let decision = build_decision(
+            decision_id,
+            decision_revision,
+            &self.scope,
+            decision_kind,
+            claim,
+            &self.actor,
+            "desktop-ui/v1",
+            metadata.revision,
+            outcome,
+            rationale,
+            &[],
+            &[],
+        );
+        let revised = build_assertion_revision(
+            &current.record,
+            revised_revision,
+            lifecycle,
+            Reference::local(decision_id, mneme_core::RecordKind::Decision),
+            None,
+        );
+        let batch = MemoryBatch {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            idempotency_key: format!("ui-proposal-{action}-{claim}-{}", metadata.revision),
+            records: vec![decision, revised],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        };
+        drop(view);
+        let outcome = memory
+            .commit_at_base(batch, metadata.revision)
+            .map_err(proposal_error)?;
+        self.state.revision = outcome.revision;
+        self.state.generation = outcome.eligibility_generation;
+        self.state.status = if accept {
+            "proposal accepted".to_owned()
+        } else {
+            "proposal rejected".to_owned()
+        };
+        self.cache_committed_view(&workspace);
+        Ok(UiOutcome {
+            revision: outcome.revision,
+            generation: outcome.eligibility_generation,
+            status: self.state.status.clone(),
+            publication: "not-applicable".to_owned(),
+        })
+    }
+
     /// Edit one authored table cell through its explicit property mapping.
     pub fn edit_table_cell(
         &mut self,
@@ -1641,6 +1783,25 @@ fn suppression_reason(
                 "target was withdrawn from support by retention policy".to_owned()
             }
         })
+}
+
+fn derived_record_id(seed: &str) -> RecordId {
+    let digest = ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
+    RecordId::from_hex(&digest[..32]).expect("SHA-256 hex prefix is a record id")
+}
+
+fn derived_revision_id(seed: &str) -> RevisionId {
+    let digest = ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
+    RevisionId::from_hex(&digest[32..64]).expect("SHA-256 hex suffix is a revision id")
+}
+
+fn proposal_error(error: MemoryError) -> UiError {
+    match error {
+        MemoryError::Store(StoreError::StaleBase { .. }) => UiError::Conflict(
+            "proposal base revision is stale; reopen the proposal before deciding".to_owned(),
+        ),
+        other => other.into(),
+    }
 }
 
 fn reference_target(value: &Value) -> Option<RecordId> {

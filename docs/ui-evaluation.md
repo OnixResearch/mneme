@@ -243,6 +243,39 @@ historical-revision browser; excerpts are capped at 2048 bytes; and non-UTF-8
 excerpts are reported by length rather than shown as raw bytes. The display
 does not claim OS screen-reader coverage.
 
+## Proposal inspection and decisions (task 3.1)
+
+The claim/evidence inspector doubles as the proposal view for a proposed
+assertion, matching the existing `proposal.inspect` API behavior. Opening the
+view is read-only: it shows the proposed change (subject, predicate, value,
+stance, origin, asserted-by), base/workspace revision, supporting evidence and
+source availability, the affected entity, decisions, and validation findings
+such as missing evidence, ineligible/withdrawn evidence, non-retained sources,
+or truncated explanation context.
+
+Accept and Reject are explicit controls with a rationale field. The controller
+builds a decision record and the next assertion revision, then commits both
+through `Memory::commit_at_base` at the inspected base revision. Decision and
+revision IDs and the idempotency key are deterministic from the action, claim,
+base revision, and actor. Accept produces lifecycle `accepted`; Reject produces
+an inspectable lifecycle `retracted` claim with a retraction decision and
+outcome `retracted`, so rejection is not confused with forgetting.
+
+The command rejects a proposal whose inspected revision or erasure generation
+has changed, leaving canonical state untouched and returning an actionable
+conflict. Reopening the proposal is required. The UI keeps the proposal view on
+conflict and reports the failure; on success it clears the stale inspector,
+reloads table/graph panels, and displays the committed revision.
+
+| Task | Implemented behavior | Executable evidence | Result |
+| --- | --- | --- | --- |
+| 3.1 | Read-only proposal inspection with changes, evidence, base revision, affected entity and validation; explicit deterministic accept/reject; stale proposal conflict without mutation | `proposal_inspection_does_not_mutate_and_accept_is_explicit`; `proposal_reject_is_explicit_and_retains_the_retracted_claim`; `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation` | passed |
+
+Known limits: this view treats a proposed assertion as the proposal, consistent
+with the current `proposal.inspect` API; separate `Proposal` candidate records
+are not surfaced as a distinct UI workflow. Accept/reject requires a rationale
+field but allows an empty rationale with a default audit rationale.
+
 ## Known limitations and next work
 
 - The application is verified on Linux with the Iced softbuffer/tiny-skia
@@ -250,8 +283,7 @@ does not claim OS screen-reader coverage.
 - Native Iced accessibility metadata is not available in this pinned fork; the
   source editor, keyboard focus, typed controls, and status text work, but the
   full "accessible without color or pointer" requirement remains unverified.
-- Proposal
-  accept/reject, checkpoint/resume, execution coverage, and complete
+- Checkpoint/resume, execution coverage, and complete
   public-screen effects are task 3. Do not
   claim `add-workspace-ui` complete until those tasks and their scenarios are
   implemented and evidenced.

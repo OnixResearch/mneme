@@ -1058,3 +1058,109 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
     assert_eq!(evidence[0].explanation.availability.name(), "retained");
     assert!(evidence[0].explanation.excerpt.is_some());
 }
+
+#[test]
+fn proposal_inspection_does_not_mutate_and_accept_is_explicit() {
+    let harness = Harness::new();
+    let claim = add_claim(&harness.root, harness.document);
+    let mut controller = harness.open();
+    let before = controller.state().revision;
+    let inspector = controller
+        .claim_inspector(claim.assertion)
+        .expect("proposal inspector");
+    let ClaimInspector::Available {
+        metadata,
+        explanation,
+        ..
+    } = &inspector
+    else {
+        panic!("proposal should be available");
+    };
+    assert_eq!(
+        explanation.assertion.lifecycle,
+        mneme_core::Lifecycle::Proposed
+    );
+    assert_eq!(metadata.revision, before);
+    assert_eq!(controller.state().revision, before);
+    let outcome = controller
+        .accept_proposal(&inspector, "accepted after review")
+        .expect("explicit accept");
+    assert!(outcome.revision != before);
+    let ClaimInspector::Available { explanation, .. } = controller
+        .claim_inspector(claim.assertion)
+        .expect("accepted claim")
+    else {
+        panic!("accepted claim should be inspectable");
+    };
+    assert_eq!(
+        explanation.assertion.lifecycle,
+        mneme_core::Lifecycle::Accepted
+    );
+    assert!(
+        explanation
+            .decisions
+            .iter()
+            .any(|decision| decision.outcome == "accepted")
+    );
+}
+
+#[test]
+fn proposal_reject_is_explicit_and_retains_the_retracted_claim() {
+    let harness = Harness::new();
+    let claim = add_claim(&harness.root, harness.document);
+    let mut controller = harness.open();
+    let inspector = controller
+        .claim_inspector(claim.assertion)
+        .expect("proposal inspector");
+    let outcome = controller
+        .reject_proposal(&inspector, "insufficient evidence")
+        .expect("explicit reject");
+    assert!(outcome.revision != inspector.metadata().revision);
+    let ClaimInspector::Available { explanation, .. } = controller
+        .claim_inspector(claim.assertion)
+        .expect("retracted claim")
+    else {
+        panic!("rejected claim should remain inspectable");
+    };
+    assert_eq!(
+        explanation.assertion.lifecycle,
+        mneme_core::Lifecycle::Retracted
+    );
+    assert!(
+        explanation
+            .decisions
+            .iter()
+            .any(|decision| decision.outcome == "retracted"
+                && decision.decision_kind.name() == "retraction")
+    );
+}
+
+#[test]
+fn stale_proposal_inspection_returns_an_actionable_conflict_without_mutation() {
+    let harness = Harness::new();
+    let claim = add_claim(&harness.root, harness.document);
+    let mut controller = harness.open();
+    let inspector = controller
+        .claim_inspector(claim.assertion)
+        .expect("proposal inspector");
+    let inspected_revision = inspector.metadata().revision;
+    add_entity(&harness.root, 0x51, "Concurrent", "dana", 3);
+    let error = controller
+        .accept_proposal(&inspector, "stale attempt")
+        .expect_err("stale proposal must conflict");
+    match error {
+        UiError::Conflict(message) => assert!(message.contains("stale")),
+        other => panic!("expected conflict, got {other}"),
+    }
+    assert_eq!(controller.state().revision, inspected_revision);
+    let ClaimInspector::Available { explanation, .. } = controller
+        .claim_inspector(claim.assertion)
+        .expect("proposal remains")
+    else {
+        panic!("proposal should remain inspectable");
+    };
+    assert_eq!(
+        explanation.assertion.lifecycle,
+        mneme_core::Lifecycle::Proposed
+    );
+}
