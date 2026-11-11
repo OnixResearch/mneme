@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/launcher",
+  "cases": [
+    { "id": "workspace-path-order", "expect": "workspace-path-order" },
+    { "id": "ensure-creates-workspace", "expect": "ensure-creates-workspace" },
+    { "id": "ensure-refuses-non-empty", "expect": "ensure-refuses-non-empty" }
+  ]
+}

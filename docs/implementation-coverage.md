@@ -618,6 +618,19 @@ Archived 2026-11-11 as
 | Layered shell layout | header bar plus three rounded cards; Memory becomes a full-width workbench in the main pane; all controls/status/shortcut text retained | `notes_shell_renders_sidebar_editor_and_context`; `ui/visual` case `themed-render`; Xvfb dark/light review | passed with documented limits |
 | Reading-view typography | type scale for title/headings/body, monospace listings on a raised surface, accent quote rule, warning admonition surface | `parses_headings_paragraphs_lists_and_code`; `parses_quotes_admonitions_and_rules`; rendered preview review | passed with documented limits |
 
+## Desktop launcher (`add-desktop-launcher`, archived)
+
+Archived 2026-11-11 as
+`openspec/changes/archive/2026-11-11-add-desktop-launcher`; the baseline is
+[`openspec/specs/desktop-launcher/spec.md`](../openspec/specs/desktop-launcher/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Zero-configuration desktop startup | `Vault::ensure` bootstraps missing/empty roots and refuses non-empty non-workspaces; first-run empty state names the vault and prompts for a note | `ensure_creates_a_missing_workspace_and_refuses_a_non_empty_directory`; `ui/launcher` cases `ensure-creates-workspace`, `ensure-refuses-non-empty`; Xvfb zero-argument first-run review | passed |
+| Deterministic default workspace and scope | ordered resolution (explicit, env, XDG, home, local) via `workspace_path_for`; `user:default` scope | `workspace_path_resolution_prefers_explicit_then_xdg_then_home`; `ui/launcher` case `workspace-path-order` | passed |
+| Early CLI help and errors | `--help`, `--version`, `--flag=value`, early scope/document validation, unknown/incomplete arguments exit 2 before GUI | direct `--help`/`--version`/unknown-flag runs; Nix `desktop-help` check | passed |
+| Flake app aliases | `apps.default`/`apps.desktop` -> desktop, `apps.cli` -> CLI; `packages.desktop` alias | `nix flake show --json`; `nix run . -- --help` | passed |
+
 ## Memory evaluation (`add-memory-evaluation`)
 
 Task 1.2 defines versioned backend-adapter and run-manifest contracts in
@@ -646,7 +659,7 @@ shapes and boundaries.
 All `add-memory-evaluation` tasks are checked, the capability passes its four
 required evaluation suites, and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All fifteen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All sixteen planned changes are archived.
 
 ## Incomplete capabilities
 
@@ -656,8 +669,8 @@ has a passing required suite set. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, document-authoring,
 workspace-interface, notes-vault, note-management, desktop-visual-system,
-memory-evaluation, memory-consolidation, and prolog-reasoning capabilities are
-archived.
+desktop-launcher, memory-evaluation, memory-consolidation, and prolog-reasoning
+capabilities are archived.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |

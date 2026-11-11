@@ -922,3 +922,77 @@ fn run_visual(case: &Case) -> Result<(), String> {
         other => Err(format!("unknown visual acceptance case {other}")),
     }
 }
+
+/// Desktop launcher workspace bootstrap and path resolution.
+pub fn launcher(root: &Path, fixtures: &[ResolvedFixture]) -> Result<SuiteOutcome, HarnessError> {
+    load_and_run_as(
+        root,
+        fixtures,
+        "ui/launcher",
+        "desktop-launcher",
+        |_, case| run_launcher(case),
+    )
+}
+
+fn run_launcher(case: &Case) -> Result<(), String> {
+    use mneme_desktop::notes::{Vault, workspace_path_for};
+    use std::path::PathBuf;
+    match case.id.as_str() {
+        "workspace-path-order" => {
+            let explicit = workspace_path_for(
+                Some(PathBuf::from("/explicit")),
+                Some(PathBuf::from("/xdg")),
+                Some(PathBuf::from("/home/user")),
+            );
+            if explicit.as_path() != std::path::Path::new("/explicit") {
+                return Err("explicit workspace did not win".to_owned());
+            }
+            let xdg = workspace_path_for(
+                None,
+                Some(PathBuf::from("/xdg")),
+                Some(PathBuf::from("/home/user")),
+            );
+            if xdg.as_path() != std::path::Path::new("/xdg/mneme") {
+                return Err("XDG workspace was not used".to_owned());
+            }
+            let home = workspace_path_for(None, None, Some(PathBuf::from("/home/user")));
+            if home.as_path() != std::path::Path::new("/home/user/.local/share/mneme") {
+                return Err("home fallback workspace was not used".to_owned());
+            }
+            Ok(())
+        }
+        "ensure-creates-workspace" => {
+            let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let root = temp.path().join("vault");
+            let vault =
+                Vault::ensure(&root, "ui-eval", scope()).map_err(|error| error.to_string())?;
+            vault
+                .create_note("First note")
+                .map_err(|error| error.to_string())?;
+            if !root.join(mneme_store::LEDGER_FILE).exists() {
+                return Err("workspace ledger was not created".to_owned());
+            }
+            if vault.notes().map_err(|error| error.to_string())?.total != 1 {
+                return Err("created workspace note is missing".to_owned());
+            }
+            Ok(())
+        }
+        "ensure-refuses-non-empty" => {
+            let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+            let root = temp.path().join("occupied");
+            std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+            std::fs::write(root.join("unrelated.txt"), b"keep")
+                .map_err(|error| error.to_string())?;
+            if Vault::ensure(&root, "ui-eval", scope()).is_ok() {
+                return Err("non-empty directory was initialized".to_owned());
+            }
+            if std::fs::read(root.join("unrelated.txt")).map_err(|error| error.to_string())?
+                != b"keep"
+            {
+                return Err("non-empty directory content changed".to_owned());
+            }
+            Ok(())
+        }
+        other => Err(format!("unknown launcher acceptance case {other}")),
+    }
+}

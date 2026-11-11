@@ -29,6 +29,7 @@ const expectedCapabilities = {
   'add-notes-vault': 'notes-vault',
   'add-note-management': 'note-management',
   'add-desktop-visual-system': 'desktop-visual-system',
+  'add-desktop-launcher': 'desktop-launcher',
 };
 
 const gates = [

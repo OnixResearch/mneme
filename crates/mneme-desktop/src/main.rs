@@ -82,14 +82,78 @@ enum ContextTab {
     Memory,
 }
 
+const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>    Workspace root (default: $MNEME_WORKSPACE,\n                            $XDG_DATA_HOME/mneme, ~/.local/share/mneme)\n      --scope <SCOPE>      Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>      Open one document by canonical record ID\n  -h, --help               Print this help\n  -V, --version            Print version\n";
+
+enum Startup {
+    Run(Config),
+    Help,
+    Version,
+}
+
 fn main() -> iced::Result {
-    let config = Config::from_args();
+    let config = match parse_args() {
+        Ok(Startup::Run(config)) => config,
+        Ok(Startup::Help) => {
+            print!("{USAGE}");
+            return Ok(());
+        }
+        Ok(Startup::Version) => {
+            println!("mneme-desktop {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("mneme-desktop: {error}\n\n{USAGE}");
+            std::process::exit(2);
+        }
+    };
     iced::application(move || State::new(config.clone()), update, view)
         .title("Mneme")
         .theme(|state: &State| design::theme(state.dark))
         .window_size((1360.0, 860.0))
         .subscription(subscription)
         .run()
+}
+
+fn parse_args() -> Result<Startup, String> {
+    let mut workspace: Option<PathBuf> = None;
+    let mut scope = "user:default".to_owned();
+    let mut document: Option<String> = None;
+    let mut arguments = std::env::args().skip(1);
+    while let Some(argument) = arguments.next() {
+        let (name, inline) = match argument.split_once('=') {
+            Some((name, value)) => (name, Some(value.to_owned())),
+            None => (argument.as_str(), None),
+        };
+        let mut take_value = |flag: &str| -> Result<String, String> {
+            if let Some(value) = inline.clone() {
+                if value.is_empty() {
+                    return Err(format!("{flag} requires a value"));
+                }
+                return Ok(value);
+            }
+            arguments
+                .next()
+                .ok_or_else(|| format!("{flag} requires a value"))
+        };
+        match name {
+            "-h" | "--help" => return Ok(Startup::Help),
+            "-V" | "--version" => return Ok(Startup::Version),
+            "--workspace" => workspace = Some(PathBuf::from(take_value("--workspace")?)),
+            "--scope" => scope = take_value("--scope")?,
+            "--document" => document = Some(take_value("--document")?),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    let scope = parse_scope(&scope)?;
+    let document = match document {
+        Some(document) => Some(parse_document(&document)?),
+        None => None,
+    };
+    Ok(Startup::Run(Config {
+        workspace: workspace.unwrap_or_else(mneme_desktop::notes::default_workspace_path),
+        scope,
+        document,
+    }))
 }
 
 fn subscription(_state: &State) -> iced::Subscription<Message> {
@@ -101,37 +165,14 @@ fn subscription(_state: &State) -> iced::Subscription<Message> {
 
 #[derive(Clone, Debug)]
 struct Config {
-    workspace: Option<PathBuf>,
-    scope: String,
-    document: Option<String>,
-}
-
-impl Config {
-    fn from_args() -> Self {
-        let mut config = Config {
-            workspace: None,
-            scope: "project:cedar".to_owned(),
-            document: None,
-        };
-        let mut arguments = std::env::args().skip(1);
-        while let Some(argument) = arguments.next() {
-            match argument.as_str() {
-                "--workspace" => config.workspace = arguments.next().map(PathBuf::from),
-                "--scope" => {
-                    if let Some(scope) = arguments.next() {
-                        config.scope = scope;
-                    }
-                }
-                "--document" => config.document = arguments.next(),
-                _ => {}
-            }
-        }
-        config
-    }
+    workspace: PathBuf,
+    scope: ScopeId,
+    document: Option<RecordId>,
 }
 
 struct State {
     dark: bool,
+    vault_created: bool,
     vault: Option<Vault>,
     notes: Vec<NoteSummary>,
     notes_total: usize,
@@ -188,6 +229,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             dark: true,
+            vault_created: false,
             vault: None,
             notes: Vec::new(),
             notes_total: 0,
@@ -245,28 +287,19 @@ impl Default for State {
 impl State {
     fn new(config: Config) -> Self {
         let mut state = State::default();
-        let Some(root) = config.workspace else {
-            state.message =
-                "Open with --workspace DIR [--document RECORD_ID] --scope project:cedar".to_owned();
-            return state;
-        };
-        let scope = match parse_scope(&config.scope) {
-            Ok(scope) => scope,
+        let root = config.workspace;
+        let created = !root.join(mneme_store::LEDGER_FILE).exists();
+        let vault = match Vault::ensure(&root, "desktop-user", config.scope) {
+            Ok(vault) => vault,
             Err(error) => {
-                state.message = error;
+                state.message = format!("workspace {}: {error}", root.display());
                 return state;
             }
         };
-        let vault = Vault::open(&root, "desktop-user", scope);
+        state.vault_created = created;
         state.vault = Some(vault);
         state.reload_notes();
-        let requested = match config.document.as_deref().map(parse_document).transpose() {
-            Ok(document) => document,
-            Err(error) => {
-                state.message = error;
-                None
-            }
-        };
+        let requested = config.document;
         let document = requested.or_else(|| state.notes.first().map(|note| note.document));
         match document {
             Some(document) => {
@@ -274,8 +307,11 @@ impl State {
                     state.message = error.to_string();
                 }
             }
+            None if created => {
+                state.message = format!("workspace created at {}", root.display());
+            }
             None if state.notes.is_empty() => {
-                state.message = "No notes yet. Create the first note to begin.".to_owned();
+                state.message = "no notes yet".to_owned();
             }
             None => {
                 state.message = state.notes_message.clone();
@@ -1791,24 +1827,50 @@ fn main_pane(state: &State) -> Element<'_, Message> {
             }
         }
         None => {
-            content = content.push(
-                text("No note is open")
-                    .size(design::TEXT_XL)
-                    .font(bold_font()),
-            );
-            content = content.push(
-                text(state.message.clone())
+            let title = if state.vault_created && state.notes.is_empty() {
+                "Your vault is ready"
+            } else {
+                "No note is open"
+            };
+            content = content.push(text(title).size(design::TEXT_XL).font(bold_font()));
+            if state.vault.is_none() {
+                content = content.push(
+                    text(state.message.clone())
+                        .size(design::TEXT_BASE)
+                        .style(design::danger_text),
+                );
+            } else {
+                content = content.push(
+                    text(if state.notes.is_empty() {
+                        "Create your first note in the sidebar."
+                    } else {
+                        "Choose a note from the sidebar, or create one with a title."
+                    })
                     .size(design::TEXT_BASE)
                     .style(design::muted_text),
-            );
-            content = content.push(
-                text("Choose a note from the sidebar, or create one with a title.")
-                    .size(design::TEXT_SM)
-                    .style(design::faint_text),
-            );
+                );
+            }
+            if let Some(vault) = state.vault.as_ref() {
+                content = content.push(
+                    text(format!("Vault: {}", vault.root().display()))
+                        .size(design::TEXT_XS)
+                        .style(design::faint_text),
+                );
+                content = content.push(
+                    text("Press Ctrl+N to start writing, or use the new-note field.")
+                        .size(design::TEXT_SM)
+                        .style(design::faint_text),
+                );
+            }
         }
     }
-    content = content.push(text(footer(state)).size(11));
+    if state.controller.is_some() {
+        content = content.push(
+            text(footer(state))
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
+        );
+    }
     container(content.padding(design::SPACE_LG))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1938,7 +2000,15 @@ fn links_section(state: &State) -> Element<'_, Message> {
             }
         }
         None => {
-            content = content.push(text("Links unavailable").size(14));
+            content = content.push(
+                text(if state.controller.is_none() {
+                    "Open or create a note to see links."
+                } else {
+                    "Links unavailable."
+                })
+                .size(design::TEXT_SM)
+                .style(design::muted_text),
+            );
         }
     }
     content = content.push(text(state.links_message.clone()).size(11));
@@ -3451,8 +3521,8 @@ mod tests {
         vault.create_note("Alpha").expect("alpha");
         vault.create_note("Beta").expect("beta");
         let state = State::new(Config {
-            workspace: Some(temp.path().to_path_buf()),
-            scope: "project:cedar".to_owned(),
+            workspace: temp.path().to_path_buf(),
+            scope: parse_scope("project:cedar").expect("scope"),
             document: None,
         });
         (temp, state)

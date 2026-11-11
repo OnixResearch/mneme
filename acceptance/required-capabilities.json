@@ -135,6 +135,13 @@
       ]
     },
     {
+      "capability": "desktop-launcher",
+      "change": "add-desktop-launcher",
+      "suites": [
+        "ui/launcher"
+      ]
+    },
+    {
       "capability": "memory-evaluation",
       "change": "add-memory-evaluation",
       "suites": [

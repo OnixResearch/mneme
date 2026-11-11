@@ -110,6 +110,23 @@ Implemented baselines are
 [`openspec/specs/desktop-visual-system`](openspec/specs/desktop-visual-system/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
+## Run the desktop
+
+```bash
+nix run .
+nix run . -- --workspace /tmp/mneme-vault
+nix run .#desktop -- --scope user:default
+nix run .#cli -- --help
+```
+
+`nix run .` launches the desktop notes shell and creates a workspace on first
+run. The default workspace is `$MNEME_WORKSPACE` when set, otherwise
+`$XDG_DATA_HOME/mneme`, otherwise `~/.local/share/mneme`. The default scope is
+`user:default`; `--document <record-id>` opens one note. A missing or empty
+workspace directory is initialized, while a non-empty directory without a
+ledger is refused rather than overwritten. `nix run .#cli` exposes the command
+line, MCP server, and evaluation harness from the same package.
+
 ## Develop with Nix
 
 The [Nix flake](flake.nix) and [lockfile](flake.lock) pin Nixpkgs and the Rust
@@ -148,7 +165,7 @@ cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune --scope proje
 cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
 cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
 cargo run -p mneme-cli -- eval run --allow-incomplete
-cargo run -p mneme-desktop -- --workspace /tmp/mneme-workspace [--document <document-id>]
+cargo run -p mneme-desktop -- [--workspace DIR] [--scope user:default] [--document <document-id>]
 ```
 
 These commands implement typed-record transport/validation/content identity, the

@@ -1,9 +1,9 @@
 # Desktop UI evaluation
 
 Status: 2026-11-11. `add-workspace-ui`, `add-notes-vault`,
-`add-note-management`, and `add-desktop-visual-system` are implemented, their
-`ui/*`, `ui/notes`, `ui/note-management`, and `ui/visual` acceptance suites
-pass, and all are archived. This document records the evaluated foundation, all
+`add-note-management`, `add-desktop-visual-system`, and `add-desktop-launcher`
+are implemented, their `ui/*`, `ui/notes`, `ui/note-management`, `ui/visual`,
+and `ui/launcher` acceptance suites pass, and all are archived. This document records the evaluated foundation, all
 implemented slices, and the remaining explicit limitations (notably the pinned
 Iced release's lack of a native accessibility tree).
 
@@ -476,6 +476,29 @@ Known limits: no icon assets, so markers are text; monospace uses the renderer's
 fallback family; theme choice is not persisted; the accessibility tree
 limitation is unchanged; the Memory workbench replaces the note pane while
 selected.
+
+## Desktop launcher (`add-desktop-launcher`)
+
+Archived 2026-11-11. `nix run .` now opens the desktop notes shell with no
+arguments:
+
+- A missing default workspace is created at `$MNEME_WORKSPACE`,
+  `$XDG_DATA_HOME/mneme`, or `~/.local/share/mneme`; a non-empty unrelated
+  directory is refused without modification.
+- The default scope is `user:default`.
+- `--help` and `--version` print without a window; unknown or incomplete
+  arguments exit 2 with usage.
+- First run shows `Your vault is ready`, the vault path, and a note-creation
+  prompt; creating the first note opens it in the writing pane.
+- `nix run .#cli` keeps the CLI/MCP/evaluation harness reachable.
+
+Executed evidence: direct help/version/error runs; zero-argument Xvfb launch
+with a fresh XDG data directory creating the ledger; first-note creation through
+the UI; launcher unit tests, `ui/launcher` acceptance cases, and the Nix
+`desktop-help` check.
+
+Known limits: a GUI launch requires a display server; theme/state preferences are
+not persisted; notes from another scope need an explicit `--scope`.
 
 ## Known limitations and next work
 

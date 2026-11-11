@@ -1997,6 +1997,45 @@ Archived:
 `openspec/changes/archive/2026-11-11-add-desktop-visual-system` with the
 `desktop-visual-system` baseline.
 
+## Desktop launcher UX: 2026-11-11
+
+Implemented `add-desktop-launcher` so a fresh checkout is one command from a
+usable notes window.
+
+- `Vault::ensure` creates a missing or empty workspace, resolves the ledger
+  path, and refuses a non-empty directory without a ledger without touching its
+  files.
+- Default workspace resolution: `--workspace`, `$MNEME_WORKSPACE`,
+  `$XDG_DATA_HOME/mneme`, `~/.local/share/mneme`, `./mneme`. Default scope is
+  now `user:default`.
+- The desktop argument parser supports `--flag value` and `--flag=value`,
+  `--help`, `--version`, and exits 2 with usage for unknown or incomplete
+  arguments before any window is created.
+- First run shows `Your vault is ready`, the resolved vault path, and the note
+  creation prompt; the header carries a concise creation status.
+- Flake apps: `nix run .` and `.#desktop` launch the desktop, `.#cli` launches
+  the CLI; `packages.default`/`packages.desktop` remain the same package. A
+  `desktop-help` check runs the packaged help/version without a display.
+
+Executed evidence:
+
+- `mneme-desktop --help`, `--version`, and unknown-argument exit 2 verified
+  directly; zero-argument launch with a fresh `XDG_DATA_HOME` created
+  `ledger.sqlite3` and a first note through the UI.
+- Xvfb review: first-run "Your vault is ready" panel, vault path, note creation,
+  and the opened note.
+- `cargo test` launcher tests (path ordering, ensure create/refuse) and
+  `ui/launcher` acceptance cases (3); full development acceptance 192 cases
+  passed.
+
+Remaining limitations: `nix run .` opens a window, so headless environments
+must use `nix run .#cli`; the theme/state preferences are not persisted; notes
+created under a different scope are not shown until `--scope` selects it.
+
+Archived:
+`openspec/changes/archive/2026-11-11-add-desktop-launcher` with the
+`desktop-launcher` baseline.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

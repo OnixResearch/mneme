@@ -45,6 +45,12 @@
       "description": "Desktop theme tokens, component states, and themed rendering."
     },
     {
+      "id": "ui-launcher",
+      "suite": "ui/launcher",
+      "path": "ui/launcher.json",
+      "description": "Desktop default workspace resolution and first-run bootstrap."
+    },
+    {
       "id": "typed-records-transport",
       "suite": "typed-records/transport",
       "path": "typed-records/transport.json",

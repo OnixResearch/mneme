@@ -140,7 +140,59 @@ pub struct Vault {
     scope: ScopeId,
 }
 
+/// Resolve the desktop's default workspace root.
+///
+/// Order: `MNEME_WORKSPACE`, then `$XDG_DATA_HOME/mneme`, then
+/// `$HOME/.local/share/mneme`, then `./mneme`.
+pub fn default_workspace_path() -> PathBuf {
+    workspace_path_for(
+        std::env::var_os("MNEME_WORKSPACE").map(PathBuf::from),
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+pub fn workspace_path_for(
+    explicit: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(path) = explicit {
+        return path;
+    }
+    xdg_data_home
+        .or_else(|| home.map(|home| home.join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("mneme")
+}
+
 impl Vault {
+    /// Open a workspace, creating it first when the directory is missing or
+    /// empty.
+    ///
+    /// A non-empty directory without a ledger is refused rather than
+    /// initialized over unrelated files.
+    pub fn ensure(
+        root: impl AsRef<Path>,
+        actor: impl Into<String>,
+        scope: ScopeId,
+    ) -> Result<Self, UiError> {
+        let root = root.as_ref();
+        if !root.join(mneme_store::LEDGER_FILE).exists() {
+            match Workspace::create(root, WorkspaceConfig::default()) {
+                Ok(_) => {}
+                Err(mneme_store::StoreError::UnsupportedLayout(message)) => {
+                    return Err(UiError::State(format!(
+                        "refusing to initialize {}: {message}",
+                        root.display()
+                    )));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(Self::open(root, actor, scope))
+    }
+
     /// Bind a vault to one workspace root and authorized scope.
     pub fn open(root: impl AsRef<Path>, actor: impl Into<String>, scope: ScopeId) -> Self {
         Vault {
@@ -882,6 +934,10 @@ mod tests {
 
     use super::*;
 
+    fn scope() -> ScopeId {
+        ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
+    }
+
     #[test]
     fn wiki_links_skip_anchors_code_and_comments() {
         let source = "\
@@ -938,6 +994,54 @@ mod tests {
         assert_eq!(
             validate_title("  Good\tTitle ").expect("title"),
             "Good Title"
+        );
+    }
+
+    #[test]
+    fn workspace_path_resolution_prefers_explicit_then_xdg_then_home() {
+        assert_eq!(
+            workspace_path_for(
+                Some(PathBuf::from("/explicit")),
+                Some(PathBuf::from("/xdg")),
+                Some(PathBuf::from("/home/user")),
+            ),
+            PathBuf::from("/explicit")
+        );
+        assert_eq!(
+            workspace_path_for(
+                None,
+                Some(PathBuf::from("/xdg")),
+                Some(PathBuf::from("/home/user")),
+            ),
+            PathBuf::from("/xdg/mneme")
+        );
+        assert_eq!(
+            workspace_path_for(None, None, Some(PathBuf::from("/home/user"))),
+            PathBuf::from("/home/user/.local/share/mneme")
+        );
+        assert_eq!(
+            workspace_path_for(None, None, None),
+            PathBuf::from("./mneme")
+        );
+    }
+
+    #[test]
+    fn ensure_creates_a_missing_workspace_and_refuses_a_non_empty_directory() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("vault");
+        let vault = Vault::ensure(&root, "ui-test", scope()).expect("create missing");
+        vault.create_note("First").expect("first note");
+        assert_eq!(vault.notes().expect("notes").total, 1);
+        assert!(root.join(mneme_store::LEDGER_FILE).exists());
+
+        let occupied = temp.path().join("occupied");
+        std::fs::create_dir_all(&occupied).expect("occupied");
+        std::fs::write(occupied.join("unrelated.txt"), b"keep").expect("file");
+        let error = Vault::ensure(&occupied, "ui-test", scope()).expect_err("refuse non-empty");
+        assert!(error.to_string().contains("refusing to initialize"));
+        assert_eq!(
+            std::fs::read(occupied.join("unrelated.txt")).expect("file"),
+            b"keep"
         );
     }
 
