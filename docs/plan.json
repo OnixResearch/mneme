@@ -105,7 +105,8 @@
         "add-hybrid-recall",
         "add-retention-and-retraction"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-10-add-agent-memory-api"
     },
     {
       "id": "add-workspace-ui",

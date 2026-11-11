@@ -1,0 +1,10 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "api/errors",
+  "cases": [
+    {"id": "cross-scope-denied-before-content", "expect": "cross-scope-denied-before-content"},
+    {"id": "idempotent-retry-and-changed-key-conflict", "expect": "idempotent-retry-and-changed-key-conflict"},
+    {"id": "unsupported-version-no-mutation", "expect": "unsupported-version-no-mutation"}
+  ]
+}

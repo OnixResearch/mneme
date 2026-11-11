@@ -8,15 +8,17 @@ workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
 **Status: typed records, durable workspace, evidence memory, retention, Datalog,
-recall, and document authoring implemented.** The versioned record contract, SQLite/blob
+recall, agent API, and document authoring implemented.** The versioned record contract, SQLite/blob
 workspace coordinator, attributed evidence/belief policy, scoped retention
 barriers and cleanup, source-first document adapter with safe preview, bounded
-Datalog projections, and evaluation-harness scaffold exist in Rust. The `mneme` CLI records and inspects a
+Datalog projections, recall, local agent API/stdio MCP, and evaluation-harness
+scaffold exist in Rust. The `mneme` CLI records and inspects a
 durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
-`memory-retrieval`, and `document-authoring` changes are implemented and archived;
-the evaluation change has its scaffold, and the other four changes remain unimplemented.
+`memory-retrieval`, `agent-memory-api`, and `document-authoring` changes are
+implemented and archived; the evaluation change has its scaffold, and the other
+three changes remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
@@ -80,7 +82,7 @@ open.
 | [add-memory-consolidation](openspec/changes/add-memory-consolidation/proposal.md) | Evidence-linked summaries and reusable memory candidates |
 | [add-prolog-reasoning](openspec/changes/add-prolog-reasoning/proposal.md) | Optional bounded reasoning and proposed plans |
 | [add-asciidoc-documents](openspec/changes/archive/2026-11-10-add-asciidoc-documents/proposal.md) | Source ownership, anchors, includes, safe preview |
-| [add-agent-memory-api](openspec/changes/add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
+| [add-agent-memory-api](openspec/changes/archive/2026-11-10-add-agent-memory-api/proposal.md) | Record, recall, explain, revise, resume, forget |
 | [add-workspace-ui](openspec/changes/add-workspace-ui/proposal.md) | Notes, properties, tables, graph, evidence inspection |
 | [add-memory-evaluation](openspec/changes/add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
 
@@ -91,6 +93,7 @@ Implemented baselines are
 [`openspec/specs/memory-retention`](openspec/specs/memory-retention/spec.md),
 [`openspec/specs/datalog-views`](openspec/specs/datalog-views/spec.md),
 [`openspec/specs/memory-retrieval`](openspec/specs/memory-retrieval/spec.md),
+[`openspec/specs/agent-memory-api`](openspec/specs/agent-memory-api/spec.md),
 and
 [`openspec/specs/document-authoring`](openspec/specs/document-authoring/spec.md);
 their proposals live under `openspec/changes/archive/`. The other capabilities

@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "api/cli",
+  "cases": [
+    {"id": "direct-and-cli-recall-match", "expect": "direct-and-cli-recall-match"},
+    {"id": "invalid-command-is-structured", "expect": "invalid-command-is-structured"}
+  ]
+}

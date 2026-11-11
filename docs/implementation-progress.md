@@ -508,9 +508,70 @@ SQLite read; no durable lexical/vector index is published.
 Archived: `openspec/changes/archive/2026-11-10-add-hybrid-recall`, with the
 populated `openspec/specs/memory-retrieval` baseline.
 
-Next concrete step: implement `add-agent-memory-api` after `add-hybrid-recall`
-and retention are available; preserve recall coverage/status fields in the CLI
-and stdio MCP envelopes.
+Next concrete step at that point was `add-agent-memory-api`; the following slice
+implements it.
+
+## Slice 8: Agent memory API and local MCP — 2026-11-11
+
+Delivered `mneme-api`, CLI dispatch, local stdio MCP, and the `agent-memory-api`
+baseline:
+
+- One transport-neutral `ApiService` handles record, accept, recall, explain,
+  revise, resume, forget, proposal inspection, and capabilities. CLI and MCP are
+  framing adapters over the same handlers.
+- Commands and results are versioned tagged JSON documents using the typed-records
+  mapping. Parse failures produce structured compatibility documents; MCP stdout
+  contains only JSON-RPC messages.
+- Local sessions bind a principal, workspace root, and explicit scope allowlist.
+  Scope is checked before opening the workspace or searching/reading receipts.
+  Explain/resume/recall recheck eligibility; changed generations retry or conflict.
+- Record and acceptance mutations use `Memory::commit_at_base`, preserving
+  coordinator compare-and-swap and idempotency. Lost-response retry returns the
+  original revision; changed-key reuse and stale bases conflict.
+- Recall preserves the recall envelope's status, coverage, candidates,
+  provenance, omissions, index versions, data boundary, and non-exhaustiveness.
+- Explain returns decisions, evidence availability, derivations, and
+  ancestry-aware corroboration.
+- Revise performs explicit supersede/correct, dispute, or retract decisions while
+  preserving assertion history. Resume is read-only and separates attempts,
+  observations, verified outcomes, and changed revisions. Forget delegates to
+  retention and reports logical/physical progress and limitations.
+- CLI: `mneme agent execute --session <file> [command.json|-]`,
+  `capabilities`, and `mcp`. MCP supports initialize, ping, tools/list, and
+  tools/call (`mneme_command`, `mneme_capabilities`).
+- Evaluation suites `api/cli`, `api/mcp`, and `api/errors` cover equivalent
+  direct/CLI/MCP results, protocol-clean framing, structured unsupported
+  versions, denied scope, idempotent retry, and changed-key conflict.
+
+Executed evidence for this slice:
+
+- `cargo fmt --all -- --check` — passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `cargo test --locked --workspace --all-targets --all-features` — passed, 228
+  tests, including 8 `mneme-api` integration tests and a CLI/MCP conformance
+  subprocess test.
+- `just acceptance-dev` — agent-memory-api passed 7 cases; eight implemented
+  capabilities passed in total (110 cases, 0 failed); remaining capabilities are
+  reported unimplemented.
+- `nix build --no-link .#default` — passed on the agent-API source.
+- `nix flake check --no-write-lock-file` — passed: documentation, loop-control,
+  format, and the locked 228-test workspace gate.
+- Vertical-slice API test covers record with lost-response retry, acceptance,
+  bounded recall with a zero-time budget, explain, checkpoint resume, revise, and
+  forget in one workspace.
+
+Remaining limits: authorization is a local session-file allowlist, not network
+authentication; byte budgets are used rather than tokenizer IDs; `correct` is an
+explicit supersession alias and replacement assertions are recorded separately;
+structured recall is not exposed through the transport; resume cannot discover
+unrecorded external effects. Archived:
+`openspec/changes/archive/2026-11-10-add-agent-memory-api`, with the populated
+`openspec/specs/agent-memory-api` baseline.
+
+Next concrete step: implement `add-workspace-ui` over the shared API and Rats
+foundation, preserving scope, revision, coverage, and status fields in the
+desktop shell.
 
 ## Evidence and handoff
 

@@ -11,6 +11,7 @@ use crate::HarnessError;
 use crate::fixture::{Case, FixtureFile, ResolvedFixture};
 use crate::report::SuiteOutcome;
 
+pub mod api;
 pub mod datalog;
 pub mod documents;
 pub mod evidence;
@@ -56,6 +57,9 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("recall/fusion", recall::fusion),
     ("recall/budget", recall::budget),
     ("recall/scope", recall::scope_suite),
+    ("api/cli", api::cli),
+    ("api/mcp", api::mcp),
+    ("api/errors", api::errors),
 ];
 
 /// Find a runner by suite id.

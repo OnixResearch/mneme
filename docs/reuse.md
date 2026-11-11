@@ -53,6 +53,11 @@ context, authority and cache identity, not lexical/vector ranking or fusion.
 `mneme-recall` implements its own retrieval contract and token-trigram projection;
 no memory-ir source is imported or linked.
 
+The [agent API evaluation](api-evaluation.md) applies the boundary to transports:
+the local command/result schemas, session allowlist, coordinator idempotency, and
+CLI/MCP dispatch are implemented here. Memory-ir contributes no source or
+compatible protocol claim.
+
 ## Identity and schema cores
 
 [schema-identity-core](https://github.com/OnixResearch/schema-identity-core)

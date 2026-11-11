@@ -20,6 +20,7 @@ use mneme_core::{
 };
 use mneme_eval::{Report, RequiredCapabilities};
 
+mod agent_cmd;
 mod document_cmd;
 mod memory_cmd;
 mod workspace_cmd;
@@ -66,6 +67,32 @@ enum Command {
     Document {
         #[command(subcommand)]
         command: DocumentCmd,
+    },
+    /// Shared local agent memory API and stdio MCP.
+    Agent {
+        #[command(subcommand)]
+        command: AgentCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AgentCmd {
+    /// Execute one tagged JSON command document.
+    Execute {
+        #[arg(long)]
+        session: PathBuf,
+        /// Tagged command document file; `-` or omitted reads stdin.
+        input: Option<String>,
+    },
+    /// Print supported API versions, operations, and modes.
+    Capabilities {
+        #[arg(long)]
+        session: PathBuf,
+    },
+    /// Serve newline-delimited JSON-RPC MCP over stdin/stdout.
+    Mcp {
+        #[arg(long)]
+        session: PathBuf,
     },
 }
 
@@ -314,6 +341,7 @@ fn run(cli: Cli) -> Result<ExitCode, CliError> {
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
         Command::Document { command } => document_cmd::run(command),
+        Command::Agent { command } => agent_cmd::run(command),
     }
 }
 

@@ -520,6 +520,27 @@ local token-vector comparison, fusion policy, and memory-ir boundary.
 | --- | --- | --- | --- |
 | Retrieved text cannot change scope, tools, execution, or rule registration | `DataBoundary`, no execution path | `lexical_source_quote_and_claim_keep_exact_provenance`; evaluation instruction case | passed |
 
+## Agent memory API (`add-agent-memory-api`)
+
+Archived 2026-11-10 as
+`openspec/changes/archive/2026-11-10-add-agent-memory-api`; the baseline is
+[`openspec/specs/agent-memory-api/spec.md`](../openspec/specs/agent-memory-api/spec.md).
+The [API evaluation](api-evaluation.md) documents session authorization,
+transport, reuse, and operation limits.
+
+| Requirement | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| One core API across CLI and stdio MCP | `ApiService`, `ApiCommand`, CLI/MCP adapters | API integration tests; `api/cli`, `api/mcp` | passed |
+| Typed transport fidelity and protocol-clean stdout | tagged command/result documents; structured parse errors | unsupported-version and MCP tests | passed |
+| Authorization before reads, receipts, or mutation | `LocalSession` scope allowlist; generation rechecks | `scope_is_checked_before_content_or_receipt_lookup`; cross-scope suite | passed |
+| Persistent idempotency and revision conflicts | `Memory::commit_at_base` and coordinator | retry/conflict and vertical-slice tests | passed |
+| Recording preserves proposal status and data boundaries | record/accept/proposal.inspect | proposal inspection and boundary tests | passed |
+| Bounded recall with coverage/status/provenance | recall handler over `RecallService` | API recall tests; CLI/MCP suites | passed |
+| Explain returns traceable support | explain over `MemoryView` | explanation and evidence suites | passed |
+| Revise preserves explicit transitions and history | decision + assertion revisions | dispute/history test; vertical slice | passed |
+| Resume is read-only and separates attempts/outcomes | checkpoint view | resume and vertical-slice tests | passed |
+| Forget reports logical and physical progress honestly | retention delegation and receipt | forget and retention tests | passed |
+
 ## Capabilities not yet implemented
 
 The remaining capabilities are not mapped scenario by scenario because no
@@ -528,15 +549,14 @@ suites are listed in [`acceptance/required-capabilities.json`](../acceptance/req
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
-datalog-views, memory-retrieval, and document-authoring capabilities are archived;
-the remaining active capabilities
+datalog-views, memory-retrieval, agent-memory-api, and document-authoring
+capabilities are archived; the remaining active capabilities
 are listed below.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
-| add-agent-memory-api | agent-memory-api | `api/cli`, `api/mcp`, `api/errors` | unimplemented |
 | add-workspace-ui | workspace-interface | `ui/snapshot`, `ui/edit`, `ui/evidence`, `ui/render` | unimplemented |
 | add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | scaffold only |
 
@@ -546,8 +566,8 @@ are listed below.
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | passed |
-| `cargo test --workspace --all-targets --all-features` | passed: 219 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, Datalog integration, recall integration, document integration, evaluation unit/harness, and CLI subprocess |
-| `just acceptance-dev` | typed-records 36, workspace-transactions 11, evidence-memory 15, memory-retention 9, datalog-views 9, memory-retrieval 16, document-authoring 7; 103 passed, 0 failed; remaining capabilities unimplemented; exit 0 by explicit development flag |
-| `just acceptance` (strict) | exit 1: seven implemented capabilities passed, required capabilities without runners remain unimplemented. Failing here is the intended honest state until the remaining capabilities exist. |
-| `nix build --no-link .#default` | passed on the recall source with the CLI, record/workspace/evidence/retention policy, document adapter, Datalog and recall services, SQLite/blob store, and evaluation runner. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
-| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 219-test workspace run inside the Nix build). |
+| `cargo test --workspace --all-targets --all-features` | passed: 228 tests across core unit/scenarios, store unit/integration, memory integration, retention integration, Datalog integration, recall integration, API/CLI/MCP integration, document integration, and evaluation unit/harness |
+| `just acceptance-dev` | typed-records 36, workspace-transactions 11, evidence-memory 15, memory-retention 9, datalog-views 9, memory-retrieval 16, agent-memory-api 7, document-authoring 7; 110 passed, 0 failed; remaining capabilities unimplemented; exit 0 by explicit development flag |
+| `just acceptance` (strict) | exit 1: eight implemented capabilities passed, required capabilities without runners remain unimplemented. |
+| `nix build --no-link .#default` | passed on the agent-API source with the CLI, record/workspace/evidence/retention policy, document adapter, Datalog and recall services, API/MCP adapters, SQLite/blob store, and evaluation runner. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 228-test workspace run inside the Nix build). |

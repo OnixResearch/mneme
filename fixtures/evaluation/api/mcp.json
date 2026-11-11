@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "api/mcp",
+  "cases": [
+    {"id": "mcp-command-matches-direct", "expect": "mcp-command-matches-direct"},
+    {"id": "mcp-unsupported-tag-is-structured", "expect": "mcp-unsupported-tag-is-structured"}
+  ]
+}

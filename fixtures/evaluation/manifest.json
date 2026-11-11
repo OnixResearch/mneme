@@ -193,6 +193,24 @@
       "suite": "recall/scope",
       "path": "recall/scope.json",
       "description": "Scope exclusion, stale disclosure, forget invalidation, and historical status."
+    },
+    {
+      "id": "api-cli",
+      "suite": "api/cli",
+      "path": "api/cli.json",
+      "description": "Direct and CLI dispatch of the same tagged command."
+    },
+    {
+      "id": "api-mcp",
+      "suite": "api/mcp",
+      "path": "api/mcp.json",
+      "description": "Local stdio MCP command framing and tagged result fidelity."
+    },
+    {
+      "id": "api-errors",
+      "suite": "api/errors",
+      "path": "api/errors.json",
+      "description": "Denied scope, idempotency conflicts, and unsupported versions."
     }
   ]
 }

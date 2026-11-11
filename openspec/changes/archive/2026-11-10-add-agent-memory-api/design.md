@@ -6,7 +6,7 @@ An agent can use the same workspace as a person while generating far more episod
 
 The first usable slice is recording a small episode and typed record, recalling it with evidence, and explaining its provenance. Vector search and Prolog are optional extensions. Local stdio MCP is a transport for the same Rust core, not a separate agent database or an HTTP service.
 
-Before implementing overlapping contracts or query/store policy, use the [root reuse assessment](../../../docs/reuse.md) to inspect the relevant private memory-ir entry points at a pinned revision. Record whether a narrow adapter preserves scope, time, epistemic status, revision, erasure, and retry semantics. Existing core verification does not prove the adapter correct; licensing and compatibility remain explicit decisions, with no source import or copy presumed.
+Before implementing overlapping contracts or query/store policy, use the [root reuse assessment](../../../../docs/reuse.md) to inspect the relevant private memory-ir entry points at a pinned revision. Record whether a narrow adapter preserves scope, time, epistemic status, revision, erasure, and retry semantics. Existing core verification does not prove the adapter correct; licensing and compatibility remain explicit decisions, with no source import or copy presumed. The completed [agent API evaluation](../../../../docs/api-evaluation.md) records the selected transport and authorization boundary.
 
 ## Goals / Non-Goals
 

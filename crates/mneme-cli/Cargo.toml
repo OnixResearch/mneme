@@ -16,6 +16,7 @@ mneme-memory.workspace = true
 mneme-retention.workspace = true
 mneme-doc.workspace = true
 mneme-eval.workspace = true
+mneme-api.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
