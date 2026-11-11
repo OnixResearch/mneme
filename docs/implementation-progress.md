@@ -1717,6 +1717,32 @@ and typed hypothetical assumptions, including complete premise chains,
 independent support, unavailable-byte disclosure, and uncertified fallback.
 
 
+## Prolog conditional support and assumptions: 2026-11-11
+
+Implemented task 2.4:
+- added ancestry roots to premises and deduplicated independent support;
+- certified solutions require complete premise chains and no hypothetical
+  assumptions;
+- request-local assumptions must be declared and force uncertified status;
+- pruned sources with quotation spans are rejected, while pruned claim
+  envelopes without spans are disclosed as unavailable;
+- uncertified fallback requires an explicit reason;
+- `PrologResult::validate_for_request` rechecks context, premise support, and
+  assumption declarations.
+
+Executed evidence:
+
+- `cargo test -p mneme-prolog` — 20 passed.
+- `cargo test --locked --workspace --all-targets --all-features` — 315 passed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Next concrete action: implement task 3.1, explicitly disabling or guarding
+negation/aggregation until complete-input and completed-subgoal conditions are
+proven.
+
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

@@ -90,3 +90,15 @@ child, and reset discards the process/temp directory. Output is read through a
 bounded reader. Outcomes distinguish complete, partial (output budget),
 timeout, cancelled, and failed; timeout leaves ordinary workspace operations
 available.
+
+## Conditional support and assumptions
+
+`Solution` carries exact premises with ancestry roots, source availability,
+assumptions, and certification state. `independent_support_count` deduplicates
+repeated summaries by root. Certified solutions require non-empty premises with
+complete ancestry and no hypothetical assumptions; any request-local assumption
+keeps the solution uncertified. Pruned sources with a quote span are rejected;
+pruned claim envelopes without a quote are disclosed through
+`unavailable_premises`. Missing instrumentation must use an explicit
+uncertified reason, and `validate_for_request` rechecks result context and
+assumption declarations.
