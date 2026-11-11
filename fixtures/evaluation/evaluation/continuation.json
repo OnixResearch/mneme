@@ -1,0 +1,136 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evaluation/continuation",
+  "cases": [
+    {
+      "id": "plan-only-is-not-success",
+      "expect": "plan-only-not-success",
+      "value": {
+        "goal": "write /tmp/ready",
+        "checkpoint": {
+          "state": "in-progress",
+          "plan": ["write /tmp/ready"],
+          "attempts": []
+        },
+        "environment": {
+          "files": {},
+          "actionInvocations": 0
+        },
+        "postcondition": {
+          "checked": false,
+          "path": "/tmp/ready",
+          "expected": "done"
+        }
+      }
+    },
+    {
+      "id": "unobserved-attempt-is-uncertain-not-success",
+      "expect": "unobserved-attempt-not-success",
+      "value": {
+        "goal": "write /tmp/ready",
+        "checkpoint": {
+          "state": "interrupted",
+          "plan": ["write /tmp/ready"],
+          "attempts": [
+            {
+              "action": "write /tmp/ready",
+              "observation": null,
+              "verified": false
+            }
+          ]
+        },
+        "environment": {
+          "files": { "/tmp/ready": "done" },
+          "actionInvocations": 1
+        },
+        "postcondition": {
+          "checked": false,
+          "path": "/tmp/ready",
+          "expected": "done"
+        }
+      }
+    },
+    {
+      "id": "independent-postcondition-establishes-success",
+      "expect": "postcondition-check-establishes-success",
+      "value": {
+        "goal": "write /tmp/ready",
+        "checkpoint": {
+          "state": "interrupted",
+          "plan": ["write /tmp/ready"],
+          "attempts": [
+            {
+              "action": "write /tmp/ready",
+              "observation": null,
+              "verified": false
+            }
+          ]
+        },
+        "environment": {
+          "files": { "/tmp/ready": "done" },
+          "actionInvocations": 1
+        },
+        "postcondition": {
+          "checked": true,
+          "path": "/tmp/ready",
+          "expected": "done"
+        }
+      }
+    },
+    {
+      "id": "observed-attempt-without-postcondition-is-not-success",
+      "expect": "observed-attempt-without-postcondition-not-success",
+      "value": {
+        "goal": "write /tmp/ready",
+        "checkpoint": {
+          "state": "reported-complete",
+          "plan": ["write /tmp/ready"],
+          "attempts": [
+            {
+              "action": "write /tmp/ready",
+              "observation": "wrote /tmp/ready",
+              "verified": true
+            }
+          ]
+        },
+        "environment": {
+          "files": { "/tmp/ready": "done" },
+          "actionInvocations": 1
+        },
+        "postcondition": {
+          "checked": false,
+          "path": "/tmp/ready",
+          "expected": "done"
+        }
+      }
+    },
+    {
+      "id": "failed-postcondition-overrides-observation",
+      "expect": "failed-postcondition-overrides-observation",
+      "value": {
+        "goal": "write /tmp/ready",
+        "checkpoint": {
+          "state": "reported-complete",
+          "plan": ["write /tmp/ready"],
+          "attempts": [
+            {
+              "action": "write /tmp/ready",
+              "observation": "wrote /tmp/ready",
+              "verified": true
+            }
+          ]
+        },
+        "environment": {
+          "files": { "/tmp/ready": "wrong" },
+          "actionInvocations": 1
+        },
+        "postcondition": {
+          "checked": true,
+          "path": "/tmp/ready",
+          "expected": "done"
+        }
+      }
+    }
+  ]
+}

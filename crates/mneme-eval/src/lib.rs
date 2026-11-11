@@ -20,6 +20,7 @@ pub mod history;
 pub mod report;
 pub mod run_manifest;
 pub mod suites;
+pub mod task;
 
 pub use fixture::{
     Case, FixtureEntry, FixtureFile, FixtureManifest, RequiredCapabilities, RequiredCapability,

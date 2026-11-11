@@ -118,6 +118,7 @@
       "change": "add-memory-evaluation",
       "suites": [
         "evaluation/harness",
+        "evaluation/continuation",
         "evaluation/baselines",
         "evaluation/reporting"
       ]

@@ -384,7 +384,8 @@ suites.
 | Versioned backend-adapter and run-manifest descriptors | `run_manifest::{BackendAdapterDescriptor, RunManifest}` validation and round trips | `run_manifest::tests::*`; evaluation coverage row 1.2 | passed |
 | Independently authored synthetic histories with expected evidence and unknown/unscored labels | `history::SyntheticHistory` validated base64 bytes, digests, spans, quotes, times, scopes, and explicit unknown/unscored reasons | `history::tests::*`; `fixtures/evaluation/histories/*.json` | passed |
 | Extraction/retrieval/reading stage separation and oracle-evidence attribution | `evaluation::{StageStatus, evaluate_case}`; exact citation-span/byte checks; retrieval misses block reading attribution; unknown labels unscored | `evaluation/harness` cases `retrieval-miss-is-not-a-reader-failure`, `reader-failure-with-correct-retrieval`, `citation-must-use-supporting-span`, `citation-must-match-exact-bytes`, `unknown-label-remains-unscored`, `extraction-failure-is-separate-from-reading` | passed |
-| Baselines, task continuation, report gates, budgets, and external benchmark provenance | Not implemented; `evaluation/baselines` and `evaluation/reporting` remain without runners | Those suites report `unimplemented` | not implemented |
+| Task-checkpoint resume and independent postconditions | `task::{evaluate_task, TaskEvaluation}`; read-only resume context; uncertainty for unobserved/unverified attempts; simulated action counter; independent postcondition gate | `evaluation/continuation` 5 cases | passed |
+| Baselines, report gates, budgets, and external benchmark provenance | Not implemented; `evaluation/baselines` and `evaluation/reporting` remain without runners | Those suites report `unimplemented` | not implemented |
 
 ## Datalog views (`add-datalog-views`)
 
@@ -597,8 +598,9 @@ shapes and boundaries.
 | 2.4 | Temporal correction with retained lineage, independent contradictions, same-name cross-scope isolation, source pruning without quote fabrication, independent-support retraction, explicit forget, historical views, warm-index invalidation, restart/rebuild, and persisted erasure-generation fencing | `evidence/lifecycle` case `temporal-correction-preserves-lineage`; `evidence/support` case `conflicts`; `recall/fusion` case `independent-contradiction-survives-copies`; `recall/scope` cases `same-name-other-scope-is-isolated`, `historical-superseded-unknown-time`, `forget-invalidates-warm-index`, `forget-survives-restart-and-rebuild`, `source-pruning-keeps-claim-without-quote`; `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay`, `retention/contracts` | passed |
 | 2.5 | Complete-relation negative extents, row/top-k caps, work/depth timeouts, build and query cancellation, partial depth results, no absence from incomplete/terminal results, and truthful work/limit envelopes | `datalog/completeness` cases `negative-requires-complete-extent`, `serialization-distinguishes-empty-incomplete-truncated`; `datalog/limits` cases `timeout-and-row-cap-no-absence`, `cancellation-is-not-completion`, `recursion-depth-exhaustion-no-absence`; `recall/budget` cases `quote-truncation-and-explicit-omission`, `cancelled-or-timed-out-is-not-success`; `recall/lexical` case `empty-task-is-not-factual-absence` | passed |
 | 3.1 | Separate extraction, retrieval, and reading stages; oracle-evidence replay; retrieval-miss attribution distinct from reader failure; exact supporting-span/byte citation checks; unknown labels unscored | `evaluation::{StageStatus, evaluate_case}`; `evaluation/harness` 6 cases including retrieval-miss, reader-failure, span, byte, unknown-label, and extraction-failure adversaries | passed |
+| 3.2 | Read-only checkpoint resume; plan and unknown attempts never count as success; resume changes no action invocation; independent postcondition required for completion; failed postcondition overrides self-report | `task::evaluate_task`; `evaluation/continuation` cases `plan-only-is-not-success`, `unobserved-attempt-is-uncertain-not-success`, `independent-postcondition-establishes-success`, `observed-attempt-without-postcondition-is-not-success`, `failed-postcondition-overrides-observation` | passed |
 
-Tasks 3.2–3.4 remain open. The `evaluation/*` acceptance suites are
+Tasks 3.3–3.4 remain open. The `evaluation/*` acceptance suites are
 still unimplemented; this partial schema/history/interface work does not make
 the capability complete.
 
@@ -833,3 +835,14 @@ the unimplemented `ui/*` acceptance suites.
 | `npm run check` | passed |
 | `nix flake check --no-write-lock-file` | passed |
 | `nix build --no-link .#default` | passed |
+
+## Verification log (2026-11-11 task-continuation coverage)
+
+| Command | Observed result |
+| --- | --- |
+| Acceptance development run | evaluation/continuation 5 passed; totals 137 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 264 tests |
+| `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | passed |
+| `npm run check` | passed |
+| `nix flake check --no-build --no-write-lock-file` | passed |
+| Full `nix build` / `nix flake check` | blocked: shared pool ~1.5 GiB available; daemon `No space left on device` |

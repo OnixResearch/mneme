@@ -1200,9 +1200,37 @@ Executed evidence:
   — passed.
 - `npm run check` — passed.
 
-Tasks 3.2–3.4 remain open; `evaluation/baselines` and `evaluation/reporting`
-still have no runners. Next concrete action: implement task 3.2, task-checkpoint
-and simulated-action interruptions with independent postcondition evidence.
+## Task-checkpoint and interruption evaluation: 2026-11-11
+
+Implemented task 3.2:
+
+- added `mneme-eval::task::evaluate_task` with a read-only resume projection,
+  explicit uncertainty for unobserved or unverified attempts, and a simulated
+  environment action counter;
+- task success requires a checked independent postcondition whose expected
+  value exists in the simulated environment;
+- plans, observations, and unverified attempts never substitute for that check,
+  and a failed postcondition overrides a self-reported success;
+- registered `evaluation/continuation` with five cases: plan-only, unobserved
+  attempt, postcondition-established success, observed attempt without a check,
+  and failed postcondition over an observation.
+
+Documented the case shape and success rules in `docs/evaluation-schema.md`.
+
+Executed evidence:
+
+- Acceptance development run: `evaluation/continuation` 5 cases passed; totals
+  137 passed, 0 failed.
+- `cargo test --locked --workspace --all-targets --all-features` — 264 tests
+  passed, 0 failed.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`
+  — passed.
+- `npm run check` — passed.
+
+Tasks 3.3–3.4 remain open; `evaluation/baselines` and `evaluation/reporting`
+still have no runners. Next concrete action: implement task 3.3, controlled
+baseline/ablation runners with pinned optional LongMemEval/V2 adapters and
+declared missing-baseline behavior.
 
 ## Evidence and handoff
 
@@ -1214,3 +1242,7 @@ Use `node scripts/loop-state.mjs verify` to produce final verification evidence.
 Use the controller's `block` command only for an evidenced external blocker,
 including the concrete next action needed to resume. A blocker is not completion.
 This progress log is mutable and does not itself establish completion.
+- `nix flake check --no-build --no-write-lock-file` — passed.
+- Full Nix build/check could not run: the shared `zroot` pool has ~1.5 GiB
+  available and the local Nix daemon failed with `No space left on device`;
+  this is a host-storage blocker, not a suite failure.

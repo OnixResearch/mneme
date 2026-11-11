@@ -139,3 +139,20 @@ results:
 Citation spans are inclusive and quotes must equal the exact event bytes.
 Fixture case IDs, history IDs, and claim IDs are stable; expected unknown or
 unscored labels are never converted into passes.
+
+## Task continuation cases
+
+`evaluation/continuation` scores checkpoints and simulated interruptions without
+executing an external action. A case supplies a goal, checkpoint state/plan/
+attempts, a simulated environment (`files`, `actionInvocations`), and an
+independent postcondition (`checked`, `path`, `expected`).
+
+Resume is a read-only projection: it carries the goal, plan, attempts, and
+explicit uncertainty when an attempt lacks an observation or verification. The
+harness rejects a changed action count, so opening the checkpoint cannot re-run
+the action.
+
+Task success is granted only when the postcondition was checked and the
+simulated environment contains the expected value. A plan, self-reported
+observation, or unverified attempt is never sufficient; a failed independent
+postcondition overrides a claimed success and names the failing path.

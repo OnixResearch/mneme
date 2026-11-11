@@ -177,6 +177,12 @@
       "description": "Binding conflicts and stale-base document updates."
     },
     {
+      "id": "evaluation-continuation",
+      "suite": "evaluation/continuation",
+      "path": "evaluation/continuation.json",
+      "description": "Read-only resume, unknown attempts, and independent postconditions."
+    },
+    {
       "id": "evaluation-harness",
       "suite": "evaluation/harness",
       "path": "evaluation/harness.json",
