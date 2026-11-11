@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 
 use std::process::ExitCode;
 
-use mneme_api::{ApiCommand, ApiService, LocalSession, decode_command, error_document};
+use mneme_api::{ApiCommand, ApiService, LocalSession, decode, error_document};
 use mneme_core::encode_document;
 use serde_json::json;
 
@@ -18,7 +18,7 @@ pub(crate) fn run(command: AgentCmd) -> Result<ExitCode, CliError> {
             let session = LocalSession::load(&session).map_err(api_error)?;
             let service = ApiService::new(session);
             let text = read_input(input.as_deref())?;
-            let command = match decode_command(&text) {
+            let command = match decode(&text) {
                 Ok(command) => command,
                 Err(error) => {
                     print_value(&error_document(error.code, &error.message))?;
@@ -148,7 +148,7 @@ fn call_tool(
                 serde_json::Value::String(text) => text.clone(),
                 _ => serde_json::to_string(document).map_err(|_| (-32602, "invalid document"))?,
             };
-            match decode_command(&text) {
+            match decode(&text) {
                 Ok(command) => service.execute(&command),
                 Err(error) => {
                     let document = encode_document(&error_document(error.code, &error.message));

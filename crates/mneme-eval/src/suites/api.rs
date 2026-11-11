@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
-use mneme_api::{ApiCommand, ApiService, LocalSession, decode_command};
+use mneme_api::{ApiCommand, ApiService, LocalSession, decode};
 use mneme_core::{
     RecordId, RevisionId, ScopeClass, ScopeId, Timestamp, Value, WorkspaceRevisionId,
     encode_document,
@@ -368,7 +368,7 @@ fn response_status(value: &Value) -> &str {
 
 fn decode_direct(document: &serde_json::Value) -> Result<ApiCommand, String> {
     let text = serde_json::to_string(document).map_err(|error| error.to_string())?;
-    decode_command(&text).map_err(|error| error.to_string())
+    decode(&text).map_err(|error| error.to_string())
 }
 
 fn run_cli(root: &Path, case: &Case) -> Result<(), String> {
@@ -517,7 +517,7 @@ fn run_errors(_root: &Path, case: &Case) -> Result<(), String> {
             let base = harness.revision();
             let document = command_with_version("record", record_payload(base, "unsupported"), 99);
             let text = serde_json::to_string(&document).map_err(|error| error.to_string())?;
-            if decode_command(&text).is_ok() {
+            if decode(&text).is_ok() {
                 return Err("unsupported command version was accepted".to_owned());
             }
             if harness.revision() != base {
