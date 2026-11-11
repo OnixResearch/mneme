@@ -541,23 +541,44 @@ transport, reuse, and operation limits.
 | Resume is read-only and separates attempts/outcomes | checkpoint view | resume and vertical-slice tests | passed |
 | Forget reports logical and physical progress honestly | retention delegation and receipt | forget and retention tests | passed |
 
+## Workspace interface (`add-workspace-ui`, partial)
+
+The change remains active; only the local editing slice (tasks 1.1–1.5) is
+implemented. The [desktop UI evaluation](ui-evaluation.md) records the Rats
+foundation, Nix source pin, native smoke, draft storage, and limitations. No
+task 2 or task 3 behavior is claimed here.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Source editor and preview distinguish drafts from commits | persisted drafts outside the workspace, revision/generation status, plain-text preview | `draft_survives_restart_without_becoming_committed_source`, `invalid_draft_keeps_diagnostics_and_committed_state` | partial |
+| Properties have explicit editing authority | typed edit/remove controls; unsupported values read-only | `property_edit_preserves_source_and_revalidates_stale_selection`, `unsupported_values_are_read_only_and_render_as_typed_data` | partial |
+| Mutations preserve intent and surface conflicts | persistent idempotency keys, external-edit refusal, post-commit outcome recovery | `save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit`, `accepted_revision_survives_post_commit_fault` | partial |
+| UI intents revalidate canonical authority | canonical/component IDs remain distinct; stale revision/generation rejected before intents | `generation_change_invalidates_a_live_projection_selection`, `binding_change_is_an_explicit_source_edit_not_a_property_edit` | partial |
+
+The native package builds with `nix build --no-link .#default`. Tables, graphs,
+evidence/claim inspection, proposals, checkpoints, execution coverage,
+historical cache invalidation, and complete accessibility behavior remain
+unimplemented. The change is not archived, and strict acceptance still reports
+the `ui/*` suites unimplemented.
+
 ## Capabilities not yet implemented
 
-The remaining capabilities are not mapped scenario by scenario because no
-implementation or executable acceptance evidence exists for them. Their required
+The remaining fully unimplemented capabilities are not mapped scenario by
+scenario because no implementation or executable acceptance evidence exists for
+them. Their required
 suites are listed in [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
 and the harness reports each as `unimplemented`, which makes strict acceptance
 fail. This explicitly does not claim partial coverage by count. The
 typed-records, workspace-transactions, evidence-memory, memory-retention,
 datalog-views, memory-retrieval, agent-memory-api, and document-authoring
-capabilities are archived; the remaining active capabilities
-are listed below.
+capabilities are archived; the remaining fully unimplemented active
+capabilities are listed below. `add-workspace-ui` is active and partially
+implemented above, so its `ui/*` suites are still absent from this table.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
 | add-memory-consolidation | memory-consolidation | `consolidation/summary`, `consolidation/promotion`, `consolidation/invalidation` | unimplemented |
 | add-prolog-reasoning | prolog-reasoning | `prolog/bounds`, `prolog/cancellation`, `prolog/proposals` | unimplemented |
-| add-workspace-ui | workspace-interface | `ui/snapshot`, `ui/edit`, `ui/evidence`, `ui/render` | unimplemented |
 | add-memory-evaluation | memory-evaluation | `evaluation/harness`, `evaluation/baselines`, `evaluation/reporting` | scaffold only |
 
 ## Verification log (2026-11-11)
@@ -571,3 +592,18 @@ are listed below.
 | `just acceptance` (strict) | exit 1: eight implemented capabilities passed, required capabilities without runners remain unimplemented. |
 | `nix build --no-link .#default` | passed on the agent-API source with the CLI, record/workspace/evidence/retention policy, document adapter, Datalog and recall services, API/MCP adapters, SQLite/blob store, and evaluation runner. Invoked with `--option min-free 0 --option max-free 0 --option auto-optimise-store false`; the configured remote builder produced the output. |
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, `rust-format`, and `rust-checks` (locked Clippy plus the 228-test workspace run inside the Nix build). |
+
+## Verification log (2026-11-11 desktop UI slice)
+
+| Command | Observed result |
+| --- | --- |
+| `nix build --no-link .#default` | passed; native `mneme-0.1.0` package built from the pinned Rats source copied into the Nix build tree |
+| `cargo test --locked -p mneme-desktop --all-targets` | passed: 9 model tests plus 1 headless Iced/Rats render test (10 total) |
+| `cargo test --locked --workspace --all-targets --all-features` | passed: 238 tests |
+| Xvfb application smoke | compiled binary opened a mapped `Mneme — local workspace` window against a real temporary workspace; the process was stopped after evidence capture |
+| `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked 238-test Rust checks |
+| `cargo fmt --all -- --check` (with the private vendor symlink temporarily absent) | passed |
+
+The Nix package build is desktop build evidence only. It does not make strict
+acceptance pass, does not exercise the full workspace UI, and does not replace
+the unimplemented `ui/*` acceptance suites.

@@ -77,6 +77,12 @@ including partial/timeout behavior. No embeddings or Prolog are required.
 
 ## Phase 3: agent and human interfaces
 
+The versioned CLI/MCP command contract is implemented. The native Rats/Iced
+desktop has its local source, property, binding, draft, and commit slice
+(tasks 1.1–1.5); the shared revision/scope browsing, tables, graph, evidence
+inspection, proposal, checkpoint, and accessibility work remains open, so the
+phase exit evidence is not met.
+
 Complete the versioned CLI/MCP command contract and add the source editor,
 properties, tables, graph and explanation UI using the selected Rats native
 Iced components. All interfaces use the same command

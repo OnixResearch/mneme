@@ -1,12 +1,14 @@
 # Architecture
 
-Status: partially implemented, 2026-11-10. Normative behavior lives in the
+Status: partially implemented, 2026-11-11. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
 explains how the pieces fit together. The typed-record contract, SQLite/blob
 workspace coordinator, attributed evidence/belief policy, scoped retention
-barriers/cleanup, source-first AsciiDoc documents with bounded preview, and
-evaluation harness scaffold exist in Rust; retrieval, reasoning, the API, and
-the desktop UI remain proposed.
+barriers/cleanup, source-first AsciiDoc documents with bounded preview,
+retrieval, the local agent API, and evaluation harness scaffold exist in Rust.
+The native desktop has a local source/property editor slice; tables, graphs,
+evidence inspectors, proposals, checkpoints, and complete accessibility remain
+active work. Prolog reasoning and consolidation remain proposed.
 
 ## Product boundary
 

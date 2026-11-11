@@ -8,7 +8,8 @@ workspace. A person can read and correct the same memory that an agent recalls,
 with each claim linked to its sources, time, scope, and revision.
 
 **Status: typed records, durable workspace, evidence memory, retention, Datalog,
-recall, agent API, and document authoring implemented.** The versioned record contract, SQLite/blob
+recall, agent API, document authoring, and a native local-editing desktop slice
+implemented.** The versioned record contract, SQLite/blob
 workspace coordinator, attributed evidence/belief policy, scoped retention
 barriers and cleanup, source-first document adapter with safe preview, bounded
 Datalog projections, recall, local agent API/stdio MCP, and evaluation-harness
@@ -17,15 +18,16 @@ durable workspace, explains claims, plans/executes retention, imports and
 previews documents, and runs the evaluation suites. The `typed-records`,
 `canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
 `memory-retrieval`, `agent-memory-api`, and `document-authoring` changes are
-implemented and archived; the evaluation change has its scaffold, and the other
-three changes remain unimplemented.
+implemented and archived; the evaluation change has its scaffold,
+`add-workspace-ui` has its local editing slice but remains active, and
+consolidation and Prolog reasoning remain unimplemented.
 `just acceptance` fails honestly while their required suites are absent. See the
 [coverage map](docs/implementation-coverage.md) for the exact verified
 obligations and [progress log](docs/implementation-progress.md) for the current
 slice.
 
 The product is implemented in **Rust**, including the desktop UI, CLI, MCP
-service, storage, and reasoning adapters. The UI will use
+service, storage, and reasoning adapters. The UI uses
 [brittonr/rats](https://github.com/brittonr/rats), with Ratcore and its native Iced
 widgets. Node is development tooling only.
 
@@ -137,12 +139,15 @@ cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune --scope proje
 cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
 cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
 cargo run -p mneme-cli -- eval run --allow-incomplete
+cargo run -p mneme-desktop -- --workspace /tmp/mneme-workspace --document-id <document-id>
 ```
 
 These commands implement typed-record transport/validation/content identity, the
 durable commit/read/recovery path, attributed evidence/belief explanation,
 scoped retention planning/cleanup, and source-first document import/preview.
-Recall, reasoning, MCP, and the desktop UI arrive with later capabilities.
+The desktop command opens the native local source/property editor; tables,
+graphs, evidence inspectors, proposals, and checkpoint views remain active
+workspace-UI tasks. Prolog reasoning is also still active.
 
 Optional direnv integration is supplied by `.envrc`; enable it with `direnv allow`
 if you use direnv. See the [development guide](development.md) for checks,

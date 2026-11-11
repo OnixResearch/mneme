@@ -1,0 +1,749 @@
+//! Application-owned workspace state: drafts, canonical reads, and typed intents.
+
+use std::path::{Path, PathBuf};
+
+use mneme_core::{ContentDigest, RecordId, ScopeId, Value, WorkspaceRevisionId, text};
+use mneme_doc::{DocumentError, DocumentPolicy, Documents, ImportRequest, RenderConfig};
+use mneme_memory::MemoryError;
+use mneme_store::{
+    PublicationOutcome, PublicationState, StoreError, Workspace, WorkspaceConfig, blob,
+};
+use serde::{Deserialize, Serialize};
+
+/// Stable projection/component identity. It is intentionally not a canonical ID.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProjectionId(pub String);
+
+/// A canonical selection plus the projection/revision that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub projection: ProjectionId,
+    pub canonical: RecordId,
+    pub revision: WorkspaceRevisionId,
+    pub generation: u64,
+}
+
+/// A projected entity in the Rats adapter snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectedEntity {
+    pub projection: ProjectionId,
+    pub canonical: RecordId,
+    pub label: String,
+    pub editable_properties: Vec<PropertyControl>,
+}
+
+/// A typed property control. Unsupported types are shown read-only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyControl {
+    pub name: String,
+    pub value: Value,
+    pub editable: bool,
+    pub reason: Option<String>,
+}
+
+impl PropertyControl {
+    fn from_value(name: String, value: Value) -> Self {
+        let editable = matches!(
+            value,
+            Value::String(_) | Value::Boolean(_) | Value::SignedInteger(_) | Value::Double(_)
+        );
+        PropertyControl {
+            name,
+            value,
+            editable,
+            reason: if editable {
+                None
+            } else {
+                Some("unsupported typed value; inspect as data, not an editable string".to_owned())
+            },
+        }
+    }
+}
+
+/// One bounded, revision-labelled application projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceProjection {
+    pub revision: WorkspaceRevisionId,
+    pub generation: u64,
+    pub scope: ScopeId,
+    pub entities: Vec<ProjectedEntity>,
+}
+
+/// A persisted draft; canonical workspace records are never stored here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredDraft {
+    document: String,
+    path: String,
+    title: Option<String>,
+    base_revision: String,
+    source: String,
+    idempotency_key: String,
+}
+
+/// UI-owned draft persistence below the workspace's `.mneme-ui` directory.
+#[derive(Clone, Debug)]
+pub struct DraftStore {
+    root: PathBuf,
+}
+
+impl DraftStore {
+    pub fn new(workspace_root: impl AsRef<Path>) -> Self {
+        DraftStore {
+            root: workspace_root.as_ref().join(".mneme-ui").join("drafts"),
+        }
+    }
+
+    fn path(&self, document: RecordId) -> PathBuf {
+        self.root.join(format!("{}.json", document))
+    }
+
+    pub fn save(&self, draft: &Draft) -> Result<(), UiError> {
+        std::fs::create_dir_all(&self.root).map_err(io_error)?;
+        let stored = StoredDraft {
+            document: draft.document.to_hex(),
+            path: draft.path.clone(),
+            title: draft.title.clone(),
+            base_revision: draft.base_revision.to_hex(),
+            source: draft.source.clone(),
+            idempotency_key: draft.idempotency_key.clone(),
+        };
+        let path = self.path(draft.document);
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, serde_json::to_vec_pretty(&stored)?).map_err(io_error)?;
+        std::fs::rename(temp, path).map_err(io_error)
+    }
+
+    pub fn load(&self, document: RecordId) -> Result<Option<Draft>, UiError> {
+        let path = self.path(document);
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(error)),
+        };
+        let stored: StoredDraft = serde_json::from_slice(&bytes)?;
+        Ok(Some(Draft {
+            document: RecordId::from_hex(&stored.document)
+                .map_err(|message| UiError::State(message.to_owned()))?,
+            path: stored.path,
+            title: stored.title,
+            base_revision: WorkspaceRevisionId::from_hex(&stored.base_revision)
+                .map_err(|message| UiError::State(message.to_owned()))?,
+            source: stored.source,
+            idempotency_key: stored.idempotency_key,
+        }))
+    }
+
+    pub fn remove(&self, document: RecordId) -> Result<(), UiError> {
+        match std::fs::remove_file(self.path(document)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(error)),
+        }
+    }
+}
+
+/// A recoverable unsaved source draft.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    pub document: RecordId,
+    pub path: String,
+    pub title: Option<String>,
+    pub base_revision: WorkspaceRevisionId,
+    pub source: String,
+    pub idempotency_key: String,
+}
+
+/// The current canonical document and its projection identity.
+#[derive(Clone, Debug)]
+pub struct DocumentState {
+    pub document: RecordId,
+    pub path: String,
+    pub title: String,
+    pub entity: Option<RecordId>,
+    pub source: String,
+    pub revision: WorkspaceRevisionId,
+    pub generation: u64,
+    pub scope: ScopeId,
+    pub draft: Option<Draft>,
+    pub diagnostics: Vec<String>,
+    pub status: String,
+    pub publication: String,
+}
+
+/// Result of a UI save or property edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiOutcome {
+    pub revision: WorkspaceRevisionId,
+    pub generation: u64,
+    pub status: String,
+    pub publication: String,
+}
+
+/// A typed interaction translated by the application adapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiIntent {
+    SaveDraft,
+    Refresh,
+    EditProperty {
+        selection: Selection,
+        name: String,
+        value: Value,
+    },
+    ChangeBinding {
+        selection: Selection,
+        entity: Option<RecordId>,
+    },
+}
+
+/// Errors exposed to the UI, with no unauthorized detail.
+#[derive(Debug)]
+pub enum UiError {
+    Store(StoreError),
+    Memory(MemoryError),
+    Document(DocumentError),
+    State(String),
+    Conflict(String),
+    Denied,
+    Io(String),
+    Json(String),
+}
+
+impl std::fmt::Display for UiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UiError::Store(error) => write!(formatter, "workspace: {error}"),
+            UiError::Memory(error) => write!(formatter, "memory: {error}"),
+            UiError::Document(error) => write!(formatter, "document: {error}"),
+            UiError::State(message) => write!(formatter, "UI state: {message}"),
+            UiError::Conflict(message) => write!(formatter, "conflict: {message}"),
+            UiError::Denied => write!(formatter, "operation is not authorized"),
+            UiError::Io(message) => write!(formatter, "I/O: {message}"),
+            UiError::Json(message) => write!(formatter, "draft JSON: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for UiError {}
+
+impl From<StoreError> for UiError {
+    fn from(error: StoreError) -> Self {
+        UiError::Store(error)
+    }
+}
+impl From<MemoryError> for UiError {
+    fn from(error: MemoryError) -> Self {
+        UiError::Memory(error)
+    }
+}
+impl From<DocumentError> for UiError {
+    fn from(error: DocumentError) -> Self {
+        UiError::Document(error)
+    }
+}
+impl From<serde_json::Error> for UiError {
+    fn from(error: serde_json::Error) -> Self {
+        UiError::Json(error.to_string())
+    }
+}
+
+fn io_error(error: std::io::Error) -> UiError {
+    UiError::Io(error.to_string())
+}
+
+/// A local application controller over one workspace and one document.
+pub struct WorkspaceController {
+    workspace_root: PathBuf,
+    actor: String,
+    scope: ScopeId,
+    document: RecordId,
+    state: DocumentState,
+    drafts: DraftStore,
+}
+
+impl WorkspaceController {
+    /// Open a document projection and any recoverable draft.
+    pub fn open(
+        workspace_root: impl AsRef<Path>,
+        actor: impl Into<String>,
+        scope: ScopeId,
+        document: RecordId,
+    ) -> Result<Self, UiError> {
+        Self::open_with_config(
+            workspace_root,
+            actor,
+            scope,
+            document,
+            WorkspaceConfig::default(),
+        )
+    }
+
+    /// Open the controller against an explicitly configured workspace.
+    ///
+    /// The desktop application uses the default configuration. Tests use this
+    /// entry point to exercise commit/publication recovery boundaries.
+    pub fn open_with_config(
+        workspace_root: impl AsRef<Path>,
+        actor: impl Into<String>,
+        scope: ScopeId,
+        document: RecordId,
+        config: WorkspaceConfig,
+    ) -> Result<Self, UiError> {
+        let root = workspace_root.as_ref().to_path_buf();
+        let mut workspace = Workspace::open(&root, config)?;
+        let documents = Documents::new(&mut workspace);
+        let view = documents.document(document)?;
+        let source = String::from_utf8(documents.source_bytes(document)?)
+            .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
+        let revision = workspace.current_revision()?;
+        let generation = workspace.eligibility_generation()?;
+        let drafts = DraftStore::new(&root);
+        let draft = drafts.load(document)?;
+        let mut state = DocumentState {
+            document,
+            path: view.path.clone().unwrap_or_else(|| "<document>".to_owned()),
+            title: view.title,
+            entity: view.entity,
+            source: source.clone(),
+            revision,
+            generation,
+            scope: scope.clone(),
+            draft,
+            diagnostics: diagnostics(&source),
+            status: "ready".to_owned(),
+            publication: "not-applicable".to_owned(),
+        };
+        state.refresh_diagnostics();
+        Ok(WorkspaceController {
+            workspace_root: root,
+            actor: actor.into(),
+            scope,
+            document,
+            state,
+            drafts,
+        })
+    }
+
+    pub fn state(&self) -> &DocumentState {
+        &self.state
+    }
+
+    pub fn draft_source(&self) -> &str {
+        self.state
+            .draft
+            .as_ref()
+            .map(|draft| draft.source.as_str())
+            .unwrap_or(&self.state.source)
+    }
+
+    /// Set or replace the local draft. The base revision is preserved until a
+    /// successful save or an explicit refresh.
+    pub fn set_draft(&mut self, source: impl Into<String>) -> Result<(), UiError> {
+        let source = source.into();
+        let base_revision = self
+            .state
+            .draft
+            .as_ref()
+            .map(|draft| draft.base_revision)
+            .unwrap_or(self.state.revision);
+        let digest = ContentDigest::of_source_bytes(source.as_bytes());
+        let key = format!("ui-save-{}-{}", self.document, digest.to_hex());
+        let draft = Draft {
+            document: self.document,
+            path: self.state.path.clone(),
+            title: Some(self.state.title.clone()),
+            base_revision,
+            source: source.clone(),
+            idempotency_key: key,
+        };
+        self.drafts.save(&draft)?;
+        self.state.draft = Some(draft);
+        self.state.diagnostics = diagnostics(&source);
+        self.state.status = "draft".to_owned();
+        Ok(())
+    }
+
+    /// Apply one typed UI intent. The adapter resolves canonical IDs and
+    /// revalidates revision/generation before any effect.
+    pub fn apply(&mut self, intent: UiIntent) -> Result<Option<UiOutcome>, UiError> {
+        match intent {
+            UiIntent::SaveDraft => self.save_draft().map(Some),
+            UiIntent::Refresh => {
+                self.refresh()?;
+                Ok(None)
+            }
+            UiIntent::EditProperty {
+                selection,
+                name,
+                value,
+            } => self.edit_property(&selection, &name, value).map(Some),
+            UiIntent::ChangeBinding { selection, entity } => {
+                self.change_binding(&selection, entity).map(Some)
+            }
+        }
+    }
+
+    /// Refresh canonical state without discarding a local draft.
+    pub fn refresh(&mut self) -> Result<(), UiError> {
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let revision = workspace.current_revision()?;
+        let generation = workspace.eligibility_generation()?;
+        let documents = Documents::new(&mut workspace);
+        let view = documents.document(self.document)?;
+        let source = String::from_utf8(documents.source_bytes(self.document)?)
+            .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
+        self.state.path = view.path.clone().unwrap_or_else(|| "<document>".to_owned());
+        self.state.title = view.title;
+        self.state.entity = view.entity;
+        self.state.source = source;
+        self.state.revision = revision;
+        self.state.generation = generation;
+        self.state.scope = self.scope.clone();
+        if self.state.draft.is_none() {
+            self.state.diagnostics = diagnostics(&self.state.source);
+            self.state.status = "ready".to_owned();
+        } else {
+            self.state.status = "draft (base revision changed)".to_owned();
+        }
+        Ok(())
+    }
+
+    /// Save the current draft through the document coordinator. The draft is
+    /// retained on any validation, conflict, or publication-race failure.
+    pub fn save_draft(&mut self) -> Result<UiOutcome, UiError> {
+        let draft = self
+            .state
+            .draft
+            .clone()
+            .ok_or_else(|| UiError::State("no unsaved draft".to_owned()))?;
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let generation = workspace.eligibility_generation()?;
+        if generation != self.state.generation {
+            self.refresh()?;
+            return Err(UiError::Conflict(
+                "erasure/authorization generation changed; draft retained".to_owned(),
+            ));
+        }
+        // Refuse to overwrite a working file that external editing changed.
+        let working = self
+            .workspace_root
+            .join("working")
+            .join(draft.path.trim_start_matches('/'));
+        if let Ok(existing) = std::fs::read(&working)
+            && existing != self.state.source.as_bytes()
+            && existing != draft.source.as_bytes()
+        {
+            return Err(UiError::Conflict(
+                "working file changed externally; draft retained".to_owned(),
+            ));
+        }
+        blob::publish_working_file(&self.workspace_root, &draft.path, draft.source.as_bytes())
+            .map_err(|error| UiError::Io(error.to_string()))?;
+        let request = ImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: draft.base_revision,
+            idempotency_key: draft.idempotency_key.clone(),
+            document_id: Some(self.document),
+            path: draft.path.clone(),
+            title: draft.title.clone(),
+            policy: DocumentPolicy::default(),
+            render_config: RenderConfig::default(),
+        };
+        let result = Documents::new(&mut workspace).import_working_file(request);
+        match result {
+            Ok(revision) => {
+                let outcome = UiOutcome {
+                    revision: workspace.current_revision()?,
+                    generation: workspace.eligibility_generation()?,
+                    status: "committed".to_owned(),
+                    publication: publication_label(&revision.publications),
+                };
+                self.state.source = draft.source.clone();
+                self.state.revision = outcome.revision;
+                self.state.generation = outcome.generation;
+                self.state.draft = None;
+                self.state.status = outcome.status.clone();
+                self.state.publication = outcome.publication.clone();
+                self.drafts.remove(self.document)?;
+                self.state.diagnostics = diagnostics(&self.state.source);
+                Ok(outcome)
+            }
+            Err(error) => {
+                if let Some(committed) = workspace.command_outcome_by_key(
+                    &self.actor,
+                    &self.scope,
+                    &draft.idempotency_key,
+                )? {
+                    let pending = committed.publications.iter().any(|publication| {
+                        matches!(
+                            publication.state,
+                            PublicationState::Pending | PublicationState::Failed
+                        )
+                    });
+                    let outcome = UiOutcome {
+                        revision: committed.revision,
+                        generation: workspace.eligibility_generation()?,
+                        status: if pending {
+                            "committed; publication pending".to_owned()
+                        } else {
+                            "committed".to_owned()
+                        },
+                        publication: publication_label(&committed.publications),
+                    };
+                    self.state.source = draft.source.clone();
+                    self.state.revision = outcome.revision;
+                    self.state.generation = outcome.generation;
+                    self.state.draft = None;
+                    self.state.status = outcome.status.clone();
+                    self.state.publication = outcome.publication.clone();
+                    self.drafts.remove(self.document)?;
+                    self.state.diagnostics = diagnostics(&self.state.source);
+                    return Ok(outcome);
+                }
+                self.state.status = format!("save failed: {error}");
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Commit one typed entity property, preserving document source bytes.
+    pub fn edit_property(
+        &mut self,
+        selection: &Selection,
+        name: &str,
+        value: Value,
+    ) -> Result<UiOutcome, UiError> {
+        self.revalidate_selection(selection)?;
+        if !matches!(
+            value,
+            Value::String(_) | Value::Boolean(_) | Value::SignedInteger(_) | Value::Double(_)
+        ) {
+            return Err(UiError::State(
+                "unsupported typed value is not editable".to_owned(),
+            ));
+        }
+        let entity = self
+            .state
+            .entity
+            .ok_or_else(|| UiError::State("document has no bound entity".to_owned()))?;
+        if entity != selection.canonical {
+            return Err(UiError::Denied);
+        }
+        let before = self.state.source.clone();
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let current = workspace.current_revision()?;
+        let key = format!("ui-property-{}-{}-{}", self.document, name, current);
+        let revision = Documents::new(&mut workspace).edit_entity_property(
+            &self.actor,
+            &self.scope,
+            current,
+            &key,
+            entity,
+            name,
+            Some(value),
+        )?;
+        let after = Documents::new(&mut workspace).source_bytes(self.document)?;
+        if after != before.as_bytes() {
+            return Err(UiError::State(
+                "property edit changed document source bytes".to_owned(),
+            ));
+        }
+        let generation = workspace.eligibility_generation()?;
+        self.state.revision = revision;
+        self.state.generation = generation;
+        self.state.status = format!("property {name} committed");
+        Ok(UiOutcome {
+            revision,
+            generation,
+            status: self.state.status.clone(),
+            publication: "not-applicable".to_owned(),
+        })
+    }
+
+    /// Change the document's literal entity binding through the document service.
+    pub fn change_binding(
+        &mut self,
+        selection: &Selection,
+        entity: Option<RecordId>,
+    ) -> Result<UiOutcome, UiError> {
+        self.revalidate_selection(selection)?;
+        if self.state.draft.is_some() {
+            return Err(UiError::Conflict(
+                "save or discard the source draft before changing binding".to_owned(),
+            ));
+        }
+        let mut workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let current = workspace.current_revision()?;
+        let key = format!("ui-binding-{}-{}", self.document, current);
+        let request = ImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: current,
+            idempotency_key: key,
+            document_id: Some(self.document),
+            path: self.state.path.clone(),
+            title: Some(self.state.title.clone()),
+            policy: DocumentPolicy::default(),
+            render_config: RenderConfig::default(),
+        };
+        let revision = Documents::new(&mut workspace).patch_binding(mneme_doc::BindingRequest {
+            import: request,
+            entity,
+            publish: false,
+        })?;
+        let generation = workspace.eligibility_generation()?;
+        let source = Documents::new(&mut workspace).source_bytes(self.document)?;
+        self.state.entity = entity;
+        self.state.source = String::from_utf8(source)
+            .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
+        self.state.revision = revision.workspace_revision;
+        self.state.generation = generation;
+        self.state.status = "binding committed".to_owned();
+        Ok(UiOutcome {
+            revision: revision.workspace_revision,
+            generation,
+            status: self.state.status.clone(),
+            publication: "not-applicable".to_owned(),
+        })
+    }
+
+    /// Build the Rats-facing projection. Projection IDs are separate values
+    /// from canonical IDs even when their text happens to match.
+    pub fn projection(&self) -> Result<WorkspaceProjection, UiError> {
+        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let revision = workspace.current_revision()?;
+        let generation = workspace.eligibility_generation()?;
+        let snapshot = workspace.snapshot()?;
+        let mut entities = Vec::new();
+        for record in snapshot.records.iter().filter(|record| {
+            record.scope == self.scope && record.kind == mneme_core::RecordKind::Entity
+        }) {
+            let label = record
+                .payload
+                .get("label")
+                .and_then(Value::as_string)
+                .unwrap_or("<unlabelled>")
+                .to_owned();
+            let properties = record
+                .payload
+                .get("properties")
+                .and_then(Value::as_dictionary)
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .filter_map(|(key, value)| {
+                            key.as_symbol().map(|name| {
+                                PropertyControl::from_value(name.as_str().to_owned(), value.clone())
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            entities.push(ProjectedEntity {
+                projection: ProjectionId(format!("component.{}", record.record_id)),
+                canonical: record.record_id,
+                label,
+                editable_properties: properties,
+            });
+        }
+        Ok(WorkspaceProjection {
+            revision,
+            generation,
+            scope: self.scope.clone(),
+            entities,
+        })
+    }
+
+    fn revalidate_selection(&mut self, selection: &Selection) -> Result<(), UiError> {
+        let workspace = Workspace::open(&self.workspace_root, WorkspaceConfig::default())?;
+        let revision = workspace.current_revision()?;
+        let generation = workspace.eligibility_generation()?;
+        if selection.revision != revision || selection.generation != generation {
+            self.refresh()?;
+            return Err(UiError::Conflict(
+                "selection is from a stale revision or erasure generation".to_owned(),
+            ));
+        }
+        let projection = self.projection()?;
+        if !projection.entities.iter().any(|entity| {
+            entity.canonical == selection.canonical && entity.projection == selection.projection
+        }) {
+            return Err(UiError::Denied);
+        }
+        self.state.revision = revision;
+        self.state.generation = generation;
+        Ok(())
+    }
+}
+
+fn diagnostics(source: &str) -> Vec<String> {
+    let mut output = Vec::new();
+    if let Err(diagnostics) = mneme_doc::asciidoc::parse_header(source) {
+        output.extend(diagnostics.into_iter().map(|diagnostic| {
+            format!(
+                "{}:{} {}: {}",
+                diagnostic.line, diagnostic.column, diagnostic.code, diagnostic.message
+            )
+        }));
+    }
+    for include in mneme_doc::asciidoc::scan_includes(source) {
+        if include.target.starts_with("http://") || include.target.starts_with("https://") {
+            output.push(format!(
+                "remote include is not permitted: {}",
+                include.target
+            ));
+        }
+    }
+    output
+}
+
+impl DocumentState {
+    fn refresh_diagnostics(&mut self) {
+        self.diagnostics = diagnostics(
+            self.draft
+                .as_ref()
+                .map_or(&self.source, |draft| &draft.source),
+        );
+    }
+}
+
+/// Compose a preview label without invoking HTML or a network fetch.
+pub fn preview_label(state: &DocumentState) -> String {
+    let source = state
+        .draft
+        .as_ref()
+        .map_or(state.source.as_str(), |draft| draft.source.as_str());
+    let status = if state.draft.is_some() {
+        "DRAFT"
+    } else {
+        "COMMITTED"
+    };
+    format!(
+        "{status} · {} · revision {} · generation {}\n\n{}",
+        state.path, state.revision, state.generation, source
+    )
+}
+
+/// Render a property value using typed Preserves text, never coerced JSON.
+pub fn property_text(value: &Value) -> String {
+    text::render(value)
+}
+
+/// A label for a selection's identity domain.
+pub fn selection_label(selection: &Selection) -> String {
+    format!(
+        "component {} → entity {} at {}",
+        selection.projection.0, selection.canonical, selection.revision
+    )
+}
+
+fn publication_label(publications: &[PublicationOutcome]) -> String {
+    if publications.is_empty() {
+        return "no external publication".to_owned();
+    }
+    publications
+        .iter()
+        .map(|publication| publication.state.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}

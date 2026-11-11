@@ -117,7 +117,7 @@
         "add-datalog-views",
         "add-hybrid-recall"
       ],
-      "status": "planned"
+      "status": "in_progress"
     },
     {
       "id": "add-memory-evaluation",

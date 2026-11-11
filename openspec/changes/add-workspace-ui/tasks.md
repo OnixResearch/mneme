@@ -1,11 +1,11 @@
 ## 1. Local editing slice
 
-- [ ] 1.1 Integrate the pinned brittonr/rats Ratcore and native iced-widgets libraries with one compatible Iced source/revision family; verify a real Rust/Nix consumer source/preview prototype uses no default network service or direct database writes.
-- [ ] 1.2 Implement recoverable source drafts, revision labels, sanitized preview, and diagnostics; verify failed validation and application restart preserve an unsaved draft without changing committed queries.
-- [ ] 1.3 Implement typed entity property controls and explicit binding edits; verify property-only changes preserve source bytes and unsupported types are never silently coerced.
-- [ ] 1.4 Implement commit intents with persistent idempotency keys and conflict presentation; verify retries commit once, post-commit publication failure retains the accepted revision, and concurrent external edits remain recoverable.
+- [x] 1.1 Integrate the pinned brittonr/rats Ratcore and native iced-widgets libraries with one compatible Iced source/revision family; verify a real Rust/Nix consumer source/preview prototype uses no default network service or direct database writes.
+- [x] 1.2 Implement recoverable source drafts, revision labels, sanitized preview, and diagnostics; verify failed validation and application restart preserve an unsaved draft without changing committed queries.
+- [x] 1.3 Implement typed entity property controls and explicit binding edits; verify property-only changes preserve source bytes and unsupported types are never silently coerced.
+- [x] 1.4 Implement commit intents with persistent idempotency keys and conflict presentation; verify retries commit once, post-commit publication failure retains the accepted revision, and concurrent external edits remain recoverable.
 
-- [ ] 1.5 Implement the Mneme snapshot-to-Rats projection and typed-intent adapter; verify canonical and component IDs remain distinct and stale revision or changed authorization/erasure generation is revalidated before any command or effect.
+- [x] 1.5 Implement the Mneme snapshot-to-Rats projection and typed-intent adapter; verify canonical and component IDs remain distinct and stale revision or changed authorization/erasure generation is revalidated before any command or effect.
 
 ## 2. Revisioned browsing and evidence
 

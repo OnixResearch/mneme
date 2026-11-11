@@ -573,6 +573,48 @@ Next concrete step: implement `add-workspace-ui` over the shared API and Rats
 foundation, preserving scope, revision, coverage, and status fields in the
 desktop shell.
 
+## Workspace UI local editing slice: 2026-11-11
+
+Implemented the first dependency-ready `add-workspace-ui` slice as a native
+Rust/Iced application. `crates/mneme-desktop` depends on the pinned Ratcore and
+`iced-widgets` revision, renders the selected document source as plain text,
+edits a recoverable draft stored outside the workspace, commits through the
+document coordinator with a persistent idempotency key, applies typed
+property/binding intents only after revision and erasure generation checks, and
+recovers an accepted revision from its command outcome when a post-commit fault
+returns an error. The UI never writes SQLite directly and opens no network
+service.
+
+Executed evidence for this slice:
+
+- `nix build --no-link .#default` — passed; the pinned Rats source is copied
+  into the Nix build tree and the native `mneme-0.1.0` package builds.
+- `cargo test --locked -p mneme-desktop --all-targets` — passed: 9 model tests
+  and 1 headless Rats/Iced render test.
+- Xvfb smoke — the compiled binary opened a mapped
+  `Mneme — local workspace` window against a real temporary workspace; the
+  process was stopped after `xwininfo` evidence.
+- `nix flake check --no-write-lock-file` — passed: documentation,
+  loop-control, rust-format, and the locked 238-test Rust checks.
+- `cargo fmt --all -- --check` — passed with the ignored private vendor
+  symlink temporarily absent, so formatting covers only Mneme source.
+
+Tasks 1.1–1.5 are marked complete. Tasks 2 and 3 remain open: revisioned
+historical suppression, bounded tables/graphs, claim/evidence inspectors,
+proposals, checkpoint/resume, execution coverage, and complete accessibility
+are not implemented. `add-workspace-ui` is `in_progress` in `docs/plan.json`;
+it is not archived and the `ui/*` acceptance suites remain unimplemented.
+
+Limitations: native Linux/Xvfb evidence only; the pinned Iced fork exposes no
+accessibility metadata; the local slice has no external publication control, so
+post-commit publication failure is handled by the outcome fallback but is not
+driven by a UI publication target. The private Rats source requires access to
+the pinned repository, and changing the pin requires a fresh Nix build.
+
+Next concrete action: implement task 2.1, then 2.2/2.3/2.4, preserving the
+canonical/projection split and current generation invalidation already used by
+the local editor.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
