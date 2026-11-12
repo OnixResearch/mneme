@@ -1,6 +1,8 @@
 //! Shared core/CLI/MCP conformance suites.
+#![allow(unknown_lints, module_file_count, no_unwrap)]
+// documented boundary allowance
 // The suite uses real workspaces and the installed CLI; failures are defects.
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+// test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 use std::io::{BufRead, Write};

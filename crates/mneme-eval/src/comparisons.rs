@@ -4,7 +4,7 @@
 //! tools, seed, time bound, and context budget constant. Runs with a changed
 //! condition form a separate group; they are never presented as an isolated
 //! memory gain. Missing or unavailable baselines remain explicit.
-#![allow(unknown_lints, excessive_file_length)]
+#![allow(unknown_lints)]
 
 use serde::{Deserialize, Serialize};
 

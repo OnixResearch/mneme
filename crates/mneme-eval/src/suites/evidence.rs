@@ -3,12 +3,14 @@
 //! Each case builds a real workspace, records records through the memory
 //! coordinator, and inspects the production policy view. Failures carry the
 //! policy or store message; no fixture replaces the real store.
+#![allow(unknown_lints, no_unwrap)]
+// documented boundary allowance
 
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // Cases construct constant scopes, timestamps, and spans; a failure here is a
 // harness defect that the case's own assertions would expose.
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+// test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {

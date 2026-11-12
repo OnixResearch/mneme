@@ -1,5 +1,5 @@
 //! Application-owned workspace state: drafts, canonical reads, and typed intents.
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+// test/fixture code fails by panic, not a production path
 
 use serde::{Deserialize, Serialize};
 
@@ -2530,11 +2530,13 @@ fn suppression_reason(
         })
 }
 
+#[allow(unknown_lints, no_unwrap)] // lint boundary documented at the implementation
 fn derived_record_id(seed: &str) -> mneme_core::RecordId {
     let digest = mneme_core::ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
     mneme_core::RecordId::from_hex(&digest[..32]).expect("SHA-256 hex prefix is a record id")
 }
 
+#[allow(unknown_lints, no_unwrap)] // lint boundary documented at the implementation
 fn derived_revision_id(seed: &str) -> mneme_core::RevisionId {
     let digest = mneme_core::ContentDigest::of_source_bytes(seed.as_bytes()).to_hex();
     mneme_core::RevisionId::from_hex(&digest[32..64]).expect("SHA-256 hex suffix is a revision id")

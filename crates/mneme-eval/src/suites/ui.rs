@@ -2,8 +2,8 @@
 //!
 //! Cases create real workspaces, documents, claims, and source evidence. The
 //! native render case uses the real pinned Iced/Rats headless surface.
-#![allow(no_unwrap)]
-#![allow(clippy::expect_used)]
+
+#![allow(unknown_lints, clippy::expect_used, no_unwrap)]
 
 fn scope() -> mneme_core::ScopeId {
     mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")

@@ -1,9 +1,11 @@
 //! Datalog rule, completeness, and limit suites over committed snapshots.
+#![allow(unknown_lints, no_unwrap)]
+// documented boundary allowance
 
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses constant fixture identities; a failure is a harness defect.
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+// test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {

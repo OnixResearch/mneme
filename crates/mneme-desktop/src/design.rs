@@ -5,7 +5,7 @@
 //! states. Tokens are derived from the active Iced theme so dark and light stay
 //! readable.
 #![forbid(unsafe_code)]
-#![allow(explicit_defaults)]
+#![allow(unknown_lints, explicit_defaults)] // documented boundary allowance
 
 /// Spacing scale in pixels.
 pub const SPACE_XS: f32 = 4.0;

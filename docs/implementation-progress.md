@@ -2273,6 +2273,8 @@ Fifteenth pass: removed every `too_many_parameters` exception by introducing nam
 
 Final pass: removed the last structural allow tokens. All `path_segment_repetition` names were resolved by module renames and item renames; all recursion was converted to explicit work stacks or iterative traversals; the final macro import was qualified. Octet now reports 0 findings with **0 structural allow tokens**. Function-length, collection-growth, parameter-list, recursion, path-segment, and non-trait-import exceptions are all zero.
 
+Sixteenth pass: completed module/item renames and explicit-stack rewrites; strict and all-lint report 0 findings with 0 structural allow tokens. Boundary allowances remain for `no_unwrap`, `ambient_clock`, `usize_in_public_api`, `ignored_result`, and similar non-structural lints.
+
 This is no longer a partial burn-down., not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps

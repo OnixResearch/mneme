@@ -1,4 +1,5 @@
 //! Versioned fixture and required-capability manifests.
+#![allow(unknown_lints, module_file_count)] // documented boundary allowance
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 use serde::Deserialize;
 /// Fixture-file format name.

@@ -4,10 +4,12 @@
 //! coordinator: commits, snapshots, idempotent retries, injected faults,
 //! recovery, publication divergence, and eligibility barriers. A case failure
 //! reports the concrete store error; nothing is simulated in place of the store.
+#![allow(unknown_lints, no_unwrap)]
+// documented boundary allowance
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 // The suite constructs its evaluation scope from a compile-time constant. A
 // failure here is a harness defect that every workspace case would expose.
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+// test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 use mneme_store::FaultInjector;
 use serde::Deserialize;

@@ -1,4 +1,5 @@
-#![allow(no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(unknown_lints, no_unwrap)] // documented boundary allowance
+// test/fixture code fails by panic, not a production path
 #![allow(clippy::expect_used)]
 
 //! Prolog capability, cancellation, and proposal conformance suites.

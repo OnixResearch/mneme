@@ -7,7 +7,7 @@
 //! `just acceptance`; the acceptance recipe decides whether completion is
 //! required or whether a development run may proceed with honest gaps.
 
-#![allow(unknown_lints, module_file_count)] // intentional evaluation module layout
+#![allow(unknown_lints)] // intentional evaluation module layout
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 

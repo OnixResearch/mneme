@@ -1,5 +1,5 @@
 //! Harness honesty tests: absent runners and skipped cases never count as pass.
-#![allow(unknown_lints, ignored_result, no_unwrap)] // test/fixture code fails by panic; cleanup is best-effort
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic; cleanup is best-effort
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[allow(unknown_lints, ambient_clock, ambient_env)] // test scratch-path uniquifier
@@ -38,6 +38,7 @@ fn passing_transport_fixture() -> &'static str {
 }
 
 #[test]
+#[allow(unknown_lints, ignored_result)] // lint boundary documented at the implementation
 fn missing_runner_is_unimplemented_and_never_satisfied() {
     let root = scratch("missing-runner");
     write(
@@ -104,6 +105,7 @@ fn missing_runner_is_unimplemented_and_never_satisfied() {
 }
 
 #[test]
+#[allow(unknown_lints, ignored_result)] // lint boundary documented at the implementation
 fn failed_and_skipped_cases_are_not_passes() {
     let root = scratch("failed-skip");
     write(
@@ -171,6 +173,7 @@ fn failed_and_skipped_cases_are_not_passes() {
 }
 
 #[test]
+#[allow(unknown_lints, ignored_result)] // lint boundary documented at the implementation
 fn required_suite_without_fixtures_is_unimplemented() {
     let root = scratch("no-fixtures");
     write(
@@ -210,6 +213,7 @@ fn required_suite_without_fixtures_is_unimplemented() {
 }
 
 #[test]
+#[allow(unknown_lints, ignored_result)] // lint boundary documented at the implementation
 fn unsupported_fixture_or_manifest_versions_are_refused() {
     let root = scratch("versions");
     write(
