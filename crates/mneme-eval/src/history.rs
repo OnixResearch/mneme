@@ -5,8 +5,8 @@
 //! labels carry an explicit reason; they are never converted into passing
 //! answers. Loading is deterministic: events and expectations are normalized
 //! by stable identity, not JSON array order.
-#![allow(path_segment_repetition, unbounded_collection_growth)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
-
+#![allow(path_segment_repetition)]
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 use serde::{Deserialize, Serialize};
 
 /// Synthetic-history document format.
@@ -127,12 +127,16 @@ fn validate_history_events(
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
     let mut event_ids = std::collections::BTreeSet::new();
     let mut bytes_by_event = std::collections::BTreeMap::new();
+    let max_events = events.len();
     for event in events {
         if event.id.trim().is_empty() {
             return Err("event id must not be empty".to_owned());
         }
         if !event_ids.insert(event.id.clone()) {
             return Err(format!("duplicate event id {}", event.id));
+        }
+        if bytes_by_event.len() >= max_events {
+            return Err("history event index exceeds its input count bound".to_owned());
         }
         bytes_by_event.insert(event.id.clone(), validate_history_event(event)?);
     }

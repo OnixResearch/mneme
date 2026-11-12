@@ -2267,6 +2267,8 @@ Twelfth pass: extracted `code_block` and `quote_block` from the desktop preview 
 
 Thirteenth pass: removed the final `function_length` exceptions; every long function in the workspace is now split below 70 lines. Delegated bounds work reduced `unbounded_collection_growth` exceptions from 61 to 12. Remaining structural allow tokens: 48 path-segment, 39 parameter-list, 14 recursion, 12 collection-growth, 1 macro import.
 
+Fourteenth pass: removed every `unbounded_collection_growth` exception by adding reservations and direct local bounds (61 -> 0). Function-length exceptions are also zero. Remaining structural allow tokens: 48 path-segment, 39 parameter-list, 14 recursion, 1 macro import.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps

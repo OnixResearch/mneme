@@ -7,7 +7,7 @@
 //! `just acceptance`; the acceptance recipe decides whether completion is
 //! required or whether a development run may proceed with honest gaps.
 
-#![allow(unknown_lints, module_file_count, unbounded_collection_growth)] // intentional evaluation module layout
+#![allow(unknown_lints, module_file_count)] // intentional evaluation module layout
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -223,8 +223,8 @@ fn capability_outcomes(
     required: &RequiredCapabilities,
     suites: &[SuiteOutcome],
 ) -> (Vec<CapabilityOutcome>, Vec<String>) {
-    let mut reasons = Vec::new();
-    let mut capabilities = Vec::new();
+    let mut reasons = Vec::with_capacity(required.capabilities.len());
+    let mut capabilities = Vec::with_capacity(required.capabilities.len());
     for requirement in &required.capabilities {
         let (status, details) = capability_status(requirement, suites);
         if status != Status::Passed {

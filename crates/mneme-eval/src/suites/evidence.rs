@@ -3,7 +3,7 @@
 //! Each case builds a real workspace, records records through the memory
 //! coordinator, and inspects the production policy view. Failures carry the
 //! policy or store message; no fixture replaces the real store.
-#![allow(unbounded_collection_growth)]
+
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // Cases construct constant scopes, timestamps, and spans; a failure here is a
@@ -991,7 +991,7 @@ fn corroboration(harness: &mut Harness) -> Result<(), String> {
         None,
         None,
     );
-    let mut evidence = Vec::new();
+    let mut evidence = Vec::with_capacity(4);
     for (index, byte) in [0x10_u8, 0x12, 0x14].into_iter().enumerate() {
         let ancestry = if index == 0 {
             Vec::new()
