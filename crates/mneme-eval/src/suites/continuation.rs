@@ -1,14 +1,14 @@
 //! Task-checkpoint and simulated-action interruption evaluation.
-#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
-fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     let value = case
         .value
         .as_ref()
         .ok_or_else(|| format!("fixture case {} is missing value", case.id))?;
-    let spec: crate::task::TaskCase = serde_json::from_value(value.clone())
+    let spec: crate::work::TaskCase = serde_json::from_value(value.clone())
         .map_err(|error| format!("fixture case {} has invalid task spec: {error}", case.id))?;
-    let evaluation = crate::task::evaluate_task(&spec);
+    let evaluation = crate::work::evaluate_task(&spec);
     if evaluation.resume_executed_action {
         return Err(format!("resume changed action invocations for {}", case.id));
     }
@@ -20,15 +20,13 @@ fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
             observed_without_postcondition(&evaluation)
         }
         "failed-postcondition-overrides-observation" => failed_postcondition(evaluation),
-        other => Err(format!(
-            "unknown evaluation/continuation expectation {other:?}"
-        )),
+        other => Err(format!("unknown evaluation/execute expectation {other:?}")),
     }
 }
 
 fn plan_only(
-    spec: &crate::task::TaskCase,
-    evaluation: &crate::task::TaskEvaluation,
+    spec: &crate::work::TaskCase,
+    evaluation: &crate::work::TaskEvaluation,
 ) -> Result<(), String> {
     if evaluation.task_success
         || evaluation.resume.plan.is_empty()
@@ -50,8 +48,8 @@ fn plan_only(
 }
 
 fn unobserved_attempt(
-    spec: &crate::task::TaskCase,
-    evaluation: &crate::task::TaskEvaluation,
+    spec: &crate::work::TaskCase,
+    evaluation: &crate::work::TaskEvaluation,
 ) -> Result<(), String> {
     if evaluation.task_success
         || !evaluation.resume.uncertainty
@@ -67,8 +65,8 @@ fn unobserved_attempt(
 }
 
 fn postcondition_establishes(
-    spec: crate::task::TaskCase,
-    evaluation: &crate::task::TaskEvaluation,
+    spec: crate::work::TaskCase,
+    evaluation: &crate::work::TaskEvaluation,
 ) -> Result<(), String> {
     if !evaluation.task_success
         || !evaluation.resume.uncertainty
@@ -85,7 +83,7 @@ fn postcondition_establishes(
     Ok(())
 }
 
-fn observed_without_postcondition(evaluation: &crate::task::TaskEvaluation) -> Result<(), String> {
+fn observed_without_postcondition(evaluation: &crate::work::TaskEvaluation) -> Result<(), String> {
     if evaluation.task_success
         || evaluation.postcondition_checked
         || evaluation
@@ -101,7 +99,7 @@ fn observed_without_postcondition(evaluation: &crate::task::TaskEvaluation) -> R
     Ok(())
 }
 
-fn failed_postcondition(evaluation: crate::task::TaskEvaluation) -> Result<(), String> {
+fn failed_postcondition(evaluation: crate::work::TaskEvaluation) -> Result<(), String> {
     if evaluation.task_success
         || !evaluation.postcondition_checked
         || evaluation.postcondition_satisfied
@@ -123,8 +121,8 @@ fn failed_postcondition(evaluation: crate::task::TaskEvaluation) -> Result<(), S
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -133,7 +131,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run_case(&case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         "evaluation/continuation",
         "memory-evaluation",
         outcomes,
@@ -141,9 +139,9 @@ fn load_and_run(
 }
 
 /// Read-only resume, interruption, and independent-postcondition suite.
-pub fn continuation(
+pub fn execute(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures)
 }

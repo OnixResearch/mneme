@@ -49,7 +49,7 @@ enum Command {
         #[command(subcommand)]
         command: RecordCommand,
     },
-    /// Memory evaluation harness.
+    /// Engine evaluation harness.
     Eval {
         #[command(subcommand)]
         command: EvalCommand,
@@ -169,7 +169,7 @@ pub(crate) enum MemoryCmd {
         operation: String,
     },
     /// Print minimal retention audit metadata.
-    RetentionAudit {
+    Audit {
         root: std::path::PathBuf,
         operation: String,
     },

@@ -18,13 +18,13 @@ pub mod ui;
 pub mod workspace;
 
 /// A registered suite runner.
-pub type Runner = fn(
+pub type Executor = fn(
     &std::path::Path,
-    &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError>;
+    &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError>;
 
 /// Registered suites in stable order.
-pub const REGISTERED: &[(&str, Runner)] = &[
+pub const REGISTERED: &[(&str, Executor)] = &[
     ("typed-records/canonical", typedrecords::canonical),
     ("typed-records/evolution", typedrecords::evolution),
     ("typed-records/identity", typedrecords::identity),
@@ -57,9 +57,9 @@ pub const REGISTERED: &[(&str, Runner)] = &[
     ("prolog/cancellation", prolog::cancellation),
     ("prolog/proposals", prolog::proposals),
     ("evaluation/harness", evaluation::harness),
-    ("evaluation/continuation", continuation::continuation),
+    ("evaluation/continuation", continuation::execute),
     ("evaluation/baselines", baselines::baselines),
-    ("evaluation/reporting", reporting::reporting),
+    ("evaluation/reporting", reporting::render),
     ("datalog/rules", datalog::rules),
     ("datalog/completeness", datalog::completeness),
     ("datalog/limits", datalog::limits),
@@ -81,7 +81,7 @@ pub const REGISTERED: &[(&str, Runner)] = &[
 ];
 
 /// Find a runner by suite id.
-pub fn runner_for(suite: &str) -> Option<Runner> {
+pub fn runner_for(suite: &str) -> Option<Executor> {
     REGISTERED
         .iter()
         .find(|(id, _)| *id == suite)
@@ -92,12 +92,12 @@ pub fn runner_for(suite: &str) -> Option<Runner> {
 pub fn load_cases(
     path: &std::path::Path,
     suite: &str,
-) -> Result<Vec<crate::fixture::Case>, crate::HarnessError> {
+) -> Result<Vec<crate::cases::Case>, crate::HarnessError> {
     let text = std::fs::read_to_string(path).map_err(|error| crate::HarnessError::Io {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-    let file: crate::fixture::FixtureFile =
+    let file: crate::cases::FixtureFile =
         serde_json::from_str(&text).map_err(|error| crate::HarnessError::Json {
             path: path.to_path_buf(),
             message: error.to_string(),
@@ -139,10 +139,7 @@ pub fn render(diagnostics: &[mneme_core::Diagnostic]) -> String {
 }
 
 /// Whether any diagnostic matches the declared error code and path.
-pub fn matches_expected(
-    diagnostics: &[mneme_core::Diagnostic],
-    case: &crate::fixture::Case,
-) -> bool {
+pub fn matches_expected(diagnostics: &[mneme_core::Diagnostic], case: &crate::cases::Case) -> bool {
     diagnostics.iter().any(|diagnostic| {
         case.error_code
             .as_ref()
@@ -156,23 +153,23 @@ pub fn matches_expected(
 
 /// Wrap a case result, honoring an explicit skip.
 pub fn finish(
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
     result: Result<(), String>,
-) -> crate::report::CaseOutcome {
+) -> crate::summary::CaseOutcome {
     if let Some(reason) = &case.skip {
-        return crate::report::CaseOutcome::skipped(&case.id, reason);
+        return crate::summary::CaseOutcome::skipped(&case.id, reason);
     }
     match result {
-        Ok(()) => crate::report::CaseOutcome::passed(&case.id),
-        Err(detail) => crate::report::CaseOutcome::failed(&case.id, detail),
+        Ok(()) => crate::summary::CaseOutcome::passed(&case.id),
+        Err(detail) => crate::summary::CaseOutcome::failed(&case.id, detail),
     }
 }
 
-/// Require a JSON member, reporting an invalid fixture.
+/// Require a JSON member, render an invalid fixture.
 pub fn required<'a>(
     value: Option<&'a serde_json::Value>,
     name: &str,
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
 ) -> Result<&'a serde_json::Value, String> {
     value.ok_or_else(|| format!("fixture case {} is missing {name}", case.id))
 }

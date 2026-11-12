@@ -1,8 +1,8 @@
 //! Consolidation evaluation suites over the real proposal/acceptance types.
 
-use mneme_consolidation::generator::Extractor;
+use mneme_consolidation::proposals::Extractor;
 
-fn fixture() -> Result<mneme_consolidation::ConsolidationFixture, String> {
+fn fixture() -> Result<mneme_consolidation::Fixture, String> {
     mneme_consolidation::fixture()
 }
 
@@ -14,7 +14,7 @@ fn source_key() -> mneme_consolidation::InputKey {
 }
 
 fn state(
-    fixture: &mneme_consolidation::ConsolidationFixture,
+    fixture: &mneme_consolidation::Fixture,
     pruned: bool,
 ) -> mneme_consolidation::commands::AcceptanceState {
     let sources = fixture
@@ -43,8 +43,8 @@ fn state(
 }
 
 fn registry(
-    fixture: &mneme_consolidation::ConsolidationFixture,
-    proposal: &mneme_consolidation::ConsolidationProposal,
+    fixture: &mneme_consolidation::Fixture,
+    proposal: &mneme_consolidation::Proposal,
     pruned: bool,
 ) -> Result<mneme_consolidation::commands::ProposalRegistry, String> {
     let state = state(fixture, pruned);
@@ -69,9 +69,7 @@ fn acceptance(
     })
 }
 
-fn summary_proposal(
-    fixture: &mneme_consolidation::ConsolidationFixture,
-) -> mneme_consolidation::ConsolidationProposal {
+fn summary_proposal(fixture: &mneme_consolidation::Fixture) -> mneme_consolidation::Proposal {
     fixture.proposals[0].clone()
 }
 
@@ -80,9 +78,9 @@ struct UnsupportedExtractor;
 impl Extractor for UnsupportedExtractor {
     fn extract(
         &self,
-        _input: &mneme_consolidation::generator::GeneratorInput,
-    ) -> Result<Vec<mneme_consolidation::generator::ExtractedClaim>, String> {
-        Ok(vec![mneme_consolidation::generator::ExtractedClaim {
+        _input: &mneme_consolidation::proposals::GeneratorInput,
+    ) -> Result<Vec<mneme_consolidation::proposals::ExtractedClaim>, String> {
+        Ok(vec![mneme_consolidation::proposals::ExtractedClaim {
             claim_id: "unsupported-storage".to_owned(),
             subject: mneme_core::RecordId::from_bytes([0x10; 16]),
             predicate: "storage-engine".to_owned(),
@@ -96,7 +94,7 @@ impl Extractor for UnsupportedExtractor {
     }
 }
 
-fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_summary(case: &crate::cases::Case) -> Result<(), String> {
     let fixture = fixture()?;
     match case.expect.as_str() {
         "supported-extraction-preserves-evidence" => supported_extraction(&fixture),
@@ -108,13 +106,13 @@ fn run_summary(case: &crate::fixture::Case) -> Result<(), String> {
     }
 }
 
-fn supported_extraction(fixture: &mneme_consolidation::ConsolidationFixture) -> Result<(), String> {
-    let input = mneme_consolidation::generator::GeneratorInput {
+fn supported_extraction(fixture: &mneme_consolidation::Fixture) -> Result<(), String> {
+    let input = mneme_consolidation::proposals::GeneratorInput {
         key: source_key(),
         text: "The Cedar project uses SQLite.".to_owned(),
         span: mneme_core::SourceSpan::new(0, 29).ok(),
     };
-    let proposals = mneme_consolidation::generator::DeterministicGenerator.generate(
+    let proposals = mneme_consolidation::proposals::DeterministicGenerator.generate(
         &fixture.job,
         &fixture.job.batch,
         std::slice::from_ref(&input),
@@ -143,20 +141,20 @@ fn supported_extraction(fixture: &mneme_consolidation::ConsolidationFixture) -> 
     Ok(())
 }
 
-fn unsupported_detail(fixture: &mneme_consolidation::ConsolidationFixture) -> Result<(), String> {
-    let input = mneme_consolidation::generator::GeneratorInput {
+fn unsupported_detail(fixture: &mneme_consolidation::Fixture) -> Result<(), String> {
+    let input = mneme_consolidation::proposals::GeneratorInput {
         key: source_key(),
         text: "The Cedar project uses SQLite.".to_owned(),
         span: mneme_core::SourceSpan::new(0, 29).ok(),
     };
-    let mut proposal = mneme_consolidation::generator::generate_extracted(
+    let mut proposal = mneme_consolidation::proposals::generate_extracted(
         &fixture.job,
         &fixture.job.batch,
         std::slice::from_ref(&input),
         &UnsupportedExtractor,
     )?
     .remove(0);
-    mneme_consolidation::generator::record_support_review(
+    mneme_consolidation::proposals::record_support_review(
         &mut proposal,
         mneme_consolidation::SupportReview {
             actor: "evaluation-reviewer".to_owned(),
@@ -179,26 +177,26 @@ fn unsupported_detail(fixture: &mneme_consolidation::ConsolidationFixture) -> Re
     Ok(())
 }
 
-fn partial_run(fixture: mneme_consolidation::ConsolidationFixture) -> Result<(), String> {
+fn partial_run(fixture: mneme_consolidation::Fixture) -> Result<(), String> {
     let inputs = fixture
         .job
         .batch
         .units
         .iter()
-        .map(|unit| mneme_consolidation::generator::GeneratorInput {
+        .map(|unit| mneme_consolidation::proposals::GeneratorInput {
             key: unit.key,
             text: format!("reviewed evidence {}", unit.key.record_id.to_hex()),
             span: None,
         })
         .collect::<Vec<_>>();
-    let control = mneme_consolidation::job::JobControl::new();
-    let mut runner = mneme_consolidation::job::JobRunner::start(fixture.job.clone())?;
+    let control = mneme_consolidation::runner::JobControl::new();
+    let mut runner = mneme_consolidation::runner::Executor::start(fixture.job.clone())?;
     let first = runner.process_summary(&inputs[0], &control, 10)?;
     if first.is_empty() || runner.progress().status != mneme_consolidation::JobStatus::Partial {
         return Err("partial run did not retain a proposal".to_owned());
     }
     let progress = runner.progress().clone();
-    let mut resumed = mneme_consolidation::job::JobRunner::resume(fixture.job.clone(), progress)?;
+    let mut resumed = mneme_consolidation::runner::Executor::resume(fixture.job.clone(), progress)?;
     if !resumed
         .process_summary(&inputs[0], &control, 10)?
         .is_empty()
@@ -215,7 +213,7 @@ fn partial_run(fixture: mneme_consolidation::ConsolidationFixture) -> Result<(),
     Ok(())
 }
 
-fn run_promotion(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_promotion(case: &crate::cases::Case) -> Result<(), String> {
     let fixture = fixture()?;
     let proposal = summary_proposal(&fixture);
     match case.expect.as_str() {
@@ -230,8 +228,8 @@ fn run_promotion(case: &crate::fixture::Case) -> Result<(), String> {
 }
 
 fn supported_proposal_acceptance(
-    fixture: &mneme_consolidation::ConsolidationFixture,
-    proposal: &mneme_consolidation::ConsolidationProposal,
+    fixture: &mneme_consolidation::Fixture,
+    proposal: &mneme_consolidation::Proposal,
 ) -> Result<(), String> {
     let mut registry = registry(fixture, proposal, false)?;
     let outcome = registry.accept(acceptance(&registry, "promote-1")?);
@@ -253,8 +251,8 @@ fn supported_proposal_acceptance(
 }
 
 fn stale_acceptance_conflict(
-    fixture: &mneme_consolidation::ConsolidationFixture,
-    proposal: &mneme_consolidation::ConsolidationProposal,
+    fixture: &mneme_consolidation::Fixture,
+    proposal: &mneme_consolidation::Proposal,
 ) -> Result<(), String> {
     let mut registry = registry(fixture, proposal, false)?;
     registry.current.base_revision = mneme_core::WorkspaceRevisionId::from_bytes([0x99; 16]);
@@ -272,8 +270,8 @@ fn stale_acceptance_conflict(
 }
 
 fn repeated_acceptance(
-    fixture: mneme_consolidation::ConsolidationFixture,
-    proposal: &mneme_consolidation::ConsolidationProposal,
+    fixture: mneme_consolidation::Fixture,
+    proposal: &mneme_consolidation::Proposal,
 ) -> Result<(), String> {
     let mut registry = registry(&fixture, proposal, false)?;
     let command = acceptance(&registry, "repeat-1")?;
@@ -290,7 +288,7 @@ fn repeated_acceptance(
     Ok(())
 }
 
-fn later_ingestion(proposal: mneme_consolidation::ConsolidationProposal) -> Result<(), String> {
+fn later_ingestion(proposal: mneme_consolidation::Proposal) -> Result<(), String> {
     let mut proposal = proposal;
     proposal.operation = mneme_consolidation::ProposalOperation::Supersession(
         mneme_consolidation::SupersessionProposal {
@@ -307,7 +305,7 @@ fn later_ingestion(proposal: mneme_consolidation::ConsolidationProposal) -> Resu
     Ok(())
 }
 
-fn run_invalidation(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_invalidation(case: &crate::cases::Case) -> Result<(), String> {
     let fixture = fixture()?;
     let proposal = summary_proposal(&fixture);
     match case.expect.as_str() {
@@ -359,9 +357,9 @@ fn run_invalidation(case: &crate::fixture::Case) -> Result<(), String> {
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-    run: fn(&crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+    run: fn(&crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -370,15 +368,15 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(&case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases("", "", outcomes))
+    Ok(crate::summary::SuiteOutcome::from_cases("", "", outcomes))
 }
 
 fn run_suite(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
-    run: fn(&crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcome = load_and_run(root, fixtures, run)?;
     outcome.id = suite.to_owned();
     outcome.capability = "memory-consolidation".to_owned();
@@ -387,22 +385,22 @@ fn run_suite(
 
 pub fn summary(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "consolidation/summary", run_summary)
 }
 
 pub fn promotion(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     run_suite(root, fixtures, "consolidation/promotion", run_promotion)
 }
 
 pub fn invalidation(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     run_suite(
         root,
         fixtures,

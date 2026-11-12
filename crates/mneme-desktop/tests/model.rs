@@ -112,7 +112,7 @@ fn import_model_document(
         "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
         mneme_core::fixtures::entity_id().to_hex()
     );
-    mneme_store::blob::publish_working_file(root, "docs/notes.adoc", source.as_bytes())
+    mneme_store::payload::publish_working_file(root, "docs/notes.adoc", source.as_bytes())
         .expect("working file");
     let base = workspace.current_revision().expect("base");
     mneme_doc::Documents::new(workspace)
@@ -304,8 +304,8 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
         outcome: mneme_core::RecordId::from_bytes([0x64; 16]),
         checkpoint: mneme_core::RecordId::from_bytes([0x65; 16]),
     };
-    mneme_memory::Memory::new(&mut workspace)
-        .commit(mneme_memory::MemoryBatch {
+    mneme_memory::Engine::new(&mut workspace)
+        .commit(mneme_memory::Batch {
             actor: "ui-test".to_owned(),
             scope: scope(),
             idempotency_key: "checkpoint-fixture".to_owned(),
@@ -415,8 +415,8 @@ fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFix
     let evidence_two = mneme_core::RecordId::from_bytes([0x43; 16]);
     let span = mneme_core::SourceSpan::new(0, 6).expect("span");
     let records = claim_fixture_records(&source, span, assertion, evidence_one, evidence_two);
-    mneme_memory::Memory::new(&mut workspace)
-        .commit(mneme_memory::MemoryBatch {
+    mneme_memory::Engine::new(&mut workspace)
+        .commit(mneme_memory::Batch {
             actor: "ui-test".to_owned(),
             scope: scope(),
             idempotency_key: "inspector-claim".to_owned(),
@@ -497,9 +497,9 @@ fn claim_fixture_records(
     vec![assertion_draft, first_evidence, second_evidence]
 }
 
-fn recall_response(status: mneme_recall::RecallExecution) -> mneme_recall::RecallResponse {
-    mneme_recall::RecallResponse {
-        context: mneme_recall::RecallContext {
+fn recall_response(status: mneme_recall::Execution) -> mneme_recall::Response {
+    mneme_recall::Response {
+        context: mneme_recall::Context {
             schema_version: 1,
             scope: scope(),
             requested_revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
@@ -514,7 +514,7 @@ fn recall_response(status: mneme_recall::RecallExecution) -> mneme_recall::Recal
         candidates: Vec::new(),
         exhaustive: false,
         absence_established: false,
-        truncated: !matches!(status, mneme_recall::RecallExecution::Complete),
+        truncated: !matches!(status, mneme_recall::Execution::Complete),
         omissions: Vec::new(),
         reason: Some(format!("synthetic {}", status.name())),
         boundary: mneme_recall::DataBoundary {
@@ -570,7 +570,7 @@ fn save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit()
         ),
     )
     .expect("workspace");
-    mneme_store::blob::publish_working_file(&harness.root, &draft.path, draft.source.as_bytes())
+    mneme_store::payload::publish_working_file(&harness.root, &draft.path, draft.source.as_bytes())
         .expect("write");
     let committed = mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
@@ -605,7 +605,7 @@ fn save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit()
     controller
         .set_draft("= Cedar Notes\n\nSecond body.\n")
         .expect("draft");
-    mneme_store::blob::publish_working_file(&harness.root, "docs/notes.adoc", b"external edit")
+    mneme_store::payload::publish_working_file(&harness.root, "docs/notes.adoc", b"external edit")
         .expect("external");
     assert!(controller.save_draft().is_err());
     assert!(controller.state().draft.is_some());
@@ -707,7 +707,7 @@ fn external_working_edit_is_recoverable_and_does_not_replace_committed_source() 
     let harness = Harness::new();
     let mut controller = harness.open();
     let committed = controller.state().source.clone();
-    mneme_store::blob::publish_working_file(&harness.root, "docs/notes.adoc", b"external draft")
+    mneme_store::payload::publish_working_file(&harness.root, "docs/notes.adoc", b"external draft")
         .expect("external");
     controller
         .set_draft("= UI draft\n\nKeep me.\n")
@@ -820,7 +820,7 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
     assert!(mneme_desktop::model::preview_label(&before).contains("Exact source bytes."));
     assert_eq!(
         before.schema_version,
-        mneme_core::envelope::PRODUCTION_SCHEMA_VERSION
+        mneme_core::wire::PRODUCTION_SCHEMA_VERSION
     );
     assert_eq!(before.rule_version, "none");
     assert_eq!(before.index_version, "direct-workspace");
@@ -853,8 +853,8 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
     )
     .expect("workspace");
     let base = workspace.current_revision().expect("base");
-    mneme_retention::Retention::new(&mut workspace)
-        .execute(mneme_retention::RetentionRequest {
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
             actor: "ui-test".to_owned(),
             scope: scope(),
             base_revision: base,
@@ -862,7 +862,7 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
             operation: mneme_retention::OperationKind::Forget,
             selector: mneme_retention::Selector::Source(source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy {
+            policy: mneme_retention::Policy {
                 version: mneme_retention::POLICY_VERSION.to_owned(),
                 retain_assertion_after_prune: true,
                 block_content_replay: true,
@@ -1251,8 +1251,8 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
     )
     .expect("workspace");
     let base = workspace.current_revision().expect("base");
-    mneme_retention::Retention::new(&mut workspace)
-        .execute(mneme_retention::RetentionRequest {
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
             actor: "ui-test".to_owned(),
             scope: scope(),
             base_revision: base,
@@ -1260,7 +1260,7 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
             operation: mneme_retention::OperationKind::SourcePruning,
             selector: mneme_retention::Selector::Source(claim.source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy {
+            policy: mneme_retention::Policy {
                 version: mneme_retention::POLICY_VERSION.to_owned(),
                 retain_assertion_after_prune: true,
                 block_content_replay: true,
@@ -1288,8 +1288,8 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
     )
     .expect("workspace");
     let base = workspace.current_revision().expect("base");
-    mneme_retention::Retention::new(&mut workspace)
-        .execute(mneme_retention::RetentionRequest {
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
             actor: "ui-test".to_owned(),
             scope: scope(),
             base_revision: base,
@@ -1297,7 +1297,7 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
             operation: mneme_retention::OperationKind::Forget,
             selector: mneme_retention::Selector::Source(claim.source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy {
+            policy: mneme_retention::Policy {
                 version: mneme_retention::POLICY_VERSION.to_owned(),
                 retain_assertion_after_prune: true,
                 block_content_replay: true,
@@ -1332,8 +1332,8 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
     )
     .expect("workspace");
     let base = workspace.current_revision().expect("base");
-    mneme_retention::Retention::new(&mut workspace)
-        .execute(mneme_retention::RetentionRequest {
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
             actor: "ui-test".to_owned(),
             scope: scope(),
             base_revision: base,
@@ -1341,7 +1341,7 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
             operation: mneme_retention::OperationKind::AssertionRetraction,
             selector: mneme_retention::Selector::Assertion(claim.assertion),
             effective: None,
-            policy: mneme_retention::RetentionPolicy {
+            policy: mneme_retention::Policy {
                 version: mneme_retention::POLICY_VERSION.to_owned(),
                 retain_assertion_after_prune: true,
                 block_content_replay: true,
@@ -1520,22 +1520,22 @@ fn recall_session_suppresses_stale_responses_and_cancels_active_work() {
     assert!(!session.finish(
         old_id,
         "old query",
-        Ok(recall_response(mneme_recall::RecallExecution::Timeout)),
+        Ok(recall_response(mneme_recall::Execution::Timeout)),
     ));
     assert!(session.current().is_none());
     assert_eq!(session.superseded().len(), 1);
     assert_eq!(
         session.superseded()[0].status,
-        mneme_recall::RecallExecution::Timeout
+        mneme_recall::Execution::Timeout
     );
     assert!(session.finish(
         new_id,
         "new query",
-        Ok(recall_response(mneme_recall::RecallExecution::Partial)),
+        Ok(recall_response(mneme_recall::Execution::Partial)),
     ));
     assert_eq!(
         session.current().expect("current").status,
-        mneme_recall::RecallExecution::Partial
+        mneme_recall::Execution::Partial
     );
     assert_eq!(session.current().expect("current").query, "new query");
 
@@ -1544,7 +1544,7 @@ fn recall_session_suppresses_stale_responses_and_cancels_active_work() {
     assert!(cancel_token.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(
         session.current().expect("cancelled view").status,
-        mneme_recall::RecallExecution::Cancelled
+        mneme_recall::Execution::Cancelled
     );
     let (newer_id, _newer_token) = session.begin("newer query");
     assert!(!session.finish(
@@ -1557,7 +1557,7 @@ fn recall_session_suppresses_stale_responses_and_cancels_active_work() {
     assert!(session.finish(
         newer_id,
         "newer query",
-        Ok(recall_response(mneme_recall::RecallExecution::Complete)),
+        Ok(recall_response(mneme_recall::Execution::Complete)),
     ));
     assert_eq!(
         session.current().expect("newer current").query,

@@ -41,7 +41,7 @@ fn reopen(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
 }
 fn drafts(
     root: &std::path::Path,
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
 ) -> Result<Vec<mneme_store::RecordDraft>, String> {
     let envelopes = crate::suites::resolve_envelopes(
         root,
@@ -65,7 +65,7 @@ fn draft(envelope: &mneme_core::RecordEnvelope) -> mneme_store::RecordDraft {
 }
 fn source_blobs(
     root: &std::path::Path,
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
 ) -> Result<Vec<mneme_store::SourceBlobDraft>, String> {
     let Some(files) = &case.source_files else {
         return Ok(Vec::new());
@@ -82,7 +82,7 @@ fn source_blobs(
 }
 fn publications(
     root: &std::path::Path,
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
 ) -> Result<Vec<mneme_store::PublicationDraft>, String> {
     let Some(specs) = &case.publications else {
         return Ok(Vec::new());
@@ -159,33 +159,31 @@ fn command(
         retention: None,
     }
 }
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     format!("{} [{}]", error, store_code(&error))
 }
-fn store_code(error: &mneme_store::StoreError) -> &'static str {
+fn store_code(error: &mneme_store::Failure) -> &'static str {
     match error {
-        mneme_store::StoreError::StaleBase { .. } => "stale-base",
-        mneme_store::StoreError::IdempotencyConflict { .. } => "idempotency-conflict",
-        mneme_store::StoreError::PathEscapes(_) => "path-escapes",
-        mneme_store::StoreError::BarrierAdvanced { .. } => "barrier-advanced",
-        mneme_store::StoreError::InvalidCandidate { .. } => "invalid-candidate",
-        mneme_store::StoreError::SourceLengthMismatch { .. } => "source-length-mismatch",
-        mneme_store::StoreError::BindingConflict(_) => "binding-conflict",
-        mneme_store::StoreError::Integrity { .. } => "integrity",
-        mneme_store::StoreError::InjectedFault(_) => "injected-fault",
-        mneme_store::StoreError::Validation(_) => "validation",
-        mneme_store::StoreError::MissingBlob { .. }
-        | mneme_store::StoreError::CorruptBlob { .. } => "blob-integrity",
-        mneme_store::StoreError::ScopeMismatch { .. } => "scope-mismatch",
-        mneme_store::StoreError::InvalidCommand(_) => "invalid-command",
-        mneme_store::StoreError::MissingSource { .. } => "missing-source",
+        mneme_store::Failure::StaleBase { .. } => "stale-base",
+        mneme_store::Failure::IdempotencyConflict { .. } => "idempotency-conflict",
+        mneme_store::Failure::PathEscapes(_) => "path-escapes",
+        mneme_store::Failure::BarrierAdvanced { .. } => "barrier-advanced",
+        mneme_store::Failure::InvalidCandidate { .. } => "invalid-candidate",
+        mneme_store::Failure::SourceLengthMismatch { .. } => "source-length-mismatch",
+        mneme_store::Failure::BindingConflict(_) => "binding-conflict",
+        mneme_store::Failure::Integrity { .. } => "integrity",
+        mneme_store::Failure::InjectedFault(_) => "injected-fault",
+        mneme_store::Failure::Validation(_) => "validation",
+        mneme_store::Failure::MissingBlob { .. } | mneme_store::Failure::CorruptBlob { .. } => {
+            "blob-integrity"
+        }
+        mneme_store::Failure::ScopeMismatch { .. } => "scope-mismatch",
+        mneme_store::Failure::InvalidCommand(_) => "invalid-command",
+        mneme_store::Failure::MissingSource { .. } => "missing-source",
         _ => "store-error",
     }
 }
-fn expect_error<T>(
-    result: Result<T, mneme_store::StoreError>,
-    expected: &str,
-) -> Result<(), String> {
+fn expect_error<T>(result: Result<T, mneme_store::Failure>, expected: &str) -> Result<(), String> {
     match result {
         Err(error) if store_code(&error) == expected => Ok(()),
         Err(error) => Err(format!("expected {expected}, got {}", store_text(error))),
@@ -193,7 +191,7 @@ fn expect_error<T>(
     }
 }
 fn check_lifecycle(
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
     workspace: &mneme_store::Workspace,
 ) -> Result<(), String> {
     let Some(expectation) = &case.lifecycle else {
@@ -219,7 +217,7 @@ fn check_lifecycle(
     }
     Ok(())
 }
-fn run_commit(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_commit(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "commits-batch" => commits_batch(root, case),
         "stale-base" => stale_base(root, case),
@@ -260,7 +258,7 @@ fn commits_batch(root: &std::path::Path, case: &crate::Case) -> Result<(), Strin
         }
     }
     if let Some(publication) = publications(root, case)?.first() {
-        let bytes = mneme_store::blob::read_working_file(workspace.root(), &publication.path)
+        let bytes = mneme_store::payload::read_working_file(workspace.root(), &publication.path)
             .map_err(store_text)?;
         if bytes.as_deref() != Some(publication.bytes.as_slice()) {
             return Err("published bytes differ from the committed payload".to_owned());
@@ -414,7 +412,7 @@ fn register_projections(
     }
     Ok(())
 }
-fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_idempotency(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "retry-returns-original" => {
             let (_temp, mut workspace) = fresh(Box::new(mneme_store::NoFaults))?;
@@ -466,7 +464,7 @@ fn run_idempotency(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
         )),
     }
 }
-fn run_recovery(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_recovery(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "crash-before-commit" => crash_before_commit(root, case),
         "crash-after-commit" => crash_after_commit(root, case),
@@ -543,7 +541,7 @@ fn crash_after_commit(root: &std::path::Path, case: &crate::Case) -> Result<(), 
         return Err("recovery did not publish the pending intent".to_owned());
     }
     if let Some(publication) = publications(root, case)?.first() {
-        let bytes = mneme_store::blob::read_working_file(temp.path(), &publication.path)
+        let bytes = mneme_store::payload::read_working_file(temp.path(), &publication.path)
             .map_err(store_text)?;
         if bytes.as_deref() != Some(publication.bytes.as_slice()) {
             return Err("recovered file bytes differ from the committed payload".to_owned());
@@ -569,12 +567,12 @@ fn missing_required_blob(root: &std::path::Path, case: &crate::Case) -> Result<(
             Vec::new(),
         ))
         .map_err(store_text)?;
-    std::fs::remove_file(mneme_store::blob::blob_path(temp.path(), digest))
+    std::fs::remove_file(mneme_store::payload::blob_path(temp.path(), digest))
         .map_err(|error| error.to_string())?;
     let result = workspace.snapshot();
     expect_error(result, "integrity")
 }
-fn run_publication(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_publication(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "external-edit-diverges" => external_edit_case(root, case),
         "path-escapes" => path_escape_case(root, case),
@@ -601,7 +599,7 @@ fn external_edit_case(root: &std::path::Path, case: &crate::Case) -> Result<(), 
         return Err("first publication was not published".to_owned());
     }
     let path = &first[0].path;
-    mneme_store::blob::publish_working_file(temp.path(), path, b"external edit")
+    mneme_store::payload::publish_working_file(temp.path(), path, b"external edit")
         .map_err(store_text)?;
     let second = mneme_store::PublicationDraft {
         path: path.clone(),
@@ -623,12 +621,12 @@ fn external_edit_case(root: &std::path::Path, case: &crate::Case) -> Result<(), 
             outcome.publications[0].state
         ));
     }
-    let bytes = mneme_store::blob::read_working_file(temp.path(), path).map_err(store_text)?;
+    let bytes = mneme_store::payload::read_working_file(temp.path(), path).map_err(store_text)?;
     if bytes.as_deref() != Some(b"external edit") {
         return Err("an external edit was overwritten".to_owned());
     }
     let committed = mneme_core::ContentDigest::of_source_bytes(b"version two");
-    if mneme_store::blob::read(temp.path(), committed).map_err(store_text)? != b"version two" {
+    if mneme_store::payload::read(temp.path(), committed).map_err(store_text)? != b"version two" {
         return Err("committed publication payload was not retained".to_owned());
     }
     Ok(())
@@ -646,7 +644,7 @@ fn path_escape_case(root: &std::path::Path, case: &crate::Case) -> Result<(), St
     ));
     expect_error(result, "path-escapes")
 }
-fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_barriers(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "barrier-suppresses-publication" => {
             let (temp, mut workspace) = fresh(Box::new(mneme_store::FaultAt(
@@ -672,7 +670,7 @@ fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
                 ));
             }
             if let Some(publication) = publications(root, case)?.first() {
-                let bytes = mneme_store::blob::read_working_file(temp.path(), &publication.path)
+                let bytes = mneme_store::payload::read_working_file(temp.path(), &publication.path)
                     .map_err(store_text)?;
                 if bytes.is_some() {
                     return Err("a suppressed publication wrote its file".to_owned());
@@ -706,11 +704,11 @@ fn run_barriers(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -719,15 +717,15 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
 /// Commit contract suite.
 pub fn commit(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -739,8 +737,8 @@ pub fn commit(
 /// Idempotency suite.
 pub fn idempotency(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -752,8 +750,8 @@ pub fn idempotency(
 /// Recovery suite.
 pub fn recovery(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -765,8 +763,8 @@ pub fn recovery(
 /// Publication suite.
 pub fn publication(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -778,8 +776,8 @@ pub fn publication(
 /// Eligibility barrier suite.
 pub fn barriers(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

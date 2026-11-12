@@ -13,7 +13,7 @@ fn other_scope() -> mneme_core::ScopeId {
     mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
 }
 
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     error.to_string()
 }
 
@@ -371,7 +371,7 @@ fn decode_direct(document: &serde_json::Value) -> Result<mneme_api::ApiCommand, 
     mneme_api::decode(&text).map_err(|error| error.to_string())
 }
 
-fn run_cli(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_cli(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "direct-and-cli-recall-match" => {
             let harness = Harness::new()?;
@@ -435,7 +435,7 @@ fn run_cli(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), St
     }
 }
 
-fn run_mcp(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_mcp(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "mcp-command-matches-direct" => {
             let harness = Harness::new()?;
@@ -461,7 +461,7 @@ fn run_mcp(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), S
     }
 }
 
-fn run_errors(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_errors(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "cross-scope-denied-before-content" => {
             let harness = Harness::new()?;
@@ -533,11 +533,11 @@ fn run_errors(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -546,28 +546,28 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
 
 pub fn cli(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "api/cli", "agent-memory-api", run_cli)
 }
 
 pub fn mcp(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "api/mcp", "agent-memory-api", run_mcp)
 }
 
 pub fn errors(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "api/errors", "agent-memory-api", run_errors)
 }

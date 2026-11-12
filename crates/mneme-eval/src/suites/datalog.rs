@@ -1,5 +1,5 @@
 //! Datalog rule, completeness, and limit suites over committed snapshots.
-#![allow(path_segment_repetition)]
+
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses constant fixture identities; a failure is a harness defect.
@@ -122,9 +122,9 @@ impl Harness {
         bundle: mneme_datalog::RuleBundle,
         incomplete: std::collections::BTreeSet<String>,
         limits: mneme_datalog::Limits,
-    ) -> Result<mneme_datalog::DatalogBuild, String> {
+    ) -> Result<mneme_datalog::Build, String> {
         let revision = self.workspace.current_revision().map_err(store_text)?;
-        let mut service = mneme_datalog::DatalogService::new(&mut self.workspace);
+        let mut service = mneme_datalog::Service::new(&mut self.workspace);
         service
             .build(mneme_datalog::BuildRequest {
                 actor: "evaluation-runner".to_owned(),
@@ -136,23 +136,23 @@ impl Harness {
                 incomplete_extents: incomplete,
                 cancellation: None,
             })
-            .map_err(datalog_text)
+            .map_err(structured_text)
     }
 
     fn query(
         &mut self,
-        build: &mneme_datalog::DatalogBuild,
+        build: &mneme_datalog::Build,
         query: mneme_datalog::Query,
     ) -> Result<mneme_datalog::QueryResult, String> {
-        self.query_raw(build, query).map_err(datalog_text)
+        self.query_raw(build, query).map_err(structured_text)
     }
 
     fn query_raw(
         &mut self,
-        build: &mneme_datalog::DatalogBuild,
+        build: &mneme_datalog::Build,
         query: mneme_datalog::Query,
-    ) -> Result<mneme_datalog::QueryResult, mneme_datalog::DatalogError> {
-        let mut service = mneme_datalog::DatalogService::new(&mut self.workspace);
+    ) -> Result<mneme_datalog::QueryResult, mneme_datalog::Error> {
+        let mut service = mneme_datalog::Service::new(&mut self.workspace);
         service.query_build(build, query)
     }
 }
@@ -379,7 +379,7 @@ fn claim_bundle() -> mneme_datalog::RuleBundle {
     })
 }
 
-fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_rules(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "positive-recursive-and-scoped" => extracted_9(),
         "generative-head-rejected" => extracted_8(),
@@ -497,7 +497,7 @@ fn extracted_6() -> Result<(), String> {
         &[],
     );
     let invalid_result = {
-        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        let mut service = mneme_datalog::Service::new(&mut harness.workspace);
         service.build(mneme_datalog::BuildRequest {
             actor: "evaluation-runner".to_owned(),
             scope: scope(),
@@ -509,10 +509,7 @@ fn extracted_6() -> Result<(), String> {
             cancellation: None,
         })
     };
-    if !matches!(
-        invalid_result,
-        Err(mneme_datalog::DatalogError::InvalidBundle(_))
-    ) {
+    if !matches!(invalid_result, Err(mneme_datalog::Error::InvalidBundle(_))) {
         return Err("invalid bundle did not fail before publication".to_owned());
     }
     if harness
@@ -533,7 +530,7 @@ fn publish_and_barrier(
     revision: mneme_core::WorkspaceRevisionId,
 ) -> Result<(), String> {
     let build = {
-        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        let mut service = mneme_datalog::Service::new(&mut harness.workspace);
         let build = service
             .build(mneme_datalog::BuildRequest {
                 actor: "evaluation-runner".to_owned(),
@@ -545,8 +542,8 @@ fn publish_and_barrier(
                 incomplete_extents: std::collections::BTreeSet::new(),
                 cancellation: None,
             })
-            .map_err(datalog_text)?;
-        service.publish_build(&build).map_err(datalog_text)?;
+            .map_err(structured_text)?;
+        service.publish_build(&build).map_err(structured_text)?;
         build
     };
     let published = harness
@@ -562,13 +559,13 @@ fn publish_and_barrier(
         .advance_eligibility_barrier()
         .map_err(store_text)?;
     let stale = {
-        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        let mut service = mneme_datalog::Service::new(&mut harness.workspace);
         service.publish_build(&build)
     };
     if !matches!(
         stale,
-        Err(mneme_datalog::DatalogError::Store(
-            mneme_store::StoreError::BarrierAdvanced { .. }
+        Err(mneme_datalog::Error::Store(
+            mneme_store::Failure::BarrierAdvanced { .. }
         ))
     ) {
         return Err("stale build was republished across a barrier".to_owned());
@@ -584,7 +581,7 @@ fn publish_and_barrier(
     Ok(())
 }
 
-fn run_completeness(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_completeness(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "negative-requires-complete-extent" => extracted_5(),
         "forget-invalidates-projection" => extracted_4(),
@@ -700,7 +697,7 @@ fn extracted_4() -> Result<(), String> {
     if let Some(value) = accepted_claim_check(before) {
         return value;
     }
-    let request = mneme_retention::RetentionRequest {
+    let request = mneme_retention::Request {
         actor: "evaluation-runner".to_owned(),
         scope: scope(),
         base_revision: harness.workspace.current_revision().map_err(store_text)?,
@@ -708,14 +705,14 @@ fn extracted_4() -> Result<(), String> {
         operation: mneme_retention::OperationKind::Forget,
         selector: mneme_retention::Selector::Source(rid(0x20)),
         effective: None,
-        policy: mneme_retention::RetentionPolicy {
+        policy: mneme_retention::Policy {
             version: mneme_retention::POLICY_VERSION.to_owned(),
             retain_assertion_after_prune: true,
             block_content_replay: true,
             retain_withdrawn_evidence_metadata: true,
         },
     };
-    mneme_retention::Retention::new(&mut harness.workspace)
+    mneme_retention::Engine::new(&mut harness.workspace)
         .execute(request)
         .map_err(retention_text)?;
     let rebuilt = harness.build(
@@ -728,7 +725,7 @@ fn extracted_4() -> Result<(), String> {
         return Err("forgotten source still produced projection rows".to_owned());
     }
     let publish = {
-        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        let mut service = mneme_datalog::Service::new(&mut harness.workspace);
         service.publish_build(&old)
     };
     if let Some(value) = publish_guard(publish) {
@@ -747,11 +744,11 @@ fn accepted_claim_check(before: mneme_datalog::QueryResult) -> Option<Result<(),
     None
 }
 
-fn publish_guard(publish: Result<(), mneme_datalog::DatalogError>) -> Option<Result<(), String>> {
+fn publish_guard(publish: Result<(), mneme_datalog::Error>) -> Option<Result<(), String>> {
     if !matches!(
         publish,
-        Err(mneme_datalog::DatalogError::Store(
-            mneme_store::StoreError::BarrierAdvanced { .. }
+        Err(mneme_datalog::Error::Store(
+            mneme_store::Failure::BarrierAdvanced { .. }
         ))
     ) {
         return Some(Err("forgotten source build was published".to_owned()));
@@ -761,13 +758,13 @@ fn publish_guard(publish: Result<(), mneme_datalog::DatalogError>) -> Option<Res
 
 fn stale_projection_check(
     mut harness: Harness,
-    old: mneme_datalog::DatalogBuild,
+    old: mneme_datalog::Build,
 ) -> Option<Result<(), String>> {
     let stale = harness.query_raw(&old, mneme_datalog::Query::all("claim", 10));
     if !matches!(
         stale,
-        Err(mneme_datalog::DatalogError::Store(
-            mneme_store::StoreError::BarrierAdvanced { .. }
+        Err(mneme_datalog::Error::Store(
+            mneme_store::Failure::BarrierAdvanced { .. }
         ))
     ) {
         return Some(Err(
@@ -838,7 +835,7 @@ fn extracted_3() -> Result<(), String> {
     Ok(())
 }
 
-fn run_limits(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_limits(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "timeout-and-row-cap-no-absence" => extracted_2(),
         "cancellation-is-not-completion" => extracted_1(),
@@ -908,7 +905,7 @@ fn extracted_1() -> Result<(), String> {
     let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let revision = harness.workspace.current_revision().map_err(store_text)?;
     let build = {
-        let mut service = mneme_datalog::DatalogService::new(&mut harness.workspace);
+        let mut service = mneme_datalog::Service::new(&mut harness.workspace);
         service
             .build(mneme_datalog::BuildRequest {
                 actor: "evaluation-runner".to_owned(),
@@ -920,7 +917,7 @@ fn extracted_1() -> Result<(), String> {
                 incomplete_extents: std::collections::BTreeSet::new(),
                 cancellation: Some(cancellation),
             })
-            .map_err(datalog_text)?
+            .map_err(structured_text)?
     };
     if build.status != mneme_datalog::ExecutionStatus::Cancelled
         || build.work > build.limits.max_work
@@ -971,30 +968,30 @@ fn extracted_0() -> Result<(), String> {
     Ok(())
 }
 
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     error.to_string()
 }
 
-fn datalog_text(error: mneme_datalog::DatalogError) -> String {
+fn structured_text(error: mneme_datalog::Error) -> String {
     error.to_string()
 }
 
-fn memory_text(error: mneme_memory::MemoryError) -> String {
+fn memory_text(error: mneme_memory::EvidenceError) -> String {
     error.to_string()
 }
 
-fn retention_text(error: mneme_retention::RetentionError) -> String {
+fn retention_text(error: mneme_retention::PolicyError) -> String {
     error.to_string()
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -1003,7 +1000,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
@@ -1011,16 +1008,16 @@ fn load_and_run(
 /// Rule safety, recursion, scope, and support suite.
 pub fn rules(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "datalog/rules", "datalog-views", run_rules)
 }
 
 /// Complete-extent and deletion barrier suite.
 pub fn completeness(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1033,8 +1030,8 @@ pub fn completeness(
 /// Timeout, cancellation, and row-bound suite.
 pub fn limits(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

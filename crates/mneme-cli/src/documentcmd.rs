@@ -294,7 +294,7 @@ fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
         .map_err(|message| crate::CliError::Message(message.to_owned()))
 }
 
-fn store_error(error: mneme_store::StoreError) -> crate::CliError {
+fn store_error(error: mneme_store::Failure) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 

@@ -112,8 +112,8 @@ impl Harness {
                 ancestry: &[],
             },
         );
-        mneme_memory::Memory::new(&mut workspace)
-            .commit(mneme_memory::MemoryBatch {
+        mneme_memory::Engine::new(&mut workspace)
+            .commit(mneme_memory::Batch {
                 actor: "ui-eval".to_owned(),
                 scope: scope(),
                 idempotency_key: "claim".to_owned(),
@@ -216,7 +216,7 @@ fn import_document(
         "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
         mneme_core::fixtures::entity_id().to_hex()
     );
-    mneme_store::blob::publish_working_file(root, "docs/notes.adoc", source.as_bytes())
+    mneme_store::payload::publish_working_file(root, "docs/notes.adoc", source.as_bytes())
         .map_err(|error| error.to_string())?;
     let base = workspace
         .current_revision()
@@ -250,7 +250,7 @@ fn import_document(
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let _ = root;
     match case.expect.as_str() {
         "snapshot-metadata-and-projection" => run_snapshot_case(),
@@ -273,7 +273,7 @@ fn run_snapshot_case() -> Result<(), String> {
     if state.scope != scope() {
         return Err("controller scope differs from the requested scope".to_owned());
     }
-    if state.schema_version != mneme_core::envelope::PRODUCTION_SCHEMA_VERSION {
+    if state.schema_version != mneme_core::wire::PRODUCTION_SCHEMA_VERSION {
         return Err("schema version is not the production version".to_owned());
     }
     let metadata = controller
@@ -409,8 +409,8 @@ fn retain_claim_source(
     let base = workspace
         .current_revision()
         .map_err(|error| error.to_string())?;
-    mneme_retention::Retention::new(&mut workspace)
-        .execute(mneme_retention::RetentionRequest {
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
             actor: "ui-eval".to_owned(),
             scope: scope(),
             base_revision: base,
@@ -418,7 +418,7 @@ fn retain_claim_source(
             operation,
             selector: mneme_retention::Selector::Source(harness.source),
             effective: None,
-            policy: mneme_retention::RetentionPolicy {
+            policy: mneme_retention::Policy {
                 version: mneme_retention::POLICY_VERSION.to_owned(),
                 retain_assertion_after_prune: true,
                 block_content_replay: true,
@@ -480,21 +480,21 @@ fn run_headless_render_case() -> Result<(), String> {
 
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
-    runner: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    runner: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(root, fixtures, suite, "workspace-interface", runner)
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run_as(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    runner: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    runner: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, suite)?;
@@ -503,51 +503,51 @@ fn load_and_run_as(
             outcomes.push(crate::suites::finish(&case, runner(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
 
 pub fn snapshot(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/snapshot", run)
 }
 
 pub fn edit(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/edit", run)
 }
 
 pub fn evidence(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/evidence", run)
 }
 
 pub fn render(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "ui/render", run)
 }
 
 /// The notes-vault shell model over real workspaces and committed sources.
 pub fn notes(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(root, fixtures, "ui/notes", "notes-vault", |_, case| {
         run_notes(case)
     })
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run_notes(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_notes(case: &crate::cases::Case) -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     mneme_store::Workspace::create(
         temp.path(),
@@ -781,8 +781,8 @@ fn run_out_of_scope_note(
 /// The note-management vault model over real workspaces and commits.
 pub fn note_management(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(
         root,
         fixtures,
@@ -793,7 +793,7 @@ pub fn note_management(
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run_note_management(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_note_management(case: &crate::cases::Case) -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     mneme_store::Workspace::create(
         temp.path(),
@@ -980,7 +980,7 @@ fn run_search_bounds(
 fn import_large_search_note(root: &std::path::Path) -> Result<(), String> {
     let mut huge = format!("= Huge\n\n{}\nquick\n", "x".repeat(600 * 1024));
     huge.truncate(600 * 1024);
-    mneme_store::blob::publish_working_file(root, "huge.adoc", huge.as_bytes())
+    mneme_store::payload::publish_working_file(root, "huge.adoc", huge.as_bytes())
         .map_err(|error| error.to_string())?;
     let base = mneme_store::Workspace::open(
         root,
@@ -1052,8 +1052,8 @@ fn run_search_scope_isolated(
 /// The desktop visual system tokens and themed rendering.
 pub fn visual(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(
         root,
         fixtures,
@@ -1063,7 +1063,7 @@ pub fn visual(
     )
 }
 
-fn run_visual(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_visual(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "theme-tokens" => mneme_desktop::design::token_self_check(),
         "themed-render" => {
@@ -1081,8 +1081,8 @@ fn run_visual(case: &crate::fixture::Case) -> Result<(), String> {
 /// Desktop launcher workspace bootstrap and path resolution.
 pub fn launcher(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run_as(
         root,
         fixtures,
@@ -1092,7 +1092,7 @@ pub fn launcher(
     )
 }
 
-fn run_launcher(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_launcher(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "workspace-path-order" => {
             let explicit = mneme_desktop::notes::workspace_path_for(

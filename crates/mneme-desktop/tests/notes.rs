@@ -29,7 +29,8 @@ fn vault(root: &std::path::Path) -> mneme_desktop::notes::Vault {
 }
 
 fn write_note(root: &std::path::Path, path: &str, source: &str) {
-    mneme_store::blob::publish_working_file(root, path, source.as_bytes()).expect("working file");
+    mneme_store::payload::publish_working_file(root, path, source.as_bytes())
+        .expect("working file");
 }
 
 #[test]

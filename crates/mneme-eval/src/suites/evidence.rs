@@ -26,7 +26,7 @@ fn rev(byte: u8) -> mneme_core::RevisionId {
 const SOURCE_ID: mneme_core::RecordId = mneme_core::RecordId::from_bytes([0x02; 16]);
 const SOURCE_REV: mneme_core::RevisionId = mneme_core::RevisionId::from_bytes([0x52; 16]);
 
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     error.to_string()
 }
 
@@ -70,7 +70,7 @@ impl Harness {
         )
         .map_err(store_text)?;
         {
-            let mut memory = mneme_memory::Memory::new(&mut workspace);
+            let mut memory = mneme_memory::Engine::new(&mut workspace);
             let entity = mneme_store::RecordDraft {
                 schema_version: 1,
                 kind: mneme_core::RecordKind::Entity,
@@ -112,9 +112,9 @@ impl Harness {
             .first()
             .map(|record| record.scope.clone())
             .unwrap_or_else(scope);
-        let mut memory = mneme_memory::Memory::new(&mut self.workspace);
+        let mut memory = mneme_memory::Engine::new(&mut self.workspace);
         memory
-            .commit(mneme_memory::MemoryBatch {
+            .commit(mneme_memory::Batch {
                 actor: "evaluation-runner".to_owned(),
                 scope,
                 idempotency_key: key.to_owned(),
@@ -264,8 +264,8 @@ fn batch(
     key: &str,
     records: Vec<mneme_store::RecordDraft>,
     sources: Vec<mneme_store::SourceBlobDraft>,
-) -> mneme_memory::MemoryBatch {
-    mneme_memory::MemoryBatch {
+) -> mneme_memory::Batch {
+    mneme_memory::Batch {
         actor: "evaluation-runner".to_owned(),
         scope: scope(),
         idempotency_key: key.to_owned(),
@@ -284,7 +284,7 @@ fn belief_view(at: &str) -> mneme_memory::BeliefView {
     }
 }
 
-fn run_sources(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_sources(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let source_file = case
         .source_files
         .as_ref()
@@ -324,7 +324,7 @@ fn exact_span(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
         outcome: "accepted",
         related: &[],
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let explanation = memory
         .explain(
             assertion,
@@ -407,7 +407,7 @@ fn source_change(bytes: Vec<u8>, mut harness: Harness) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     source.predecessor = Some(SOURCE_REV);
     harness.commit("source-v2", vec![source], vec![blob])?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let explanation = memory
         .explain(
             assertion,
@@ -427,7 +427,7 @@ fn source_change(bytes: Vec<u8>, mut harness: Harness) -> Result<(), String> {
     Ok(())
 }
 
-fn run_lifecycle(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_lifecycle(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let source_file = case
         .source_files
         .as_ref()
@@ -455,7 +455,7 @@ fn proposal(harness: &mut Harness) -> Result<(), String> {
         span: None,
         extraction: None,
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = belief_view("2026-11-10T00:00:00Z");
     if !memory.beliefs(&view).map_err(|e| e.to_string())?.is_empty() {
         return Err("a proposed claim appeared as accepted belief".to_owned());
@@ -497,7 +497,7 @@ fn acceptance(harness: &mut Harness) -> Result<(), String> {
         outcome: "accepted",
         related: &[],
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let beliefs = memory
         .beliefs(&belief_view("2026-11-10T00:00:00Z"))
         .map_err(|e| e.to_string())?;
@@ -566,7 +566,7 @@ fn temporal_correction(harness: &mut Harness) -> Result<(), String> {
         },
     );
     harness.commit("correction", vec![decision, corrected], Vec::new())?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let revisions = memory.revisions(assertion).map_err(|e| e.to_string())?;
     assert_correction_history(assertion, memory, revisions)?;
     Ok(())
@@ -574,7 +574,7 @@ fn temporal_correction(harness: &mut Harness) -> Result<(), String> {
 
 fn assert_correction_history(
     assertion: mneme_core::RecordId,
-    memory: mneme_memory::Memory<'_>,
+    memory: mneme_memory::Engine<'_>,
     revisions: Vec<mneme_core::RecordEnvelope>,
 ) -> Result<(), String> {
     if revisions.len() != 3
@@ -671,7 +671,7 @@ fn extraction_lineage(mut harness: Harness) -> Result<(), String> {
     Ok(())
 }
 
-fn run_time(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_time(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let source_file = case
         .source_files
         .as_ref()
@@ -707,7 +707,7 @@ fn future(harness: &mut Harness) -> Result<(), String> {
         outcome: "accepted",
         related: &[],
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     if !memory
         .beliefs(&belief_view("2026-11-10T00:00:00Z"))
         .map_err(|e| e.to_string())?
@@ -765,9 +765,9 @@ fn hypothesis(mut harness: Harness) -> Result<(), String> {
             superseded_by: None,
         },
     );
-    let mut memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let mut memory = mneme_memory::Engine::new(&mut harness.workspace);
     memory
-        .commit(mneme_memory::MemoryBatch {
+        .commit(mneme_memory::Batch {
             actor: "evaluation-runner".to_owned(),
             scope: hypothesis_scope.clone(),
             idempotency_key: "hypothesis".to_owned(),
@@ -776,7 +776,7 @@ fn hypothesis(mut harness: Harness) -> Result<(), String> {
             publications: Vec::new(),
         })
         .map_err(|e| e.to_string())?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     if !memory
         .beliefs(&belief_view("2026-11-10T00:00:00Z"))
         .map_err(|e| e.to_string())?
@@ -787,7 +787,7 @@ fn hypothesis(mut harness: Harness) -> Result<(), String> {
     Ok(())
 }
 
-fn run_support(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_support(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let source_file = case
         .source_files
         .as_ref()
@@ -937,7 +937,7 @@ fn retraction_lineage(
         outcome: "retracted",
         related: &[],
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = memory.view().map_err(|e| e.to_string())?;
     if !view.assertion_eligible(conclusion) {
         return Err("the surviving independent premise lost support".to_owned());
@@ -1011,7 +1011,7 @@ fn cycles(harness: &mut Harness) -> Result<(), String> {
         },
     );
     harness.commit("cycles", vec![derivation_a, derivation_b], Vec::new())?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = memory.view().map_err(|e| e.to_string())?;
     if view.assertion_eligible(first) || view.assertion_eligible(second) {
         return Err("a pure support cycle qualified as support".to_owned());
@@ -1089,7 +1089,7 @@ fn assert_corroboration(
     harness: &mut Harness,
     assertion_id: mneme_core::RecordId,
 ) -> Result<(), String> {
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let corroboration = memory
         .view()
         .map_err(|e| e.to_string())?
@@ -1140,7 +1140,7 @@ fn conflicts(mut harness: Harness) -> Result<(), String> {
         outcome: "accepted",
         related: &[],
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let conflicts = memory
         .conflicts(&belief_view("2026-11-10T00:00:00Z"))
         .map_err(|e| e.to_string())?;
@@ -1150,7 +1150,7 @@ fn conflicts(mut harness: Harness) -> Result<(), String> {
     Ok(())
 }
 
-fn run_explanation(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_explanation(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let source_file = case
         .source_files
         .as_ref()
@@ -1214,7 +1214,7 @@ fn pruned(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
     );
     pruned.predecessor = Some(SOURCE_REV);
     harness.commit("prune", vec![pruned], Vec::new())?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let explanation = memory
         .explain(
             assertion,
@@ -1254,9 +1254,9 @@ fn corrupt(bytes: Vec<u8>, harness: &mut Harness) -> Result<(), String> {
         related: &[],
     })?;
     let digest = mneme_core::ContentDigest::of_source_bytes(&bytes);
-    let path = mneme_store::blob::blob_path(harness.temp.path(), digest);
+    let path = mneme_store::payload::blob_path(harness.temp.path(), digest);
     std::fs::remove_file(&path).map_err(|error| error.to_string())?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let error = memory
         .explain(
             assertion,
@@ -1293,7 +1293,7 @@ fn bounded(mut harness: Harness) -> Result<(), String> {
         outcome: "accepted",
         related: &[],
     })?;
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let explanation = memory
         .explain(
             assertion,
@@ -1312,11 +1312,11 @@ fn bounded(mut harness: Harness) -> Result<(), String> {
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -1325,7 +1325,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
@@ -1333,8 +1333,8 @@ fn load_and_run(
 /// Source/span suite.
 pub fn sources(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1347,8 +1347,8 @@ pub fn sources(
 /// Lifecycle/decision suite.
 pub fn lifecycle(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1361,16 +1361,16 @@ pub fn lifecycle(
 /// Time/scope suite.
 pub fn time(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures, "evidence/time", "evidence-memory", run_time)
 }
 
 /// Support/ancestry suite.
 pub fn support(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1383,8 +1383,8 @@ pub fn support(
 /// Explanation suite.
 pub fn explanation(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

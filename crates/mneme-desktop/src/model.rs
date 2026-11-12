@@ -468,8 +468,8 @@ pub const RECALL_SUPERSEDED_LIMIT: usize = 8;
 pub struct RecallOutcome {
     pub query_id: u64,
     pub query: String,
-    pub status: mneme_recall::RecallExecution,
-    pub response: Option<mneme_recall::RecallResponse>,
+    pub status: mneme_recall::Execution,
+    pub response: Option<mneme_recall::Response>,
     pub error: Option<String>,
 }
 
@@ -546,7 +546,7 @@ impl RecallSession {
         self.current = Some(RecallOutcome {
             query_id,
             query,
-            status: mneme_recall::RecallExecution::Cancelled,
+            status: mneme_recall::Execution::Cancelled,
             response: None,
             error: None,
         });
@@ -558,7 +558,7 @@ impl RecallSession {
         &mut self,
         query_id: u64,
         query: impl Into<String>,
-        result: Result<mneme_recall::RecallResponse, UiError>,
+        result: Result<mneme_recall::Response, UiError>,
     ) -> bool {
         let query = query.into();
         let outcome = match result {
@@ -572,7 +572,7 @@ impl RecallSession {
             Err(error) => RecallOutcome {
                 query_id,
                 query,
-                status: mneme_recall::RecallExecution::Failed,
+                status: mneme_recall::Execution::Failed,
                 response: None,
                 error: Some(error.to_string()),
             },
@@ -630,7 +630,7 @@ impl RecallRunner {
         query: &str,
         max_time_ms: u128,
         cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<mneme_recall::RecallResponse, UiError> {
+    ) -> Result<mneme_recall::Response, UiError> {
         let mut workspace = mneme_store::Workspace::open(
             &self.workspace_root,
             mneme_store::WorkspaceConfig::new(
@@ -639,7 +639,7 @@ impl RecallRunner {
             ),
         )?;
         let revision = workspace.current_revision()?;
-        let mut request = mneme_recall::RecallRequest::lexical(
+        let mut request = mneme_recall::Request::lexical(
             &self.actor,
             self.scope.clone(),
             revision,
@@ -648,7 +648,7 @@ impl RecallRunner {
         );
         request.max_time_ms = max_time_ms;
         request.cancellation = Some(cancellation);
-        mneme_recall::RecallService::new(&mut workspace)
+        mneme_recall::Service::new(&mut workspace)
             .recall(request)
             .map_err(|error| UiError::State(error.to_string()))
     }
@@ -687,7 +687,7 @@ impl ViewMetadata {
             revision: workspace.current_revision()?,
             generation: workspace.eligibility_generation()?,
             scope: scope.clone(),
-            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
             rule_version: VIEW_RULE_VERSION.to_owned(),
             index_version: VIEW_INDEX_VERSION.to_owned(),
         })
@@ -698,7 +698,7 @@ impl ViewMetadata {
             revision: snapshot.revision,
             generation: snapshot.eligibility_generation,
             scope: scope.clone(),
-            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
             rule_version: VIEW_RULE_VERSION.to_owned(),
             index_version: VIEW_INDEX_VERSION.to_owned(),
         }
@@ -843,8 +843,8 @@ pub enum UiIntent {
 /// Errors exposed to the UI, with no unauthorized detail.
 #[derive(Debug)]
 pub enum UiError {
-    Store(mneme_store::StoreError),
-    Memory(mneme_memory::MemoryError),
+    Store(mneme_store::Failure),
+    Engine(mneme_memory::EvidenceError),
     Document(mneme_doc::DocumentError),
     State(String),
     Conflict(String),
@@ -857,7 +857,7 @@ impl std::fmt::Display for UiError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             UiError::Store(error) => write!(formatter, "workspace: {error}"),
-            UiError::Memory(error) => write!(formatter, "memory: {error}"),
+            UiError::Engine(error) => write!(formatter, "memory: {error}"),
             UiError::Document(error) => write!(formatter, "document: {error}"),
             UiError::State(message) => write!(formatter, "UI state: {message}"),
             UiError::Conflict(message) => write!(formatter, "conflict: {message}"),
@@ -870,14 +870,14 @@ impl std::fmt::Display for UiError {
 
 impl std::error::Error for UiError {}
 
-impl From<mneme_store::StoreError> for UiError {
-    fn from(error: mneme_store::StoreError) -> Self {
+impl From<mneme_store::Failure> for UiError {
+    fn from(error: mneme_store::Failure) -> Self {
         UiError::Store(error)
     }
 }
-impl From<mneme_memory::MemoryError> for UiError {
-    fn from(error: mneme_memory::MemoryError) -> Self {
-        UiError::Memory(error)
+impl From<mneme_memory::EvidenceError> for UiError {
+    fn from(error: mneme_memory::EvidenceError) -> Self {
+        UiError::Engine(error)
     }
 }
 impl From<mneme_doc::DocumentError> for UiError {
@@ -955,7 +955,7 @@ impl WorkspaceController {
             revision: loaded.revision,
             generation: loaded.generation,
             scope: scope.clone(),
-            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
             rule_version: VIEW_RULE_VERSION.to_owned(),
             index_version: VIEW_INDEX_VERSION.to_owned(),
             cached_rows: loaded.rows,
@@ -1087,7 +1087,7 @@ impl WorkspaceController {
                 self.state.revision = loaded.revision;
                 self.state.generation = loaded.generation;
                 self.state.scope = self.scope.clone();
-                self.state.schema_version = mneme_core::envelope::PRODUCTION_SCHEMA_VERSION;
+                self.state.schema_version = mneme_core::wire::PRODUCTION_SCHEMA_VERSION;
                 self.state.rule_version = VIEW_RULE_VERSION.to_owned();
                 self.state.index_version = VIEW_INDEX_VERSION.to_owned();
                 self.state.cached_rows = loaded.rows;
@@ -1117,7 +1117,7 @@ impl WorkspaceController {
                 self.state.revision = revision;
                 self.state.generation = generation;
                 self.state.scope = self.scope.clone();
-                self.state.schema_version = mneme_core::envelope::PRODUCTION_SCHEMA_VERSION;
+                self.state.schema_version = mneme_core::wire::PRODUCTION_SCHEMA_VERSION;
                 self.state.rule_version = VIEW_RULE_VERSION.to_owned();
                 self.state.index_version = VIEW_INDEX_VERSION.to_owned();
                 self.state.unavailable = Some(
@@ -1143,7 +1143,7 @@ impl WorkspaceController {
             ));
         }
         verify_working_draft(&self.workspace_root, &self.state.source, &draft)?;
-        mneme_store::blob::publish_working_file(
+        mneme_store::payload::publish_working_file(
             &self.workspace_root,
             &draft.path,
             draft.source.as_bytes(),
@@ -1375,7 +1375,7 @@ impl WorkspaceController {
             revision,
             generation,
             scope: self.scope.clone(),
-            schema_version: mneme_core::envelope::PRODUCTION_SCHEMA_VERSION,
+            schema_version: mneme_core::wire::PRODUCTION_SCHEMA_VERSION,
             rule_version: VIEW_RULE_VERSION.to_owned(),
             index_version: VIEW_INDEX_VERSION.to_owned(),
             entities: project_entities(&snapshot, &self.scope),
@@ -1413,7 +1413,7 @@ impl WorkspaceController {
         let mut workspace = open_workspace(&self.workspace_root)?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
-        let memory = mneme_memory::Memory::new(&mut workspace);
+        let memory = mneme_memory::Engine::new(&mut workspace);
         let view = memory.view()?;
         inspect_claim_view(&view, claim, &self.scope, metadata, &suppressions)
     }
@@ -1432,7 +1432,7 @@ impl WorkspaceController {
         )?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
-        let view = mneme_memory::Memory::new(&mut workspace).view()?;
+        let view = mneme_memory::Engine::new(&mut workspace).view()?;
         let evidence = match view.evidence(evidence_id) {
             Ok(evidence) => evidence,
             Err(error) => {
@@ -1498,7 +1498,7 @@ impl WorkspaceController {
                     .to_owned(),
             ));
         }
-        let mut memory = mneme_memory::Memory::new(&mut workspace);
+        let mut memory = mneme_memory::Engine::new(&mut workspace);
         let view = memory.view()?;
         let current = validate_current_proposal(&view, claim, &self.scope, explanation)?;
         let batch = proposal_decision_batch(ProposalDecisionOptions {
@@ -1575,7 +1575,7 @@ impl WorkspaceController {
     ) -> Result<CheckpointInspection, UiError> {
         let mut workspace = open_workspace(&self.workspace_root)?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
-        let memory = mneme_memory::Memory::new(&mut workspace);
+        let memory = mneme_memory::Engine::new(&mut workspace);
         let view = memory.view()?;
         let record = view.record(checkpoint)?;
         if record.kind != mneme_core::RecordKind::Checkpoint {
@@ -1687,7 +1687,7 @@ impl WorkspaceController {
             self.state.cached_rows = project_entities(&snapshot, &self.scope);
         }
         self.state.cached_snippets = source_snippets(&self.state.source);
-        self.state.schema_version = mneme_core::envelope::PRODUCTION_SCHEMA_VERSION;
+        self.state.schema_version = mneme_core::wire::PRODUCTION_SCHEMA_VERSION;
         self.state.rule_version = VIEW_RULE_VERSION.to_owned();
         self.state.index_version = VIEW_INDEX_VERSION.to_owned();
         self.state.unavailable = None;
@@ -2174,7 +2174,7 @@ fn checkpoint_note(record: &mneme_core::RecordEnvelope) -> Option<String> {
 }
 
 fn checkpoint_episode_groups(
-    view: &mneme_memory::MemoryView,
+    view: &mneme_memory::View,
     episode_ids: std::collections::BTreeSet<mneme_core::RecordId>,
     verified_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
     scope: &mneme_core::ScopeId,
@@ -2209,7 +2209,7 @@ fn checkpoint_episode_groups(
 }
 
 fn checkpoint_episode_entry(
-    view: &mneme_memory::MemoryView,
+    view: &mneme_memory::View,
     episode_id: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
     verified: bool,
@@ -2249,7 +2249,7 @@ fn checkpoint_episode_entry(
 type ClaimEvidenceDetails = std::collections::BTreeMap<mneme_core::RecordId, (String, String)>;
 
 fn validate_current_proposal(
-    view: &mneme_memory::MemoryView,
+    view: &mneme_memory::View,
     claim: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
     explanation: &mneme_memory::Explanation,
@@ -2281,7 +2281,7 @@ struct ProposalDecisionOptions<'a> {
     current: &'a mneme_core::RecordEnvelope,
 }
 
-fn proposal_decision_batch(options: ProposalDecisionOptions<'_>) -> mneme_memory::MemoryBatch {
+fn proposal_decision_batch(options: ProposalDecisionOptions<'_>) -> mneme_memory::Batch {
     let ProposalDecisionOptions {
         metadata,
         accept,
@@ -2341,7 +2341,7 @@ fn proposal_decision_batch(options: ProposalDecisionOptions<'_>) -> mneme_memory
         mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision),
         None,
     );
-    mneme_memory::MemoryBatch {
+    mneme_memory::Batch {
         actor: actor.to_owned(),
         scope: scope.clone(),
         idempotency_key: format!("ui-proposal-{action}-{claim}-{}", metadata.revision),
@@ -2352,7 +2352,7 @@ fn proposal_decision_batch(options: ProposalDecisionOptions<'_>) -> mneme_memory
 }
 
 fn inspect_claim_view(
-    view: &mneme_memory::MemoryView,
+    view: &mneme_memory::View,
     claim: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
     metadata: ViewMetadata,
@@ -2396,7 +2396,7 @@ fn inspect_claim_view(
 }
 
 fn claim_evidence_details(
-    view: &mneme_memory::MemoryView,
+    view: &mneme_memory::View,
     assertion: &mneme_memory::AssertionView,
     scope: &mneme_core::ScopeId,
     metadata: &ViewMetadata,
@@ -2456,7 +2456,7 @@ fn claim_evidence_details(
 }
 
 fn validate_claim_explanation(
-    view: &mneme_memory::MemoryView,
+    view: &mneme_memory::View,
     explanation: &mneme_memory::Explanation,
     scope: &mneme_core::ScopeId,
 ) -> Result<(), UiError> {
@@ -2540,9 +2540,9 @@ fn derived_revision_id(seed: &str) -> mneme_core::RevisionId {
     mneme_core::RevisionId::from_hex(&digest[32..64]).expect("SHA-256 hex suffix is a revision id")
 }
 
-fn proposal_error(error: mneme_memory::MemoryError) -> UiError {
+fn proposal_error(error: mneme_memory::EvidenceError) -> UiError {
     match error {
-        mneme_memory::MemoryError::Store(mneme_store::StoreError::StaleBase { .. }) => {
+        mneme_memory::EvidenceError::Store(mneme_store::Failure::StaleBase { .. }) => {
             UiError::Conflict(
                 "proposal base revision is stale; reopen the proposal before deciding".to_owned(),
             )

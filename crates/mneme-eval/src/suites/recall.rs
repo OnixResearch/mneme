@@ -1,5 +1,5 @@
 //! Behavioral recall suites over real committed workspaces.
-#![allow(path_segment_repetition)]
+
 // Octet structural exception: domain-qualified names and macro-only imports are intentional
 
 // The suite uses constant fixture identities; a failure is a harness defect.
@@ -321,8 +321,8 @@ impl Harness {
         self.accept(assertion, 0x52, 0x53, 0x44)
     }
 
-    fn request(&self, query: &str) -> Result<mneme_recall::RecallRequest, String> {
-        Ok(mneme_recall::RecallRequest::lexical(
+    fn request(&self, query: &str) -> Result<mneme_recall::Request, String> {
+        Ok(mneme_recall::Request::lexical(
             "evaluation-runner",
             scope(),
             self.workspace.current_revision().map_err(store_text)?,
@@ -453,7 +453,7 @@ fn claim_bundle() -> mneme_datalog::RuleBundle {
     })
 }
 
-fn run_lexical(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_lexical(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "lexical-highlighted-source-and-claim" => highlighted_source(),
         "empty-task-is-not-factual-absence" => empty_not_absence(),
@@ -465,8 +465,8 @@ fn run_lexical(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
 fn highlighted_source() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let request = harness.request("SQLite")?;
-    let mut service = mneme_recall::RecallService::new(&mut harness.workspace);
-    let response = service.recall(request).map_err(recall_text)?;
+    let mut service = mneme_recall::Service::new(&mut harness.workspace);
+    let response = service.recall(request).map_err(response_text)?;
     if response.absence_established || response.exhaustive {
         return Err("ranked recall claimed absence or exhaustiveness".to_owned());
     }
@@ -503,13 +503,13 @@ fn highlighted_source() -> Result<(), String> {
 fn empty_not_absence() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let request = harness.request("zebra")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !response.candidates.is_empty()
         || response.absence_established
         || response.exhaustive
-        || response.status != mneme_recall::RecallExecution::Complete
+        || response.status != mneme_recall::Execution::Complete
     {
         return Err("empty recall was represented as absence".to_owned());
     }
@@ -519,23 +519,22 @@ fn empty_not_absence() -> Result<(), String> {
 fn vector_without_embeddings() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let mut request = harness.request("SQlitee")?;
-    request.modes = std::collections::BTreeSet::from([mneme_recall::RecallMode::Vector]);
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    request.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Vector]);
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if response.candidates.is_empty() {
         return Err("approximate vector candidate was not returned".to_owned());
     }
     if !response.modes.iter().any(|mode| {
-        mode.mode == mneme_recall::RecallMode::Vector
-            && mode.status == mneme_recall::ModeStatus::Used
+        mode.mode == mneme_recall::Mode::Vector && mode.status == mneme_recall::ModeStatus::Used
     }) {
         return Err("vector mode was not reported as used".to_owned());
     }
     Ok(())
 }
 
-fn run_fusion(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_fusion(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "structured-coverage-and-derivation" => structured_coverage(),
         "shared-ancestry-is-not-independent" => shared_ancestry(),
@@ -550,8 +549,8 @@ fn structured_coverage() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let mut request = harness.request("SQLite")?;
     request.modes = std::collections::BTreeSet::from([
-        mneme_recall::RecallMode::Lexical,
-        mneme_recall::RecallMode::Structured,
+        mneme_recall::Mode::Lexical,
+        mneme_recall::Mode::Structured,
     ]);
     request.structured = Some(mneme_recall::StructuredRequest {
         bundle: claim_bundle(),
@@ -565,9 +564,9 @@ fn structured_coverage() -> Result<(), String> {
         },
         incomplete_extents: std::collections::BTreeSet::new(),
     });
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let candidate = response
         .candidates
         .iter()
@@ -579,7 +578,7 @@ fn structured_coverage() -> Result<(), String> {
     let mode = response
         .modes
         .iter()
-        .find(|mode| mode.mode == mneme_recall::RecallMode::Structured)
+        .find(|mode| mode.mode == mneme_recall::Mode::Structured)
         .ok_or_else(|| "structured mode report missing".to_owned())?;
     if mode.relation_exhaustive != Some(true) || !mode.coverage.complete {
         return Err("structured coverage was not preserved".to_owned());
@@ -591,9 +590,9 @@ fn shared_ancestry() -> Result<(), String> {
     let mut harness = Harness::new()?;
     harness.add_copied_claim()?;
     let request = harness.request("SQLite")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let claims = response
         .candidates
         .iter()
@@ -614,15 +613,15 @@ fn shared_ancestry() -> Result<(), String> {
 fn structured_fallback() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let mut request = harness.request("SQLite")?;
-    request.modes = std::collections::BTreeSet::from([mneme_recall::RecallMode::Structured]);
+    request.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Structured]);
     request.allow_fallback = true;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
-    if response.status != mneme_recall::RecallExecution::Partial
+        .map_err(response_text)?;
+    if response.status != mneme_recall::Execution::Partial
         || response.candidates.is_empty()
         || !response.modes.iter().any(|mode| {
-            mode.mode == mneme_recall::RecallMode::Lexical
+            mode.mode == mneme_recall::Mode::Lexical
                 && mode.status == mneme_recall::ModeStatus::Used
                 && mode
                     .reason
@@ -630,7 +629,7 @@ fn structured_fallback() -> Result<(), String> {
                     .is_some_and(|reason| reason.contains("fallback"))
         })
         || !response.modes.iter().any(|mode| {
-            mode.mode == mneme_recall::RecallMode::Structured
+            mode.mode == mneme_recall::Mode::Structured
                 && mode.status == mneme_recall::ModeStatus::Unavailable
         })
     {
@@ -644,9 +643,9 @@ fn contradiction_survives() -> Result<(), String> {
     harness.add_copied_claim()?;
     harness.add_independent_contradiction()?;
     let request = harness.request("SQLite")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let candidate = response
         .candidates
         .iter()
@@ -661,15 +660,15 @@ fn contradiction_survives() -> Result<(), String> {
 fn lexical_vector_compare() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let mut lexical = harness.request("SQlitee")?;
-    lexical.modes = std::collections::BTreeSet::from([mneme_recall::RecallMode::Lexical]);
-    let lexical = mneme_recall::RecallService::new(&mut harness.workspace)
+    lexical.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]);
+    let lexical = mneme_recall::Service::new(&mut harness.workspace)
         .recall(lexical)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let mut vector = harness.request("SQlitee")?;
-    vector.modes = std::collections::BTreeSet::from([mneme_recall::RecallMode::Vector]);
-    let vector = mneme_recall::RecallService::new(&mut harness.workspace)
+    vector.modes = std::collections::BTreeSet::from([mneme_recall::Mode::Vector]);
+    let vector = mneme_recall::Service::new(&mut harness.workspace)
         .recall(vector)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !lexical.candidates.is_empty() {
         return Err("lexical exact tokens unexpectedly matched a typo".to_owned());
     }
@@ -678,7 +677,7 @@ fn lexical_vector_compare() -> Result<(), String> {
     }
     Ok(())
 }
-fn run_budget(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_budget(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "quote-truncation-and-explicit-omission" => extracted_9(),
         "instruction-text-remains-data" => extracted_8(),
@@ -692,9 +691,9 @@ fn extracted_9() -> Result<(), String> {
     let mut request = harness.request("cedar service")?;
     request.max_context_bytes = 32;
     request.max_quote_bytes = 100;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let source = response
         .candidates
         .iter()
@@ -714,9 +713,9 @@ fn extracted_9() -> Result<(), String> {
     }
     let mut limited = harness.request("SQLite")?;
     limited.max_items = 1;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(limited)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if response.candidates.len() != 1 || response.omissions.is_empty() {
         return Err("item budget did not report omissions".to_owned());
     }
@@ -726,9 +725,9 @@ fn extracted_9() -> Result<(), String> {
 fn extracted_8() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let request = harness.request("widen")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !response
         .candidates
         .iter()
@@ -752,10 +751,10 @@ fn extracted_7() -> Result<(), String> {
     request.cancellation = Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
         true,
     )));
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
-    if response.status != mneme_recall::RecallExecution::Cancelled
+        .map_err(response_text)?;
+    if response.status != mneme_recall::Execution::Cancelled
         || !response.candidates.is_empty()
         || response.absence_established
     {
@@ -763,7 +762,7 @@ fn extracted_7() -> Result<(), String> {
     }
     Ok(())
 }
-fn run_scope(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "excluded-scope-is-not-ranked" => extracted_6(),
         "same-name-other-scope-is-isolated" => extracted_5(),
@@ -779,9 +778,9 @@ fn run_scope(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
 fn extracted_6() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let request = harness.request("birch")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !response.candidates.is_empty() {
         return Err("excluded-scope text entered candidates".to_owned());
     }
@@ -819,9 +818,9 @@ fn extracted_5() -> Result<(), String> {
     .map_err(memory_text)?;
     harness.commit(other_scope(), "same-name-source", vec![source], vec![blob])?;
     let request = harness.request("SQLite")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if response.candidates.is_empty()
         || response.candidates.iter().any(|candidate| {
             candidate.source == Some(rid(0xb2)) || candidate.text.contains("other project")
@@ -830,9 +829,9 @@ fn extracted_5() -> Result<(), String> {
         return Err("same-name other-scope source entered candidates".to_owned());
     }
     let request = harness.request("other project")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if response.candidates.iter().any(|candidate| {
         candidate.source == Some(rid(0xb2))
             || candidate.entity == Some(rid(0xb0))
@@ -871,15 +870,15 @@ fn extracted_4() -> Result<(), String> {
     request.revision = old;
     request.allow_stale = false;
     if !matches!(
-        mneme_recall::RecallService::new(&mut harness.workspace).recall(request.clone()),
-        Err(mneme_recall::RecallError::StaleRevision { .. })
+        mneme_recall::Service::new(&mut harness.workspace).recall(request.clone()),
+        Err(mneme_recall::QueryError::StaleRevision { .. })
     ) {
         return Err("stale recall did not require permission".to_owned());
     }
     request.allow_stale = true;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if response.context.requested_revision != old || response.context.served_revision != old {
         return Err("stale served context was not disclosed".to_owned());
     }
@@ -889,13 +888,13 @@ fn extracted_4() -> Result<(), String> {
 fn extracted_3() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let warm = harness.request("widen scope")?;
-    let first = mneme_recall::RecallService::new(&mut harness.workspace)
+    let first = mneme_recall::Service::new(&mut harness.workspace)
         .recall(warm)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if first.candidates.is_empty() {
         return Err("warm index returned no source candidate".to_owned());
     }
-    let forget = mneme_retention::RetentionRequest {
+    let forget = mneme_retention::Request {
         actor: "evaluation-runner".to_owned(),
         scope: scope(),
         base_revision: harness.workspace.current_revision().map_err(store_text)?,
@@ -903,20 +902,20 @@ fn extracted_3() -> Result<(), String> {
         operation: mneme_retention::OperationKind::Forget,
         selector: mneme_retention::Selector::Source(rid(0x20)),
         effective: None,
-        policy: mneme_retention::RetentionPolicy {
+        policy: mneme_retention::Policy {
             version: mneme_retention::POLICY_VERSION.to_owned(),
             retain_assertion_after_prune: true,
             block_content_replay: true,
             retain_withdrawn_evidence_metadata: true,
         },
     };
-    mneme_retention::Retention::new(&mut harness.workspace)
+    mneme_retention::Engine::new(&mut harness.workspace)
         .execute(forget)
         .map_err(retention_text)?;
     let after = harness.request("widen scope")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(after)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !response.candidates.is_empty() {
         return Err("forgotten source returned from a warm index".to_owned());
     }
@@ -926,14 +925,14 @@ fn extracted_3() -> Result<(), String> {
 fn extracted_2() -> Result<(), String> {
     let mut harness = Harness::new()?;
     let warm = harness.request("SQLite")?;
-    let first = mneme_recall::RecallService::new(&mut harness.workspace)
+    let first = mneme_recall::Service::new(&mut harness.workspace)
         .recall(warm)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if first.candidates.is_empty() {
         return Err("pre-forget recall returned no candidates".to_owned());
     }
     let historical_revision = harness.workspace.current_revision().map_err(store_text)?;
-    let forget = mneme_retention::RetentionRequest {
+    let forget = mneme_retention::Request {
         actor: "evaluation-runner".to_owned(),
         scope: scope(),
         base_revision: historical_revision,
@@ -941,14 +940,14 @@ fn extracted_2() -> Result<(), String> {
         operation: mneme_retention::OperationKind::Forget,
         selector: mneme_retention::Selector::Source(rid(0x20)),
         effective: None,
-        policy: mneme_retention::RetentionPolicy {
+        policy: mneme_retention::Policy {
             version: mneme_retention::POLICY_VERSION.to_owned(),
             retain_assertion_after_prune: true,
             block_content_replay: true,
             retain_withdrawn_evidence_metadata: true,
         },
     };
-    mneme_retention::Retention::new(&mut harness.workspace)
+    mneme_retention::Engine::new(&mut harness.workspace)
         .execute(forget)
         .map_err(retention_text)?;
     let forgotten_generation = harness
@@ -987,9 +986,9 @@ fn forgotten_rebuild_check(
     forgotten_generation: u64,
 ) -> Result<(), String> {
     let current = harness.request("SQLite")?;
-    let current = mneme_recall::RecallService::new(&mut harness.workspace)
+    let current = mneme_recall::Service::new(&mut harness.workspace)
         .recall(current)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !current.candidates.is_empty()
         || current.context.eligibility_generation != forgotten_generation
     {
@@ -998,9 +997,9 @@ fn forgotten_rebuild_check(
     let mut historical = harness.request("SQLite")?;
     historical.revision = historical_revision;
     historical.allow_stale = true;
-    let historical = mneme_recall::RecallService::new(&mut harness.workspace)
+    let historical = mneme_recall::Service::new(&mut harness.workspace)
         .recall(historical)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     if !historical.candidates.is_empty()
         || historical.context.eligibility_generation != forgotten_generation
     {
@@ -1011,7 +1010,7 @@ fn forgotten_rebuild_check(
 
 fn extracted_1() -> Result<(), String> {
     let mut harness = Harness::new()?;
-    let request = mneme_retention::RetentionRequest {
+    let request = mneme_retention::Request {
         actor: "evaluation-runner".to_owned(),
         scope: scope(),
         base_revision: harness.workspace.current_revision().map_err(store_text)?,
@@ -1019,20 +1018,20 @@ fn extracted_1() -> Result<(), String> {
         operation: mneme_retention::OperationKind::SourcePruning,
         selector: mneme_retention::Selector::Source(rid(0x20)),
         effective: None,
-        policy: mneme_retention::RetentionPolicy {
+        policy: mneme_retention::Policy {
             version: mneme_retention::POLICY_VERSION.to_owned(),
             retain_assertion_after_prune: true,
             block_content_replay: true,
             retain_withdrawn_evidence_metadata: true,
         },
     };
-    mneme_retention::Retention::new(&mut harness.workspace)
+    mneme_retention::Engine::new(&mut harness.workspace)
         .execute(request)
         .map_err(retention_text)?;
     let request = harness.request("SQLite")?;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let claim = response
         .candidates
         .iter()
@@ -1153,9 +1152,9 @@ fn historical_status_check(
 ) -> Result<(), String> {
     let mut request = harness.request("legacy-value")?;
     request.temporal = mneme_recall::TemporalMode::Historical;
-    let response = mneme_recall::RecallService::new(&mut harness.workspace)
+    let response = mneme_recall::Service::new(&mut harness.workspace)
         .recall(request)
-        .map_err(recall_text)?;
+        .map_err(response_text)?;
     let candidate = response
         .candidates
         .iter()
@@ -1171,30 +1170,30 @@ fn historical_status_check(
     Ok(())
 }
 
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     error.to_string()
 }
 
-fn memory_text(error: mneme_memory::MemoryError) -> String {
+fn memory_text(error: mneme_memory::EvidenceError) -> String {
     error.to_string()
 }
 
-fn recall_text(error: mneme_recall::RecallError) -> String {
+fn response_text(error: mneme_recall::QueryError) -> String {
     error.to_string()
 }
 
-fn retention_text(error: mneme_retention::RetentionError) -> String {
+fn retention_text(error: mneme_retention::PolicyError) -> String {
     error.to_string()
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -1203,7 +1202,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
@@ -1211,8 +1210,8 @@ fn load_and_run(
 /// Lexical/raw-episode baseline.
 pub fn lexical(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1225,8 +1224,8 @@ pub fn lexical(
 /// Fusion, structured candidates, and ancestry.
 pub fn fusion(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1239,8 +1238,8 @@ pub fn fusion(
 /// Context budgets, data boundaries, and interruption.
 pub fn budget(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -1253,8 +1252,8 @@ pub fn budget(
 /// Scope, revision, erasure, and historical status.
 pub fn scope_suite(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

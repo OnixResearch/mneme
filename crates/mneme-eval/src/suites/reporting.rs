@@ -1,27 +1,27 @@
 //! Machine-readable and human report gates, metrics, budgets, and latency.
-#![allow(path_segment_repetition)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
+// Octet structural exception: domain-qualified names and macro-only imports are intentional
 
-fn failed_report() -> crate::report::Report {
-    let cases = vec![crate::report::CaseOutcome::failed(
+fn failed_report() -> crate::summary::Report {
+    let cases = vec![crate::summary::CaseOutcome::failed(
         "reader-answer",
         "reader answered WAL; expected SQLite",
     )];
     let suite =
-        crate::report::SuiteOutcome::from_cases("evaluation/harness", "memory-evaluation", cases);
-    let totals = crate::report::Totals {
+        crate::summary::SuiteOutcome::from_cases("evaluation/harness", "memory-evaluation", cases);
+    let totals = crate::summary::Totals {
         failed: 1,
-        ..crate::report::Totals::default()
+        ..crate::summary::Totals::default()
     };
-    let capability = crate::report::CapabilityOutcome {
+    let capability = crate::summary::CapabilityOutcome {
         capability: "memory-evaluation".to_owned(),
         change: "add-memory-evaluation".to_owned(),
-        status: crate::report::Status::Failed,
+        status: crate::summary::Status::Failed,
         suites: vec!["evaluation/harness".to_owned()],
         detail: Some("suite evaluation/harness is failed".to_owned()),
     };
-    crate::report::Report {
-        format: crate::report::REPORT_FORMAT.to_owned(),
-        version: crate::report::REPORT_VERSION,
+    crate::summary::Report {
+        format: crate::summary::REPORT_FORMAT.to_owned(),
+        version: crate::summary::REPORT_VERSION,
         fixture_schema_version: 1,
         generated_at: None,
         capabilities: vec![capability.clone()],
@@ -29,9 +29,9 @@ fn failed_report() -> crate::report::Report {
         totals,
         satisfied: false,
         reasons: vec!["memory-evaluation: failed".to_owned()],
-        correctness_gates: vec![crate::report::GateResult {
+        correctness_gates: vec![crate::summary::GateResult {
             name: "capability:memory-evaluation".to_owned(),
-            status: crate::report::Status::Failed,
+            status: crate::summary::Status::Failed,
             detail: capability.detail,
         }],
         quality_metrics: Vec::new(),
@@ -40,31 +40,31 @@ fn failed_report() -> crate::report::Report {
     }
 }
 
-fn incomplete_report() -> crate::report::Report {
-    crate::report::Report {
-        format: crate::report::REPORT_FORMAT.to_owned(),
-        version: crate::report::REPORT_VERSION,
+fn incomplete_report() -> crate::summary::Report {
+    crate::summary::Report {
+        format: crate::summary::REPORT_FORMAT.to_owned(),
+        version: crate::summary::REPORT_VERSION,
         fixture_schema_version: 1,
         generated_at: None,
-        capabilities: vec![crate::report::CapabilityOutcome {
+        capabilities: vec![crate::summary::CapabilityOutcome {
             capability: "memory-evaluation".to_owned(),
             change: "add-memory-evaluation".to_owned(),
-            status: crate::report::Status::Unimplemented,
+            status: crate::summary::Status::Unimplemented,
             suites: vec!["evaluation/reporting".to_owned()],
-            detail: Some("suite evaluation/reporting is unimplemented".to_owned()),
+            detail: Some("suite evaluation/render is unimplemented".to_owned()),
         }],
-        suites: vec![crate::report::SuiteOutcome::unimplemented(
+        suites: vec![crate::summary::SuiteOutcome::unimplemented(
             "evaluation/reporting",
             "memory-evaluation",
             "no implemented runner",
         )],
-        totals: crate::report::Totals::default(),
+        totals: crate::summary::Totals::default(),
         satisfied: false,
         reasons: vec!["memory-evaluation: unimplemented".to_owned()],
-        correctness_gates: vec![crate::report::GateResult {
+        correctness_gates: vec![crate::summary::GateResult {
             name: "capability:memory-evaluation".to_owned(),
-            status: crate::report::Status::Unimplemented,
-            detail: Some("suite evaluation/reporting is unimplemented".to_owned()),
+            status: crate::summary::Status::Unimplemented,
+            detail: Some("suite evaluation/render is unimplemented".to_owned()),
         }],
         quality_metrics: Vec::new(),
         budgets: Vec::new(),
@@ -72,34 +72,34 @@ fn incomplete_report() -> crate::report::Report {
     }
 }
 
-fn passing_report() -> crate::report::Report {
-    let suite = crate::report::SuiteOutcome::from_cases(
+fn passing_report() -> crate::summary::Report {
+    let suite = crate::summary::SuiteOutcome::from_cases(
         "evaluation/reporting",
         "memory-evaluation",
-        vec![crate::report::CaseOutcome::passed("gate")],
+        vec![crate::summary::CaseOutcome::passed("gate")],
     );
-    crate::report::Report {
-        format: crate::report::REPORT_FORMAT.to_owned(),
-        version: crate::report::REPORT_VERSION,
+    crate::summary::Report {
+        format: crate::summary::REPORT_FORMAT.to_owned(),
+        version: crate::summary::REPORT_VERSION,
         fixture_schema_version: 1,
         generated_at: None,
-        capabilities: vec![crate::report::CapabilityOutcome {
+        capabilities: vec![crate::summary::CapabilityOutcome {
             capability: "memory-evaluation".to_owned(),
             change: "add-memory-evaluation".to_owned(),
-            status: crate::report::Status::Passed,
+            status: crate::summary::Status::Passed,
             suites: vec!["evaluation/reporting".to_owned()],
             detail: None,
         }],
         suites: vec![suite],
-        totals: crate::report::Totals {
+        totals: crate::summary::Totals {
             passed: 1,
-            ..crate::report::Totals::default()
+            ..crate::summary::Totals::default()
         },
         satisfied: true,
         reasons: Vec::new(),
-        correctness_gates: vec![crate::report::GateResult {
+        correctness_gates: vec![crate::summary::GateResult {
             name: "capability:memory-evaluation".to_owned(),
-            status: crate::report::Status::Passed,
+            status: crate::summary::Status::Passed,
             detail: None,
         }],
         quality_metrics: Vec::new(),
@@ -108,42 +108,40 @@ fn passing_report() -> crate::report::Report {
     }
 }
 
-fn run_case(case: &crate::fixture::Case) -> Result<(), String> {
+fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "machine-and-human-report-retain-gates-failures-metrics" => report_retains(),
         "incomplete-run-is-not-a-passing-milestone" => incomplete_not_pass(),
         "single-latency-sample-withholds-percentiles" => single_latency(),
         "sampled-latency-reports-sample-count" => sampled_latency(),
         "exceeded-budget-blocks-satisfaction" => exceeded_budget(),
-        other => Err(format!(
-            "unknown evaluation/reporting expectation {other:?}"
-        )),
+        other => Err(format!("unknown evaluation/render expectation {other:?}")),
     }
 }
 
 fn report_retains() -> Result<(), String> {
     let report = failed_report().with_metrics(
-        vec![crate::report::QualityMetric {
+        vec![crate::summary::QualityMetric {
             name: "recall-at-k".to_owned(),
             value: 0.75,
             unit: "ratio".to_owned(),
             samples: 4,
         }],
         vec![
-            crate::report::BudgetUsage {
+            crate::summary::BudgetUsage {
                 name: "context".to_owned(),
                 used: 2048,
                 limit: 4096,
                 unit: "bytes".to_owned(),
             },
-            crate::report::BudgetUsage {
+            crate::summary::BudgetUsage {
                 name: "cost".to_owned(),
                 used: 1200,
                 limit: 2000,
                 unit: "micro-usd".to_owned(),
             },
         ],
-        vec![crate::report::LatencySummary::from_samples(
+        vec![crate::summary::Latency::from_samples(
             "read",
             &[10, 20, 30, 40],
         )],
@@ -228,7 +226,7 @@ fn incomplete_not_pass() -> Result<(), String> {
 }
 
 fn single_latency() -> Result<(), String> {
-    let latency = crate::report::LatencySummary::from_samples("read", &[7]);
+    let latency = crate::summary::Latency::from_samples("read", &[7]);
     if latency.samples != 1
         || latency.min_ms != Some(7)
         || latency.max_ms != Some(7)
@@ -251,7 +249,7 @@ fn sampled_latency() -> Result<(), String> {
     const P50_MS: u64 = 20;
     const P95_MS: u64 = 40;
     let samples = [10, 20, 30, 40];
-    let latency = crate::report::LatencySummary::from_samples("read", &samples);
+    let latency = crate::summary::Latency::from_samples("read", &samples);
     if latency.samples != SAMPLE_COUNT
         || latency.total_ms != TOTAL_MS
         || latency.p50_ms != Some(P50_MS)
@@ -270,7 +268,7 @@ fn sampled_latency() -> Result<(), String> {
 fn exceeded_budget() -> Result<(), String> {
     let report = passing_report().with_metrics(
         Vec::new(),
-        vec![crate::report::BudgetUsage {
+        vec![crate::summary::BudgetUsage {
             name: "context".to_owned(),
             used: 5000,
             limit: 4096,
@@ -284,7 +282,7 @@ fn exceeded_budget() -> Result<(), String> {
             .iter()
             .any(|reason| reason.contains("budget context exceeded"))
         || !report.correctness_gates.iter().any(|gate| {
-            gate.name == "budget:context" && gate.status == crate::report::Status::Failed
+            gate.name == "budget:context" && gate.status == crate::summary::Status::Failed
         })
     {
         return Err(format!(
@@ -303,8 +301,8 @@ fn exceeded_budget() -> Result<(), String> {
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -313,7 +311,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run_case(&case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         "evaluation/reporting",
         "memory-evaluation",
         outcomes,
@@ -321,9 +319,9 @@ fn load_and_run(
 }
 
 /// Report gates, metrics, budgets, latency, and honesty suite.
-pub fn reporting(
+pub fn render(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures)
 }

@@ -1,4 +1,4 @@
-//! Memory inspection commands: explanations, beliefs, conflicts, and lineage.
+//! Engine inspection commands: explanations, beliefs, conflicts, and lineage.
 
 /// Execute one memory inspection command.
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
@@ -60,9 +60,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         crate::MemoryCmd::RetentionCancel { root, operation } => {
             run_retention_cancel(root, operation)
         }
-        crate::MemoryCmd::RetentionAudit { root, operation } => {
-            run_retention_audit(root, operation)
-        }
+        crate::MemoryCmd::Audit { root, operation } => run_retention_audit(root, operation),
     }
 }
 
@@ -73,7 +71,7 @@ fn run_explain(
     max_excerpt_bytes: usize,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let memory = mneme_memory::Memory::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace);
     let assertion = parse_record(&assertion)?;
     let explanation = memory
         .explain(
@@ -130,7 +128,7 @@ fn run_beliefs(
             include_disputed: include.disputed,
         },
     )?;
-    let memory = mneme_memory::Memory::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace);
     let beliefs = memory.beliefs(&view).map_err(memory_error)?;
     print(&serde_json::json!({
         "revision": view_revision(&memory)?,
@@ -154,7 +152,7 @@ fn run_conflicts(
             include_disputed: true,
         },
     )?;
-    let memory = mneme_memory::Memory::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace);
     let conflicts = memory.conflicts(&view).map_err(memory_error)?;
     print(&serde_json::json!({
         "conflicts": conflicts.iter().map(|conflict| serde_json::json!({
@@ -171,7 +169,7 @@ fn run_corroboration(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
     let assertion = parse_record(&assertion)?;
-    let memory = mneme_memory::Memory::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace);
     let corroboration = memory
         .view()
         .map_err(memory_error)?
@@ -186,7 +184,7 @@ fn run_revisions(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
     let record = parse_record(&record)?;
-    let memory = mneme_memory::Memory::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace);
     let revisions = memory.revisions(record).map_err(memory_error)?;
     let mut entries = Vec::with_capacity(revisions.len());
     for envelope in revisions {
@@ -243,7 +241,7 @@ fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliE
         .map(|text| mneme_core::Timestamp::parse(&text))
         .transpose()
         .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-    let request = mneme_retention::RetentionRequest {
+    let request = mneme_retention::Request {
         actor,
         scope,
         base_revision: workspace.current_revision().map_err(store_error)?,
@@ -251,14 +249,14 @@ fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliE
         operation,
         selector,
         effective,
-        policy: mneme_retention::RetentionPolicy {
+        policy: mneme_retention::Policy {
             version: mneme_retention::POLICY_VERSION.to_owned(),
             retain_assertion_after_prune: true,
             block_content_replay: true,
             retain_withdrawn_evidence_metadata: true,
         },
     };
-    let mut retention = mneme_retention::Retention::new(&mut workspace);
+    let mut retention = mneme_retention::Engine::new(&mut workspace);
     if dry_run {
         let plan = retention.plan(request).map_err(retention_error)?;
         print(&plan_json(&plan))
@@ -296,7 +294,7 @@ fn run_retention_resume(
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let mut retention = mneme_retention::Retention::new(&mut workspace);
+    let mut retention = mneme_retention::Engine::new(&mut workspace);
     let result = retention.resume(&operation).map_err(retention_error)?;
     print(&result_json(&result))
 }
@@ -306,7 +304,7 @@ fn run_retention_cancel(
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let mut retention = mneme_retention::Retention::new(&mut workspace);
+    let mut retention = mneme_retention::Engine::new(&mut workspace);
     let result = retention.cancel(&operation).map_err(retention_error)?;
     print(&result_json(&result))
 }
@@ -316,7 +314,7 @@ fn run_retention_audit(
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let retention = mneme_retention::Retention::new(&mut workspace);
+    let retention = mneme_retention::Engine::new(&mut workspace);
     let audit = retention.audit(&operation).map_err(retention_error)?;
     print(&audit_json(&audit))
 }
@@ -429,7 +427,7 @@ fn hex_nibble(byte: u8) -> Result<u8, crate::CliError> {
     }
 }
 
-fn plan_json(plan: &mneme_retention::RetentionPlan) -> serde_json::Value {
+fn plan_json(plan: &mneme_retention::Plan) -> serde_json::Value {
     serde_json::json!({
         "operationId": plan.operation_id,
         "operationKind": plan.commit.operation_kind,
@@ -464,7 +462,7 @@ fn plan_json(plan: &mneme_retention::RetentionPlan) -> serde_json::Value {
     })
 }
 
-fn result_json(result: &mneme_retention::RetentionResult) -> serde_json::Value {
+fn result_json(result: &mneme_retention::Outcome) -> serde_json::Value {
     serde_json::json!({
         "operationId": result.operation_id,
         "operationKind": result.operation_kind,
@@ -498,7 +496,7 @@ fn location_json(location: &mneme_store::RetentionLocationStateRecord) -> serde_
     })
 }
 
-fn audit_json(audit: &mneme_retention::RetentionAudit) -> serde_json::Value {
+fn audit_json(audit: &mneme_retention::Audit) -> serde_json::Value {
     serde_json::json!({
         "operationId": audit.operation_id,
         "operationKind": audit.operation_kind,
@@ -555,7 +553,7 @@ fn belief_view(
     })
 }
 
-fn view_revision(memory: &mneme_memory::Memory<'_>) -> Result<String, crate::CliError> {
+fn view_revision(memory: &mneme_memory::Engine<'_>) -> Result<String, crate::CliError> {
     Ok(memory.view().map_err(memory_error)?.revision().to_hex())
 }
 
@@ -621,15 +619,15 @@ fn corroboration_json(corroboration: &mneme_memory::Corroboration) -> serde_json
     })
 }
 
-fn store_error(error: mneme_store::StoreError) -> crate::CliError {
+fn store_error(error: mneme_store::Failure) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
-fn memory_error(error: mneme_memory::MemoryError) -> crate::CliError {
+fn memory_error(error: mneme_memory::EvidenceError) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
-fn retention_error(error: mneme_retention::RetentionError) -> crate::CliError {
+fn retention_error(error: mneme_retention::PolicyError) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 

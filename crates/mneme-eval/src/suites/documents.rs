@@ -57,7 +57,8 @@ impl Harness {
     }
 
     fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        mneme_store::blob::publish_working_file(self.temp.path(), path, bytes).map_err(store_text)
+        mneme_store::payload::publish_working_file(self.temp.path(), path, bytes)
+            .map_err(store_text)
     }
 
     fn request(
@@ -101,7 +102,7 @@ impl Harness {
     }
 }
 
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     error.to_string()
 }
 
@@ -109,7 +110,7 @@ fn document_text(error: mneme_doc::DocumentError) -> String {
     error.to_string()
 }
 
-fn run_import(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_import(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "exact-source-and-stable-identity" => {
             let mut harness = Harness::new()?;
@@ -167,7 +168,7 @@ fn run_import(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
     }
 }
 
-fn run_anchors(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_anchors(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "explicit-anchor-exact-span" => {
             let mut harness = Harness::new()?;
@@ -216,7 +217,7 @@ fn run_anchors(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
     }
 }
 
-fn run_preview(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_preview(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "sanitized-active-content" => {
             let mut harness = Harness::new()?;
@@ -284,7 +285,7 @@ fn run_preview(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
     }
 }
 
-fn run_conflicts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_conflicts(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "binding-conflict-and-stale-base-refused" => {
             let mut harness = Harness::new()?;
@@ -313,7 +314,7 @@ fn run_conflicts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result
             if !matches!(
                 mneme_doc::Documents::new(&mut harness.workspace).import_working_file(stale),
                 Err(mneme_doc::DocumentError::Store(
-                    mneme_store::StoreError::StaleBase { .. }
+                    mneme_store::Failure::StaleBase { .. }
                 ))
             ) {
                 return Err("stale base was not refused".to_owned());
@@ -330,11 +331,11 @@ fn run_conflicts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -343,7 +344,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
@@ -351,8 +352,8 @@ fn load_and_run(
 /// Import and exact-source suite.
 pub fn import(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -365,8 +366,8 @@ pub fn import(
 /// Anchors and extraction provenance suite.
 pub fn anchors(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -379,8 +380,8 @@ pub fn anchors(
 /// Restricted preview and include pinning suite.
 pub fn preview(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -393,8 +394,8 @@ pub fn preview(
 /// Conflict and stale-base suite.
 pub fn conflicts(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

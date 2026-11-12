@@ -234,11 +234,9 @@ fn nibble(byte: u8) -> Result<u8, crate::CliError> {
         )),
     }
 }
-fn store_error(error: mneme_store::StoreError) -> crate::CliError {
+fn store_error(error: mneme_store::Failure) -> crate::CliError {
     match error {
-        mneme_store::StoreError::Validation(diagnostics) => {
-            crate::CliError::Diagnostics(diagnostics)
-        }
+        mneme_store::Failure::Validation(diagnostics) => crate::CliError::Diagnostics(diagnostics),
         other => crate::CliError::Message(other.to_string()),
     }
 }

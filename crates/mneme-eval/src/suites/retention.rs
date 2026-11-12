@@ -176,8 +176,8 @@ impl Harness {
         operation: mneme_retention::OperationKind,
         selector: mneme_retention::Selector,
         key: &str,
-    ) -> Result<mneme_retention::RetentionRequest, String> {
-        Ok(mneme_retention::RetentionRequest {
+    ) -> Result<mneme_retention::Request, String> {
+        Ok(mneme_retention::Request {
             actor: "evaluation-runner".to_owned(),
             scope: scope(),
             base_revision: self.workspace.current_revision().map_err(store_text)?,
@@ -185,7 +185,7 @@ impl Harness {
             operation,
             selector,
             effective: None,
-            policy: mneme_retention::RetentionPolicy {
+            policy: mneme_retention::Policy {
                 version: mneme_retention::POLICY_VERSION.to_owned(),
                 retain_assertion_after_prune: true,
                 block_content_replay: true,
@@ -195,7 +195,7 @@ impl Harness {
     }
 
     fn beliefs(&mut self) -> Result<Vec<mneme_memory::AssertionView>, String> {
-        let memory = mneme_memory::Memory::new(&mut self.workspace);
+        let memory = mneme_memory::Engine::new(&mut self.workspace);
         memory
             .view()
             .map_err(|error| error.to_string())?
@@ -260,15 +260,15 @@ fn entity() -> mneme_store::RecordDraft {
     }
 }
 
-fn store_text(error: mneme_store::StoreError) -> String {
+fn store_text(error: mneme_store::Failure) -> String {
     error.to_string()
 }
 
 fn source_blob_path(root: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
-    mneme_store::blob::blob_path(root, mneme_core::ContentDigest::of_source_bytes(bytes))
+    mneme_store::payload::blob_path(root, mneme_core::ContentDigest::of_source_bytes(bytes))
 }
 
-fn run_pruning(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_pruning(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "prune-keeps-permitted-assertion" => {
             let mut harness = Harness::new()?;
@@ -280,7 +280,7 @@ fn run_pruning(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
                 "prune",
             )?;
             let result = {
-                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?
@@ -292,7 +292,7 @@ fn run_pruning(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
                 return Err("pruned source blob remains".to_owned());
             }
             {
-                let memory = mneme_memory::Memory::new(&mut harness.workspace);
+                let memory = mneme_memory::Engine::new(&mut harness.workspace);
                 let view = memory.view().map_err(|error| error.to_string())?;
                 if view
                     .source(rid(0x20))
@@ -314,7 +314,7 @@ fn run_pruning(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(
         other => Err(format!("unknown retention/pruning expectation {other:?}")),
     }
 }
-fn run_retraction(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_retraction(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "one-independent-proof-survives" => extracted_6(),
         "retraction-does-not-assert-opposite" => extracted_5(),
@@ -333,12 +333,12 @@ fn extracted_6() -> Result<(), String> {
         "withdraw-support",
     )?;
     {
-        let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+        let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
         retention
             .execute(request)
             .map_err(|error| error.to_string())?;
     }
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = memory.view().map_err(|error| error.to_string())?;
     if !view.assertion_eligible(assertion) {
         return Err("independent proof did not sustain the conclusion".to_owned());
@@ -376,12 +376,12 @@ fn extracted_5() -> Result<(), String> {
         "retract",
     )?;
     {
-        let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+        let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
         retention
             .execute(request)
             .map_err(|error| error.to_string())?;
     }
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = memory.view().map_err(|error| error.to_string())?;
     if view
         .assertion(assertion)
@@ -396,7 +396,7 @@ fn extracted_5() -> Result<(), String> {
     }
     Ok(())
 }
-fn run_forget(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_forget(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "forget-hides-source-evidence-and-assertion" => extracted_4(),
         "shared-blob-retained" => extracted_3(),
@@ -415,14 +415,15 @@ fn extracted_4() -> Result<(), String> {
         .last()
         .expect("evidence")
         .clone();
-    let evidence_path = mneme_store::blob::blob_path(harness.temp.path(), evidence.full_digest());
+    let evidence_path =
+        mneme_store::payload::blob_path(harness.temp.path(), evidence.full_digest());
     let request = harness.request(
         mneme_retention::OperationKind::Forget,
         mneme_retention::Selector::Source(rid(0x20)),
         "forget",
     )?;
     {
-        let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+        let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
         retention
             .execute(request)
             .map_err(|error| error.to_string())?;
@@ -432,7 +433,7 @@ fn extracted_4() -> Result<(), String> {
             return Err(format!("forgotten payload remains at {}", path.display()));
         }
     }
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = memory.view().map_err(|error| error.to_string())?;
     if view.source(rid(0x20)).is_ok()
         || view.evidence(rid(0x30)).is_ok()
@@ -465,7 +466,7 @@ fn extracted_3() -> Result<(), String> {
         "shared-forget",
     )?;
     let result = {
-        let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+        let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
         retention
             .execute(request)
             .map_err(|error| error.to_string())?
@@ -483,7 +484,7 @@ fn extracted_3() -> Result<(), String> {
     Ok(())
 }
 
-fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_replay(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "replay-under-new-identity-blocked" => {
             let mut harness = Harness::new()?;
@@ -494,7 +495,7 @@ fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
                 "forget-replay",
             )?;
             {
-                let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+                let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
                 retention
                     .execute(request)
                     .map_err(|error| error.to_string())?;
@@ -526,7 +527,7 @@ fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
                     retention: None,
                 })
                 .expect_err("replay must be refused");
-            if !matches!(error, mneme_store::StoreError::RetentionSuppressed { .. }) {
+            if !matches!(error, mneme_store::Failure::RetentionSuppressed { .. }) {
                 return Err(format!("unexpected replay error {error}"));
             }
             Ok(())
@@ -538,11 +539,11 @@ fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -551,7 +552,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
@@ -559,8 +560,8 @@ fn load_and_run(
 /// Source-pruning suite.
 pub fn pruning(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -573,8 +574,8 @@ pub fn pruning(
 /// Retraction and support-invalidation suite.
 pub fn retraction(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -587,8 +588,8 @@ pub fn retraction(
 /// Forget and managed-cleanup suite.
 pub fn forget(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -601,8 +602,8 @@ pub fn forget(
 /// Replay/rebuild suppression suite.
 pub fn replay(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -611,7 +612,7 @@ pub fn replay(
         run_replay,
     )
 }
-fn run_contracts(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_contracts(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "valid-time-expiry-removes-applicability" => extracted_2(),
         "ambiguous-selector-refused" => extracted_1(),
@@ -631,12 +632,12 @@ fn extracted_2() -> Result<(), String> {
     )?;
     request.effective = Some(effective);
     {
-        let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+        let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
         retention
             .execute(request)
             .map_err(|error| error.to_string())?;
     }
-    let memory = mneme_memory::Memory::new(&mut harness.workspace);
+    let memory = mneme_memory::Engine::new(&mut harness.workspace);
     let view = memory.view().map_err(|error| error.to_string())?;
     if view
         .assertion(assertion)
@@ -672,10 +673,10 @@ fn extracted_1() -> Result<(), String> {
         mneme_retention::Selector::Source(rid(0x20)),
         "ambiguous",
     )?;
-    let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+    let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
     if !matches!(
         retention.plan(request).expect_err("ambiguous"),
-        mneme_retention::RetentionError::Invalid(_)
+        mneme_retention::PolicyError::Invalid(_)
     ) {
         return Err("ambiguous selector was not refused".to_owned());
     }
@@ -696,10 +697,10 @@ fn extracted_0() -> Result<(), String> {
         "unauthorized",
     )?;
     request.scope = other_scope();
-    let mut retention = mneme_retention::Retention::new(&mut harness.workspace);
+    let mut retention = mneme_retention::Engine::new(&mut harness.workspace);
     if !matches!(
         retention.plan(request).expect_err("unauthorized"),
-        mneme_retention::RetentionError::Unauthorized
+        mneme_retention::PolicyError::Unauthorized
     ) {
         return Err("cross-scope selector was not refused".to_owned());
     }
@@ -718,8 +719,8 @@ fn extracted_0() -> Result<(), String> {
 /// Operation/selector and scope contract suite.
 pub fn contracts(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,

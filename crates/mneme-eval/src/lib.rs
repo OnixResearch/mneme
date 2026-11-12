@@ -11,30 +11,30 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-pub mod baselines;
-pub mod evaluation;
-pub mod fixture;
-pub mod history;
-pub mod report;
+pub mod cases;
+pub mod comparisons;
+pub mod interpretation;
+pub mod receipts;
 pub mod runmanifest;
 pub mod suites;
-pub mod task;
+pub mod summary;
+pub mod work;
 
-pub use fixture::{
+pub use cases::{
     Case, FixtureEntry, FixtureFile, FixtureManifest, RequiredCapabilities, RequiredCapability,
     ResolvedFixture,
 };
-pub use history::{
+pub use receipts::{
     ExpectedClaim, ExpectedEvidence, ExpectedLabel, HISTORY_FORMAT, HISTORY_SCHEMA_VERSION,
     HistoryEvent, HistorySpan, HistoryTime, SyntheticHistory, load_history,
-};
-pub use report::{
-    BudgetUsage, CapabilityOutcome, CaseOutcome, GateResult, LatencySummary, QualityMetric,
-    REPORT_FORMAT, REPORT_VERSION, Report, Status, SuiteOutcome, Totals,
 };
 pub use runmanifest::{
     BackendAdapterDescriptor, BackendAvailability, RUN_MANIFEST_FORMAT, RUN_SCHEMA_VERSION,
     ReaderDescriptor, RunManifest,
+};
+pub use summary::{
+    BudgetUsage, CapabilityOutcome, CaseOutcome, GateResult, Latency, QualityMetric, REPORT_FORMAT,
+    REPORT_VERSION, Report, Status, SuiteOutcome, Totals,
 };
 
 /// A harness infrastructure failure. Case failures are report data, not errors.
@@ -128,7 +128,7 @@ pub fn run(
     Ok(Report {
         format: REPORT_FORMAT.to_owned(),
         version: REPORT_VERSION,
-        fixture_schema_version: fixture::FIXTURE_SCHEMA_VERSION,
+        fixture_schema_version: cases::FIXTURE_SCHEMA_VERSION,
         generated_at,
         capabilities,
         suites,

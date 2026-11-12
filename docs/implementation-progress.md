@@ -2271,7 +2271,9 @@ Fourteenth pass: removed every `unbounded_collection_growth` exception by adding
 
 Fifteenth pass: removed every `too_many_parameters` exception by introducing named option structs across memory, desktop, eval, doc, datalog, recall, prolog, and store APIs. Function-length and collection-growth exceptions remain at zero. Remaining: 48 path-segment exceptions, 11 recursion exceptions, 1 macro-import exception.
 
-This is a partial burn-down, not a claim that all 72 lints are clean. The
+Final pass: removed the last structural allow tokens. All `path_segment_repetition` names were resolved by module renames and item renames; all recursion was converted to explicit work stacks or iterative traversals; the final macro import was qualified. Octet now reports 0 findings with **0 structural allow tokens**. Function-length, collection-growth, parameter-list, recursion, path-segment, and non-trait-import exceptions are all zero.
+
+This is no longer a partial burn-down., not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps
 new findings out while those are completed.

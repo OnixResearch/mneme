@@ -2,11 +2,11 @@
 
 fn load_case_history(
     root: &std::path::Path,
-    case: &crate::fixture::Case,
+    case: &crate::cases::Case,
 ) -> Result<
     (
-        crate::evaluation::StageCase,
-        crate::history::SyntheticHistory,
+        crate::interpretation::StageCase,
+        crate::receipts::SyntheticHistory,
     ),
     String,
 > {
@@ -14,17 +14,17 @@ fn load_case_history(
         .value
         .as_ref()
         .ok_or_else(|| format!("fixture case {} is missing value", case.id))?;
-    let spec: crate::evaluation::StageCase = serde_json::from_value(value.clone())
+    let spec: crate::interpretation::StageCase = serde_json::from_value(value.clone())
         .map_err(|error| format!("fixture case {} has invalid stage spec: {error}", case.id))?;
     let path = crate::suites::checked_path(root, &spec.history_file)?;
-    let history = crate::history::load_history(&path)
+    let history = crate::receipts::load_history(&path)
         .map_err(|error| format!("fixture case {} history: {error}", case.id))?;
     Ok((spec, history))
 }
 
-fn run_case(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_case(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let (spec, history) = load_case_history(root, case)?;
-    let evaluation = crate::evaluation::evaluate_case(&history, &spec)?;
+    let evaluation = crate::interpretation::evaluate_case(&history, &spec)?;
     match case.expect.as_str() {
         "retrieval-miss-attribution" => retrieval_miss(&evaluation),
         "reader-failure-attribution" => reader_failure(&evaluation),
@@ -36,16 +36,16 @@ fn run_case(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), S
     }
 }
 
-fn retrieval_miss(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), String> {
+fn retrieval_miss(evaluation: &crate::interpretation::CaseEvaluation) -> Result<(), String> {
     require_status(
         "extraction",
         evaluation.extraction.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     require_status(
         "retrieval",
         evaluation.retrieval.stage.status,
-        crate::evaluation::StageStatus::Failed,
+        crate::interpretation::StageStatus::Failed,
     )?;
     if !evaluation.retrieval.missed.contains("claim-storage") {
         return Err(format!(
@@ -56,7 +56,7 @@ fn retrieval_miss(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), 
     require_status(
         "reading",
         evaluation.reading.stage.status,
-        crate::evaluation::StageStatus::Unscored,
+        crate::interpretation::StageStatus::Unscored,
     )?;
     if evaluation.reading.scored
         || !evaluation
@@ -78,7 +78,7 @@ fn retrieval_miss(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), 
     require_status(
         "oracle reading",
         oracle.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     if evaluation.oracle_context.is_empty() {
         return Err("oracle context is empty".to_owned());
@@ -86,21 +86,21 @@ fn retrieval_miss(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), 
     Ok(())
 }
 
-fn reader_failure(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), String> {
+fn reader_failure(evaluation: &crate::interpretation::CaseEvaluation) -> Result<(), String> {
     require_status(
         "extraction",
         evaluation.extraction.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     require_status(
         "retrieval",
         evaluation.retrieval.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     require_status(
         "reading",
         evaluation.reading.stage.status,
-        crate::evaluation::StageStatus::Failed,
+        crate::interpretation::StageStatus::Failed,
     )?;
     if evaluation.reading.answer_correct {
         return Err("wrong reader answer was scored correct".to_owned());
@@ -112,7 +112,7 @@ fn reader_failure(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), 
     require_status(
         "oracle reading",
         oracle.stage.status,
-        crate::evaluation::StageStatus::Failed,
+        crate::interpretation::StageStatus::Failed,
     )?;
     if !oracle.scored || oracle.answer_correct {
         return Err("oracle reading did not expose the wrong answer".to_owned());
@@ -120,16 +120,16 @@ fn reader_failure(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), 
     Ok(())
 }
 
-fn citation_span(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), String> {
+fn citation_span(evaluation: &crate::interpretation::CaseEvaluation) -> Result<(), String> {
     require_status(
         "retrieval",
         evaluation.retrieval.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     require_status(
         "reading",
         evaluation.reading.stage.status,
-        crate::evaluation::StageStatus::Failed,
+        crate::interpretation::StageStatus::Failed,
     )?;
     if !evaluation.reading.answer_correct || evaluation.reading.citations_valid {
         return Err(format!(
@@ -144,21 +144,21 @@ fn citation_span(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), S
     require_status(
         "oracle reading",
         oracle.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     Ok(())
 }
 
-fn citation_byte(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), String> {
+fn citation_byte(evaluation: &crate::interpretation::CaseEvaluation) -> Result<(), String> {
     require_status(
         "retrieval",
         evaluation.retrieval.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     require_status(
         "reading",
         evaluation.reading.stage.status,
-        crate::evaluation::StageStatus::Failed,
+        crate::interpretation::StageStatus::Failed,
     )?;
     if !evaluation.reading.answer_correct || evaluation.reading.citations_valid {
         return Err(format!(
@@ -173,16 +173,16 @@ fn citation_byte(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), S
     require_status(
         "oracle reading",
         oracle.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     Ok(())
 }
 
-fn unknown_label(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), String> {
+fn unknown_label(evaluation: &crate::interpretation::CaseEvaluation) -> Result<(), String> {
     require_status(
         "reading",
         evaluation.reading.stage.status,
-        crate::evaluation::StageStatus::Unscored,
+        crate::interpretation::StageStatus::Unscored,
     )?;
     if evaluation.reading.scored {
         return Err("unknown label was scored".to_owned());
@@ -194,16 +194,16 @@ fn unknown_label(evaluation: &crate::evaluation::CaseEvaluation) -> Result<(), S
     require_status(
         "oracle reading",
         oracle.stage.status,
-        crate::evaluation::StageStatus::Unscored,
+        crate::interpretation::StageStatus::Unscored,
     )?;
     Ok(())
 }
 
-fn extraction_evidence(evaluation: crate::evaluation::CaseEvaluation) -> Result<(), String> {
+fn extraction_evidence(evaluation: crate::interpretation::CaseEvaluation) -> Result<(), String> {
     require_status(
         "extraction",
         evaluation.extraction.stage.status,
-        crate::evaluation::StageStatus::Failed,
+        crate::interpretation::StageStatus::Failed,
     )?;
     if evaluation.extraction.invalid.is_empty() {
         return Err("invalid extraction evidence was not reported".to_owned());
@@ -211,20 +211,20 @@ fn extraction_evidence(evaluation: crate::evaluation::CaseEvaluation) -> Result<
     require_status(
         "retrieval",
         evaluation.retrieval.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     require_status(
         "reading",
         evaluation.reading.stage.status,
-        crate::evaluation::StageStatus::Passed,
+        crate::interpretation::StageStatus::Passed,
     )?;
     Ok(())
 }
 
 fn require_status(
     stage: &str,
-    actual: crate::evaluation::StageStatus,
-    expected: crate::evaluation::StageStatus,
+    actual: crate::interpretation::StageStatus,
+    expected: crate::interpretation::StageStatus,
 ) -> Result<(), String> {
     if actual != expected {
         return Err(format!("{stage} is {actual:?}, expected {expected:?}"));
@@ -235,8 +235,8 @@ fn require_status(
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -245,7 +245,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run_case(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         "evaluation/harness",
         "memory-evaluation",
         outcomes,
@@ -255,7 +255,7 @@ fn load_and_run(
 /// Extraction, retrieval, reading, and oracle-evidence suite.
 pub fn harness(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(root, fixtures)
 }

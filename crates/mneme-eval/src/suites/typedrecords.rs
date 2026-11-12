@@ -8,11 +8,11 @@
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
+    fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::fixture::Case) -> Result<(), String>,
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
@@ -21,7 +21,7 @@ fn load_and_run(
             outcomes.push(crate::suites::finish(&case, run(root, &case)));
         }
     }
-    Ok(crate::report::SuiteOutcome::from_cases(
+    Ok(crate::summary::SuiteOutcome::from_cases(
         suite, capability, outcomes,
     ))
 }
@@ -29,8 +29,8 @@ fn load_and_run(
 /// Schema and transport fixtures.
 pub fn transport(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -40,7 +40,7 @@ pub fn transport(
     )
 }
 
-fn run_transport(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_transport(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "roundtrip" => {
             let json = crate::suites::required(case.value.as_ref(), "value", case)?;
@@ -111,8 +111,8 @@ fn run_transport(_root: &std::path::Path, case: &crate::fixture::Case) -> Result
 /// Record schema fixtures.
 pub fn schema(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -122,7 +122,7 @@ pub fn schema(
     )
 }
 
-fn run_schema(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_schema(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     let values = crate::suites::resolve_values(
         root,
         case.records.as_ref(),
@@ -179,8 +179,8 @@ fn run_schema(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(),
 /// Stable identity fixtures.
 pub fn identity(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -190,7 +190,7 @@ pub fn identity(
     )
 }
 
-fn run_identity(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_identity(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "distinct-identities" => distinct_identities(root, case),
         "preserves-identity" => preserves_identity(root, case),
@@ -298,8 +298,8 @@ fn invalid_record(root: &std::path::Path, case: &crate::Case) -> Result<(), Stri
 /// Canonical encoding and digest fixtures.
 pub fn canonical(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -309,7 +309,7 @@ pub fn canonical(
     )
 }
 
-fn run_canonical(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_canonical(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "same-canonical-bytes" | "different-canonical-bytes" => {
             let left = crate::suites::resolve_value(
@@ -374,8 +374,8 @@ fn run_canonical(root: &std::path::Path, case: &crate::fixture::Case) -> Result<
 /// Schema evolution fixtures.
 pub fn evolution(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -385,7 +385,7 @@ pub fn evolution(
     )
 }
 
-fn run_evolution(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_evolution(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "extension-retained" => extension_retained(root, case),
         "editor-refuses" => editor_refuses(root, case),
@@ -490,7 +490,7 @@ fn migration_fails(root: &std::path::Path, case: &crate::Case) -> Result<(), Str
     let target_revision = target_revision(case)?;
     let recorded = next_recorded(&record);
     let registry = mneme_core::fixtures::synthetic_v2_registry();
-    let migration = mneme_core::migration::Migration::new(
+    let migration = mneme_core::upgrade::Migration::new(
         "fixture-migration",
         1,
         case.target_version,
@@ -511,7 +511,7 @@ fn migration_fails(root: &std::path::Path, case: &crate::Case) -> Result<(), Str
     }
 }
 
-fn target_revision(case: &crate::fixture::Case) -> Result<mneme_core::RevisionId, String> {
+fn target_revision(case: &crate::cases::Case) -> Result<mneme_core::RevisionId, String> {
     case.target_revision
         .as_deref()
         .ok_or_else(|| "target revision is missing".to_owned())
@@ -528,8 +528,8 @@ fn next_recorded(record: &mneme_core::RecordEnvelope) -> mneme_core::RecordedTim
 /// Time and scope fixtures.
 pub fn time(
     root: &std::path::Path,
-    fixtures: &[crate::fixture::ResolvedFixture],
-) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(
         root,
         fixtures,
@@ -539,7 +539,7 @@ pub fn time(
     )
 }
 
-fn run_time(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {
+fn run_time(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
     match case.expect.as_str() {
         "unknown-validity-retained" => {
             let json = crate::suites::required(case.value.as_ref(), "value", case)?;

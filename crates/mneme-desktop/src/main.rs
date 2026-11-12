@@ -2,30 +2,6 @@
 //!
 //! The application owns drafts and presentation. Canonical source and entity
 //! state remain in the Mneme workspace coordinator.
-#![allow(unknown_lints, non_trait_imports)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
-
-use std::path::PathBuf;
-use std::time::Duration;
-
-use iced::widget::{
-    button, column, container, operation, rich_text, row, scrollable, space, text, text_editor,
-    text_input,
-};
-use iced::{Element, Font, Length, Task};
-use mneme_core::{RecordId, ScopeClass, ScopeId, ValidTime, Value};
-use mneme_desktop::design;
-use mneme_desktop::model::{
-    CheckpointInspection, CheckpointSummary, ClaimInspector, GRAPH_DEFAULT_DEPTH,
-    GRAPH_DEFAULT_EDGES, GRAPH_DEFAULT_NODES, GraphPage, GraphQuery, PropertyControl, RecallRunner,
-    RecallSession, Selection, TABLE_DEFAULT_LIMIT, TableFilter, TablePage, TableQuery, TableSort,
-    UiError, UiIntent, WorkspaceController, property_text, selection_label,
-};
-use mneme_desktop::notes::{
-    LinkProblem, NoteLink, NoteLinks, NoteSearch, NoteSummary, SEARCH_RESULT_LIMIT, Vault,
-    is_archived_path, normalize_link_target, resolve_note,
-};
-use mneme_desktop::preview::{self, AdmonitionKind, Block, ListKind, PREVIEW_SOURCE_LIMIT, Span};
-use mneme_recall::RecallResponse;
 
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
 const FOCUS_NOTE_FILTER: &str = "mneme.focus.note-filter";
@@ -80,7 +56,7 @@ impl FocusTarget {
 enum ContextTab {
     Links,
     Properties,
-    Memory,
+    Engine,
 }
 
 const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>    Workspace root (default: $MNEME_WORKSPACE,\n                            $XDG_DATA_HOME/mneme, ~/.local/share/mneme)\n      --scope <SCOPE>      Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>      Open one document by canonical record ID\n  -h, --help               Print this help\n  -V, --version            Print version\n";
@@ -110,10 +86,10 @@ fn main() -> iced::Result {
     iced::application(move || State::new(config.clone()), update, view)
         .title("Mneme")
         .theme(|state: &State| {
-            design::theme(if state.dark {
-                design::ThemeMode::Dark
+            mneme_desktop::design::theme(if state.dark {
+                mneme_desktop::design::ThemeMode::Dark
             } else {
-                design::ThemeMode::Light
+                mneme_desktop::design::ThemeMode::Light
             })
         })
         .window_size((1360.0, 860.0))
@@ -123,7 +99,7 @@ fn main() -> iced::Result {
 
 #[allow(unknown_lints, ambient_env)] // process argument boundary for the launcher
 fn parse_args() -> Result<Startup, String> {
-    let mut workspace: Option<PathBuf> = None;
+    let mut workspace: Option<std::path::PathBuf> = None;
     let mut scope = "user:default".to_owned();
     let mut document: Option<String> = None;
     let mut arguments = std::env::args().skip(1);
@@ -146,7 +122,7 @@ fn parse_args() -> Result<Startup, String> {
         match name {
             "-h" | "--help" => return Ok(Startup::Help),
             "-V" | "--version" => return Ok(Startup::Version),
-            "--workspace" => workspace = Some(PathBuf::from(take_value("--workspace")?)),
+            "--workspace" => workspace = Some(std::path::PathBuf::from(take_value("--workspace")?)),
             "--scope" => scope = take_value("--scope")?,
             "--document" => document = Some(take_value("--document")?),
             other => return Err(format!("unknown argument {other:?}")),
@@ -166,23 +142,23 @@ fn parse_args() -> Result<Startup, String> {
 
 fn subscription(_state: &State) -> iced::Subscription<Message> {
     iced::Subscription::batch([
-        iced::time::every(Duration::from_secs(2)).map(|_| Message::Revalidate),
+        iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate),
         iced::keyboard::listen().map(Message::Keyboard),
     ])
 }
 
 #[derive(Clone, Debug)]
 struct Config {
-    workspace: PathBuf,
-    scope: ScopeId,
-    document: Option<RecordId>,
+    workspace: std::path::PathBuf,
+    scope: mneme_core::ScopeId,
+    document: Option<mneme_core::RecordId>,
 }
 
 struct State {
     dark: bool,
     vault_created: bool,
-    vault: Option<Vault>,
-    notes: Vec<NoteSummary>,
+    vault: Option<mneme_desktop::notes::Vault>,
+    notes: Vec<mneme_desktop::notes::NoteSummary>,
     notes_total: usize,
     notes_truncated: bool,
     notes_message: String,
@@ -193,41 +169,41 @@ struct State {
     rename_title: String,
     rename_path: String,
     settings_message: String,
-    search: Option<NoteSearch>,
+    search: Option<mneme_desktop::notes::NoteSearch>,
     search_message: String,
-    controller: Option<WorkspaceController>,
-    editor: text_editor::Content,
-    preview: Vec<Block>,
+    controller: Option<mneme_desktop::model::WorkspaceController>,
+    editor: iced::widget::text_editor::Content,
+    preview: Vec<mneme_desktop::preview::Block>,
     preview_limited: bool,
     show_preview: bool,
-    links: Option<NoteLinks>,
+    links: Option<mneme_desktop::notes::NoteLinks>,
     links_message: String,
     context_tab: ContextTab,
     property_name: String,
     property_value: String,
-    table: Option<TablePage>,
+    table: Option<mneme_desktop::model::TablePage>,
     table_filter: String,
-    table_sort: Option<TableSort>,
+    table_sort: Option<mneme_desktop::model::TableSort>,
     table_offset: usize,
     table_limit: usize,
-    table_selection: Option<(RecordId, String)>,
+    table_selection: Option<(mneme_core::RecordId, String)>,
     table_value: String,
     table_message: String,
-    graph: Option<GraphPage>,
+    graph: Option<mneme_desktop::model::GraphPage>,
     graph_selection: Option<GraphSelection>,
     graph_message: String,
     graph_filter: String,
     focus_status: String,
     focus_return: Option<FocusTarget>,
-    claim_inspector: Option<ClaimInspector>,
+    claim_inspector: Option<mneme_desktop::model::ClaimInspector>,
     claim_message: String,
     proposal_rationale: String,
     proposal_message: String,
-    checkpoints: Vec<CheckpointSummary>,
-    checkpoint: Option<CheckpointInspection>,
+    checkpoints: Vec<mneme_desktop::model::CheckpointSummary>,
+    checkpoint: Option<mneme_desktop::model::CheckpointInspection>,
     checkpoint_message: String,
-    recall: RecallSession,
-    recall_runner: Option<RecallRunner>,
+    recall: mneme_desktop::model::RecallSession,
+    recall_runner: Option<mneme_desktop::model::RecallRunner>,
     recall_query: String,
     recall_message: String,
     message: String,
@@ -253,7 +229,7 @@ impl Default for State {
             search: None,
             search_message: String::new(),
             controller: None,
-            editor: text_editor::Content::new(),
+            editor: iced::widget::text_editor::Content::new(),
             preview: Vec::new(),
             preview_limited: false,
             show_preview: true,
@@ -266,7 +242,7 @@ impl Default for State {
             table_filter: String::new(),
             table_sort: None,
             table_offset: 0,
-            table_limit: TABLE_DEFAULT_LIMIT,
+            table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
             table_selection: None,
             table_value: String::new(),
             table_message: String::new(),
@@ -283,7 +259,7 @@ impl Default for State {
             checkpoints: Vec::new(),
             checkpoint: None,
             checkpoint_message: String::new(),
-            recall: RecallSession::new(),
+            recall: mneme_desktop::model::RecallSession::new(),
             recall_runner: None,
             recall_query: String::new(),
             recall_message: String::new(),
@@ -297,7 +273,7 @@ impl State {
         let mut state = State::default();
         let root = config.workspace;
         let is_created = !root.join(mneme_store::LEDGER_FILE).exists();
-        let vault = match Vault::ensure(&root, "desktop-user", config.scope) {
+        let vault = match mneme_desktop::notes::Vault::ensure(&root, "desktop-user", config.scope) {
             Ok(vault) => vault,
             Err(error) => {
                 state.message = format!("workspace {}: {error}", root.display());
@@ -337,7 +313,7 @@ impl State {
                 self.archived_count = listing
                     .notes
                     .iter()
-                    .filter(|note| is_archived_path(&note.path))
+                    .filter(|note| mneme_desktop::notes::is_archived_path(&note.path))
                     .count();
                 self.notes = listing.notes;
                 self.notes_total = listing.total;
@@ -364,11 +340,14 @@ impl State {
         }
     }
 
-    fn load_note(&mut self, document: RecordId) -> Result<(), UiError> {
+    fn load_note(
+        &mut self,
+        document: mneme_core::RecordId,
+    ) -> Result<(), mneme_desktop::model::UiError> {
         let vault = self
             .vault
             .clone()
-            .ok_or_else(|| UiError::State("no vault is open".to_owned()))?;
+            .ok_or_else(|| mneme_desktop::model::UiError::State("no vault is open".to_owned()))?;
         let controller = vault.open_note(document)?;
         let property = controller
             .state()
@@ -386,7 +365,7 @@ impl State {
                 })
             })
             .unwrap_or_else(|| (String::new(), String::new()));
-        self.editor = text_editor::Content::with_text(controller.draft_source());
+        self.editor = iced::widget::text_editor::Content::with_text(controller.draft_source());
         self.property_name = property.0;
         self.property_value = property.1;
         self.recall_runner = Some(controller.recall_runner());
@@ -417,12 +396,12 @@ impl State {
             return;
         };
         let source = controller.draft_source();
-        if source.len() > PREVIEW_SOURCE_LIMIT {
+        if source.len() > mneme_desktop::preview::PREVIEW_SOURCE_LIMIT {
             self.preview.clear();
             self.preview_limited = true;
             return;
         }
-        self.preview = preview::parse(source);
+        self.preview = mneme_desktop::preview::parse(source);
         self.preview_limited = false;
     }
 
@@ -443,17 +422,16 @@ impl State {
         }
     }
 
-    fn resolve_link(&self, target: &str) -> Result<RecordId, String> {
-        let normalized = normalize_link_target(target);
+    fn resolve_link(&self, target: &str) -> Result<mneme_core::RecordId, String> {
+        let normalized = mneme_desktop::notes::normalize_link_target(target);
         if let Some(link) = self.links.as_ref().and_then(|links| {
-            links
-                .outgoing
-                .iter()
-                .find(|link| normalize_link_target(&link.target) == normalized)
+            links.outgoing.iter().find(|link| {
+                mneme_desktop::notes::normalize_link_target(&link.target) == normalized
+            })
         }) {
             return match (&link.resolved, &link.problem) {
                 (Some(document), _) => Ok(*document),
-                (None, Some(LinkProblem::Ambiguous)) => Err(format!(
+                (None, Some(mneme_desktop::notes::LinkProblem::Ambiguous)) => Err(format!(
                     "link \"{target}\" is ambiguous between more than one note"
                 )),
                 _ => Err(format!("link \"{target}\" does not resolve to a note")),
@@ -462,18 +440,18 @@ impl State {
         // The draft may contain links that are not committed yet. Navigation
         // resolves them against the current vault inventory; backlinks remain
         // committed-only.
-        match resolve_note(&self.notes, target) {
+        match mneme_desktop::notes::resolve_note(&self.notes, target) {
             Ok(document) => Ok(document),
-            Err(LinkProblem::Ambiguous) => Err(format!(
+            Err(mneme_desktop::notes::LinkProblem::Ambiguous) => Err(format!(
                 "link \"{target}\" is ambiguous between more than one note"
             )),
-            Err(LinkProblem::Unresolved) => {
+            Err(mneme_desktop::notes::LinkProblem::Unresolved) => {
                 Err(format!("link \"{target}\" does not resolve to a note"))
             }
         }
     }
 
-    fn selection(&self) -> Option<Selection> {
+    fn selection(&self) -> Option<mneme_desktop::model::Selection> {
         let controller = self.controller.as_ref()?;
         let state = controller.state();
         let projection = controller.projection().ok()?;
@@ -481,7 +459,7 @@ impl State {
             .entities
             .iter()
             .find(|entity| Some(entity.canonical) == state.entity)?;
-        Some(Selection {
+        Some(mneme_desktop::model::Selection {
             projection: entity.projection.clone(),
             canonical: entity.canonical,
             revision: projection.revision,
@@ -492,8 +470,8 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GraphSelection {
-    Node(RecordId),
-    Edge(RecordId),
+    Node(mneme_core::RecordId),
+    Edge(mneme_core::RecordId),
 }
 
 #[derive(Debug, Clone)]
@@ -501,7 +479,7 @@ enum Message {
     NoteFilter(String),
     NewNoteTitle(String),
     CreateNote,
-    OpenNote(RecordId),
+    OpenNote(mneme_core::RecordId),
     OpenLink(String),
     TogglePreview,
     SetContextTab(ContextTab),
@@ -513,7 +491,7 @@ enum Message {
     RenameNote,
     ArchiveNote,
     RestoreNote,
-    Edit(text_editor::Action),
+    Edit(iced::widget::text_editor::Action),
     Save,
     Refresh,
     Revalidate,
@@ -536,23 +514,23 @@ enum Message {
     TablePrev,
     TableNext,
     TableCell {
-        row: RecordId,
+        row: mneme_core::RecordId,
         column: String,
     },
     TableValue(String),
     CommitTableCell,
-    GraphNode(RecordId),
-    GraphEdge(RecordId),
-    InspectClaim(RecordId),
-    InspectEvidence(RecordId),
-    InspectCheckpoint(RecordId),
+    GraphNode(mneme_core::RecordId),
+    GraphEdge(mneme_core::RecordId),
+    InspectClaim(mneme_core::RecordId),
+    InspectEvidence(mneme_core::RecordId),
+    InspectCheckpoint(mneme_core::RecordId),
     RecallQuery(String),
     RunRecall,
     CancelRecall,
     RecallFinished {
         query_id: u64,
         query: String,
-        result: Box<Result<RecallResponse, String>>,
+        result: Box<Result<mneme_recall::Response, String>>,
     },
     ProposalRationale(String),
     AcceptProposal,
@@ -623,11 +601,11 @@ fn reload_table(state: &mut State) {
     let filter = if state.table_filter.trim().is_empty() {
         None
     } else {
-        Some(TableFilter {
+        Some(mneme_desktop::model::TableFilter {
             text: state.table_filter.clone(),
         })
     };
-    let query = TableQuery {
+    let query = mneme_desktop::model::TableQuery {
         offset: state.table_offset,
         limit: state.table_limit,
         filter,
@@ -661,11 +639,11 @@ fn reload_graph(state: &mut State) {
         state.graph_message = "Bind a document entity to open its bounded graph.".to_owned();
         return;
     };
-    let query = GraphQuery::new(
+    let query = mneme_desktop::model::GraphQuery::new(
         root,
-        GRAPH_DEFAULT_NODES,
-        GRAPH_DEFAULT_EDGES,
-        GRAPH_DEFAULT_DEPTH,
+        mneme_desktop::model::GRAPH_DEFAULT_NODES,
+        mneme_desktop::model::GRAPH_DEFAULT_EDGES,
+        mneme_desktop::model::GRAPH_DEFAULT_DEPTH,
     );
     match controller.graph(&query) {
         Ok(graph) => {
@@ -702,29 +680,29 @@ fn reload_panels(state: &mut State) {
 }
 
 fn refresh_after_metadata_change(
-    editor: &mut text_editor::Content,
+    editor: &mut iced::widget::text_editor::Content,
     message: &mut String,
-    controller: &mut WorkspaceController,
+    controller: &mut mneme_desktop::model::WorkspaceController,
 ) -> bool {
     match controller.refresh() {
         Ok(()) => {
             *message = "refreshed after revision/erasure policy change".to_owned();
-            *editor = text_editor::Content::with_text(controller.draft_source());
+            *editor = iced::widget::text_editor::Content::with_text(controller.draft_source());
             true
         }
         Err(error) => {
             *message = error.to_string();
             if controller.state().unavailable.is_some() {
-                *editor = text_editor::Content::new();
+                *editor = iced::widget::text_editor::Content::new();
             }
             false
         }
     }
 }
 
-fn reset_editor_if_unavailable(editor: &mut text_editor::Content, unavailable: bool) {
+fn reset_editor_if_unavailable(editor: &mut iced::widget::text_editor::Content, unavailable: bool) {
     if unavailable {
-        *editor = text_editor::Content::new();
+        *editor = iced::widget::text_editor::Content::new();
     }
 }
 
@@ -936,170 +914,177 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
     }
 }
 
-#[allow(unknown_lints, no_recursion)] // update routes link navigation through open_link
-fn update(state: &mut State, message: Message) -> Task<Message> {
+fn update(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
-        Message::Keyboard(event) => handle_keyboard(state, event).unwrap_or_else(Task::none),
-        Message::Focus(target) => handle_focus_target(state, target).unwrap_or_else(Task::none),
-        Message::FocusNext(forward) => handle_focus_next(state, forward).unwrap_or_else(Task::none),
-        Message::ReturnToResult => handle_return_to_result(state).unwrap_or_else(Task::none),
+        Message::Keyboard(event) => handle_keyboard(state, event).unwrap_or_else(iced::Task::none),
+        Message::Focus(target) => {
+            handle_focus_target(state, target).unwrap_or_else(iced::Task::none)
+        }
+        Message::FocusNext(forward) => {
+            handle_focus_next(state, forward).unwrap_or_else(iced::Task::none)
+        }
+        Message::ReturnToResult => handle_return_to_result(state).unwrap_or_else(iced::Task::none),
         Message::GraphFilter(filter) => {
             state.graph_filter = filter;
-            Task::none()
+            iced::Task::none()
         }
         Message::GraphNextNode => {
             select_graph_node(state, true);
-            Task::none()
+            iced::Task::none()
         }
         Message::GraphPrevNode => {
             select_graph_node(state, false);
-            Task::none()
+            iced::Task::none()
         }
         Message::TableNextCell => {
             move_table_cell(state, true);
-            Task::none()
+            iced::Task::none()
         }
         Message::TablePrevCell => {
             move_table_cell(state, false);
-            Task::none()
+            iced::Task::none()
         }
-        Message::InspectSelectedResult => handle_inspect_selected(state).unwrap_or_else(Task::none),
+        Message::InspectSelectedResult => {
+            handle_inspect_selected(state).unwrap_or_else(iced::Task::none)
+        }
         Message::NoteFilter(text) => {
             handle_note_filter(state, text);
-            Task::none()
+            iced::Task::none()
         }
         Message::NewNoteTitle(title) => {
             state.new_note_title = title;
-            Task::none()
+            iced::Task::none()
         }
-        Message::CreateNote => handle_create_note(state).unwrap_or_else(Task::none),
+        Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
-        Message::TogglePreview => handle_toggle_preview(state).unwrap_or_else(Task::none),
+        Message::TogglePreview => handle_toggle_preview(state).unwrap_or_else(iced::Task::none),
         Message::SetContextTab(tab) => {
             state.context_tab = tab;
-            Task::none()
+            iced::Task::none()
         }
         Message::ToggleArchived => {
             state.show_archived = !state.show_archived;
-            Task::none()
+            iced::Task::none()
         }
         Message::ToggleTheme => {
             state.dark = !state.dark;
-            Task::none()
+            iced::Task::none()
         }
-        Message::SearchNotes => handle_search_notes(state).unwrap_or_else(Task::none),
+        Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_middle(state, message),
     }
 }
 
-fn update_middle(state: &mut State, message: Message) -> Task<Message> {
+fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::RenameTitle(title) => {
             state.rename_title = title;
-            Task::none()
+            iced::Task::none()
         }
         Message::RenamePath(path) => {
             state.rename_path = path;
-            Task::none()
+            iced::Task::none()
         }
         Message::RenameNote => {
             apply_note_settings(state, NoteSettingsAction::Rename);
-            Task::none()
+            iced::Task::none()
         }
         Message::ArchiveNote => {
             apply_note_settings(state, NoteSettingsAction::Archive);
-            Task::none()
+            iced::Task::none()
         }
         Message::RestoreNote => {
             apply_note_settings(state, NoteSettingsAction::Restore);
-            Task::none()
+            iced::Task::none()
         }
         Message::Edit(action) => {
             handle_edit(state, action);
-            Task::none()
+            iced::Task::none()
         }
         Message::Save => {
             handle_save(state);
-            Task::none()
+            iced::Task::none()
         }
         Message::Refresh => {
             handle_refresh(state);
-            Task::none()
+            iced::Task::none()
         }
         Message::Revalidate => {
             handle_revalidate(state);
-            Task::none()
+            iced::Task::none()
         }
         Message::PropertyName(name) => {
             state.property_name = name;
-            Task::none()
+            iced::Task::none()
         }
         Message::PropertyValue(value) => {
             state.property_value = value;
-            Task::none()
+            iced::Task::none()
         }
-        Message::CommitProperty => handle_commit_property(state).unwrap_or_else(Task::none),
-        Message::ClearBinding => handle_clear_binding(state).unwrap_or_else(Task::none),
+        Message::CommitProperty => handle_commit_property(state).unwrap_or_else(iced::Task::none),
+        Message::ClearBinding => handle_clear_binding(state).unwrap_or_else(iced::Task::none),
         Message::TableFilter(text) => {
             handle_table_filter(state, text);
-            Task::none()
+            iced::Task::none()
         }
         Message::TableSort(column) => {
             handle_table_sort(state, column);
-            Task::none()
+            iced::Task::none()
         }
         Message::TablePrev => {
             handle_table_prev(state);
-            Task::none()
+            iced::Task::none()
         }
         Message::TableNext => {
             handle_table_next(state);
-            Task::none()
+            iced::Task::none()
         }
         Message::TableCell { row, column } => {
             handle_table_cell(state, row, column);
-            Task::none()
+            iced::Task::none()
         }
         _ => update_tail(state, message),
     }
 }
 
-fn update_tail(state: &mut State, message: Message) -> Task<Message> {
+fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::TableValue(value) => {
             state.table_value = value;
-            Task::none()
+            iced::Task::none()
         }
-        Message::CommitTableCell => handle_commit_table_cell(state).unwrap_or_else(Task::none),
+        Message::CommitTableCell => {
+            handle_commit_table_cell(state).unwrap_or_else(iced::Task::none)
+        }
         Message::GraphNode(node) => {
             handle_graph_node(state, node);
-            Task::none()
+            iced::Task::none()
         }
         Message::GraphEdge(edge) => {
             handle_graph_edge(state, edge);
-            Task::none()
+            iced::Task::none()
         }
         Message::InspectClaim(claim) => {
             handle_inspect_claim(state, claim);
-            Task::none()
+            iced::Task::none()
         }
         Message::InspectEvidence(evidence) => {
             handle_inspect_evidence(state, evidence);
-            Task::none()
+            iced::Task::none()
         }
         Message::InspectCheckpoint(checkpoint) => {
             handle_inspect_checkpoint(state, checkpoint);
-            Task::none()
+            iced::Task::none()
         }
         Message::RecallQuery(query) => {
             state.recall_query = query;
-            Task::none()
+            iced::Task::none()
         }
-        Message::RunRecall => handle_run_recall(state).unwrap_or_else(Task::none),
+        Message::RunRecall => handle_run_recall(state).unwrap_or_else(iced::Task::none),
         Message::CancelRecall => {
             handle_cancel_recall(state);
-            Task::none()
+            iced::Task::none()
         }
         Message::RecallFinished {
             query_id,
@@ -1107,25 +1092,25 @@ fn update_tail(state: &mut State, message: Message) -> Task<Message> {
             result,
         } => {
             handle_recall_finished(state, query_id, query, result);
-            Task::none()
+            iced::Task::none()
         }
         Message::ProposalRationale(rationale) => {
             state.proposal_rationale = rationale;
-            Task::none()
+            iced::Task::none()
         }
         Message::AcceptProposal => {
             decide_proposal(state, true);
-            Task::none()
+            iced::Task::none()
         }
         Message::RejectProposal => {
             decide_proposal(state, false);
-            Task::none()
+            iced::Task::none()
         }
-        _ => Task::none(),
+        _ => iced::Task::none(),
     }
 }
 
-fn open_note(state: &mut State, document: mneme_core::RecordId) -> Task<Message> {
+fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
     match state.load_note(document) {
         Ok(()) => {
             let title = state
@@ -1135,70 +1120,70 @@ fn open_note(state: &mut State, document: mneme_core::RecordId) -> Task<Message>
                 .unwrap_or_else(|| document.to_hex());
             state.message = format!("opened \"{title}\"");
             state.focus_status = "focus: source editor".to_owned();
-            operation::focus(FocusTarget::Editor.id())
+            iced::widget::operation::focus(FocusTarget::Editor.id())
         }
         Err(error) => {
             state.message = error.to_string();
-            Task::none()
+            iced::Task::none()
         }
     }
 }
 
-fn open_link(state: &mut State, target: String) -> Task<Message> {
+fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
     match state.resolve_link(&target) {
-        Ok(document) => update(state, Message::OpenNote(document)),
+        Ok(document) => open_note(state, document),
         Err(message) => {
             state.message = message;
-            Task::none()
+            iced::Task::none()
         }
     }
 }
 
-fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<Task<Message>> {
+fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<iced::Task<Message>> {
     if let Some(shortcut) = shortcut_for(&event) {
         return Some(update(state, shortcut));
     }
     None
 }
 
-fn handle_focus_target(state: &mut State, target: FocusTarget) -> Option<Task<Message>> {
+fn handle_focus_target(state: &mut State, target: FocusTarget) -> Option<iced::Task<Message>> {
     state.focus_status = format!("focus: {}", target.label());
-    Some(operation::focus(target.id()))
+    Some(iced::widget::operation::focus(target.id()))
 }
 
-fn handle_focus_next(state: &mut State, forward: bool) -> Option<Task<Message>> {
+fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Message>> {
     state.focus_status = if forward {
         "focus: next control".to_owned()
     } else {
         "focus: previous control".to_owned()
     };
     Some(if forward {
-        operation::focus_next()
+        iced::widget::operation::focus_next()
     } else {
-        operation::focus_previous()
+        iced::widget::operation::focus_previous()
     })
 }
 
-fn handle_return_to_result(state: &mut State) -> Option<Task<Message>> {
+fn handle_return_to_result(state: &mut State) -> Option<iced::Task<Message>> {
     let target = state.focus_return.unwrap_or(FocusTarget::GraphFilter);
     state.claim_inspector = None;
     state.claim_message = "returned to the originating result".to_owned();
     state.focus_status = format!("focus: {}", target.label());
-    Some(operation::focus(target.id()))
+    Some(iced::widget::operation::focus(target.id()))
 }
 
-fn handle_inspect_selected(state: &mut State) -> Option<Task<Message>> {
+fn handle_inspect_selected(state: &mut State) -> Option<iced::Task<Message>> {
     let Some(graph) = state.graph.as_ref() else {
         state.graph_message = "no graph page is loaded".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let Some(GraphSelection::Node(node_id)) = &state.graph_selection else {
         state.graph_message = "select a graph node before opening its claim/evidence".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let Some(node) = graph.nodes.iter().find(|node| node.canonical == *node_id) else {
         state.graph_message = "selected graph node is no longer loaded".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     if let Some(claim) = node.assertions.first() {
         return Some(update(state, Message::InspectClaim(*claim)));
@@ -1216,10 +1201,10 @@ fn handle_note_filter(state: &mut State, text: String) {
     state.search_message.clear();
 }
 
-fn handle_create_note(state: &mut State) -> Option<Task<Message>> {
+fn handle_create_note(state: &mut State) -> Option<iced::Task<Message>> {
     let Some(vault) = state.vault.clone() else {
         state.message = "no workspace is open".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let title = state.new_note_title.trim().to_owned();
     match vault.create_note(&title) {
@@ -1230,7 +1215,7 @@ fn handle_create_note(state: &mut State) -> Option<Task<Message>> {
                 Ok(()) => {
                     state.message = format!("created note \"{title}\"");
                     state.focus_status = "focus: source editor".to_owned();
-                    return Some(operation::focus(FocusTarget::Editor.id()));
+                    return Some(iced::widget::operation::focus(FocusTarget::Editor.id()));
                 }
                 Err(error) => state.message = error.to_string(),
             }
@@ -1240,7 +1225,7 @@ fn handle_create_note(state: &mut State) -> Option<Task<Message>> {
     None
 }
 
-fn handle_toggle_preview(state: &mut State) -> Option<Task<Message>> {
+fn handle_toggle_preview(state: &mut State) -> Option<iced::Task<Message>> {
     state.show_preview = !state.show_preview;
     state.message = if state.show_preview {
         "preview shown".to_owned()
@@ -1248,15 +1233,18 @@ fn handle_toggle_preview(state: &mut State) -> Option<Task<Message>> {
         "preview hidden".to_owned()
     };
     state.focus_status = "focus: source editor".to_owned();
-    Some(operation::focus(FocusTarget::Editor.id()))
+    Some(iced::widget::operation::focus(FocusTarget::Editor.id()))
 }
 
-fn handle_search_notes(state: &mut State) -> Option<Task<Message>> {
+fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
     let Some(vault) = state.vault.clone() else {
         state.search_message = "no workspace is open".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
-    match vault.search_notes(&state.note_filter, SEARCH_RESULT_LIMIT) {
+    match vault.search_notes(
+        &state.note_filter,
+        mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+    ) {
         Ok(search) => {
             let bounded = if search.exhaustive {
                 String::new()
@@ -1279,7 +1267,7 @@ fn handle_search_notes(state: &mut State) -> Option<Task<Message>> {
     None
 }
 
-fn handle_edit(state: &mut State, action: text_editor::Action) {
+fn handle_edit(state: &mut State, action: iced::widget::text_editor::Action) {
     state.editor.perform(action);
     let mut is_refresh = false;
     if let Some(controller) = state.controller.as_mut() {
@@ -1296,13 +1284,14 @@ fn handle_edit(state: &mut State, action: text_editor::Action) {
 fn handle_save(state: &mut State) {
     let mut is_reload = false;
     if let Some(controller) = state.controller.as_mut() {
-        match controller.apply(UiIntent::SaveDraft) {
+        match controller.apply(mneme_desktop::model::UiIntent::SaveDraft) {
             Ok(Some(outcome)) => {
                 state.message = format!(
                     "committed revision {} generation {}; publication {}",
                     outcome.revision, outcome.generation, outcome.publication
                 );
-                state.editor = text_editor::Content::with_text(&controller.state().source);
+                state.editor =
+                    iced::widget::text_editor::Content::with_text(&controller.state().source);
                 is_reload = true;
             }
             Ok(None) => state.message = "save returned no outcome".to_owned(),
@@ -1323,10 +1312,11 @@ fn handle_save(state: &mut State) {
 fn handle_refresh(state: &mut State) {
     let mut is_reload = false;
     if let Some(controller) = state.controller.as_mut() {
-        match controller.apply(UiIntent::Refresh) {
+        match controller.apply(mneme_desktop::model::UiIntent::Refresh) {
             Ok(_) => {
                 state.message = "refreshed canonical state".to_owned();
-                state.editor = text_editor::Content::with_text(controller.draft_source());
+                state.editor =
+                    iced::widget::text_editor::Content::with_text(controller.draft_source());
                 is_reload = true;
             }
             Err(error) => {
@@ -1368,24 +1358,24 @@ fn handle_revalidate(state: &mut State) {
     }
 }
 
-fn handle_commit_property(state: &mut State) -> Option<Task<Message>> {
+fn handle_commit_property(state: &mut State) -> Option<iced::Task<Message>> {
     let mut is_reload = false;
     let Some(selection) = state.selection() else {
         state.message = "document has no bound entity".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let Some(controller) = state.controller.as_mut() else {
         state.message = "no workspace is open".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     if state.property_name.trim().is_empty() {
         state.message = "property name is required".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     }
-    match controller.apply(UiIntent::EditProperty {
+    match controller.apply(mneme_desktop::model::UiIntent::EditProperty {
         selection,
         name: state.property_name.trim().to_owned(),
-        value: Value::string(state.property_value.clone()),
+        value: mneme_core::Value::string(state.property_value.clone()),
     }) {
         Ok(Some(outcome)) => {
             state.message = format!(
@@ -1415,17 +1405,17 @@ fn handle_commit_property(state: &mut State) -> Option<Task<Message>> {
     None
 }
 
-fn handle_clear_binding(state: &mut State) -> Option<Task<Message>> {
+fn handle_clear_binding(state: &mut State) -> Option<iced::Task<Message>> {
     let mut is_reload = false;
     let Some(selection) = state.selection() else {
         state.message = "document has no bound entity".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let Some(controller) = state.controller.as_mut() else {
         state.message = "no workspace is open".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
-    match controller.apply(UiIntent::ChangeBinding {
+    match controller.apply(mneme_desktop::model::UiIntent::ChangeBinding {
         selection,
         entity: None,
     }) {
@@ -1451,11 +1441,11 @@ fn handle_table_filter(state: &mut State, text: String) {
 
 fn handle_table_sort(state: &mut State, column: String) {
     state.table_sort = Some(match &state.table_sort {
-        Some(sort) if sort.column == column => TableSort {
+        Some(sort) if sort.column == column => mneme_desktop::model::TableSort {
             column,
             descending: !sort.descending,
         },
-        _ => TableSort {
+        _ => mneme_desktop::model::TableSort {
             column,
             descending: false,
         },
@@ -1481,7 +1471,7 @@ fn handle_table_next(state: &mut State) {
     }
 }
 
-fn handle_table_cell(state: &mut State, row: RecordId, column: String) {
+fn handle_table_cell(state: &mut State, row: mneme_core::RecordId, column: String) {
     state.table_selection = Some((row, column.clone()));
     state.table_value.clear();
     if let Some(cell) = state
@@ -1500,31 +1490,31 @@ fn handle_table_cell(state: &mut State, row: RecordId, column: String) {
     }
 }
 
-fn handle_commit_table_cell(state: &mut State) -> Option<Task<Message>> {
+fn handle_commit_table_cell(state: &mut State) -> Option<iced::Task<Message>> {
     let Some(page) = state.table.clone() else {
         state.table_message = "no table page is loaded".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let Some((row, column)) = state.table_selection.clone() else {
         state.table_message = "select a table cell first".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let value = match page.cell(row, &column) {
         Some(cell) => match cell.value_from_text(&state.table_value) {
             Ok(value) => value,
             Err(error) => {
                 state.table_message = error.to_string();
-                return Some(Task::none());
+                return Some(iced::Task::none());
             }
         },
         None => {
             state.table_message = "selected cell is not on this page".to_owned();
-            return Some(Task::none());
+            return Some(iced::Task::none());
         }
     };
     let Some(controller) = state.controller.as_mut() else {
         state.table_message = "no workspace is open".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let result = controller.edit_table_cell(&page, row, &column, value);
     match result {
@@ -1540,19 +1530,19 @@ fn handle_commit_table_cell(state: &mut State) -> Option<Task<Message>> {
     None
 }
 
-fn handle_graph_node(state: &mut State, node: RecordId) {
+fn handle_graph_node(state: &mut State, node: mneme_core::RecordId) {
     state.graph_selection = Some(GraphSelection::Node(node));
     state.graph_message =
         "entity selected; associated documents and evidence are shown below".to_owned();
 }
 
-fn handle_graph_edge(state: &mut State, edge: RecordId) {
+fn handle_graph_edge(state: &mut State, edge: mneme_core::RecordId) {
     state.graph_selection = Some(GraphSelection::Edge(edge));
     state.graph_message =
         "edge selected; available canonical relation provenance is shown below".to_owned();
 }
 
-fn handle_inspect_claim(state: &mut State, claim: RecordId) {
+fn handle_inspect_claim(state: &mut State, claim: mneme_core::RecordId) {
     let result = state
         .controller
         .as_ref()
@@ -1573,7 +1563,7 @@ fn handle_inspect_claim(state: &mut State, claim: RecordId) {
     }
 }
 
-fn handle_inspect_evidence(state: &mut State, evidence: RecordId) {
+fn handle_inspect_evidence(state: &mut State, evidence: mneme_core::RecordId) {
     let result = state
         .controller
         .as_ref()
@@ -1594,7 +1584,7 @@ fn handle_inspect_evidence(state: &mut State, evidence: RecordId) {
     }
 }
 
-fn handle_inspect_checkpoint(state: &mut State, checkpoint: RecordId) {
+fn handle_inspect_checkpoint(state: &mut State, checkpoint: mneme_core::RecordId) {
     let result = state
         .controller
         .as_ref()
@@ -1612,20 +1602,20 @@ fn handle_inspect_checkpoint(state: &mut State, checkpoint: RecordId) {
     }
 }
 
-fn handle_run_recall(state: &mut State) -> Option<Task<Message>> {
+fn handle_run_recall(state: &mut State) -> Option<iced::Task<Message>> {
     let Some(runner) = state.recall_runner.clone() else {
         state.recall_message = "no workspace is open".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     };
     let query = state.recall_query.trim().to_owned();
     if query.is_empty() {
         state.recall_message = "enter a recall query".to_owned();
-        return Some(Task::none());
+        return Some(iced::Task::none());
     }
     let (query_id, cancellation) = state.recall.begin(query.clone());
     state.recall_message = format!("query {query_id} running");
     let task_query = query.clone();
-    Some(Task::perform(
+    Some(iced::Task::perform(
         async move {
             runner
                 .recall(&task_query, 500, cancellation)
@@ -1651,11 +1641,13 @@ fn handle_recall_finished(
     state: &mut State,
     query_id: u64,
     query: String,
-    result: Box<Result<RecallResponse, String>>,
+    result: Box<Result<mneme_recall::Response, String>>,
 ) {
-    let is_accepted = state
-        .recall
-        .finish(query_id, query, (*result).map_err(UiError::State));
+    let is_accepted = state.recall.finish(
+        query_id,
+        query,
+        (*result).map_err(mneme_desktop::model::UiError::State),
+    );
     if is_accepted {
         state.recall_message = format!("query {query_id} finished");
     } else {
@@ -1664,24 +1656,24 @@ fn handle_recall_finished(
     }
 }
 
-fn view(state: &State) -> Element<'_, Message> {
-    container(
-        column![
+fn view(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::container(
+        iced::widget::column![
             header_bar(state),
-            row![sidebar(state), main_pane(state), context_pane(state)]
-                .spacing(design::SPACE_MD)
-                .height(Length::Fill),
+            iced::widget::row![sidebar(state), main_pane(state), context_pane(state)]
+                .spacing(mneme_desktop::design::SPACE_MD)
+                .height(iced::Length::Fill),
         ]
-        .spacing(design::SPACE_MD)
-        .padding(design::SPACE_MD),
+        .spacing(mneme_desktop::design::SPACE_MD)
+        .padding(mneme_desktop::design::SPACE_MD),
     )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(design::canvas)
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::canvas)
     .into()
 }
 
-fn header_bar(state: &State) -> Element<'_, Message> {
+fn header_bar(state: &State) -> iced::Element<'_, Message> {
     let scope = state
         .vault
         .as_ref()
@@ -1692,50 +1684,56 @@ fn header_bar(state: &State) -> Element<'_, Message> {
     } else {
         "Dark mode"
     };
-    container(
-        row![
-            container(space())
+    iced::widget::container(
+        iced::widget::row![
+            iced::widget::container(iced::widget::space())
                 .width(10)
                 .height(10)
-                .style(design::brand_dot),
-            text("Mneme").size(design::TEXT_LG).font(bold_font()),
-            text(scope).size(design::TEXT_SM).style(design::muted_text),
-            text(footer(state))
-                .size(design::TEXT_SM)
-                .width(Length::Fill)
-                .style(design::muted_text),
-            text("Ctrl+P filter · Ctrl+N note · Ctrl+S save · Ctrl+E preview")
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
-            button(text(theme_label).size(design::TEXT_SM))
-                .padding([5, 10])
-                .style(design::secondary_button)
-                .on_press(Message::ToggleTheme),
+                .style(mneme_desktop::design::brand_dot),
+            iced::widget::text("Mneme")
+                .size(mneme_desktop::design::TEXT_LG)
+                .font(bold_font()),
+            iced::widget::text(scope)
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+            iced::widget::text(footer(state))
+                .size(mneme_desktop::design::TEXT_SM)
+                .width(iced::Length::Fill)
+                .style(mneme_desktop::design::muted_text),
+            iced::widget::text("Ctrl+P filter · Ctrl+N note · Ctrl+S save · Ctrl+E preview")
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+            iced::widget::button(
+                iced::widget::text(theme_label).size(mneme_desktop::design::TEXT_SM)
+            )
+            .padding([5, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::ToggleTheme),
         ]
-        .spacing(design::SPACE_MD)
+        .spacing(mneme_desktop::design::SPACE_MD)
         .align_y(iced::Alignment::Center),
     )
     .padding([10, 14])
-    .style(design::header)
+    .style(mneme_desktop::design::header)
     .into()
 }
 
-fn bold_font() -> Font {
-    Font {
+fn bold_font() -> iced::Font {
+    iced::Font {
         weight: iced::font::Weight::Bold,
-        ..Font::DEFAULT
+        ..iced::Font::DEFAULT
     }
 }
 
-fn italic_font() -> Font {
-    Font {
+fn italic_font() -> iced::Font {
+    iced::Font {
         style: iced::font::Style::Italic,
-        ..Font::DEFAULT
+        ..iced::Font::DEFAULT
     }
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn sidebar(state: &State) -> Element<'_, Message> {
+fn sidebar(state: &State) -> iced::Element<'_, Message> {
     let archived_label = if state.show_archived {
         format!("Hide is_archived {}", state.archived_count)
     } else {
@@ -1750,72 +1748,76 @@ fn sidebar(state: &State) -> Element<'_, Message> {
     } else {
         format!("{} notes", state.notes_total)
     };
-    container(
-        column![
-            text("Notes").size(design::TEXT_MD).font(bold_font()),
-            text_input("Filter notes (Ctrl+P)", &state.note_filter)
+    iced::widget::container(
+        iced::widget::column![
+            iced::widget::text("Notes")
+                .size(mneme_desktop::design::TEXT_MD)
+                .font(bold_font()),
+            iced::widget::text_input("Filter notes (Ctrl+P)", &state.note_filter)
                 .id(FOCUS_NOTE_FILTER)
                 .on_input(Message::NoteFilter)
                 .on_submit(Message::SearchNotes)
-                .style(design::text_input_style),
-            row![
-                button(text("Search").size(design::TEXT_SM))
-                    .padding([5, 9])
-                    .style(design::ghost_button)
-                    .on_press(Message::SearchNotes),
+                .style(mneme_desktop::design::text_input_style),
+            iced::widget::row![
+                iced::widget::button(
+                    iced::widget::text("Search").size(mneme_desktop::design::TEXT_SM)
+                )
+                .padding([5, 9])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::SearchNotes),
                 sidebar_archive_button(state, archived_label),
             ]
-            .spacing(design::SPACE_XS),
-            scrollable(sidebar_listing(state))
-                .style(design::scrollable_style)
-                .height(Length::Fill),
-            text(summary)
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
+            .spacing(mneme_desktop::design::SPACE_XS),
+            iced::widget::scrollable(sidebar_listing(state))
+                .style(mneme_desktop::design::scrollable_style)
+                .height(iced::Length::Fill),
+            iced::widget::text(summary)
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
             sidebar_new_note(state),
         ]
-        .spacing(design::SPACE_SM)
-        .padding(design::SPACE_MD),
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .padding(mneme_desktop::design::SPACE_MD),
     )
     .width(264)
-    .height(Length::Fill)
-    .style(design::card)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
     .into()
 }
 
-fn sidebar_archive_button(state: &State, label: String) -> Element<'static, Message> {
-    button(text(label).size(design::TEXT_SM))
+fn sidebar_archive_button(state: &State, label: String) -> iced::Element<'static, Message> {
+    iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
         .padding([5, 9])
-        .style(design::selectable(if state.show_archived {
-            design::Selected::Yes
+        .style(mneme_desktop::design::selectable(if state.show_archived {
+            mneme_desktop::design::Selected::Yes
         } else {
-            design::Selected::No
+            mneme_desktop::design::Selected::No
         }))
         .on_press(Message::ToggleArchived)
         .into()
 }
 
-fn sidebar_listing(state: &State) -> Element<'_, Message> {
-    let mut listing = column![sidebar_note_rows(state)].spacing(6);
+fn sidebar_listing(state: &State) -> iced::Element<'_, Message> {
+    let mut listing = iced::widget::column![sidebar_note_rows(state)].spacing(6);
     if let Some(search) = state.search.as_ref() {
         listing = listing.push(search_results(search));
     }
     if !state.search_message.is_empty() {
-        listing = listing.push(text(&state.search_message).size(11));
+        listing = listing.push(iced::widget::text(&state.search_message).size(11));
     }
     listing.into()
 }
 
-fn sidebar_note_rows(state: &State) -> Element<'_, Message> {
+fn sidebar_note_rows(state: &State) -> iced::Element<'_, Message> {
     let filter = state.note_filter.to_lowercase();
-    let mut note_rows = column![].spacing(2);
+    let mut note_rows = iced::widget::column![].spacing(2);
     let mut visible = 0;
     for note in &state.notes {
         let is_active = state
             .controller
             .as_ref()
             .is_some_and(|controller| controller.state().document == note.document);
-        let is_archived = is_archived_path(&note.path);
+        let is_archived = mneme_desktop::notes::is_archived_path(&note.path);
         if is_archived && !state.show_archived && !is_active {
             continue;
         }
@@ -1842,152 +1844,156 @@ fn sidebar_note_rows(state: &State) -> Element<'_, Message> {
             label
         };
         note_rows = note_rows.push(
-            button(text(label).size(design::TEXT_BODY))
-                .width(Length::Fill)
+            iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_BODY))
+                .width(iced::Length::Fill)
                 .padding([6, 8])
-                .style(design::selectable(if is_active {
-                    design::Selected::Yes
+                .style(mneme_desktop::design::selectable(if is_active {
+                    mneme_desktop::design::Selected::Yes
                 } else {
-                    design::Selected::No
+                    mneme_desktop::design::Selected::No
                 }))
                 .on_press(Message::OpenNote(note.document)),
         );
     }
     if visible == 0 {
         note_rows = note_rows.push(
-            text("No notes match.")
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
+            iced::widget::text("No notes match.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
         );
     }
     note_rows.into()
 }
 
-fn sidebar_new_note(state: &State) -> Element<'_, Message> {
-    column![
-        text_input("New note title (Ctrl+N)", &state.new_note_title)
+fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text_input("New note title (Ctrl+N)", &state.new_note_title)
             .id(FOCUS_NEW_NOTE)
             .on_input(Message::NewNoteTitle)
             .on_submit(Message::CreateNote)
-            .style(design::text_input_style),
-        button(container(text("Create note")).center_x(Length::Fill))
-            .width(Length::Fill)
-            .padding([7, 12])
-            .style(design::primary_button)
-            .on_press(Message::CreateNote),
-        text(&state.notes_message)
-            .size(design::TEXT_SM)
-            .style(design::faint_text),
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::button(
+            iced::widget::container(iced::widget::text("Create note")).center_x(iced::Length::Fill)
+        )
+        .width(iced::Length::Fill)
+        .padding([7, 12])
+        .style(mneme_desktop::design::primary_button)
+        .on_press(Message::CreateNote),
+        iced::widget::text(&state.notes_message)
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text),
     ]
-    .spacing(design::SPACE_SM)
+    .spacing(mneme_desktop::design::SPACE_SM)
     .into()
 }
 
-fn search_results(search: &NoteSearch) -> Element<'_, Message> {
-    let mut results = column![
-        text("Content search")
-            .size(design::TEXT_SM)
-            .style(design::muted_text)
+fn search_results(search: &mneme_desktop::notes::NoteSearch) -> iced::Element<'_, Message> {
+    let mut results = iced::widget::column![
+        iced::widget::text("Content search")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
     ]
-    .spacing(design::SPACE_XS);
+    .spacing(mneme_desktop::design::SPACE_XS);
     if search.hits.is_empty() {
         results = results.push(
-            text("No matches under the search bounds.")
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
+            iced::widget::text("No matches under the search bounds.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
         );
     }
     for hit in &search.hits {
-        let mut entry = column![
-            text(hit.note.title.clone()).size(design::TEXT_BODY),
-            text(format!("{} · {} match(es)", hit.kind.label(), hit.matches))
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
+        let mut entry = iced::widget::column![
+            iced::widget::text(hit.note.title.clone()).size(mneme_desktop::design::TEXT_BODY),
+            iced::widget::text(format!("{} · {} match(es)", hit.kind.label(), hit.matches))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
         ]
         .spacing(1);
         if let Some(snippet) = &hit.snippet {
             entry = entry.push(
-                text(snippet.clone())
-                    .size(design::TEXT_XS)
-                    .style(design::muted_text),
+                iced::widget::text(snippet.clone())
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::muted_text),
             );
         }
-        if is_archived_path(&hit.note.path) {
+        if mneme_desktop::notes::is_archived_path(&hit.note.path) {
             entry = entry.push(
-                text(hit.note.path.clone())
-                    .size(design::TEXT_XS)
-                    .style(design::faint_text),
+                iced::widget::text(hit.note.path.clone())
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
             );
         }
         results = results.push(
-            button(entry)
-                .width(Length::Fill)
+            iced::widget::button(entry)
+                .width(iced::Length::Fill)
                 .padding([5, 7])
-                .style(design::selectable(design::Selected::No))
+                .style(mneme_desktop::design::selectable(
+                    mneme_desktop::design::Selected::No,
+                ))
                 .on_press(Message::OpenNote(hit.note.document)),
         );
     }
     if !search.exhaustive {
         results = results.push(
-            text("Bounded search: results may be incomplete.")
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
+            iced::widget::text("Bounded search: results may be incomplete.")
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
         );
     }
     for skipped in &search.skipped {
         results = results.push(
-            text(skipped.clone())
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
+            iced::widget::text(skipped.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
         );
     }
     results.into()
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn main_pane(state: &State) -> Element<'_, Message> {
-    if state.context_tab == ContextTab::Memory {
+fn main_pane(state: &State) -> iced::Element<'_, Message> {
+    if state.context_tab == ContextTab::Engine {
         return memory_pane(state);
     }
     note_pane(state)
 }
 
-fn memory_pane(state: &State) -> Element<'_, Message> {
-    container(
-        column![
-            row![
-                column![
-                    text("Memory workbench")
-                        .size(design::TEXT_XL)
+fn memory_pane(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::container(
+        iced::widget::column![
+            iced::widget::row![
+                iced::widget::column![
+                    iced::widget::text("Engine workbench")
+                        .size(mneme_desktop::design::TEXT_XL)
                         .font(bold_font()),
-                    text("Bounded tables, graphs, evidence, checkpoints, and recall")
-                        .size(design::TEXT_SM)
-                        .style(design::muted_text),
+                    iced::widget::text("Bounded tables, graphs, evidence, checkpoints, and recall")
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .style(mneme_desktop::design::muted_text),
                 ]
                 .spacing(2)
-                .width(Length::Fill),
-                button("Back to note")
+                .width(iced::Length::Fill),
+                iced::widget::button("Back to note")
                     .padding([5, 10])
-                    .style(design::secondary_button)
+                    .style(mneme_desktop::design::secondary_button)
                     .on_press(Message::SetContextTab(ContextTab::Links)),
             ]
-            .spacing(design::SPACE_MD)
+            .spacing(mneme_desktop::design::SPACE_MD)
             .align_y(iced::Alignment::Center),
-            scrollable(memory_section(state))
-                .style(design::scrollable_style)
-                .height(Length::Fill),
+            iced::widget::scrollable(memory_section(state))
+                .style(mneme_desktop::design::scrollable_style)
+                .height(iced::Length::Fill),
         ]
-        .spacing(design::SPACE_MD)
-        .padding(design::SPACE_LG),
+        .spacing(mneme_desktop::design::SPACE_MD)
+        .padding(mneme_desktop::design::SPACE_LG),
     )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(design::card)
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
     .into()
 }
 
-fn note_pane(state: &State) -> Element<'_, Message> {
-    let mut content = column![].spacing(10);
+fn note_pane(state: &State) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![].spacing(10);
     if let Some(document) = state
         .controller
         .as_ref()
@@ -1995,34 +2001,36 @@ fn note_pane(state: &State) -> Element<'_, Message> {
     {
         content = content.push(note_path_revision(state));
         content = content.push(
-            text(document.title.clone())
-                .size(design::TEXT_TITLE)
+            iced::widget::text(document.title.clone())
+                .size(mneme_desktop::design::TEXT_TITLE)
                 .font(bold_font()),
         );
         content = content.push(active_note_actions(state));
         if let Some(reason) = &document.unavailable {
             content = content.push(
-                text("Unavailable · current access and erasure policy suppress this view")
-                    .size(design::TEXT_MD)
-                    .style(design::danger_text),
+                iced::widget::text(
+                    "Unavailable · current access and erasure policy suppress this view",
+                )
+                .size(mneme_desktop::design::TEXT_MD)
+                .style(mneme_desktop::design::danger_text),
             );
             content = content.push(
-                text(reason.clone())
-                    .size(design::TEXT_BASE)
-                    .style(design::muted_text),
+                iced::widget::text(reason.clone())
+                    .size(mneme_desktop::design::TEXT_BASE)
+                    .style(mneme_desktop::design::muted_text),
             );
             content = content.push(
-                button("Refresh canonical")
-                    .style(design::secondary_button)
+                iced::widget::button("Refresh canonical")
+                    .style(mneme_desktop::design::secondary_button)
                     .on_press(Message::Refresh),
             );
         } else {
             content = content.push(note_editor_body(state));
             if !document.diagnostics.is_empty() {
                 content = content.push(
-                    text(format!("Diagnostics: {}", document.diagnostics.join("; ")))
-                        .size(design::TEXT_SM)
-                        .style(design::danger_text),
+                    iced::widget::text(format!("Diagnostics: {}", document.diagnostics.join("; ")))
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .style(mneme_desktop::design::danger_text),
                 );
             }
         }
@@ -2031,153 +2039,167 @@ fn note_pane(state: &State) -> Element<'_, Message> {
     }
     if state.controller.is_some() {
         content = content.push(
-            text(footer(state))
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
+            iced::widget::text(footer(state))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
         );
     }
-    container(content.padding(design::SPACE_LG))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(design::card)
+    iced::widget::container(content.padding(mneme_desktop::design::SPACE_LG))
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill)
+        .style(mneme_desktop::design::card)
         .into()
 }
 
-fn note_path_revision(state: &State) -> Element<'_, Message> {
+fn note_path_revision(state: &State) -> iced::Element<'_, Message> {
     let document = state
         .controller
         .as_ref()
         .map(|controller| controller.state());
     let Some(document) = document else {
-        return column![].into();
+        return iced::widget::column![].into();
     };
-    row![
-        text(document.path.clone())
-            .size(design::TEXT_SM)
-            .style(design::muted_text),
-        text(format!("· revision {}", document.revision))
-            .size(design::TEXT_SM)
-            .style(design::faint_text),
+    iced::widget::row![
+        iced::widget::text(document.path.clone())
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text(format!("· revision {}", document.revision))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text),
     ]
-    .spacing(design::SPACE_XS + 2.0)
+    .spacing(mneme_desktop::design::SPACE_XS + 2.0)
     .into()
 }
 
-fn active_note_actions(state: &State) -> Element<'static, Message> {
+fn active_note_actions(state: &State) -> iced::Element<'static, Message> {
     let document = state
         .controller
         .as_ref()
         .map(|controller| controller.state());
     let is_draft = document.is_some_and(|document| document.draft.is_some());
-    let is_archived = document.is_some_and(|document| is_archived_path(&document.path));
-    let mut actions = row![
-        button("Save")
+    let is_archived =
+        document.is_some_and(|document| mneme_desktop::notes::is_archived_path(&document.path));
+    let mut actions = iced::widget::row![
+        iced::widget::button("Save")
             .padding([6, 14])
-            .style(design::primary_button)
+            .style(mneme_desktop::design::primary_button)
             .on_press(Message::Save),
-        button(if state.show_preview {
+        iced::widget::button(if state.show_preview {
             "Hide preview"
         } else {
             "Show preview"
         })
         .padding([6, 12])
-        .style(design::secondary_button)
+        .style(mneme_desktop::design::secondary_button)
         .on_press(Message::TogglePreview),
-        button("Refresh")
+        iced::widget::button("Refresh")
             .padding([6, 12])
-            .style(design::secondary_button)
+            .style(mneme_desktop::design::secondary_button)
             .on_press(Message::Refresh),
-        design::badge(
+        mneme_desktop::design::badge(
             if is_draft { "DRAFT" } else { "COMMITTED" },
             if is_draft {
-                design::Role::Warning
+                mneme_desktop::design::Role::Warning
             } else {
-                design::Role::Success
+                mneme_desktop::design::Role::Success
             },
         ),
     ]
-    .spacing(design::SPACE_SM)
+    .spacing(mneme_desktop::design::SPACE_SM)
     .align_y(iced::Alignment::Center);
     if is_archived {
-        actions = actions.push(design::badge("ARCHIVED", design::Role::Neutral));
+        actions = actions.push(mneme_desktop::design::badge(
+            "ARCHIVED",
+            mneme_desktop::design::Role::Neutral,
+        ));
     }
     actions.into()
 }
 
-fn note_editor_body(state: &State) -> Element<'_, Message> {
-    let editor = column![
-        text("Source")
-            .size(design::TEXT_SM)
-            .style(design::muted_text),
-        text_editor(&state.editor)
+fn note_editor_body(state: &State) -> iced::Element<'_, Message> {
+    let editor = iced::widget::column![
+        iced::widget::text("Source")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text_editor(&state.editor)
             .id(FOCUS_EDITOR)
             .placeholder("AsciiDoc source")
             .on_action(Message::Edit)
-            .style(design::editor_style)
+            .style(mneme_desktop::design::editor_style)
             .padding(10)
-            .height(Length::Fill),
+            .height(iced::Length::Fill),
     ]
-    .spacing(design::SPACE_XS)
-    .height(Length::Fill);
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .height(iced::Length::Fill);
     if state.show_preview {
-        row![
-            editor.width(Length::FillPortion(1)),
-            column![
-                text("Preview")
-                    .size(design::TEXT_SM)
-                    .style(design::muted_text),
-                container(scrollable(preview_content(state)).style(design::scrollable_style))
-                    .padding(design::SPACE_SM)
-                    .height(Length::Fill)
-                    .width(Length::Fill)
-                    .style(design::raised_surface),
+        iced::widget::row![
+            editor.width(iced::Length::FillPortion(1)),
+            iced::widget::column![
+                iced::widget::text("Preview")
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+                iced::widget::container(
+                    iced::widget::scrollable(preview_content(state))
+                        .style(mneme_desktop::design::scrollable_style)
+                )
+                .padding(mneme_desktop::design::SPACE_SM)
+                .height(iced::Length::Fill)
+                .width(iced::Length::Fill)
+                .style(mneme_desktop::design::raised_surface),
             ]
-            .spacing(design::SPACE_XS)
-            .height(Length::Fill)
-            .width(Length::FillPortion(1)),
+            .spacing(mneme_desktop::design::SPACE_XS)
+            .height(iced::Length::Fill)
+            .width(iced::Length::FillPortion(1)),
         ]
-        .spacing(design::SPACE_MD)
-        .height(Length::Fill)
+        .spacing(mneme_desktop::design::SPACE_MD)
+        .height(iced::Length::Fill)
         .into()
     } else {
-        row![editor.width(Length::Fill)].height(Length::Fill).into()
+        iced::widget::row![editor.width(iced::Length::Fill)]
+            .height(iced::Length::Fill)
+            .into()
     }
 }
 
-fn empty_note_content(state: &State) -> Element<'_, Message> {
+fn empty_note_content(state: &State) -> iced::Element<'_, Message> {
     let title = if state.vault_created && state.notes.is_empty() {
         "Your vault is ready"
     } else {
         "No note is open"
     };
-    let mut content = column![text(title).size(design::TEXT_XL).font(bold_font())].spacing(10);
+    let mut content = iced::widget::column![
+        iced::widget::text(title)
+            .size(mneme_desktop::design::TEXT_XL)
+            .font(bold_font())
+    ]
+    .spacing(10);
     if state.vault.is_none() {
         content = content.push(
-            text(state.message.clone())
-                .size(design::TEXT_BASE)
-                .style(design::danger_text),
+            iced::widget::text(state.message.clone())
+                .size(mneme_desktop::design::TEXT_BASE)
+                .style(mneme_desktop::design::danger_text),
         );
     } else {
         content = content.push(
-            text(if state.notes.is_empty() {
+            iced::widget::text(if state.notes.is_empty() {
                 "Create your first note in the sidebar."
             } else {
                 "Choose a note from the sidebar, or create one with a title."
             })
-            .size(design::TEXT_BASE)
-            .style(design::muted_text),
+            .size(mneme_desktop::design::TEXT_BASE)
+            .style(mneme_desktop::design::muted_text),
         );
     }
     if let Some(vault) = state.vault.as_ref() {
         content = content.push(
-            text(format!("Vault: {}", vault.root().display()))
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
+            iced::widget::text(format!("Vault: {}", vault.root().display()))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
         );
         content = content.push(
-            text("Press Ctrl+N to start writing, or use the new-note field.")
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
+            iced::widget::text("Press Ctrl+N to start writing, or use the new-note field.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
         );
     }
     content.into()
@@ -2196,57 +2218,59 @@ fn tab_button(
     label: &'static str,
     tab: ContextTab,
     current: ContextTab,
-) -> Element<'static, Message> {
+) -> iced::Element<'static, Message> {
     let marker = if tab == current { "▸ " } else { "" };
-    button(text(format!("{marker}{label}")).size(design::TEXT_SM))
-        .padding([5, 10])
-        .style(design::selectable(if tab == current {
-            design::Selected::Yes
-        } else {
-            design::Selected::No
-        }))
-        .on_press(Message::SetContextTab(tab))
-        .into()
-}
-
-fn context_pane(state: &State) -> Element<'_, Message> {
-    let content = match state.context_tab {
-        ContextTab::Links => links_section(state),
-        ContextTab::Properties => properties_section(state),
-        ContextTab::Memory => memory_hint(state),
-    };
-    container(
-        column![
-            row![
-                tab_button("Links", ContextTab::Links, state.context_tab),
-                tab_button("Properties", ContextTab::Properties, state.context_tab),
-                tab_button("Memory", ContextTab::Memory, state.context_tab),
-            ]
-            .spacing(4),
-            scrollable(content)
-                .style(design::scrollable_style)
-                .height(Length::Fill),
-        ]
-        .spacing(design::SPACE_SM)
-        .padding(design::SPACE_MD),
+    iced::widget::button(
+        iced::widget::text(format!("{marker}{label}")).size(mneme_desktop::design::TEXT_SM),
     )
-    .width(380)
-    .height(Length::Fill)
-    .style(design::card)
+    .padding([5, 10])
+    .style(mneme_desktop::design::selectable(if tab == current {
+        mneme_desktop::design::Selected::Yes
+    } else {
+        mneme_desktop::design::Selected::No
+    }))
+    .on_press(Message::SetContextTab(tab))
     .into()
 }
 
-fn memory_hint(state: &State) -> Element<'_, Message> {
-    column![
-        text("Memory workbench")
-            .size(design::TEXT_MD)
+fn context_pane(state: &State) -> iced::Element<'_, Message> {
+    let content = match state.context_tab {
+        ContextTab::Links => links_section(state),
+        ContextTab::Properties => properties_section(state),
+        ContextTab::Engine => memory_hint(state),
+    };
+    iced::widget::container(
+        iced::widget::column![
+            iced::widget::row![
+                tab_button("Links", ContextTab::Links, state.context_tab),
+                tab_button("Properties", ContextTab::Properties, state.context_tab),
+                tab_button("Engine", ContextTab::Engine, state.context_tab),
+            ]
+            .spacing(4),
+            iced::widget::scrollable(content)
+                .style(mneme_desktop::design::scrollable_style)
+                .height(iced::Length::Fill),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .padding(mneme_desktop::design::SPACE_MD),
+    )
+    .width(380)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
+    .into()
+}
+
+fn memory_hint(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text("Engine workbench")
+            .size(mneme_desktop::design::TEXT_MD)
             .font(bold_font()),
-        text(
+        iced::widget::text(
             "The bounded table, graph, claim/evidence inspector, checkpoint context, and recall execution open in the main pane at full width."
         )
-        .size(design::TEXT_SM)
-        .style(design::muted_text),
-        text(format!(
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text),
+        iced::widget::text(format!(
             "Scope {} · revision {}",
             state
                 .vault
@@ -2259,87 +2283,101 @@ fn memory_hint(state: &State) -> Element<'_, Message> {
                 .map(|controller| controller.state().revision.to_string())
                 .unwrap_or_else(|| "none".to_owned()),
         ))
-        .size(design::TEXT_XS)
-        .style(design::faint_text),
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
     ]
-    .spacing(design::SPACE_SM)
+    .spacing(mneme_desktop::design::SPACE_SM)
     .into()
 }
 
-fn links_section(state: &State) -> Element<'_, Message> {
-    let mut content = column![].spacing(8);
+fn links_section(state: &State) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![].spacing(8);
     match state.links.as_ref() {
         Some(links) => {
-            content = content.push(text("Outgoing links").size(14));
+            content = content.push(iced::widget::text("Outgoing links").size(14));
             if links.outgoing.is_empty() {
-                content = content.push(text("No [[wiki links]] in this note.").size(12));
+                content =
+                    content.push(iced::widget::text("No [[wiki links]] in this note.").size(12));
             }
             for link in &links.outgoing {
                 content = content.push(link_row(link));
             }
-            content = content.push(text(format!("Backlinks · {}", links.backlinks.len())).size(14));
+            content = content.push(
+                iced::widget::text(format!("Backlinks · {}", links.backlinks.len())).size(14),
+            );
             if links.backlinks.is_empty() {
-                content = content.push(text("No committed note links here.").size(12));
+                content =
+                    content.push(iced::widget::text("No committed note links here.").size(12));
             }
             for note in &links.backlinks {
                 content = content.push(
-                    button(
-                        column![
-                            text(note.title.clone()).size(design::TEXT_BODY),
-                            text(note.path.clone())
-                                .size(design::TEXT_XS)
-                                .style(design::faint_text),
+                    iced::widget::button(
+                        iced::widget::column![
+                            iced::widget::text(note.title.clone())
+                                .size(mneme_desktop::design::TEXT_BODY),
+                            iced::widget::text(note.path.clone())
+                                .size(mneme_desktop::design::TEXT_XS)
+                                .style(mneme_desktop::design::faint_text),
                         ]
                         .spacing(1),
                     )
-                    .width(Length::Fill)
+                    .width(iced::Length::Fill)
                     .padding([5, 7])
-                    .style(design::selectable(design::Selected::No))
+                    .style(mneme_desktop::design::selectable(
+                        mneme_desktop::design::Selected::No,
+                    ))
                     .on_press(Message::OpenNote(note.document)),
                 );
             }
-            content = content.push(text(format!("Scanned {} notes", links.scanned)).size(11));
+            content = content
+                .push(iced::widget::text(format!("Scanned {} notes", links.scanned)).size(11));
             if links.truncated {
                 content = content.push(
-                    text("Backlink scan limit reached; this list may be incomplete").size(11),
+                    iced::widget::text("Backlink scan limit reached; this list may be incomplete")
+                        .size(11),
                 );
             }
             for skipped in &links.skipped {
-                content = content.push(text(skipped.clone()).size(11));
+                content = content.push(iced::widget::text(skipped.clone()).size(11));
             }
         }
         None => {
             content = content.push(
-                text(if state.controller.is_none() {
+                iced::widget::text(if state.controller.is_none() {
                     "Open or create a note to see links."
                 } else {
                     "Links unavailable."
                 })
-                .size(design::TEXT_SM)
-                .style(design::muted_text),
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
             );
         }
     }
-    content = content.push(text(state.links_message.clone()).size(11));
+    content = content.push(iced::widget::text(state.links_message.clone()).size(11));
     content.into()
 }
 
-fn link_row(link: &NoteLink) -> Element<'_, Message> {
+fn link_row(link: &mneme_desktop::notes::NoteLink) -> iced::Element<'_, Message> {
     let status = match (&link.resolved, &link.problem) {
         (Some(document), _) => format!("resolved · {document}"),
-        (None, Some(LinkProblem::Ambiguous)) => "ambiguous target".to_owned(),
+        (None, Some(mneme_desktop::notes::LinkProblem::Ambiguous)) => "ambiguous target".to_owned(),
         _ => "unresolved".to_owned(),
     };
-    let mut entry = button(
-        column![
-            text(format!("[[{}]]", link.target)).size(design::TEXT_BODY),
-            text(status).size(design::TEXT_XS).style(design::faint_text),
+    let mut entry = iced::widget::button(
+        iced::widget::column![
+            iced::widget::text(format!("[[{}]]", link.target))
+                .size(mneme_desktop::design::TEXT_BODY),
+            iced::widget::text(status)
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
         ]
         .spacing(1),
     )
-    .width(Length::Fill)
+    .width(iced::Length::Fill)
     .padding([5, 7])
-    .style(design::selectable(design::Selected::No));
+    .style(mneme_desktop::design::selectable(
+        mneme_desktop::design::Selected::No,
+    ));
     if let Some(document) = link.resolved {
         entry = entry.on_press(Message::OpenNote(document));
     }
@@ -2347,11 +2385,13 @@ fn link_row(link: &NoteLink) -> Element<'_, Message> {
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn properties_section(state: &State) -> Element<'_, Message> {
+fn properties_section(state: &State) -> iced::Element<'_, Message> {
     if state.controller.is_none() {
-        return column![text("No note is open.").size(12)].spacing(8).into();
+        return iced::widget::column![iced::widget::text("No note is open.").size(12)]
+            .spacing(8)
+            .into();
     }
-    let mut content = column![property_settings_section(state)].spacing(8);
+    let mut content = iced::widget::column![property_settings_section(state)].spacing(8);
     if let Some(metadata) = property_metadata_section(state) {
         content = content.push(metadata);
     }
@@ -2365,74 +2405,76 @@ fn properties_section(state: &State) -> Element<'_, Message> {
     content.into()
 }
 
-fn property_settings_section(state: &State) -> Element<'_, Message> {
+fn property_settings_section(state: &State) -> iced::Element<'_, Message> {
     let Some(document) = state
         .controller
         .as_ref()
         .map(|controller| controller.state())
     else {
-        return column![].into();
+        return iced::widget::column![].into();
     };
-    let is_archived = is_archived_path(&document.path);
-    let mut content = column![
-        text("Note settings")
-            .size(design::TEXT_MD)
+    let is_archived = mneme_desktop::notes::is_archived_path(&document.path);
+    let mut content = iced::widget::column![
+        iced::widget::text("Note settings")
+            .size(mneme_desktop::design::TEXT_MD)
             .font(bold_font()),
-        text("Title")
-            .size(design::TEXT_SM)
-            .style(design::muted_text),
-        text_input("note title", &state.rename_title)
+        iced::widget::text("Title")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text_input("note title", &state.rename_title)
             .on_input(Message::RenameTitle)
-            .style(design::text_input_style)
-            .width(Length::Fill),
-        text("Path").size(design::TEXT_SM).style(design::muted_text),
-        text_input("notes/name.adoc", &state.rename_path)
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::Fill),
+        iced::widget::text("Path")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text_input("notes/name.adoc", &state.rename_path)
             .on_input(Message::RenamePath)
-            .style(design::text_input_style)
-            .width(Length::Fill),
-        row![
-            button("Rename")
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::Fill),
+        iced::widget::row![
+            iced::widget::button("Rename")
                 .padding([5, 10])
-                .style(design::primary_button)
+                .style(mneme_desktop::design::primary_button)
                 .on_press(Message::RenameNote),
             if is_archived {
-                button("Restore")
+                iced::widget::button("Restore")
                     .padding([5, 10])
-                    .style(design::primary_button)
+                    .style(mneme_desktop::design::primary_button)
                     .on_press(Message::RestoreNote)
             } else {
-                button("Archive")
+                iced::widget::button("Archive")
                     .padding([5, 10])
-                    .style(design::secondary_button)
+                    .style(mneme_desktop::design::secondary_button)
                     .on_press(Message::ArchiveNote)
             },
         ]
-        .spacing(design::SPACE_XS),
+        .spacing(mneme_desktop::design::SPACE_XS),
     ]
     .spacing(8);
     if document.draft.is_some() {
         content = content.push(
-            text("Save or discard the draft before renaming or archiving.")
-                .size(design::TEXT_SM)
-                .style(design::danger_text),
+            iced::widget::text("Save or discard the draft before renaming or archiving.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::danger_text),
         );
     }
     if !state.settings_message.is_empty() {
         content = content.push(
-            text(&state.settings_message)
-                .size(design::TEXT_SM)
-                .style(design::muted_text),
+            iced::widget::text(&state.settings_message)
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
         );
     }
     content.into()
 }
 
-fn property_metadata_section(state: &State) -> Option<Element<'_, Message>> {
+fn property_metadata_section(state: &State) -> Option<iced::Element<'_, Message>> {
     let document = state
         .controller
         .as_ref()
         .map(|controller| controller.state())?;
-    let mut content = column![].spacing(8);
+    let mut content = iced::widget::column![].spacing(8);
     let source_title = document
         .source
         .lines()
@@ -2443,19 +2485,19 @@ fn property_metadata_section(state: &State) -> Option<Element<'_, Message>> {
     let has_source_title = !source_title.is_empty() && source_title != document.title;
     if has_source_title {
         content = content.push(
-            text(format!(
+            iced::widget::text(format!(
                 "Source title line is \"= {source_title}\"; rename changes the note title, not source bytes."
             ))
-            .size(design::TEXT_SM)
-            .style(design::faint_text),
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text),
         );
     }
     let has_entity = document.entity.is_some();
     if let Some(entity) = document.entity {
         content = content.push(
-            text(format!("Bound entity: {entity}"))
-                .size(design::TEXT_SM)
-                .style(design::muted_text),
+            iced::widget::text(format!("Bound entity: {entity}"))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
         );
     }
     if has_source_title || has_entity {
@@ -2465,7 +2507,7 @@ fn property_metadata_section(state: &State) -> Option<Element<'_, Message>> {
     }
 }
 
-fn property_entity_values(state: &State) -> Option<Element<'_, Message>> {
+fn property_entity_values(state: &State) -> Option<iced::Element<'_, Message>> {
     let document = state
         .controller
         .as_ref()
@@ -2477,56 +2519,62 @@ fn property_entity_values(state: &State) -> Option<Element<'_, Message>> {
     if entity.editable_properties.is_empty() {
         return None;
     }
-    let mut values = column![].spacing(8);
+    let mut values = iced::widget::column![].spacing(8);
     for property in &entity.editable_properties {
         values = values.push(property_row(property));
     }
     Some(values.into())
 }
 
-fn property_edit_form(state: &State) -> Element<'_, Message> {
-    column![
-        text("Property name")
-            .size(design::TEXT_SM)
-            .style(design::muted_text),
-        text_input("property name", &state.property_name)
+fn property_edit_form(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text("Property name")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text_input("property name", &state.property_name)
             .id(FOCUS_PROPERTY_NAME)
             .on_input(Message::PropertyName)
-            .style(design::text_input_style),
-        text("Property value")
-            .size(design::TEXT_SM)
-            .style(design::muted_text),
-        text_input("typed string value", &state.property_value)
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::text("Property value")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text_input("typed string value", &state.property_value)
             .id(FOCUS_PROPERTY_VALUE)
             .on_input(Message::PropertyValue)
-            .style(design::text_input_style),
-        button(container(text("Commit string property")).center_x(Length::Fill))
-            .width(Length::Fill)
-            .padding([6, 10])
-            .style(design::primary_button)
-            .on_press(Message::CommitProperty),
-        button(container(text("Clear binding")).center_x(Length::Fill))
-            .width(Length::Fill)
-            .padding([6, 10])
-            .style(design::secondary_button)
-            .on_press(Message::ClearBinding),
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::button(
+            iced::widget::container(iced::widget::text("Commit string property"))
+                .center_x(iced::Length::Fill)
+        )
+        .width(iced::Length::Fill)
+        .padding([6, 10])
+        .style(mneme_desktop::design::primary_button)
+        .on_press(Message::CommitProperty),
+        iced::widget::button(
+            iced::widget::container(iced::widget::text("Clear binding"))
+                .center_x(iced::Length::Fill)
+        )
+        .width(iced::Length::Fill)
+        .padding([6, 10])
+        .style(mneme_desktop::design::secondary_button)
+        .on_press(Message::ClearBinding),
     ]
     .spacing(8)
     .into()
 }
 
-fn property_selection_label(state: &State) -> Option<Element<'_, Message>> {
+fn property_selection_label(state: &State) -> Option<iced::Element<'_, Message>> {
     let selection = state.selection()?;
     Some(
-        text(selection_label(&selection))
-            .size(design::TEXT_XS)
-            .style(design::faint_text)
+        iced::widget::text(mneme_desktop::model::selection_label(&selection))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text)
             .into(),
     )
 }
 
-fn memory_section(state: &State) -> Element<'_, Message> {
-    column![
+fn memory_section(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
         table_section(state),
         graph_section(state),
         inspector_section(state),
@@ -2537,27 +2585,28 @@ fn memory_section(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-fn preview_content(state: &State) -> Element<'_, Message> {
-    let mut content = column![].spacing(10);
+fn preview_content(state: &State) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![].spacing(10);
     if state.preview_limited {
         content = content.push(
-            text(format!(
-                "Preview disabled: source exceeds {PREVIEW_SOURCE_LIMIT} bytes"
+            iced::widget::text(format!(
+                "Preview disabled: source exceeds {} bytes",
+                mneme_desktop::preview::PREVIEW_SOURCE_LIMIT
             ))
-            .size(design::TEXT_SM)
-            .style(design::danger_text),
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::danger_text),
         );
     } else if state.preview.is_empty() {
         content = content.push(
-            text("Nothing to render yet.")
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
+            iced::widget::text("Nothing to render yet.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
         );
     } else {
         // The note title is already the pane heading; a leading AsciiDoc
         // document title would duplicate it.
         let blocks = match state.preview.first() {
-            Some(Block::Heading { level: 1, .. }) => &state.preview[1..],
+            Some(mneme_desktop::preview::Block::Heading { level: 1, .. }) => &state.preview[1..],
             _ => state.preview.as_slice(),
         };
         for block in blocks {
@@ -2567,142 +2616,155 @@ fn preview_content(state: &State) -> Element<'_, Message> {
     content.into()
 }
 
-fn preview_block(block: &Block) -> Element<'_, Message> {
+fn preview_block(block: &mneme_desktop::preview::Block) -> iced::Element<'_, Message> {
     match block {
-        Block::Heading {
+        mneme_desktop::preview::Block::Heading {
             level,
             text: heading,
-        } => text(heading.clone())
+        } => iced::widget::text(heading.clone())
             .size(match level {
-                1 => design::TEXT_XL,
-                2 => design::TEXT_LG,
-                3 => design::TEXT_MD,
-                _ => design::TEXT_BODY,
+                1 => mneme_desktop::design::TEXT_XL,
+                2 => mneme_desktop::design::TEXT_LG,
+                3 => mneme_desktop::design::TEXT_MD,
+                _ => mneme_desktop::design::TEXT_BODY,
             })
             .font(if *level <= 3 {
                 bold_font()
             } else {
-                Font::DEFAULT
+                iced::Font::DEFAULT
             })
             .into(),
-        Block::Paragraph(spans) => rich_spans(spans),
-        Block::List { kind, items } => {
-            let mut list = column![].spacing(design::SPACE_XS);
+        mneme_desktop::preview::Block::Paragraph(spans) => rich_spans(spans),
+        mneme_desktop::preview::Block::List { kind, items } => {
+            let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
             for (index, item) in items.iter().enumerate() {
                 let marker = match kind {
-                    ListKind::Bullets => "•".to_owned(),
-                    ListKind::Ordered => format!("{}.", index + 1),
+                    mneme_desktop::preview::ListKind::Bullets => "•".to_owned(),
+                    mneme_desktop::preview::ListKind::Ordered => format!("{}.", index + 1),
                 };
                 list = list.push(
-                    row![
-                        space().width(Length::Fixed(item.depth as f32 * 18.0)),
-                        text(marker)
-                            .size(design::TEXT_BODY)
-                            .style(design::muted_text),
+                    iced::widget::row![
+                        iced::widget::space().width(iced::Length::Fixed(item.depth as f32 * 18.0)),
+                        iced::widget::text(marker)
+                            .size(mneme_desktop::design::TEXT_BODY)
+                            .style(mneme_desktop::design::muted_text),
                         rich_spans(&item.spans),
                     ]
-                    .spacing(design::SPACE_XS + 2.0),
+                    .spacing(mneme_desktop::design::SPACE_XS + 2.0),
                 );
             }
             list.into()
         }
-        Block::Code { language, lines } => code_block(language.as_ref(), lines),
-        Block::Quote(lines) => quote_block(lines),
-        Block::Admonition { kind, spans } => container(
-            column![
-                text(admonition_label(*kind))
-                    .size(design::TEXT_SM)
+        mneme_desktop::preview::Block::Code { language, lines } => {
+            code_block(language.as_ref(), lines)
+        }
+        mneme_desktop::preview::Block::Quote(lines) => quote_block(lines),
+        mneme_desktop::preview::Block::Admonition { kind, spans } => iced::widget::container(
+            iced::widget::column![
+                iced::widget::text(admonition_label(*kind))
+                    .size(mneme_desktop::design::TEXT_SM)
                     .font(bold_font())
-                    .style(design::accent_text),
+                    .style(mneme_desktop::design::accent_text),
                 rich_spans(spans),
             ]
             .spacing(2),
         )
-        .padding(design::SPACE_SM)
-        .width(Length::Fill)
-        .style(design::admonition)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::admonition)
         .into(),
-        Block::Rule => container(space())
-            .height(Length::Fixed(1.0))
-            .width(Length::Fill)
-            .style(design::rule)
+        mneme_desktop::preview::Block::Rule => iced::widget::container(iced::widget::space())
+            .height(iced::Length::Fixed(1.0))
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::rule)
             .into(),
     }
 }
 
-fn code_block<'a>(language: Option<&'a String>, lines: &'a [String]) -> Element<'a, Message> {
-    let mut body = column![].spacing(2);
+fn code_block<'a>(language: Option<&'a String>, lines: &'a [String]) -> iced::Element<'a, Message> {
+    let mut body = iced::widget::column![].spacing(2);
     if let Some(language) = language {
         body = body.push(
-            text(language.clone())
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
+            iced::widget::text(language.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
         );
     }
     body = body.push(
-        text(lines.join("\n"))
-            .size(design::TEXT_BODY)
-            .font(Font::MONOSPACE),
+        iced::widget::text(lines.join("\n"))
+            .size(mneme_desktop::design::TEXT_BODY)
+            .font(iced::Font::MONOSPACE),
     );
-    container(body)
-        .padding(design::SPACE_SM)
-        .width(Length::Fill)
-        .style(design::raised_surface)
+    iced::widget::container(body)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
         .into()
 }
 
-fn quote_block<'a>(lines: &'a [Vec<Span>]) -> Element<'a, Message> {
-    let mut body = column![].spacing(4);
+fn quote_block<'a>(lines: &'a [Vec<mneme_desktop::preview::Span>]) -> iced::Element<'a, Message> {
+    let mut body = iced::widget::column![].spacing(4);
     for line in lines {
         body = body.push(rich_spans(line));
     }
-    container(body)
-        .padding([design::SPACE_XS, design::SPACE_MD])
-        .width(Length::Fill)
-        .style(design::quote)
+    iced::widget::container(body)
+        .padding([
+            mneme_desktop::design::SPACE_XS,
+            mneme_desktop::design::SPACE_MD,
+        ])
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::quote)
         .into()
 }
 
-fn admonition_label(kind: AdmonitionKind) -> &'static str {
+fn admonition_label(kind: mneme_desktop::preview::AdmonitionKind) -> &'static str {
     kind.label()
 }
 
-fn rich_spans(spans: &[Span]) -> Element<'static, Message> {
+fn rich_spans(spans: &[mneme_desktop::preview::Span]) -> iced::Element<'static, Message> {
     let mut converted: Vec<iced::widget::text::Span<'static, String>> =
         Vec::with_capacity(spans.len());
     for span in spans {
         converted.push(match span {
-            Span::Text(value) => iced::widget::text::Span::new(value.clone()),
-            Span::Strong(value) => iced::widget::text::Span::new(value.clone()).font(bold_font()),
-            Span::Emphasis(value) => {
+            mneme_desktop::preview::Span::Text(value) => {
+                iced::widget::text::Span::new(value.clone())
+            }
+            mneme_desktop::preview::Span::Strong(value) => {
+                iced::widget::text::Span::new(value.clone()).font(bold_font())
+            }
+            mneme_desktop::preview::Span::Emphasis(value) => {
                 iced::widget::text::Span::new(value.clone()).font(italic_font())
             }
-            Span::Code(value) => iced::widget::text::Span::new(value.clone()).font(Font::MONOSPACE),
-            Span::Link { label, target, .. } => iced::widget::text::Span::new(label.clone())
-                .link(target.clone())
-                .underline(true),
-            Span::LineBreak => iced::widget::text::Span::new("\n"),
+            mneme_desktop::preview::Span::Code(value) => {
+                iced::widget::text::Span::new(value.clone()).font(iced::Font::MONOSPACE)
+            }
+            mneme_desktop::preview::Span::Link { label, target, .. } => {
+                iced::widget::text::Span::new(label.clone())
+                    .link(target.clone())
+                    .underline(true)
+            }
+            mneme_desktop::preview::Span::LineBreak => iced::widget::text::Span::new("\n"),
         });
     }
-    rich_text(converted)
-        .width(Length::Fill)
+    iced::widget::rich_text(converted)
+        .width(iced::Length::Fill)
         .on_link_click(Message::OpenLink)
         .into()
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn table_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![table_controls(state)].spacing(6);
+fn table_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![table_controls(state)].spacing(6);
     let Some(page) = state.table.as_ref() else {
-        section = section.push(text(if state.table_message.is_empty() {
+        section = section.push(iced::widget::text(if state.table_message.is_empty() {
             "No table page loaded."
         } else {
             &state.table_message
         }));
         return section.into();
     };
-    section = section.push(text(page.coverage_label()));
-    section = section.push(text(format!(
+    section = section.push(iced::widget::text(page.coverage_label()));
+    section = section.push(iced::widget::text(format!(
         "table revision {} · scope {} · schema {} · rules {} · index {}",
         page.metadata.revision,
         page.metadata.scope,
@@ -2715,29 +2777,33 @@ fn table_section(state: &State) -> Element<'_, Message> {
         section = section.push(selection);
     }
     if !state.table_message.is_empty() {
-        section = section.push(text(&state.table_message));
+        section = section.push(iced::widget::text(&state.table_message));
     }
     section.into()
 }
 
-fn table_controls(state: &State) -> Element<'_, Message> {
-    column![
-        text("Entity table").size(design::TEXT_MD).font(bold_font()),
-        text("Bounded typed table; authored cells map to explicit property commands."),
-        row![
-            text("Table filter"),
-            text_input("filter label or cell text", &state.table_filter)
+fn table_controls(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text("Entity table")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text(
+            "Bounded typed table; authored cells map to explicit property commands."
+        ),
+        iced::widget::row![
+            iced::widget::text("Table filter"),
+            iced::widget::text_input("filter label or cell text", &state.table_filter)
                 .id(FOCUS_TABLE_FILTER)
                 .on_input(Message::TableFilter)
-                .style(design::text_input_style)
+                .style(mneme_desktop::design::text_input_style)
                 .width(320.0),
-            button("Previous")
+            iced::widget::button("Previous")
                 .padding([4, 8])
-                .style(design::secondary_button)
+                .style(mneme_desktop::design::secondary_button)
                 .on_press(Message::TablePrev),
-            button("Next")
+            iced::widget::button("Next")
                 .padding([4, 8])
-                .style(design::secondary_button)
+                .style(mneme_desktop::design::secondary_button)
                 .on_press(Message::TableNext),
         ]
         .spacing(8),
@@ -2746,8 +2812,11 @@ fn table_controls(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-fn table_rows(state: &State, page: &TablePage) -> Element<'static, Message> {
-    let mut header = row![text("Row").width(220.0)];
+fn table_rows(
+    state: &State,
+    page: &mneme_desktop::model::TablePage,
+) -> iced::Element<'static, Message> {
+    let mut header = iced::widget::row![iced::widget::text("Row").width(220.0)];
     for column in &page.columns {
         let marker = match &state.table_sort {
             Some(sort) if sort.column == column.id && sort.descending => " ↓",
@@ -2755,16 +2824,21 @@ fn table_rows(state: &State, page: &TablePage) -> Element<'static, Message> {
             _ => "",
         };
         header = header.push(
-            button(text(format!("{}{marker}", column.label)).size(design::TEXT_SM))
-                .padding([3, 6])
-                .style(design::ghost_button)
-                .on_press(Message::TableSort(column.id.clone())),
+            iced::widget::button(
+                iced::widget::text(format!("{}{marker}", column.label))
+                    .size(mneme_desktop::design::TEXT_SM),
+            )
+            .padding([3, 6])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::TableSort(column.id.clone())),
         );
     }
-    let mut rows = column![header].spacing(6);
+    let mut rows = iced::widget::column![header].spacing(6);
     for table_row in &page.rows {
-        let mut line =
-            row![text(format!("{} · {}", table_row.label, table_row.canonical)).width(220.0)];
+        let mut line = iced::widget::row![
+            iced::widget::text(format!("{} · {}", table_row.label, table_row.canonical))
+                .width(220.0)
+        ];
         for cell in &table_row.cells {
             let column_label = page
                 .columns
@@ -2777,13 +2851,17 @@ fn table_rows(state: &State, page: &TablePage) -> Element<'static, Message> {
                 format!("{column_label}: {} [read-only]", cell.display)
             };
             line = line.push(
-                button(text(label).size(design::TEXT_SM))
-                    .padding([3, 6])
-                    .style(design::selectable(design::Selected::No))
-                    .on_press(Message::TableCell {
-                        row: table_row.canonical,
-                        column: cell.column.clone(),
-                    }),
+                iced::widget::button(
+                    iced::widget::text(label).size(mneme_desktop::design::TEXT_SM),
+                )
+                .padding([3, 6])
+                .style(mneme_desktop::design::selectable(
+                    mneme_desktop::design::Selected::No,
+                ))
+                .on_press(Message::TableCell {
+                    row: table_row.canonical,
+                    column: cell.column.clone(),
+                }),
             );
         }
         rows = rows.push(line);
@@ -2791,24 +2869,29 @@ fn table_rows(state: &State, page: &TablePage) -> Element<'static, Message> {
     rows.into()
 }
 
-fn table_selection<'a>(state: &'a State, page: &'a TablePage) -> Option<Element<'a, Message>> {
+fn table_selection<'a>(
+    state: &'a State,
+    page: &'a mneme_desktop::model::TablePage,
+) -> Option<iced::Element<'a, Message>> {
     if let Some((row, column)) = &state.table_selection
         && let Some(cell) = page.cell(*row, column)
     {
-        let mut selection = column![text(format!("Selected column {column}"))].spacing(6);
+        let mut selection =
+            iced::widget::column![iced::widget::text(format!("Selected column {column}"))]
+                .spacing(6);
         if let Some(explanation) = &cell.explanation {
-            selection = selection.push(text(explanation));
+            selection = selection.push(iced::widget::text(explanation));
         }
         if cell.mapping.is_some() {
             selection = selection.push(
-                row![
-                    text_input("typed string cell value", &state.table_value)
+                iced::widget::row![
+                    iced::widget::text_input("typed string cell value", &state.table_value)
                         .on_input(Message::TableValue)
-                        .style(design::text_input_style)
+                        .style(mneme_desktop::design::text_input_style)
                         .width(320.0),
-                    button("Commit cell")
+                    iced::widget::button("Commit cell")
                         .padding([4, 8])
-                        .style(design::primary_button)
+                        .style(mneme_desktop::design::primary_button)
                         .on_press(Message::CommitTableCell),
                 ]
                 .spacing(8),
@@ -2821,18 +2904,18 @@ fn table_selection<'a>(state: &'a State, page: &'a TablePage) -> Option<Element<
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn graph_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![graph_intro()].spacing(6);
+fn graph_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![graph_intro()].spacing(6);
     let Some(graph) = state.graph.as_ref() else {
-        section = section.push(text(if state.graph_message.is_empty() {
+        section = section.push(iced::widget::text(if state.graph_message.is_empty() {
             "No graph page loaded."
         } else {
             &state.graph_message
         }));
         return section.into();
     };
-    section = section.push(text(graph.coverage_label()));
-    section = section.push(text(format!(
+    section = section.push(iced::widget::text(graph.coverage_label()));
+    section = section.push(iced::widget::text(format!(
         "graph revision {} · scope {} · schema {} · rules {} · index {}",
         graph.metadata.revision,
         graph.metadata.scope,
@@ -2848,37 +2931,45 @@ fn graph_section(state: &State) -> Element<'_, Message> {
         section = section.push(selection);
     }
     if !state.graph_message.is_empty() {
-        section = section.push(text(&state.graph_message));
+        section = section.push(iced::widget::text(&state.graph_message));
     }
     section.into()
 }
 
-fn graph_intro() -> Element<'static, Message> {
-    column![
-        text("Bounded graph")
-            .size(design::TEXT_MD)
+fn graph_intro() -> iced::Element<'static, Message> {
+    iced::widget::column![
+        iced::widget::text("Bounded graph")
+            .size(mneme_desktop::design::TEXT_MD)
             .font(bold_font()),
-        text("Entity-only canonical relation view; omitted nodes or edges are not negative facts."),
+        iced::widget::text(
+            "Entity-only canonical relation view; omitted nodes or edges are not negative facts."
+        ),
     ]
     .spacing(6)
     .into()
 }
 
-fn graph_filter_control(state: &State) -> Element<'_, Message> {
-    column![
-        text("Graph filter"),
-        text_input("filter node or edge labels", &state.graph_filter)
+fn graph_filter_control(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text("Graph filter"),
+        iced::widget::text_input("filter node or edge labels", &state.graph_filter)
             .id(FOCUS_GRAPH_FILTER)
             .on_input(Message::GraphFilter)
-            .style(design::text_input_style)
+            .style(mneme_desktop::design::text_input_style)
             .width(320.0),
     ]
     .spacing(6)
     .into()
 }
 
-fn graph_nodes(graph: &GraphPage, filter: &str) -> Element<'static, Message> {
-    let mut nodes = column![text("Nodes (select to inspect entity and evidence)")].spacing(6);
+fn graph_nodes(
+    graph: &mneme_desktop::model::GraphPage,
+    filter: &str,
+) -> iced::Element<'static, Message> {
+    let mut nodes = iced::widget::column![iced::widget::text(
+        "Nodes (select to inspect entity and evidence)"
+    )]
+    .spacing(6);
     for node in &graph.nodes {
         if !filter.is_empty()
             && !format!("{} {}", node.label, node.canonical)
@@ -2888,24 +2979,31 @@ fn graph_nodes(graph: &GraphPage, filter: &str) -> Element<'static, Message> {
             continue;
         }
         nodes = nodes.push(
-            button(
-                text(format!(
+            iced::widget::button(
+                iced::widget::text(format!(
                     "{} · {} · depth {}",
                     node.label, node.canonical, node.depth
                 ))
-                .size(design::TEXT_SM),
+                .size(mneme_desktop::design::TEXT_SM),
             )
-            .width(Length::Fill)
+            .width(iced::Length::Fill)
             .padding([3, 6])
-            .style(design::selectable(design::Selected::No))
+            .style(mneme_desktop::design::selectable(
+                mneme_desktop::design::Selected::No,
+            ))
             .on_press(Message::GraphNode(node.canonical)),
         );
     }
     nodes.into()
 }
 
-fn graph_edges(graph: &GraphPage, filter: &str) -> Element<'static, Message> {
-    let mut edges = column![text("Edges (select to inspect provenance)")].spacing(6);
+fn graph_edges(
+    graph: &mneme_desktop::model::GraphPage,
+    filter: &str,
+) -> iced::Element<'static, Message> {
+    let mut edges =
+        iced::widget::column![iced::widget::text("Edges (select to inspect provenance)")]
+            .spacing(6);
     for edge in &graph.edges {
         if !filter.is_empty()
             && !format!(
@@ -2928,23 +3026,28 @@ fn graph_edges(graph: &GraphPage, filter: &str) -> Element<'static, Message> {
             .find(|node| node.canonical == edge.to)
             .map_or_else(|| edge.to.to_string(), |node| node.label.clone());
         edges = edges.push(
-            button(
-                text(format!(
+            iced::widget::button(
+                iced::widget::text(format!(
                     "{from} --{}--> {to} · {}",
                     edge.provenance.relation_type, edge.canonical
                 ))
-                .size(design::TEXT_SM),
+                .size(mneme_desktop::design::TEXT_SM),
             )
-            .width(Length::Fill)
+            .width(iced::Length::Fill)
             .padding([3, 6])
-            .style(design::selectable(design::Selected::No))
+            .style(mneme_desktop::design::selectable(
+                mneme_desktop::design::Selected::No,
+            ))
             .on_press(Message::GraphEdge(edge.canonical)),
         );
     }
     edges.into()
 }
 
-fn graph_selection_detail<'a>(state: &State, graph: &'a GraphPage) -> Option<Element<'a, Message>> {
+fn graph_selection_detail<'a>(
+    state: &State,
+    graph: &'a mneme_desktop::model::GraphPage,
+) -> Option<iced::Element<'a, Message>> {
     match &state.graph_selection {
         Some(GraphSelection::Node(id)) => graph_node_detail(graph, *id),
         Some(GraphSelection::Edge(id)) => graph_edge_detail(graph, *id),
@@ -2952,9 +3055,12 @@ fn graph_selection_detail<'a>(state: &State, graph: &'a GraphPage) -> Option<Ele
     }
 }
 
-fn graph_node_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Message>> {
+fn graph_node_detail(
+    graph: &mneme_desktop::model::GraphPage,
+    id: mneme_core::RecordId,
+) -> Option<iced::Element<'_, Message>> {
     let node = graph.nodes.iter().find(|node| node.canonical == id)?;
-    let mut detail = column![text(format!(
+    let mut detail = iced::widget::column![iced::widget::text(format!(
         "Entity {} · {} · depth {}",
         node.label, node.canonical, node.depth
     ))]
@@ -2962,7 +3068,7 @@ fn graph_node_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Mess
     for property in &node.properties {
         detail = detail.push(property_row(property));
     }
-    detail = detail.push(text(format!(
+    detail = detail.push(iced::widget::text(format!(
         "Bound documents: {}",
         if node.documents.is_empty() {
             "none in this bounded view".to_owned()
@@ -2974,50 +3080,59 @@ fn graph_node_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Mess
                 .join(", ")
         }
     )));
-    detail = detail.push(text("Claims (select to inspect)"));
+    detail = detail.push(iced::widget::text("Claims (select to inspect)"));
     if node.assertions.is_empty() {
-        detail = detail.push(text("none in this bounded view"));
+        detail = detail.push(iced::widget::text("none in this bounded view"));
     }
     for assertion in &node.assertions {
         detail = detail.push(
-            button(text(format!("Inspect claim {assertion}")).size(design::TEXT_SM))
-                .style(design::secondary_button)
-                .on_press(Message::InspectClaim(*assertion)),
+            iced::widget::button(
+                iced::widget::text(format!("Inspect claim {assertion}"))
+                    .size(mneme_desktop::design::TEXT_SM),
+            )
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::InspectClaim(*assertion)),
         );
     }
-    detail = detail.push(text("Evidence (select to inspect)"));
+    detail = detail.push(iced::widget::text("Evidence (select to inspect)"));
     if node.evidence.is_empty() {
-        detail = detail.push(text("none in this bounded view"));
+        detail = detail.push(iced::widget::text("none in this bounded view"));
     }
     for evidence in &node.evidence {
         detail = detail.push(
-            button(text(format!("Inspect evidence {evidence}")).size(design::TEXT_SM))
-                .style(design::secondary_button)
-                .on_press(Message::InspectEvidence(*evidence)),
+            iced::widget::button(
+                iced::widget::text(format!("Inspect evidence {evidence}"))
+                    .size(mneme_desktop::design::TEXT_SM),
+            )
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::InspectEvidence(*evidence)),
         );
     }
     Some(detail.into())
 }
 
-fn graph_edge_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Message>> {
+fn graph_edge_detail(
+    graph: &mneme_desktop::model::GraphPage,
+    id: mneme_core::RecordId,
+) -> Option<iced::Element<'_, Message>> {
     let edge = graph.edges.iter().find(|edge| edge.canonical == id)?;
     Some(
-        column![
-            text(format!(
+        iced::widget::column![
+            iced::widget::text(format!(
                 "Relation {} · {} · revision {}",
                 edge.canonical, edge.provenance.relation_type, edge.provenance.revision
             )),
-            text(format!(
+            iced::widget::text(format!(
                 "Recorded {} order {} · scope {}",
                 edge.provenance.recorded.at(),
                 edge.provenance.recorded.revision_order(),
                 edge.provenance.scope
             )),
-            text(format!(
+            iced::widget::text(format!(
                 "Properties: {}",
                 mneme_core::text::render(&edge.provenance.properties)
             )),
-            text(&edge.provenance.explanation),
+            iced::widget::text(&edge.provenance.explanation),
         ]
         .spacing(6)
         .into(),
@@ -3025,47 +3140,49 @@ fn graph_edge_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Mess
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn inspector_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![inspector_heading()].spacing(6);
+fn inspector_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![inspector_heading()].spacing(6);
     let Some(inspector) = state.claim_inspector.as_ref() else {
         if !state.claim_message.is_empty() {
-            section = section.push(text(&state.claim_message));
+            section = section.push(iced::widget::text(&state.claim_message));
         }
         if !state.proposal_message.is_empty() {
-            section = section.push(text(&state.proposal_message));
+            section = section.push(iced::widget::text(&state.proposal_message));
         }
         return section.into();
     };
     section = section.push(
-        row![
-            button("Return to result (Alt+Left)")
-                .style(design::secondary_button)
+        iced::widget::row![
+            iced::widget::button("Return to result (Alt+Left)")
+                .style(mneme_desktop::design::secondary_button)
                 .on_press(Message::ReturnToResult),
-            text("Focus returns to the graph filter that opened this inspector."),
+            iced::widget::text("Focus returns to the graph filter that opened this inspector."),
         ]
         .spacing(8),
     );
     match inspector {
-        ClaimInspector::Unavailable { target, reason, .. } => {
-            section = section.push(text(format!("Unavailable target {target}: {reason}")));
+        mneme_desktop::model::ClaimInspector::Unavailable { target, reason, .. } => {
+            section = section.push(iced::widget::text(format!(
+                "Unavailable target {target}: {reason}"
+            )));
         }
-        ClaimInspector::Available { .. } => {
+        mneme_desktop::model::ClaimInspector::Available { .. } => {
             section = section.push(inspector_available_content(state, inspector));
         }
     }
     if !state.claim_message.is_empty() {
-        section = section.push(text(&state.claim_message));
+        section = section.push(iced::widget::text(&state.claim_message));
     }
     if !state.proposal_message.is_empty() {
-        section = section.push(text(&state.proposal_message));
+        section = section.push(iced::widget::text(&state.proposal_message));
     }
     section.into()
 }
 
-fn inspector_heading() -> Element<'static, Message> {
-    column![
-        text("Claim and evidence inspector").size(design::TEXT_MD).font(bold_font()),
-        text(
+fn inspector_heading() -> iced::Element<'static, Message> {
+    iced::widget::column![
+        iced::widget::text("Claim and evidence inspector").size(mneme_desktop::design::TEXT_MD).font(bold_font()),
+        iced::widget::text(
             "Valid time and recorded time are distinct. Exact bytes appear only when retained; unavailable sources are stated explicitly."
         ),
     ]
@@ -3075,12 +3192,12 @@ fn inspector_heading() -> Element<'static, Message> {
 
 fn inspector_available_content<'a>(
     state: &'a State,
-    inspector: &'a ClaimInspector,
-) -> Element<'a, Message> {
-    let ClaimInspector::Available { explanation, .. } = inspector else {
-        return column![].into();
+    inspector: &'a mneme_desktop::model::ClaimInspector,
+) -> iced::Element<'a, Message> {
+    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+        return iced::widget::column![].into();
     };
-    let mut content = column![inspector_claim_summary(inspector)].spacing(6);
+    let mut content = iced::widget::column![inspector_claim_summary(inspector)].spacing(6);
     if explanation.assertion.lifecycle == mneme_core::Lifecycle::Proposed
         && let Some(proposal) = inspector_proposal_controls(state, inspector)
     {
@@ -3092,9 +3209,11 @@ fn inspector_available_content<'a>(
     content.into()
 }
 
-fn inspector_claim_summary(inspector: &ClaimInspector) -> Element<'_, Message> {
-    let ClaimInspector::Available { explanation, .. } = inspector else {
-        return column![].into();
+fn inspector_claim_summary(
+    inspector: &mneme_desktop::model::ClaimInspector,
+) -> iced::Element<'_, Message> {
+    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+        return iced::widget::column![].into();
     };
     let assertion = &explanation.assertion;
     let stance = match assertion.stance {
@@ -3102,8 +3221,8 @@ fn inspector_claim_summary(inspector: &ClaimInspector) -> Element<'_, Message> {
         mneme_memory::Stance::Deny => "deny",
         mneme_memory::Stance::Hypothesis => "hypothesis",
     };
-    let mut summary = column![
-        text(format!(
+    let mut summary = iced::widget::column![
+        iced::widget::text(format!(
             "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
             assertion.record.record_id,
             assertion.record.revision_id,
@@ -3111,13 +3230,13 @@ fn inspector_claim_summary(inspector: &ClaimInspector) -> Element<'_, Message> {
             stance,
             assertion.origin.symbol()
         )),
-        text(format!(
+        iced::widget::text(format!(
             "Subject {} · predicate {} · value {}",
             assertion.subject,
             assertion.predicate,
             mneme_core::text::render(&assertion.value)
         )),
-        text(format!(
+        iced::widget::text(format!(
             "Valid time: {} · Recorded time: {} order {} · asserted by {}",
             valid_time_label(&assertion.valid_time),
             assertion.record.recorded.at(),
@@ -3127,14 +3246,14 @@ fn inspector_claim_summary(inspector: &ClaimInspector) -> Element<'_, Message> {
     ]
     .spacing(6);
     if let Some(superseded_by) = assertion.superseded_by {
-        summary = summary.push(text(format!("Superseded by {superseded_by}")));
+        summary = summary.push(iced::widget::text(format!("Superseded by {superseded_by}")));
     }
-    summary = summary.push(text("Decisions"));
+    summary = summary.push(iced::widget::text("Decisions"));
     if explanation.decisions.is_empty() {
-        summary = summary.push(text("none recorded"));
+        summary = summary.push(iced::widget::text("none recorded"));
     }
     for decision in &explanation.decisions {
-        summary = summary.push(text(format!(
+        summary = summary.push(iced::widget::text(format!(
             "{} · {} · by {} · {}",
             decision.decision_kind.name(),
             decision.outcome,
@@ -3147,9 +3266,9 @@ fn inspector_claim_summary(inspector: &ClaimInspector) -> Element<'_, Message> {
 
 fn inspector_proposal_controls<'a>(
     state: &'a State,
-    inspector: &ClaimInspector,
-) -> Option<Element<'a, Message>> {
-    let ClaimInspector::Available {
+    inspector: &mneme_desktop::model::ClaimInspector,
+) -> Option<iced::Element<'a, Message>> {
+    let mneme_desktop::model::ClaimInspector::Available {
         metadata,
         explanation,
         ..
@@ -3162,22 +3281,22 @@ fn inspector_proposal_controls<'a>(
         return None;
     }
     Some(
-        column![
-            text(format!(
+        iced::widget::column![
+            iced::widget::text(format!(
                 "Proposal base revision {} · affected entity {}",
                 metadata.revision, assertion.subject
             )),
-            text(inspector_proposal_validation(inspector)),
-            text_input("decision rationale", &state.proposal_rationale)
+            iced::widget::text(inspector_proposal_validation(inspector)),
+            iced::widget::text_input("decision rationale", &state.proposal_rationale)
                 .on_input(Message::ProposalRationale)
-                .style(design::text_input_style)
-                .width(Length::Fill),
-            row![
-                button("Accept proposal")
-                    .style(design::primary_button)
+                .style(mneme_desktop::design::text_input_style)
+                .width(iced::Length::Fill),
+            iced::widget::row![
+                iced::widget::button("Accept proposal")
+                    .style(mneme_desktop::design::primary_button)
                     .on_press(Message::AcceptProposal),
-                button("Reject proposal")
-                    .style(design::secondary_button)
+                iced::widget::button("Reject proposal")
+                    .style(mneme_desktop::design::secondary_button)
                     .on_press(Message::RejectProposal),
             ]
             .spacing(8),
@@ -3187,8 +3306,8 @@ fn inspector_proposal_controls<'a>(
     )
 }
 
-fn inspector_proposal_validation(inspector: &ClaimInspector) -> String {
-    let ClaimInspector::Available {
+fn inspector_proposal_validation(inspector: &mneme_desktop::model::ClaimInspector) -> String {
+    let mneme_desktop::model::ClaimInspector::Available {
         explanation,
         evidence,
         ..
@@ -3225,17 +3344,20 @@ fn inspector_proposal_validation(inspector: &ClaimInspector) -> String {
     }
 }
 
-fn inspector_evidence_section(inspector: &ClaimInspector) -> Element<'_, Message> {
-    let ClaimInspector::Available { evidence, .. } = inspector else {
-        return column![].into();
+fn inspector_evidence_section(
+    inspector: &mneme_desktop::model::ClaimInspector,
+) -> iced::Element<'_, Message> {
+    let mneme_desktop::model::ClaimInspector::Available { evidence, .. } = inspector else {
+        return iced::widget::column![].into();
     };
-    let mut section = column![text("Evidence and exact sources")].spacing(6);
+    let mut section =
+        iced::widget::column![iced::widget::text("Evidence and exact sources")].spacing(6);
     if evidence.is_empty() {
-        section = section.push(text("no evidence records in the explanation"));
+        section = section.push(iced::widget::text("no evidence records in the explanation"));
     }
     for item in evidence {
         let detail = &item.explanation;
-        section = section.push(text(format!(
+        section = section.push(iced::widget::text(format!(
             "Evidence {} · {} · origin {} · source {} revision {} · availability {}",
             item.evidence,
             item.relation,
@@ -3245,8 +3367,10 @@ fn inspector_evidence_section(inspector: &ClaimInspector) -> Element<'_, Message
             detail.availability.name()
         )));
         section = section.push(match (detail.span_start, detail.span_end) {
-            (Some(start), Some(end)) => text(format!("Exact span: bytes {start}..={end}")),
-            _ => text("Exact span: not recorded"),
+            (Some(start), Some(end)) => {
+                iced::widget::text(format!("Exact span: bytes {start}..={end}"))
+            }
+            _ => iced::widget::text("Exact span: not recorded"),
         });
         if let Some(excerpt) = &detail.excerpt {
             let text_value = String::from_utf8(excerpt.bytes.clone()).unwrap_or_else(|_| {
@@ -3255,7 +3379,7 @@ fn inspector_evidence_section(inspector: &ClaimInspector) -> Element<'_, Message
                     excerpt.bytes.len()
                 )
             });
-            section = section.push(text(format!(
+            section = section.push(iced::widget::text(format!(
                 "Exact excerpt{}:\n{text_value}",
                 if excerpt.truncated {
                     " (truncated)"
@@ -3264,11 +3388,11 @@ fn inspector_evidence_section(inspector: &ClaimInspector) -> Element<'_, Message
                 }
             )));
         } else {
-            section = section.push(text(
+            section = section.push(iced::widget::text(
                 "No exact excerpt is available for this evidence state.",
             ));
         }
-        section = section.push(text(format!(
+        section = section.push(iced::widget::text(format!(
             "withdrawn {} · eligible {} · ancestry roots {}",
             detail.withdrawn,
             detail.eligible,
@@ -3278,42 +3402,47 @@ fn inspector_evidence_section(inspector: &ClaimInspector) -> Element<'_, Message
     section.into()
 }
 
-fn inspector_ancestry_section(inspector: &ClaimInspector) -> Element<'_, Message> {
-    let ClaimInspector::Available {
+fn inspector_ancestry_section(
+    inspector: &mneme_desktop::model::ClaimInspector,
+) -> iced::Element<'_, Message> {
+    let mneme_desktop::model::ClaimInspector::Available {
         explanation,
         ancestry_roots,
         ..
     } = inspector
     else {
-        return column![].into();
+        return iced::widget::column![].into();
     };
-    let mut section = column![text("Deduplicated ancestry roots")].spacing(6);
+    let mut section =
+        iced::widget::column![iced::widget::text("Deduplicated ancestry roots")].spacing(6);
     if ancestry_roots.is_empty() {
-        section = section.push(text("none recorded"));
+        section = section.push(iced::widget::text("none recorded"));
     }
     for (source, revision) in ancestry_roots {
-        section = section.push(text(format!("{source}@{revision}")));
+        section = section.push(iced::widget::text(format!("{source}@{revision}")));
     }
-    section = section.push(text(format!(
+    section = section.push(iced::widget::text(format!(
         "Corroboration: {} independent supports · shared ancestry {}",
         explanation.corroboration.independent_supports, explanation.corroboration.shared_ancestry
     )));
     for (source, revision) in &explanation.corroboration.roots {
-        section = section.push(text(format!("root {source}@{revision}")));
+        section = section.push(iced::widget::text(format!("root {source}@{revision}")));
     }
     section.into()
 }
 
-fn inspector_derivation_section(inspector: &ClaimInspector) -> Element<'_, Message> {
-    let ClaimInspector::Available { explanation, .. } = inspector else {
-        return column![].into();
+fn inspector_derivation_section(
+    inspector: &mneme_desktop::model::ClaimInspector,
+) -> iced::Element<'_, Message> {
+    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+        return iced::widget::column![].into();
     };
-    let mut section = column![text("Derivation support")].spacing(6);
+    let mut section = iced::widget::column![iced::widget::text("Derivation support")].spacing(6);
     if explanation.derivations.is_empty() {
-        section = section.push(text("none recorded"));
+        section = section.push(iced::widget::text("none recorded"));
     }
     for derivation in &explanation.derivations {
-        section = section.push(text(format!(
+        section = section.push(iced::widget::text(format!(
             "rule {} version {} · eligible {} · {}",
             derivation.rule_id,
             derivation.rule_version,
@@ -3322,21 +3451,21 @@ fn inspector_derivation_section(inspector: &ClaimInspector) -> Element<'_, Messa
         )));
     }
     if explanation.truncated {
-        section = section.push(text(
+        section = section.push(iced::widget::text(
             "Explanation is truncated at the configured node/excerpt limit.",
         ));
     }
     section.into()
 }
 
-fn valid_time_label(valid: &ValidTime) -> String {
+fn valid_time_label(valid: &mneme_core::ValidTime) -> String {
     match valid {
-        ValidTime::Unknown => "unknown".to_owned(),
-        ValidTime::Bounded {
+        mneme_core::ValidTime::Unknown => "unknown".to_owned(),
+        mneme_core::ValidTime::Bounded {
             start: None,
             end: None,
         } => "always".to_owned(),
-        ValidTime::Bounded { start, end } => format!(
+        mneme_core::ValidTime::Bounded { start, end } => format!(
             "{}..{}",
             start
                 .as_ref()
@@ -3348,70 +3477,77 @@ fn valid_time_label(valid: &ValidTime) -> String {
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn checkpoint_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![checkpoint_heading(), checkpoint_list(state)].spacing(6);
+fn checkpoint_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section =
+        iced::widget::column![checkpoint_heading(), checkpoint_list(state)].spacing(6);
     if let Some(detail) = checkpoint_detail(state) {
         section = section.push(detail);
     }
     section.into()
 }
 
-fn checkpoint_heading() -> Element<'static, Message> {
-    column![
-        text("Checkpoint / resume context")
-            .size(design::TEXT_MD)
+fn checkpoint_heading() -> iced::Element<'static, Message> {
+    iced::widget::column![
+        iced::widget::text("Checkpoint / resume context")
+            .size(mneme_desktop::design::TEXT_MD)
             .font(bold_font()),
-        text("Opening a checkpoint is read-only; resume never executes an action."),
+        iced::widget::text("Opening a checkpoint is read-only; resume never executes an action."),
     ]
     .spacing(6)
     .into()
 }
 
-fn checkpoint_list(state: &State) -> Element<'_, Message> {
-    let mut list = column![].spacing(6);
+fn checkpoint_list(state: &State) -> iced::Element<'_, Message> {
+    let mut list = iced::widget::column![].spacing(6);
     if state.checkpoints.is_empty() {
-        list = list.push(text("No checkpoints in the current authorized scope."));
+        list = list.push(iced::widget::text(
+            "No checkpoints in the current authorized scope.",
+        ));
     }
     for summary in &state.checkpoints {
         list = list.push(
-            button(
-                text(format!(
+            iced::widget::button(
+                iced::widget::text(format!(
                     "{} · {} · {}",
                     summary.goal, summary.state, summary.checkpoint
                 ))
-                .size(design::TEXT_SM),
+                .size(mneme_desktop::design::TEXT_SM),
             )
-            .width(Length::Fill)
+            .width(iced::Length::Fill)
             .padding([3, 6])
-            .style(design::selectable(design::Selected::No))
+            .style(mneme_desktop::design::selectable(
+                mneme_desktop::design::Selected::No,
+            ))
             .on_press(Message::InspectCheckpoint(summary.checkpoint)),
         );
     }
     list.into()
 }
 
-fn checkpoint_detail(state: &State) -> Option<Element<'_, Message>> {
+fn checkpoint_detail(state: &State) -> Option<iced::Element<'_, Message>> {
     let Some(checkpoint) = state.checkpoint.as_ref() else {
         return if state.checkpoint_message.is_empty() {
             None
         } else {
-            Some(text(&state.checkpoint_message).into())
+            Some(iced::widget::text(&state.checkpoint_message).into())
         };
     };
-    let mut detail = column![
+    let mut detail = iced::widget::column![
         checkpoint_snapshot(checkpoint),
         checkpoint_episodes(checkpoint),
         checkpoint_outcomes(checkpoint),
     ]
     .spacing(6);
     if !state.checkpoint_message.is_empty() {
-        detail = detail.push(text(&state.checkpoint_message));
+        detail = detail.push(iced::widget::text(&state.checkpoint_message));
     }
     Some(detail.into())
 }
 
-fn checkpoint_snapshot(checkpoint: &CheckpointInspection) -> Element<'_, Message> {
-    let mut snapshot = column![text(format!(
+fn checkpoint_snapshot(
+    checkpoint: &mneme_desktop::model::CheckpointInspection,
+) -> iced::Element<'_, Message> {
+    let mut snapshot = iced::widget::column![iced::widget::text(format!(
         "Task {} · state {} · checkpoint revision {} · current revision {}",
         checkpoint.goal,
         checkpoint.state,
@@ -3420,15 +3556,15 @@ fn checkpoint_snapshot(checkpoint: &CheckpointInspection) -> Element<'_, Message
     ))]
     .spacing(6);
     if checkpoint.revision_changed {
-        snapshot = snapshot.push(text(
+        snapshot = snapshot.push(iced::widget::text(
             "Revision changed since this checkpoint; preconditions require review.",
         ));
     }
     if let Some(note) = &checkpoint.note {
-        snapshot = snapshot.push(text(format!("Note: {note}")));
+        snapshot = snapshot.push(iced::widget::text(format!("Note: {note}")));
     }
     if checkpoint.has_unresolved_attempts() {
-        snapshot = snapshot.push(text(format!(
+        snapshot = snapshot.push(iced::widget::text(format!(
             "Uncertain attempts (no verified outcome): {}",
             checkpoint
                 .unresolved_attempts
@@ -3437,15 +3573,17 @@ fn checkpoint_snapshot(checkpoint: &CheckpointInspection) -> Element<'_, Message
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
-        snapshot = snapshot.push(text(
+        snapshot = snapshot.push(iced::widget::text(
             "Resume displays this uncertainty only; the uncertain action is not rerun.",
         ));
     }
     snapshot.into()
 }
 
-fn checkpoint_episodes(checkpoint: &CheckpointInspection) -> Element<'_, Message> {
-    let mut episodes_view = column![].spacing(6);
+fn checkpoint_episodes(
+    checkpoint: &mneme_desktop::model::CheckpointInspection,
+) -> iced::Element<'_, Message> {
+    let mut episodes_view = iced::widget::column![].spacing(6);
     for (label, episodes) in [
         ("Planned / intent", &checkpoint.planned),
         ("Attempted", &checkpoint.attempts),
@@ -3453,12 +3591,12 @@ fn checkpoint_episodes(checkpoint: &CheckpointInspection) -> Element<'_, Message
         ("Outcomes", &checkpoint.outcomes),
         ("Other episodes", &checkpoint.other),
     ] {
-        episodes_view = episodes_view.push(text(label));
+        episodes_view = episodes_view.push(iced::widget::text(label));
         if episodes.is_empty() {
-            episodes_view = episodes_view.push(text("none in this checkpoint"));
+            episodes_view = episodes_view.push(iced::widget::text("none in this checkpoint"));
         }
         for episode in episodes {
-            episodes_view = episodes_view.push(text(format!(
+            episodes_view = episodes_view.push(iced::widget::text(format!(
                 "{} · {} · occurred {} · recorded {} order {} · {} · verified {}",
                 episode.record,
                 episode.episode_type,
@@ -3469,10 +3607,10 @@ fn checkpoint_episodes(checkpoint: &CheckpointInspection) -> Element<'_, Message
                 episode.verified
             )));
             if let Some(source) = episode.source {
-                episodes_view = episodes_view.push(text(format!("source {source}")));
+                episodes_view = episodes_view.push(iced::widget::text(format!("source {source}")));
             }
             if !episode.related.is_empty() {
-                episodes_view = episodes_view.push(text(format!(
+                episodes_view = episodes_view.push(iced::widget::text(format!(
                     "related {}",
                     episode
                         .related
@@ -3487,8 +3625,10 @@ fn checkpoint_episodes(checkpoint: &CheckpointInspection) -> Element<'_, Message
     episodes_view.into()
 }
 
-fn checkpoint_outcomes(checkpoint: &CheckpointInspection) -> Element<'_, Message> {
-    text(format!(
+fn checkpoint_outcomes(
+    checkpoint: &mneme_desktop::model::CheckpointInspection,
+) -> iced::Element<'_, Message> {
+    iced::widget::text(format!(
         "Verified outcomes: {}",
         if checkpoint.verified_outcomes.is_empty() {
             "none".to_owned()
@@ -3505,8 +3645,8 @@ fn checkpoint_outcomes(checkpoint: &CheckpointInspection) -> Element<'_, Message
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn recall_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![recall_controls(state)].spacing(6);
+fn recall_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![recall_controls(state)].spacing(6);
     if let Some(active) = recall_active_execution(state) {
         section = section.push(active);
     }
@@ -3517,28 +3657,28 @@ fn recall_section(state: &State) -> Element<'_, Message> {
         section = section.push(superseded);
     }
     if !state.recall_message.is_empty() {
-        section = section.push(text(&state.recall_message));
+        section = section.push(iced::widget::text(&state.recall_message));
     }
     section.into()
 }
 
-fn recall_controls(state: &State) -> Element<'_, Message> {
-    column![
-        text("Recall execution").size(design::TEXT_MD).font(bold_font()),
-        text("Execution status is separate from ranked result coverage; a top-k result never establishes absence."),
-        row![
-            text("Recall query"),
-            text_input("recall query", &state.recall_query)
+fn recall_controls(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text("Recall execution").size(mneme_desktop::design::TEXT_MD).font(bold_font()),
+        iced::widget::text("Execution status is separate from ranked result coverage; a top-k result never establishes absence."),
+        iced::widget::row![
+            iced::widget::text("Recall query"),
+            iced::widget::text_input("recall query", &state.recall_query)
                 .id(FOCUS_RECALL_QUERY)
                 .on_input(Message::RecallQuery)
                 .on_submit(Message::RunRecall)
-                .style(design::text_input_style)
-                .width(Length::Fill),
-            button("Run recall")
-                .style(design::primary_button)
+                .style(mneme_desktop::design::text_input_style)
+                .width(iced::Length::Fill),
+            iced::widget::button("Run recall")
+                .style(mneme_desktop::design::primary_button)
                 .on_press(Message::RunRecall),
-            button("Cancel")
-                .style(design::secondary_button)
+            iced::widget::button("Cancel")
+                .style(mneme_desktop::design::secondary_button)
                 .on_press(Message::CancelRecall),
         ]
         .spacing(8),
@@ -3547,18 +3687,18 @@ fn recall_controls(state: &State) -> Element<'_, Message> {
     .into()
 }
 
-fn recall_active_execution(state: &State) -> Option<Element<'_, Message>> {
+fn recall_active_execution(state: &State) -> Option<iced::Element<'_, Message>> {
     state.recall.active_query().map(|(query_id, query)| {
-        text(format!(
+        iced::widget::text(format!(
             "Execution: running · query {query_id} · {query} · cancellation available"
         ))
         .into()
     })
 }
 
-fn recall_current_execution(state: &State) -> Option<Element<'_, Message>> {
+fn recall_current_execution(state: &State) -> Option<iced::Element<'_, Message>> {
     let outcome = state.recall.current()?;
-    let mut current = column![text(format!(
+    let mut current = iced::widget::column![iced::widget::text(format!(
         "Execution status: {} · query {} · {}",
         outcome.status.name(),
         outcome.query_id,
@@ -3566,7 +3706,7 @@ fn recall_current_execution(state: &State) -> Option<Element<'_, Message>> {
     ))]
     .spacing(6);
     if let Some(error) = &outcome.error {
-        current = current.push(text(format!("Failure: {error}")));
+        current = current.push(iced::widget::text(format!("Failure: {error}")));
     }
     if let Some(response) = &outcome.response {
         current = current.push(recall_response(response));
@@ -3574,8 +3714,8 @@ fn recall_current_execution(state: &State) -> Option<Element<'_, Message>> {
     Some(current.into())
 }
 
-fn recall_response(response: &RecallResponse) -> Element<'_, Message> {
-    let mut details = column![text(format!(
+fn recall_response(response: &mneme_recall::Response) -> iced::Element<'_, Message> {
+    let mut details = iced::widget::column![iced::widget::text(format!(
         "Coverage: served revision {} · exhaustive {} · absence established {} · truncated {} · omissions {}",
         response.context.served_revision,
         response.exhaustive,
@@ -3591,11 +3731,11 @@ fn recall_response(response: &RecallResponse) -> Element<'_, Message> {
         .collect::<Vec<_>>()
         .join(", ");
     if !modes.is_empty() {
-        details = details.push(text(format!("Modes: {modes}")));
+        details = details.push(iced::widget::text(format!("Modes: {modes}")));
     }
     for candidate in response.candidates.iter().take(5) {
         let text_value = candidate.text.chars().take(240).collect::<String>();
-        details = details.push(text(format!(
+        details = details.push(iced::widget::text(format!(
             "{} · score {:.3} · independent {} · truncated {} · {}",
             candidate.content_kind.name(),
             candidate.score,
@@ -3605,20 +3745,22 @@ fn recall_response(response: &RecallResponse) -> Element<'_, Message> {
         )));
     }
     if response.exhaustive {
-        details = details.push(text(
+        details = details.push(iced::widget::text(
             "The query reports exhaustive results; this is still a ranked recall response.",
         ));
     } else {
-        details = details.push(text("Coverage is ranked top-k, not all matching facts."));
+        details = details.push(iced::widget::text(
+            "Coverage is ranked top-k, not all matching facts.",
+        ));
     }
     details.into()
 }
 
-fn recall_superseded_responses(state: &State) -> Option<Element<'_, Message>> {
+fn recall_superseded_responses(state: &State) -> Option<iced::Element<'_, Message>> {
     if state.recall.superseded().is_empty() {
         return None;
     }
-    let mut section = column![text(
+    let mut section = iced::widget::column![iced::widget::text(
         "Superseded responses retained (not displayed as current)",
     )]
     .spacing(6);
@@ -3632,7 +3774,7 @@ fn recall_superseded_responses(state: &State) -> Option<Element<'_, Message>> {
                 )
             },
         );
-        section = section.push(text(format!(
+        section = section.push(iced::widget::text(format!(
             "query {} · {} · status {} · {coverage}",
             outcome.query_id,
             outcome.query,
@@ -3642,16 +3784,18 @@ fn recall_superseded_responses(state: &State) -> Option<Element<'_, Message>> {
     Some(section.into())
 }
 
-fn property_row(property: &PropertyControl) -> Element<'static, Message> {
+fn property_row(
+    property: &mneme_desktop::model::PropertyControl,
+) -> iced::Element<'static, Message> {
     let status = if property.editable {
         "editable"
     } else {
         "read-only"
     };
-    text(format!(
+    iced::widget::text(format!(
         "{}: {} · {}{}",
         property.name,
-        property_text(&property.value),
+        mneme_desktop::model::property_text(&property.value),
         status,
         property
             .reason
@@ -3662,16 +3806,17 @@ fn property_row(property: &PropertyControl) -> Element<'static, Message> {
     .into()
 }
 
-fn parse_document(text: &str) -> Result<RecordId, String> {
-    RecordId::from_hex(text).map_err(|message| message.to_owned())
+fn parse_document(text: &str) -> Result<mneme_core::RecordId, String> {
+    mneme_core::RecordId::from_hex(text).map_err(|message| message.to_owned())
 }
 
-fn parse_scope(text: &str) -> Result<ScopeId, String> {
+fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, String> {
     let (class, local) = text
         .split_once(':')
         .ok_or_else(|| "scope must be class:local".to_owned())?;
-    let class = ScopeClass::parse(class).ok_or_else(|| "unknown scope class".to_owned())?;
-    ScopeId::new(class, local).map_err(|message| message.to_owned())
+    let class =
+        mneme_core::ScopeClass::parse(class).ok_or_else(|| "unknown scope class".to_owned())?;
+    mneme_core::ScopeId::new(class, local).map_err(|message| message.to_owned())
 }
 
 #[cfg(test)]
@@ -3679,29 +3824,13 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use iced::Color;
-    use iced::keyboard::{
-        Event, Key, Location, Modifiers,
-        key::{Code, Named, Physical},
-    };
-    use iced_widgets::headless::HeadlessSurface;
-    use mneme_core::{Symbol, Timestamp};
-    use mneme_desktop::model::{
-        CheckpointEpisode, CheckpointInspection, CheckpointSummary, GraphCoverage, GraphEdge,
-        GraphEdgeProvenance, GraphNode, OrderingCoverage, ProjectionId, TableCell,
-        TableCellMapping, TableColumn, TableColumnKind, TableRow, ViewMetadata,
-    };
-    use mneme_memory::{AssertionView, Corroboration, Explanation};
-    use mneme_recall::{
-        DataBoundary, RecallContext, RecallExecution, RecallResponse, TemporalMode,
-    };
 
     #[test]
     fn table_panel_renders_bounded_rows_and_computed_cells() {
         let scope = parse_scope("project:cedar").expect("scope");
-        let row_id = RecordId::from_bytes([7; 16]);
-        let page = TablePage {
-            metadata: ViewMetadata {
+        let row_id = mneme_core::RecordId::from_bytes([7; 16]);
+        let page = mneme_desktop::model::TablePage {
+            metadata: mneme_desktop::model::ViewMetadata {
                 revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
                 generation: 2,
                 scope,
@@ -3710,36 +3839,36 @@ mod tests {
                 index_version: "direct-workspace".to_owned(),
             },
             columns: vec![
-                TableColumn {
+                mneme_desktop::model::TableColumn {
                     id: "property:owner".to_owned(),
                     label: "owner".to_owned(),
-                    kind: TableColumnKind::AuthoredProperty,
+                    kind: mneme_desktop::model::TableColumnKind::AuthoredProperty,
                 },
-                TableColumn {
+                mneme_desktop::model::TableColumn {
                     id: "computed:bound-documents".to_owned(),
                     label: "Bound documents".to_owned(),
-                    kind: TableColumnKind::BoundDocuments,
+                    kind: mneme_desktop::model::TableColumnKind::BoundDocuments,
                 },
             ],
-            rows: vec![TableRow {
-                projection: ProjectionId("component.7".to_owned()),
+            rows: vec![mneme_desktop::model::TableRow {
+                projection: mneme_desktop::model::ProjectionId("component.7".to_owned()),
                 canonical: row_id,
                 label: "Cedar".to_owned(),
                 cells: vec![
-                    TableCell {
+                    mneme_desktop::model::TableCell {
                         column: "property:owner".to_owned(),
                         display: "alice".to_owned(),
-                        typed: Some(Value::string("alice")),
-                        mapping: Some(TableCellMapping {
+                        typed: Some(mneme_core::Value::string("alice")),
+                        mapping: Some(mneme_desktop::model::TableCellMapping {
                             entity: row_id,
                             property: "owner".to_owned(),
                         }),
                         explanation: None,
                     },
-                    TableCell {
+                    mneme_desktop::model::TableCell {
                         column: "computed:bound-documents".to_owned(),
                         display: "1".to_owned(),
-                        typed: Some(Value::integer(1)),
+                        typed: Some(mneme_core::Value::integer(1)),
                         mapping: None,
                         explanation: Some("computed from document bindings".to_owned()),
                     },
@@ -3748,12 +3877,12 @@ mod tests {
             total_matching: 1,
             offset: 0,
             limit: 10,
-            ordering: OrderingCoverage::LoadedPage,
+            ordering: mneme_desktop::model::OrderingCoverage::LoadedPage,
         };
         let state = State {
             table: Some(page),
             table_filter: "alice".to_owned(),
-            table_sort: Some(TableSort {
+            table_sort: Some(mneme_desktop::model::TableSort {
                 column: "property:owner".to_owned(),
                 descending: false,
             }),
@@ -3763,7 +3892,9 @@ mod tests {
             message: "ready".to_owned(),
             ..State::default()
         };
-        let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
+        let mut surface =
+            iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
+                .expect("headless surface");
         let capture = surface.render::<()>(table_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 500);
@@ -3774,10 +3905,10 @@ mod tests {
     #[test]
     fn graph_panel_renders_nodes_edges_and_coverage() {
         let scope = parse_scope("project:cedar").expect("scope");
-        let root = RecordId::from_bytes([7; 16]);
-        let beta = RecordId::from_bytes([8; 16]);
-        let relation = RecordId::from_bytes([9; 16]);
-        let metadata = ViewMetadata {
+        let root = mneme_core::RecordId::from_bytes([7; 16]);
+        let beta = mneme_core::RecordId::from_bytes([8; 16]);
+        let relation = mneme_core::RecordId::from_bytes([9; 16]);
+        let metadata = mneme_desktop::model::ViewMetadata {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
             generation: 2,
             scope: scope.clone(),
@@ -3785,21 +3916,21 @@ mod tests {
             rule_version: "none".to_owned(),
             index_version: "direct-workspace".to_owned(),
         };
-        let graph = GraphPage {
+        let graph = mneme_desktop::model::GraphPage {
             metadata,
             nodes: vec![
-                GraphNode {
-                    projection: ProjectionId("component.7".to_owned()),
+                mneme_desktop::model::GraphNode {
+                    projection: mneme_desktop::model::ProjectionId("component.7".to_owned()),
                     canonical: root,
                     label: "Cedar".to_owned(),
                     depth: 0,
                     properties: Vec::new(),
-                    documents: vec![RecordId::from_bytes([0x30; 16])],
+                    documents: vec![mneme_core::RecordId::from_bytes([0x30; 16])],
                     assertions: Vec::new(),
                     evidence: Vec::new(),
                 },
-                GraphNode {
-                    projection: ProjectionId("component.8".to_owned()),
+                mneme_desktop::model::GraphNode {
+                    projection: mneme_desktop::model::ProjectionId("component.8".to_owned()),
                     canonical: beta,
                     label: "Beta".to_owned(),
                     depth: 1,
@@ -3809,20 +3940,23 @@ mod tests {
                     evidence: Vec::new(),
                 },
             ],
-            edges: vec![GraphEdge {
-                projection: ProjectionId("edge.9".to_owned()),
+            edges: vec![mneme_desktop::model::GraphEdge {
+                projection: mneme_desktop::model::ProjectionId("edge.9".to_owned()),
                 canonical: relation,
                 from: root,
                 to: beta,
-                provenance: GraphEdgeProvenance {
+                provenance: mneme_desktop::model::GraphEdgeProvenance {
                     relation,
                     revision: mneme_core::RevisionId::from_bytes([9; 16]),
-                    recorded: mneme_core::RecordedTime::new(Timestamp::from_nanos(9), 9),
+                    recorded: mneme_core::RecordedTime::new(
+                        mneme_core::Timestamp::from_nanos(9),
+                        9,
+                    ),
                     scope,
                     relation_type: "depends-on".to_owned(),
-                    properties: Value::symbol_dictionary([(
-                        Symbol::from("weight"),
-                        Value::integer(1),
+                    properties: mneme_core::Value::symbol_dictionary([(
+                        mneme_core::Symbol::from("weight"),
+                        mneme_core::Value::integer(1),
                     )]),
                     explanation: "canonical relation provenance".to_owned(),
                 },
@@ -3830,7 +3964,7 @@ mod tests {
             max_nodes: 2,
             max_edges: 4,
             max_depth: 2,
-            coverage: GraphCoverage {
+            coverage: mneme_desktop::model::GraphCoverage {
                 node_limit_reached: true,
                 edge_limit_reached: false,
                 depth_limit_reached: false,
@@ -3844,7 +3978,9 @@ mod tests {
             message: "ready".to_owned(),
             ..State::default()
         };
-        let mut surface = HeadlessSurface::new(900, 600, Color::WHITE).expect("headless surface");
+        let mut surface =
+            iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
+                .expect("headless surface");
         let capture = surface.render::<()>(graph_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 600);
@@ -3855,7 +3991,7 @@ mod tests {
     #[test]
     fn inspector_panel_renders_times_status_and_corroboration() {
         let scope = parse_scope("project:cedar").expect("scope");
-        let metadata = ViewMetadata {
+        let metadata = mneme_desktop::model::ViewMetadata {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
             generation: 2,
             scope: scope.clone(),
@@ -3864,14 +4000,15 @@ mod tests {
             index_version: "direct-workspace".to_owned(),
         };
         let assertion =
-            AssertionView::parse(mneme_core::fixtures::proposed_assertion()).expect("assertion");
-        let explanation = Explanation {
+            mneme_memory::AssertionView::parse(mneme_core::fixtures::proposed_assertion())
+                .expect("assertion");
+        let explanation = mneme_memory::Explanation {
             assertion,
             workspace_revision: metadata.revision,
             decisions: Vec::new(),
             evidence: Vec::new(),
             derivations: Vec::new(),
-            corroboration: Corroboration {
+            corroboration: mneme_memory::Corroboration {
                 roots: std::collections::BTreeSet::new(),
                 independent_supports: 0,
                 shared_ancestry: false,
@@ -3879,7 +4016,7 @@ mod tests {
             truncated: false,
         };
         let state = State {
-            claim_inspector: Some(ClaimInspector::Available {
+            claim_inspector: Some(mneme_desktop::model::ClaimInspector::Available {
                 metadata,
                 explanation: Box::new(explanation),
                 evidence: Vec::new(),
@@ -3888,7 +4025,9 @@ mod tests {
             message: "ready".to_owned(),
             ..State::default()
         };
-        let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
+        let mut surface =
+            iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
+                .expect("headless surface");
         let capture =
             surface.render::<()>(inspector_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
@@ -3900,9 +4039,9 @@ mod tests {
     #[test]
     fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
         let scope = parse_scope("project:cedar").expect("scope");
-        let checkpoint = RecordId::from_bytes([0x70; 16]);
-        let attempt = RecordId::from_bytes([0x71; 16]);
-        let metadata = ViewMetadata {
+        let checkpoint = mneme_core::RecordId::from_bytes([0x70; 16]);
+        let attempt = mneme_core::RecordId::from_bytes([0x71; 16]);
+        let metadata = mneme_desktop::model::ViewMetadata {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
             generation: 2,
             scope: scope.clone(),
@@ -3910,7 +4049,7 @@ mod tests {
             rule_version: "none".to_owned(),
             index_version: "direct-workspace".to_owned(),
         };
-        let inspection = CheckpointInspection {
+        let inspection = mneme_desktop::model::CheckpointInspection {
             metadata,
             checkpoint,
             goal: "resume external task".to_owned(),
@@ -3920,12 +4059,12 @@ mod tests {
             current_revision: mneme_core::WorkspaceRevisionId::from_bytes([2; 16]),
             revision_changed: true,
             planned: Vec::new(),
-            attempts: vec![CheckpointEpisode {
+            attempts: vec![mneme_desktop::model::CheckpointEpisode {
                 record: attempt,
                 episode_type: "attempt".to_owned(),
                 actor: "ui-test".to_owned(),
-                occurred: ValidTime::since(Timestamp::from_nanos(20)),
-                recorded: mneme_core::RecordedTime::new(Timestamp::from_nanos(21), 21),
+                occurred: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(20)),
+                recorded: mneme_core::RecordedTime::new(mneme_core::Timestamp::from_nanos(21), 21),
                 summary: "attempted external step".to_owned(),
                 source: None,
                 related: Vec::new(),
@@ -3938,7 +4077,7 @@ mod tests {
             unresolved_attempts: vec![attempt],
         };
         let state = State {
-            checkpoints: vec![CheckpointSummary {
+            checkpoints: vec![mneme_desktop::model::CheckpointSummary {
                 checkpoint,
                 goal: "resume external task".to_owned(),
                 state: "paused".to_owned(),
@@ -3947,7 +4086,9 @@ mod tests {
             message: "ready".to_owned(),
             ..State::default()
         };
-        let mut surface = HeadlessSurface::new(900, 600, Color::WHITE).expect("headless surface");
+        let mut surface =
+            iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
+                .expect("headless surface");
         let capture =
             surface.render::<()>(checkpoint_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
@@ -3960,18 +4101,18 @@ mod tests {
     fn recall_panel_renders_timeout_and_coverage_separately() {
         let scope = parse_scope("project:cedar").expect("scope");
         let revision = mneme_core::WorkspaceRevisionId::from_bytes([1; 16]);
-        let response = RecallResponse {
-            context: RecallContext {
+        let response = mneme_recall::Response {
+            context: mneme_recall::Context {
                 schema_version: 1,
                 scope,
                 requested_revision: revision,
                 served_revision: revision,
                 eligibility_generation: 1,
-                temporal: TemporalMode::Current,
+                temporal: mneme_recall::TemporalMode::Current,
                 index_versions: std::collections::BTreeMap::new(),
                 fusion_policy: "synthetic".to_owned(),
             },
-            status: RecallExecution::Timeout,
+            status: mneme_recall::Execution::Timeout,
             modes: Vec::new(),
             candidates: Vec::new(),
             exhaustive: false,
@@ -3979,9 +4120,9 @@ mod tests {
             truncated: true,
             omissions: Vec::new(),
             reason: Some("synthetic timeout".to_owned()),
-            boundary: DataBoundary::default(),
+            boundary: mneme_recall::DataBoundary::default(),
         };
-        let mut session = RecallSession::new();
+        let mut session = mneme_desktop::model::RecallSession::new();
         let (query_id, _) = session.begin("timeout query");
         assert!(session.finish(query_id, "timeout query", Ok(response)));
         let state = State {
@@ -3990,7 +4131,9 @@ mod tests {
             message: "ready".to_owned(),
             ..State::default()
         };
-        let mut surface = HeadlessSurface::new(900, 500, Color::WHITE).expect("headless surface");
+        let mut surface =
+            iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
+                .expect("headless surface");
         let capture = surface.render::<()>(recall_section(&state).map(|_| ()), &iced::Theme::Light);
         assert_eq!(capture.width(), 900);
         assert_eq!(capture.height(), 500);
@@ -3998,12 +4141,15 @@ mod tests {
         assert!(!capture.blake3().is_empty());
     }
 
-    fn key_event(key: Key, modifiers: Modifiers) -> Event {
-        Event::KeyPressed {
+    fn key_event(
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+    ) -> iced::keyboard::Event {
+        iced::keyboard::Event::KeyPressed {
             key: key.clone(),
             modified_key: key,
-            physical_key: Physical::Code(Code::KeyS),
-            location: Location::Standard,
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyS),
+            location: iced::keyboard::Location::Standard,
             modifiers,
             text: None,
             repeat: false,
@@ -4013,40 +4159,67 @@ mod tests {
     #[test]
     fn keyboard_shortcuts_cover_focus_save_recall_and_return() {
         assert!(matches!(
-            shortcut_for(&key_event(Key::Character("s".into()), Modifiers::CTRL)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Character("s".into()),
+                iced::keyboard::Modifiers::CTRL
+            )),
             Some(Message::Save)
         ));
         assert!(matches!(
-            shortcut_for(&key_event(Key::Character("2".into()), Modifiers::CTRL)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Character("2".into()),
+                iced::keyboard::Modifiers::CTRL
+            )),
             Some(Message::Focus(FocusTarget::PropertyName))
         ));
         assert!(matches!(
-            shortcut_for(&key_event(Key::Named(Named::Enter), Modifiers::CTRL)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
+                iced::keyboard::Modifiers::CTRL
+            )),
             Some(Message::RunRecall)
         ));
         assert!(matches!(
-            shortcut_for(&key_event(Key::Named(Named::ArrowLeft), Modifiers::ALT)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft),
+                iced::keyboard::Modifiers::ALT
+            )),
             Some(Message::ReturnToResult)
         ));
         assert!(matches!(
-            shortcut_for(&key_event(Key::Character("j".into()), Modifiers::ALT)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Character("j".into()),
+                iced::keyboard::Modifiers::ALT
+            )),
             Some(Message::GraphNextNode)
         ));
         assert!(matches!(
-            shortcut_for(&key_event(Key::Named(Named::Enter), Modifiers::ALT)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
+                iced::keyboard::Modifiers::ALT
+            )),
             Some(Message::InspectSelectedResult)
         ));
         assert!(matches!(
-            shortcut_for(&key_event(Key::Character("a".into()), Modifiers::ALT)),
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Character("a".into()),
+                iced::keyboard::Modifiers::ALT
+            )),
             Some(Message::AcceptProposal)
         ));
-        assert!(shortcut_for(&key_event(Key::Character("x".into()), Modifiers::NONE)).is_none());
+        assert!(
+            shortcut_for(&key_event(
+                iced::keyboard::Key::Character("x".into()),
+                iced::keyboard::Modifiers::NONE
+            ))
+            .is_none()
+        );
     }
 
     #[test]
     fn return_to_result_clears_evidence_and_sets_focus_target() {
         let scope = parse_scope("project:cedar").expect("scope");
-        let metadata = ViewMetadata {
+        let metadata = mneme_desktop::model::ViewMetadata {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
             generation: 1,
             scope,
@@ -4056,9 +4229,9 @@ mod tests {
         };
         let mut state = State {
             focus_return: Some(FocusTarget::GraphFilter),
-            claim_inspector: Some(ClaimInspector::Unavailable {
+            claim_inspector: Some(mneme_desktop::model::ClaimInspector::Unavailable {
                 metadata,
-                target: RecordId::from_bytes([0x71; 16]),
+                target: mneme_core::RecordId::from_bytes([0x71; 16]),
                 reason: "unavailable".to_owned(),
             }),
             message: "ready".to_owned(),
@@ -4080,7 +4253,7 @@ mod tests {
             ),
         )
         .expect("workspace");
-        let vault = Vault::open(
+        let vault = mneme_desktop::notes::Vault::open(
             temp.path(),
             "ui-test",
             parse_scope("project:cedar").expect("scope"),
@@ -4143,7 +4316,7 @@ mod tests {
             .expect("external draft");
         controller.save_draft().expect("external save");
 
-        state.editor = text_editor::Content::with_text("= Alpha\n\nlocal words\n");
+        state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nlocal words\n");
         state
             .controller
             .as_mut()
@@ -4176,7 +4349,7 @@ mod tests {
             .expect("alpha note")
             .document;
         let _ = update(&mut state, Message::OpenNote(beta));
-        state.editor = text_editor::Content::with_text("= Beta\n\nSee [[Alpha]].\n");
+        state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nSee [[Alpha]].\n");
         state
             .controller
             .as_mut()
@@ -4214,7 +4387,8 @@ mod tests {
             .expect("alpha note")
             .document;
         let _ = update(&mut state, Message::OpenNote(beta));
-        state.editor = text_editor::Content::with_text("= Beta\n\nDraft [[Alpha]].\n");
+        state.editor =
+            iced::widget::text_editor::Content::with_text("= Beta\n\nDraft [[Alpha]].\n");
         state
             .controller
             .as_mut()
@@ -4238,13 +4412,15 @@ mod tests {
     #[test]
     fn notes_shell_renders_sidebar_editor_and_context() {
         let (_temp, state) = demo_state();
-        let mut surface = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
+        let mut surface =
+            iced_widgets::headless::HeadlessSurface::new(1200, 800, iced::Color::WHITE)
+                .expect("headless surface");
         let capture = surface.render::<()>(
             view(&state).map(|_| ()),
-            &design::theme(if state.dark {
-                design::ThemeMode::Dark
+            &mneme_desktop::design::theme(if state.dark {
+                mneme_desktop::design::ThemeMode::Dark
             } else {
-                design::ThemeMode::Light
+                mneme_desktop::design::ThemeMode::Light
             }),
         );
         assert_eq!(capture.width(), 1200);
@@ -4256,15 +4432,17 @@ mod tests {
     #[test]
     fn notes_shell_renders_in_both_themes() {
         let (_temp, state) = demo_state();
-        let mut dark = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
+        let mut dark = iced_widgets::headless::HeadlessSurface::new(1200, 800, iced::Color::WHITE)
+            .expect("headless surface");
         let dark_capture = dark.render::<()>(
             view(&state).map(|_| ()),
-            &design::theme(design::ThemeMode::Dark),
+            &mneme_desktop::design::theme(mneme_desktop::design::ThemeMode::Dark),
         );
-        let mut light = HeadlessSurface::new(1200, 800, Color::WHITE).expect("headless surface");
+        let mut light = iced_widgets::headless::HeadlessSurface::new(1200, 800, iced::Color::WHITE)
+            .expect("headless surface");
         let light_capture = light.render::<()>(
             view(&state).map(|_| ()),
-            &design::theme(design::ThemeMode::Light),
+            &mneme_desktop::design::theme(mneme_desktop::design::ThemeMode::Light),
         );
         assert!(dark_capture.rgba().iter().any(|byte| *byte != 255));
         assert!(light_capture.rgba().iter().any(|byte| *byte != 255));
@@ -4287,7 +4465,8 @@ mod tests {
             .expect("controller")
             .set_draft("= Alpha\n\nunsaved theme draft\n")
             .expect("draft");
-        state.editor = text_editor::Content::with_text("= Alpha\n\nunsaved theme draft\n");
+        state.editor =
+            iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved theme draft\n");
         state.refresh_preview();
         let before = state
             .controller

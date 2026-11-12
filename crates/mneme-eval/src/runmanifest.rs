@@ -29,11 +29,11 @@ impl BackendAvailability {
     /// The status to report when a required adapter is not available.
     ///
     /// `Available` returns `None`: presence alone is not a passing result.
-    pub fn non_pass_status(&self) -> Option<crate::report::Status> {
+    pub fn non_pass_status(&self) -> Option<crate::summary::Status> {
         match self {
             BackendAvailability::Available => None,
-            BackendAvailability::Unavailable { .. } => Some(crate::report::Status::Skipped),
-            BackendAvailability::Unlicensed { .. } => Some(crate::report::Status::Unimplemented),
+            BackendAvailability::Unavailable { .. } => Some(crate::summary::Status::Skipped),
+            BackendAvailability::Unlicensed { .. } => Some(crate::summary::Status::Unimplemented),
         }
     }
 }
@@ -229,14 +229,14 @@ mod tests {
                 reason: "adapter not installed".to_owned()
             }
             .non_pass_status(),
-            Some(crate::report::Status::Skipped)
+            Some(crate::summary::Status::Skipped)
         );
         assert_eq!(
             BackendAvailability::Unlicensed {
                 reason: "data license unresolved".to_owned()
             }
             .non_pass_status(),
-            Some(crate::report::Status::Unimplemented)
+            Some(crate::summary::Status::Unimplemented)
         );
         assert_eq!(BackendAvailability::Available.non_pass_status(), None);
     }

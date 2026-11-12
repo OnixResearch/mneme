@@ -178,7 +178,7 @@ impl Vault {
                 ),
             ) {
                 Ok(_) => {}
-                Err(mneme_store::StoreError::UnsupportedLayout(message)) => {
+                Err(mneme_store::Failure::UnsupportedLayout(message)) => {
                     return Err(crate::model::UiError::State(format!(
                         "refusing to initialize {}: {message}",
                         root.display()
@@ -301,7 +301,7 @@ impl Vault {
                 )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                mneme_store::blob::publish_working_file(&self.root, &path, initial.as_bytes())
+                mneme_store::payload::publish_working_file(&self.root, &path, initial.as_bytes())
                     .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
             }
             Err(error) => return Err(crate::model::UiError::Io(error.to_string())),
@@ -471,7 +471,7 @@ impl Vault {
             title: title.clone(),
         };
         let revision = mneme_doc::Documents::new(&mut workspace).move_document(request)?;
-        mneme_store::blob::publish_working_file(&self.root, path, &source)
+        mneme_store::payload::publish_working_file(&self.root, path, &source)
             .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
         let old = working_root.join(&current_path);
         if old != destination
@@ -1044,7 +1044,7 @@ fn validate_note_path(path: &str) -> Result<String, crate::model::UiError> {
             "note path exceeds 300 characters".to_owned(),
         ));
     }
-    mneme_store::blob::validate_relative_path(path)
+    mneme_store::payload::validate_relative_path(path)
         .map_err(|error| crate::model::UiError::State(error.to_string()))?;
     Ok(path.to_owned())
 }
