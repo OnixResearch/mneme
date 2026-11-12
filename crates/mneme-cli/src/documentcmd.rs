@@ -1,225 +1,270 @@
 //! Source-first document commands.
 
 /// Execute one document command.
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        crate::DocumentCmd::Import {
-            root,
+        command @ crate::DocumentCmd::Import { .. } => run_import(command),
+        command @ crate::DocumentCmd::Move { .. } => run_move(command),
+        command @ crate::DocumentCmd::Bind { .. } => run_bind(command),
+        command @ crate::DocumentCmd::Property { .. } => run_property(command),
+        command @ crate::DocumentCmd::Preview { .. } => run_preview(command),
+        command @ crate::DocumentCmd::Anchors { .. } => run_anchors(command),
+        command @ crate::DocumentCmd::Extract { .. } => run_extract(command),
+    }
+}
+
+fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Import {
+        root,
+        path,
+        scope,
+        actor,
+        idempotency_key,
+        document,
+        title,
+        dry_run,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let mut workspace = open(&root)?;
+    let request = mneme_doc::ImportRequest {
+        actor,
+        scope: parse_scope(&scope)?,
+        base_revision: workspace.current_revision().map_err(store_error)?,
+        idempotency_key,
+        document_id: document.as_deref().map(parse_record).transpose()?,
+        path,
+        title,
+        policy: import_policy(),
+        render_config: render_config(),
+    };
+    let mut documents = mneme_doc::Documents::new(&mut workspace);
+    if dry_run {
+        let validated = documents
+            .validate_working_file(request)
+            .map_err(document_error)?;
+        print(&validated_json(&validated))
+    } else {
+        let revision = documents
+            .import_working_file(request)
+            .map_err(document_error)?;
+        print(&revision_json(&revision))
+    }
+}
+
+fn run_move(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Move {
+        root,
+        document,
+        path,
+        title,
+        scope,
+        actor,
+        idempotency_key,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let mut workspace = open(&root)?;
+    let request = mneme_doc::MoveRequest {
+        actor,
+        scope: parse_scope(&scope)?,
+        base_revision: workspace.current_revision().map_err(store_error)?,
+        idempotency_key,
+        document_id: parse_record(&document)?,
+        path,
+        title,
+    };
+    let revision = mneme_doc::Documents::new(&mut workspace)
+        .move_document(request)
+        .map_err(document_error)?;
+    print(&revision_json(&revision))
+}
+
+fn run_bind(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Bind {
+        root,
+        document,
+        entity,
+        clear,
+        scope,
+        actor,
+        idempotency_key,
+        publish,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    if clear && entity.is_some() {
+        return Err(crate::CliError::Message(
+            "--clear cannot be combined with --entity".to_owned(),
+        ));
+    }
+    let mut workspace = open(&root)?;
+    let document_id = parse_record(&document)?;
+    let current = mneme_doc::Documents::new(&mut workspace)
+        .document(document_id)
+        .map_err(document_error)?;
+    let path = current
+        .path
+        .ok_or_else(|| crate::CliError::Message("document has no logical path".to_owned()))?;
+    let request = mneme_doc::BindingRequest {
+        import: mneme_doc::ImportRequest {
+            actor,
+            scope: parse_scope(&scope)?,
+            base_revision: workspace.current_revision().map_err(store_error)?,
+            idempotency_key,
+            document_id: Some(document_id),
             path,
-            scope,
-            actor,
-            idempotency_key,
-            document,
-            title,
-            dry_run,
-        } => {
-            let mut workspace = open(&root)?;
-            let request = mneme_doc::ImportRequest {
-                actor,
-                scope: parse_scope(&scope)?,
-                base_revision: workspace.current_revision().map_err(store_error)?,
-                idempotency_key,
-                document_id: document.as_deref().map(parse_record).transpose()?,
-                path,
-                title,
-                policy: mneme_doc::DocumentPolicy {
-                    allowed_roots: vec![String::new()],
-                    max_depth: 8,
-                    max_inputs: 64,
-                    max_total_source_bytes: 4 * 1024 * 1024,
-                    max_expanded_bytes: 8 * 1024 * 1024,
-                    max_time_ms: 1_000,
-                },
-                render_config: mneme_doc::RenderConfig {
-                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                    include_entity_metadata: true,
-                    max_output_bytes: 8 * 1024 * 1024,
-                    max_time_ms: 1_000,
-                },
-            };
-            let mut documents = mneme_doc::Documents::new(&mut workspace);
-            if dry_run {
-                let validated = documents
-                    .validate_working_file(request)
-                    .map_err(document_error)?;
-                print(&validated_json(&validated))
-            } else {
-                let revision = documents
-                    .import_working_file(request)
-                    .map_err(document_error)?;
-                print(&revision_json(&revision))
-            }
+            title: None,
+            policy: import_policy(),
+            render_config: render_config(),
+        },
+        entity: entity.as_deref().map(parse_record).transpose()?,
+        publish,
+    };
+    let revision = mneme_doc::Documents::new(&mut workspace)
+        .patch_binding(request)
+        .map_err(document_error)?;
+    print(&revision_json(&revision))
+}
+
+fn run_property(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Property {
+        root,
+        entity,
+        property,
+        value,
+        scope,
+        actor,
+        idempotency_key,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let mut workspace = open(&root)?;
+    let base = workspace.current_revision().map_err(store_error)?;
+    let revision = mneme_doc::Documents::new(&mut workspace)
+        .edit_entity_property(
+            &actor,
+            &parse_scope(&scope)?,
+            base,
+            &idempotency_key,
+            parse_record(&entity)?,
+            &property,
+            Some(mneme_core::Value::string(value)),
+        )
+        .map_err(document_error)?;
+    print(&serde_json::json!({"workspaceRevision": revision.to_hex()}))
+}
+
+fn run_preview(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Preview {
+        root,
+        document,
+        revision,
+        config,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let mut workspace = open(&root)?;
+    let revision = revision
+        .as_deref()
+        .map(mneme_core::WorkspaceRevisionId::from_hex)
+        .transpose()
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let config = config.map_or_else(mneme_doc::RenderConfig::default, |version| {
+        mneme_doc::RenderConfig {
+            version,
+            ..render_config()
         }
-        crate::DocumentCmd::Move {
-            root,
-            document,
-            path,
-            title,
-            scope,
-            actor,
-            idempotency_key,
-        } => {
-            let mut workspace = open(&root)?;
-            let request = mneme_doc::MoveRequest {
-                actor,
-                scope: parse_scope(&scope)?,
-                base_revision: workspace.current_revision().map_err(store_error)?,
-                idempotency_key,
-                document_id: parse_record(&document)?,
-                path,
-                title,
-            };
-            let revision = mneme_doc::Documents::new(&mut workspace)
-                .move_document(request)
-                .map_err(document_error)?;
-            print(&revision_json(&revision))
-        }
-        crate::DocumentCmd::Bind {
-            root,
-            document,
-            entity,
-            clear,
-            scope,
-            actor,
-            idempotency_key,
-            publish,
-        } => {
-            if clear && entity.is_some() {
-                return Err(crate::CliError::Message(
-                    "--clear cannot be combined with --entity".to_owned(),
-                ));
-            }
-            let mut workspace = open(&root)?;
-            let document_id = parse_record(&document)?;
-            let current = mneme_doc::Documents::new(&mut workspace)
-                .document(document_id)
-                .map_err(document_error)?;
-            let path = current.path.ok_or_else(|| {
-                crate::CliError::Message("document has no logical path".to_owned())
-            })?;
-            let request = mneme_doc::BindingRequest {
-                import: mneme_doc::ImportRequest {
-                    actor,
-                    scope: parse_scope(&scope)?,
-                    base_revision: workspace.current_revision().map_err(store_error)?,
-                    idempotency_key,
-                    document_id: Some(document_id),
-                    path,
-                    title: None,
-                    policy: mneme_doc::DocumentPolicy {
-                        allowed_roots: vec![String::new()],
-                        max_depth: 8,
-                        max_inputs: 64,
-                        max_total_source_bytes: 4 * 1024 * 1024,
-                        max_expanded_bytes: 8 * 1024 * 1024,
-                        max_time_ms: 1_000,
-                    },
-                    render_config: mneme_doc::RenderConfig {
-                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                        include_entity_metadata: true,
-                        max_output_bytes: 8 * 1024 * 1024,
-                        max_time_ms: 1_000,
-                    },
-                },
-                entity: entity.as_deref().map(parse_record).transpose()?,
-                publish,
-            };
-            let revision = mneme_doc::Documents::new(&mut workspace)
-                .patch_binding(request)
-                .map_err(document_error)?;
-            print(&revision_json(&revision))
-        }
-        crate::DocumentCmd::Property {
-            root,
-            entity,
-            property,
-            value,
-            scope,
-            actor,
-            idempotency_key,
-        } => {
-            let mut workspace = open(&root)?;
-            let base = workspace.current_revision().map_err(store_error)?;
-            let revision = mneme_doc::Documents::new(&mut workspace)
-                .edit_entity_property(
-                    &actor,
-                    &parse_scope(&scope)?,
-                    base,
-                    &idempotency_key,
-                    parse_record(&entity)?,
-                    &property,
-                    Some(mneme_core::Value::string(value)),
-                )
-                .map_err(document_error)?;
-            print(&serde_json::json!({"workspaceRevision": revision.to_hex()}))
-        }
-        crate::DocumentCmd::Preview {
-            root,
-            document,
-            revision,
-            config,
-        } => {
-            let mut workspace = open(&root)?;
-            let revision = revision
-                .as_deref()
-                .map(mneme_core::WorkspaceRevisionId::from_hex)
-                .transpose()
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-            let config = config.map_or_else(mneme_doc::RenderConfig::default, |version| {
-                mneme_doc::RenderConfig {
-                    version,
-                    ..mneme_doc::RenderConfig {
-                        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                        include_entity_metadata: true,
-                        max_output_bytes: 8 * 1024 * 1024,
-                        max_time_ms: 1_000,
-                    }
-                }
-            });
-            let preview = mneme_doc::Documents::new(&mut workspace)
-                .preview(parse_record(&document)?, revision, config)
-                .map_err(document_error)?;
-            print(&preview_json(&preview))
-        }
-        crate::DocumentCmd::Anchors { root, document } => {
-            let mut workspace = open(&root)?;
-            let anchors = mneme_doc::Documents::new(&mut workspace)
-                .anchors(parse_record(&document)?)
-                .map_err(document_error)?;
-            print(&serde_json::json!({
-                "anchors": anchors.iter().map(|anchor| serde_json::json!({
-                    "recordId": anchor.record_id.to_hex(),
-                    "source": anchor.source.source.to_hex(),
-                    "revision": anchor.source.revision.to_hex(),
-                    "span": anchor.span.map(|span| serde_json::json!({"start": span.start(), "end": span.end()})),
-                    "anchor": anchor.anchor,
-                    "label": anchor.label,
-                })).collect::<Vec<_>>(),
-            }))
-        }
-        crate::DocumentCmd::Extract { root, document } => {
-            let mut workspace = open(&root)?;
-            let candidates = mneme_doc::Documents::new(&mut workspace)
-                .extract_proposals(parse_record(&document)?)
-                .map_err(document_error)?;
-            print(&serde_json::json!({
-                "candidates": candidates.iter().map(|candidate| serde_json::json!({
-                    "document": candidate.document.to_hex(),
-                    "originPath": candidate.origin_path,
-                    "source": candidate.source.source.to_hex(),
-                    "revision": candidate.source.revision.to_hex(),
-                    "span": {"start": candidate.span.start(), "end": candidate.span.end()},
-                    "text": candidate.text,
-                    "occurrences": candidate.occurrences.iter().map(|occurrence| serde_json::json!({
-                        "includingPath": occurrence.including_path,
-                        "targetPath": occurrence.target_path,
-                        "start": occurrence.directive_span.start(),
-                        "end": occurrence.directive_span.end(),
-                    })).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
-            }))
-        }
+    });
+    let preview = mneme_doc::Documents::new(&mut workspace)
+        .preview(parse_record(&document)?, revision, config)
+        .map_err(document_error)?;
+    print(&preview_json(&preview))
+}
+
+fn run_anchors(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Anchors { root, document } = command else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let mut workspace = open(&root)?;
+    let anchors = mneme_doc::Documents::new(&mut workspace)
+        .anchors(parse_record(&document)?)
+        .map_err(document_error)?;
+    print(&serde_json::json!({
+        "anchors": anchors.iter().map(|anchor| serde_json::json!({
+            "recordId": anchor.record_id.to_hex(),
+            "source": anchor.source.source.to_hex(),
+            "revision": anchor.source.revision.to_hex(),
+            "span": anchor.span.map(|span| serde_json::json!({"start": span.start(), "end": span.end()})),
+            "anchor": anchor.anchor,
+            "label": anchor.label,
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+fn run_extract(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::Extract { root, document } = command else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let mut workspace = open(&root)?;
+    let candidates = mneme_doc::Documents::new(&mut workspace)
+        .extract_proposals(parse_record(&document)?)
+        .map_err(document_error)?;
+    print(&serde_json::json!({
+        "candidates": candidates.iter().map(|candidate| serde_json::json!({
+            "document": candidate.document.to_hex(),
+            "originPath": candidate.origin_path,
+            "source": candidate.source.source.to_hex(),
+            "revision": candidate.source.revision.to_hex(),
+            "span": {"start": candidate.span.start(), "end": candidate.span.end()},
+            "text": candidate.text,
+            "occurrences": candidate.occurrences.iter().map(|occurrence| serde_json::json!({
+                "includingPath": occurrence.including_path,
+                "targetPath": occurrence.target_path,
+                "start": occurrence.directive_span.start(),
+                "end": occurrence.directive_span.end(),
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+fn import_policy() -> mneme_doc::DocumentPolicy {
+    mneme_doc::DocumentPolicy {
+        allowed_roots: vec![String::new()],
+        max_depth: 8,
+        max_inputs: 64,
+        max_total_source_bytes: 4 * 1024 * 1024,
+        max_expanded_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+fn render_config() -> mneme_doc::RenderConfig {
+    mneme_doc::RenderConfig {
+        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+        include_entity_metadata: true,
+        max_output_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
     }
 }
 

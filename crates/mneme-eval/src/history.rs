@@ -88,8 +88,23 @@ pub struct SyntheticHistory {
 impl SyntheticHistory {
     /// Validate format, versions, identities, bytes, times, scopes, spans, and
     /// labels. On success, return a deterministically ordered copy.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn validate_and_normalize(mut self) -> Result<Self, String> {
+        self.validate_header()?;
+        let bytes_by_event = validate_history_events(&self.events)?;
+        validate_history_claims(&self.expected_claims, &bytes_by_event)?;
+        self.events.sort_by(|left, right| {
+            left.time
+                .recorded_at_ns
+                .cmp(&right.time.recorded_at_ns)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        self.expected_claims
+            .sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(self)
+    }
+
+    fn validate_header(&self) -> Result<(), String> {
         if self.format != HISTORY_FORMAT {
             return Err(format!("unsupported history format {:?}", self.format));
         }
@@ -103,102 +118,124 @@ impl SyntheticHistory {
             return Err("history id must not be empty".to_owned());
         }
         parse_scope(&self.scope)?;
-        let mut event_ids = std::collections::BTreeSet::new();
-        let mut bytes_by_event = std::collections::BTreeMap::new();
-        for event in &self.events {
-            if event.id.trim().is_empty() {
-                return Err("event id must not be empty".to_owned());
-            }
-            if !event_ids.insert(event.id.clone()) {
-                return Err(format!("duplicate event id {}", event.id));
-            }
-            if let (Some(start), Some(end)) = (event.time.valid_from_ns, event.time.valid_until_ns)
-                && end < start
-            {
-                return Err(format!(
-                    "event {} has an inverted valid-time bound",
-                    event.id
-                ));
-            }
-            if event.media_type.trim().is_empty() {
-                return Err(format!("event {} has an empty media type", event.id));
-            }
-            let bytes = mneme_core::base64::decode(&event.source_bytes_base64)
-                .map_err(|error| format!("event {} has invalid base64: {error}", event.id))?;
-            let digest = format!(
-                "sha256:{}",
-                mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
-            );
-            if digest != event.source_digest {
-                return Err(format!(
-                    "event {} source digest does not match bytes",
-                    event.id
-                ));
-            }
-            bytes_by_event.insert(event.id.clone(), bytes);
-        }
-        let mut claim_ids = std::collections::BTreeSet::new();
-        for claim in &self.expected_claims {
-            if claim.id.trim().is_empty() {
-                return Err("expected claim id must not be empty".to_owned());
-            }
-            if !claim_ids.insert(claim.id.clone()) {
-                return Err(format!("duplicate expected claim id {}", claim.id));
-            }
-            match &claim.label {
-                ExpectedLabel::Known { .. } => {}
-                ExpectedLabel::Unknown { reason } | ExpectedLabel::Unscored { reason }
-                    if reason.trim().is_empty() =>
-                {
-                    return Err(format!(
-                        "expected claim {} has an empty {:?} reason",
-                        claim.id, claim.label
-                    ));
-                }
-                ExpectedLabel::Unknown { .. } | ExpectedLabel::Unscored { .. } => {}
-            }
-            for evidence in &claim.evidence {
-                let bytes = bytes_by_event.get(&evidence.span.event_id).ok_or_else(|| {
-                    format!(
-                        "expected claim {} references missing event {}",
-                        claim.id, evidence.span.event_id
-                    )
-                })?;
-                if evidence.span.end < evidence.span.start {
-                    return Err(format!("expected claim {} has an inverted span", claim.id));
-                }
-                let end = usize::try_from(evidence.span.end)
-                    .ok()
-                    .and_then(|end| end.checked_add(1))
-                    .filter(|end| *end <= bytes.len())
-                    .ok_or_else(|| {
-                        format!(
-                            "expected claim {} span is outside event {} bytes",
-                            claim.id, evidence.span.event_id
-                        )
-                    })?;
-                let start = usize::try_from(evidence.span.start)
-                    .map_err(|_| format!("expected claim {} span start is too large", claim.id))?;
-                if let Some(quote) = &evidence.quote
-                    && quote.as_bytes() != &bytes[start..end]
-                {
-                    return Err(format!(
-                        "expected claim {} quote does not match exact source bytes",
-                        claim.id
-                    ));
-                }
-            }
-        }
-        self.events.sort_by(|left, right| {
-            left.time
-                .recorded_at_ns
-                .cmp(&right.time.recorded_at_ns)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        self.expected_claims
-            .sort_by(|left, right| left.id.cmp(&right.id));
-        Ok(self)
+        Ok(())
     }
+}
+
+fn validate_history_events(
+    events: &[HistoryEvent],
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
+    let mut event_ids = std::collections::BTreeSet::new();
+    let mut bytes_by_event = std::collections::BTreeMap::new();
+    for event in events {
+        if event.id.trim().is_empty() {
+            return Err("event id must not be empty".to_owned());
+        }
+        if !event_ids.insert(event.id.clone()) {
+            return Err(format!("duplicate event id {}", event.id));
+        }
+        bytes_by_event.insert(event.id.clone(), validate_history_event(event)?);
+    }
+    Ok(bytes_by_event)
+}
+
+fn validate_history_event(event: &HistoryEvent) -> Result<Vec<u8>, String> {
+    if let (Some(start), Some(end)) = (event.time.valid_from_ns, event.time.valid_until_ns)
+        && end < start
+    {
+        return Err(format!(
+            "event {} has an inverted valid-time bound",
+            event.id
+        ));
+    }
+    if event.media_type.trim().is_empty() {
+        return Err(format!("event {} has an empty media type", event.id));
+    }
+    let bytes = mneme_core::base64::decode(&event.source_bytes_base64)
+        .map_err(|error| format!("event {} has invalid base64: {error}", event.id))?;
+    let digest = format!(
+        "sha256:{}",
+        mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+    );
+    if digest != event.source_digest {
+        return Err(format!(
+            "event {} source digest does not match bytes",
+            event.id
+        ));
+    }
+    Ok(bytes)
+}
+
+fn validate_history_claims(
+    claims: &[ExpectedClaim],
+    bytes_by_event: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let mut claim_ids = std::collections::BTreeSet::new();
+    for claim in claims {
+        if claim.id.trim().is_empty() {
+            return Err("expected claim id must not be empty".to_owned());
+        }
+        if !claim_ids.insert(claim.id.clone()) {
+            return Err(format!("duplicate expected claim id {}", claim.id));
+        }
+        validate_history_claim_label(claim)?;
+        for evidence in &claim.evidence {
+            validate_history_evidence(claim, evidence, bytes_by_event)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_history_claim_label(claim: &ExpectedClaim) -> Result<(), String> {
+    match &claim.label {
+        ExpectedLabel::Known { .. } => Ok(()),
+        ExpectedLabel::Unknown { reason } | ExpectedLabel::Unscored { reason }
+            if reason.trim().is_empty() =>
+        {
+            Err(format!(
+                "expected claim {} has an empty {:?} reason",
+                claim.id, claim.label
+            ))
+        }
+        ExpectedLabel::Unknown { .. } | ExpectedLabel::Unscored { .. } => Ok(()),
+    }
+}
+
+fn validate_history_evidence(
+    claim: &ExpectedClaim,
+    evidence: &ExpectedEvidence,
+    bytes_by_event: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let bytes = bytes_by_event.get(&evidence.span.event_id).ok_or_else(|| {
+        format!(
+            "expected claim {} references missing event {}",
+            claim.id, evidence.span.event_id
+        )
+    })?;
+    if evidence.span.end < evidence.span.start {
+        return Err(format!("expected claim {} has an inverted span", claim.id));
+    }
+    let end = usize::try_from(evidence.span.end)
+        .ok()
+        .and_then(|end| end.checked_add(1))
+        .filter(|end| *end <= bytes.len())
+        .ok_or_else(|| {
+            format!(
+                "expected claim {} span is outside event {} bytes",
+                claim.id, evidence.span.event_id
+            )
+        })?;
+    let start = usize::try_from(evidence.span.start)
+        .map_err(|_| format!("expected claim {} span start is too large", claim.id))?;
+    if let Some(quote) = &evidence.quote
+        && quote.as_bytes() != &bytes[start..end]
+    {
+        return Err(format!(
+            "expected claim {} quote does not match exact source bytes",
+            claim.id
+        ));
+    }
+    Ok(())
 }
 
 /// Load and validate one synthetic-history JSON document.

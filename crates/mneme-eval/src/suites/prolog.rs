@@ -461,7 +461,7 @@ fn rollback_baseline() -> Result<(), String> {
     Ok(())
 }
 
-#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     _root: &std::path::Path,
     fixtures: &[crate::fixture::ResolvedFixture],
@@ -469,7 +469,9 @@ fn load_and_run(
 ) -> Result<crate::report::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {
-        for case in crate::suites::load_cases(&fixture.path, &fixture.entry.suite)? {
+        let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
+        outcomes.reserve(cases.len());
+        for case in cases {
             outcomes.push(crate::suites::finish(&case, run(&case)));
         }
     }

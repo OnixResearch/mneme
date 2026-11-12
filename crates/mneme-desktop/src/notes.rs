@@ -492,23 +492,13 @@ impl Vault {
     /// Results are one hit per note with the strongest matching field. The
     /// result reports skipped notes and whether the scan or result set was
     /// bounded; it never claims factual absence.
-    #[allow(unknown_lints, usize_in_public_api, function_length)] // result limits mirror collection lengths
+    #[allow(unknown_lints, usize_in_public_api)] // result limits mirror collection lengths
     pub fn search_notes(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<NoteSearch, crate::model::UiError> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Err(crate::model::UiError::State(
-                "search query is required".to_owned(),
-            ));
-        }
-        if query.chars().count() > SEARCH_QUERY_LIMIT {
-            return Err(crate::model::UiError::State(format!(
-                "search query exceeds {SEARCH_QUERY_LIMIT} characters"
-            )));
-        }
+        let query = validated_search_query(query)?;
         let limit = limit.clamp(1, SEARCH_RESULT_LIMIT);
         let mut workspace = mneme_store::Workspace::open(
             &self.root,
@@ -519,107 +509,21 @@ impl Vault {
         )?;
         let metadata = crate::model::ViewMetadata::capture(&workspace, &self.scope)?;
         let sources = mneme_doc::Documents::new(&mut workspace).list_sources()?;
-        let in_scope = sources
-            .iter()
-            .filter(|source| source.scope == self.scope)
-            .count();
         let needle = query.to_lowercase();
-        let mut hits = Vec::with_capacity(sources.len());
-        let mut skipped = Vec::with_capacity(sources.len());
-        let mut scanned = 0;
-        let mut is_truncated = false;
-        let mut is_exhaustive = true;
-        for source in sources
-            .into_iter()
-            .filter(|source| source.scope == self.scope)
-        {
-            if scanned >= SEARCH_SCAN_LIMIT {
-                is_truncated = true;
-                is_exhaustive = false;
-                break;
-            }
-            let path = source
-                .path
-                .clone()
-                .unwrap_or_else(|| format!("<{}>", source.document_id));
-            let Some(bytes) = source.source.as_deref() else {
-                skipped.push(format!("{}: source unavailable", source.title));
-                is_exhaustive = false;
-                continue;
-            };
-            if bytes.len() > LINK_SOURCE_LIMIT {
-                skipped.push(format!("{}: exceeds search byte bound", source.title));
-                is_exhaustive = false;
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(bytes) else {
-                skipped.push(format!("{}: source is not UTF-8", source.title));
-                is_exhaustive = false;
-                continue;
-            };
-            scanned += 1;
-            let title_matches = source.title.to_lowercase().match_indices(&needle).count();
-            let path_matches = path.to_lowercase().match_indices(&needle).count();
-            let source_matches = text.to_lowercase().match_indices(&needle).count();
-            let (kind, matches) = if title_matches > 0 {
-                (MatchKind::Title, title_matches)
-            } else if path_matches > 0 {
-                (MatchKind::Path, path_matches)
-            } else if source_matches > 0 {
-                (MatchKind::Source, source_matches)
-            } else {
-                continue;
-            };
-            let snippet = match kind {
-                MatchKind::Source => snippet_for(text, &needle, query),
-                MatchKind::Title | MatchKind::Path => None,
-            };
-            hits.push(NoteSearchHit {
-                note: NoteSummary {
-                    document: source.document_id,
-                    title: source.title,
-                    path,
-                    pending_draft: false,
-                },
-                kind,
-                matches,
-                snippet,
-            });
-            if hits.len() > limit {
-                is_truncated = true;
-                is_exhaustive = false;
-                break;
-            }
-        }
-        hits.sort_by(|left, right| {
-            match_kind_rank(left.kind)
-                .cmp(&match_kind_rank(right.kind))
-                .then_with(|| normalize(&left.note.title).cmp(&normalize(&right.note.title)))
-                .then_with(|| left.note.path.cmp(&right.note.path))
-                .then_with(|| {
-                    left.note
-                        .document
-                        .to_hex()
-                        .cmp(&right.note.document.to_hex())
-                })
-        });
-        hits.truncate(limit);
-        if scanned < in_scope && skipped.is_empty() && !is_truncated {
-            is_exhaustive = false;
-        }
+        let scan = scan_note_sources(sources, &self.scope, &needle, &query, limit);
         Ok(NoteSearch {
             metadata,
-            query: query.to_owned(),
-            hits,
-            scanned,
-            skipped,
-            truncated: is_truncated,
-            exhaustive: is_exhaustive,
+            query,
+            hits: scan.hits,
+            scanned: scan.scanned,
+            skipped: scan.skipped,
+            truncated: scan.truncated,
+            exhaustive: scan.exhaustive,
         })
     }
 
     /// Derive outgoing links and backlinks for one committed note.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn links_for(
         &self,
         document: mneme_core::RecordId,
@@ -643,85 +547,112 @@ impl Vault {
             .iter()
             .find(|source| source.document_id == document)
             .ok_or(crate::model::UiError::Denied)?;
-        let outgoing = match current
-            .source
-            .as_deref()
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        {
-            Some(text) => wiki_links(text)
-                .into_iter()
-                .map(|link| {
-                    let resolution = resolve(&index, &link.target);
-                    NoteLink {
-                        label: link.label,
-                        target: link.target,
-                        resolved: match resolution {
-                            Resolution::Resolved(id) => Some(id),
-                            Resolution::Unresolved | Resolution::Ambiguous => None,
-                        },
-                        problem: match resolution {
-                            Resolution::Resolved(_) => None,
-                            Resolution::Unresolved => Some(LinkProblem::Unresolved),
-                            Resolution::Ambiguous => Some(LinkProblem::Ambiguous),
-                        },
-                    }
-                })
-                .collect(),
-            None => Vec::new(),
-        };
-        let mut backlinks = Vec::with_capacity(in_scope.len());
-        let mut skipped = Vec::with_capacity(in_scope.len());
-        let mut scanned = 0;
-        let mut is_truncated = false;
-        for source in &in_scope {
-            if source.document_id == document {
-                continue;
-            }
-            if scanned >= LINK_SCAN_LIMIT {
-                is_truncated = true;
-                break;
-            }
-            let Some(bytes) = source.source.as_deref() else {
-                skipped.push(format!("{}: source unavailable", source.title));
-                continue;
-            };
-            if bytes.len() > LINK_SOURCE_LIMIT {
-                skipped.push(format!("{}: exceeds link scan bound", source.title));
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(bytes) else {
-                skipped.push(format!("{}: source is not UTF-8", source.title));
-                continue;
-            };
-            scanned += 1;
-            if wiki_links(text)
-                .iter()
-                .any(|link| matches!(resolve(&index, &link.target), Resolution::Resolved(id) if id == document))
-            {
-                backlinks.push(NoteSummary {
-                    document: source.document_id,
-                    title: source.title.clone(),
-                    path: source
-                        .path
-                        .clone()
-                        .unwrap_or_else(|| format!("<{}>", source.document_id)),
-                    pending_draft: false,
-                });
-            }
-        }
-        backlinks.sort_by(|left, right| {
-            normalize(&left.title)
-                .cmp(&normalize(&right.title))
-                .then_with(|| left.document.to_hex().cmp(&right.document.to_hex()))
-        });
+        let outgoing = outgoing_links(current, &index);
+        let backlinks = collect_note_backlinks(&in_scope, document, &index);
         Ok(NoteLinks {
             metadata,
             outgoing,
-            backlinks,
-            scanned,
-            skipped,
-            truncated: is_truncated,
+            backlinks: backlinks.notes,
+            scanned: backlinks.scanned,
+            skipped: backlinks.skipped,
+            truncated: backlinks.truncated,
         })
+    }
+}
+
+struct NoteBacklinks {
+    notes: Vec<NoteSummary>,
+    scanned: usize,
+    skipped: Vec<String>,
+    truncated: bool,
+}
+
+fn outgoing_links(
+    current: &mneme_doc::DocumentSource,
+    index: &std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
+) -> Vec<NoteLink> {
+    match current
+        .source
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+    {
+        Some(text) => wiki_links(text)
+            .into_iter()
+            .map(|link| {
+                let resolution = resolve(index, &link.target);
+                NoteLink {
+                    label: link.label,
+                    target: link.target,
+                    resolved: match resolution {
+                        Resolution::Resolved(id) => Some(id),
+                        Resolution::Unresolved | Resolution::Ambiguous => None,
+                    },
+                    problem: match resolution {
+                        Resolution::Resolved(_) => None,
+                        Resolution::Unresolved => Some(LinkProblem::Unresolved),
+                        Resolution::Ambiguous => Some(LinkProblem::Ambiguous),
+                    },
+                }
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn collect_note_backlinks(
+    sources: &[mneme_doc::DocumentSource],
+    document: mneme_core::RecordId,
+    index: &std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
+) -> NoteBacklinks {
+    let mut notes = Vec::with_capacity(sources.len());
+    let mut skipped = Vec::with_capacity(sources.len());
+    let mut scanned = 0;
+    let mut is_truncated = false;
+    for source in sources {
+        if source.document_id == document {
+            continue;
+        }
+        if scanned >= LINK_SCAN_LIMIT {
+            is_truncated = true;
+            break;
+        }
+        let Some(bytes) = source.source.as_deref() else {
+            skipped.push(format!("{}: source unavailable", source.title));
+            continue;
+        };
+        if bytes.len() > LINK_SOURCE_LIMIT {
+            skipped.push(format!("{}: exceeds link scan bound", source.title));
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            skipped.push(format!("{}: source is not UTF-8", source.title));
+            continue;
+        };
+        scanned += 1;
+        if wiki_links(text).iter().any(|link| {
+            matches!(resolve(index, &link.target), Resolution::Resolved(id) if id == document)
+        }) {
+            notes.push(NoteSummary {
+                document: source.document_id,
+                title: source.title.clone(),
+                path: source
+                    .path
+                    .clone()
+                    .unwrap_or_else(|| format!("<{}>", source.document_id)),
+                pending_draft: false,
+            });
+        }
+    }
+    notes.sort_by(|left, right| {
+        normalize(&left.title)
+            .cmp(&normalize(&right.title))
+            .then_with(|| left.document.to_hex().cmp(&right.document.to_hex()))
+    });
+    NoteBacklinks {
+        notes,
+        scanned,
+        skipped,
+        truncated: is_truncated,
     }
 }
 
@@ -866,6 +797,160 @@ enum Resolution {
     Resolved(mneme_core::RecordId),
     Unresolved,
     Ambiguous,
+}
+
+struct NoteSearchScan {
+    hits: Vec<NoteSearchHit>,
+    skipped: Vec<String>,
+    scanned: usize,
+    truncated: bool,
+    exhaustive: bool,
+}
+
+fn validated_search_query(query: &str) -> Result<String, crate::model::UiError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(crate::model::UiError::State(
+            "search query is required".to_owned(),
+        ));
+    }
+    if query.chars().count() > SEARCH_QUERY_LIMIT {
+        return Err(crate::model::UiError::State(format!(
+            "search query exceeds {SEARCH_QUERY_LIMIT} characters"
+        )));
+    }
+    Ok(query.to_owned())
+}
+
+fn scan_note_sources(
+    sources: Vec<mneme_doc::DocumentSource>,
+    scope: &mneme_core::ScopeId,
+    needle: &str,
+    query: &str,
+    limit: usize,
+) -> NoteSearchScan {
+    let in_scope = sources
+        .iter()
+        .filter(|source| source.scope == *scope)
+        .count();
+    let mut hits = Vec::with_capacity(sources.len());
+    let mut skipped = Vec::with_capacity(sources.len());
+    let mut scanned = 0;
+    let mut is_truncated = false;
+    let mut is_exhaustive = true;
+    for source in sources.into_iter().filter(|source| source.scope == *scope) {
+        if scanned >= SEARCH_SCAN_LIMIT {
+            is_truncated = true;
+            is_exhaustive = false;
+            break;
+        }
+        let (hit, skip, did_scan) = scan_note_source(source, needle, query);
+        if did_scan {
+            scanned += 1;
+        }
+        if let Some(skip) = skip {
+            skipped.push(skip);
+            is_exhaustive = false;
+        }
+        if let Some(hit) = hit {
+            hits.push(hit);
+            if hits.len() > limit {
+                is_truncated = true;
+                is_exhaustive = false;
+                break;
+            }
+        }
+    }
+    sort_note_hits(&mut hits);
+    hits.truncate(limit);
+    if scanned < in_scope && skipped.is_empty() && !is_truncated {
+        is_exhaustive = false;
+    }
+    NoteSearchScan {
+        hits,
+        skipped,
+        scanned,
+        truncated: is_truncated,
+        exhaustive: is_exhaustive,
+    }
+}
+
+fn scan_note_source(
+    source: mneme_doc::DocumentSource,
+    needle: &str,
+    query: &str,
+) -> (Option<NoteSearchHit>, Option<String>, bool) {
+    let path = source
+        .path
+        .clone()
+        .unwrap_or_else(|| format!("<{}>", source.document_id));
+    let Some(bytes) = source.source.as_deref() else {
+        return (
+            None,
+            Some(format!("{}: source unavailable", source.title)),
+            false,
+        );
+    };
+    if bytes.len() > LINK_SOURCE_LIMIT {
+        return (
+            None,
+            Some(format!("{}: exceeds search byte bound", source.title)),
+            false,
+        );
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return (
+            None,
+            Some(format!("{}: source is not UTF-8", source.title)),
+            false,
+        );
+    };
+    let title_matches = source.title.to_lowercase().match_indices(needle).count();
+    let path_matches = path.to_lowercase().match_indices(needle).count();
+    let source_matches = text.to_lowercase().match_indices(needle).count();
+    let (kind, matches) = if title_matches > 0 {
+        (MatchKind::Title, title_matches)
+    } else if path_matches > 0 {
+        (MatchKind::Path, path_matches)
+    } else if source_matches > 0 {
+        (MatchKind::Source, source_matches)
+    } else {
+        return (None, None, true);
+    };
+    let snippet = match kind {
+        MatchKind::Source => snippet_for(text, needle, query),
+        MatchKind::Title | MatchKind::Path => None,
+    };
+    (
+        Some(NoteSearchHit {
+            note: NoteSummary {
+                document: source.document_id,
+                title: source.title,
+                path,
+                pending_draft: false,
+            },
+            kind,
+            matches,
+            snippet,
+        }),
+        None,
+        true,
+    )
+}
+
+fn sort_note_hits(hits: &mut [NoteSearchHit]) {
+    hits.sort_by(|left, right| {
+        match_kind_rank(left.kind)
+            .cmp(&match_kind_rank(right.kind))
+            .then_with(|| normalize(&left.note.title).cmp(&normalize(&right.note.title)))
+            .then_with(|| left.note.path.cmp(&right.note.path))
+            .then_with(|| {
+                left.note
+                    .document
+                    .to_hex()
+                    .cmp(&right.note.document.to_hex())
+            })
+    });
 }
 
 fn resolution_index(

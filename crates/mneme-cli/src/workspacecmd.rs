@@ -50,109 +50,89 @@ struct CandidateDocument {
     bytes: String,
 }
 /// Execute one workspace command.
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
-        crate::WorkspaceCmd::Init { root } => {
-            let workspace = mneme_store::Workspace::create(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            print_json(&status_json(&workspace)?)
-        }
-        crate::WorkspaceCmd::Status { root } => {
-            let workspace = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            print_json(&status_json(&workspace)?)
-        }
-        crate::WorkspaceCmd::Snapshot { root } => {
-            let workspace = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            print_json(&snapshot_json(&workspace)?)
-        }
-        crate::WorkspaceCmd::Commit { root, command } => {
-            let text = crate::read_input(Some(&command))?;
-            let command = parse_command(&text)?;
-            let mut workspace = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            let outcome = workspace.commit(command).map_err(store_error)?;
-            print_json(&serde_json::json!({
-                "revision": outcome.revision.to_hex(),
-                "sequence": outcome.sequence,
-                "manifestDigest": outcome.manifest_digest.to_hex(),
-                "eligibilityGeneration": outcome.eligibility_generation,
-                "publications": outcome.publications.iter().map(publication_json).collect::<Vec<_>>(),
-            }))
-        }
-        crate::WorkspaceCmd::Recover { root } => {
-            let mut workspace = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            let report = workspace.recover().map_err(store_error)?;
-            print_json(&serde_json::json!({
-                "revision": report.revision.to_hex(),
-                "stagedFilesRemoved": report.staged_files_removed,
-                "orphanBlobsRemoved": report.orphan_blobs_removed,
-                "workingTemporariesRemoved": report.working_temporaries_removed,
-                "publications": report.publications.iter().map(publication_json).collect::<Vec<_>>(),
-            }))
-        }
-        crate::WorkspaceCmd::Publish { root } => {
-            let mut workspace = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            let outcomes = workspace.publish_pending().map_err(store_error)?;
-            print_json(&serde_json::json!(
-                outcomes.iter().map(publication_json).collect::<Vec<_>>()
-            ))
-        }
-        crate::WorkspaceCmd::Barrier { root } => {
-            let mut workspace = mneme_store::Workspace::open(
-                &root,
-                mneme_store::WorkspaceConfig::new(
-                    Box::new(mneme_store::SystemClock),
-                    Box::new(mneme_store::NoFaults),
-                ),
-            )
-            .map_err(store_error)?;
-            let generation = workspace
-                .advance_eligibility_barrier()
-                .map_err(store_error)?;
-            print_json(&serde_json::json!({ "eligibilityGeneration": generation }))
-        }
+        crate::WorkspaceCmd::Init { root } => run_init(root),
+        crate::WorkspaceCmd::Status { root } => run_status(root),
+        crate::WorkspaceCmd::Snapshot { root } => run_snapshot(root),
+        crate::WorkspaceCmd::Commit { root, command } => run_commit(root, command),
+        crate::WorkspaceCmd::Recover { root } => run_recover(root),
+        crate::WorkspaceCmd::Publish { root } => run_publish(root),
+        crate::WorkspaceCmd::Barrier { root } => run_barrier(root),
     }
+}
+
+fn run_init(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let workspace =
+        mneme_store::Workspace::create(&root, workspace_config()).map_err(store_error)?;
+    print_json(&status_json(&workspace)?)
+}
+
+fn run_status(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let workspace = mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    print_json(&status_json(&workspace)?)
+}
+
+fn run_snapshot(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let workspace = mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    print_json(&snapshot_json(&workspace)?)
+}
+
+fn run_commit(
+    root: std::path::PathBuf,
+    command: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let text = crate::read_input(Some(&command))?;
+    let command = parse_command(&text)?;
+    let mut workspace =
+        mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    let outcome = workspace.commit(command).map_err(store_error)?;
+    print_json(&serde_json::json!({
+        "revision": outcome.revision.to_hex(),
+        "sequence": outcome.sequence,
+        "manifestDigest": outcome.manifest_digest.to_hex(),
+        "eligibilityGeneration": outcome.eligibility_generation,
+        "publications": outcome.publications.iter().map(publication_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn run_recover(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace =
+        mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    let report = workspace.recover().map_err(store_error)?;
+    print_json(&serde_json::json!({
+        "revision": report.revision.to_hex(),
+        "stagedFilesRemoved": report.staged_files_removed,
+        "orphanBlobsRemoved": report.orphan_blobs_removed,
+        "workingTemporariesRemoved": report.working_temporaries_removed,
+        "publications": report.publications.iter().map(publication_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn run_publish(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace =
+        mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    let outcomes = workspace.publish_pending().map_err(store_error)?;
+    print_json(&serde_json::json!(
+        outcomes.iter().map(publication_json).collect::<Vec<_>>()
+    ))
+}
+
+fn run_barrier(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace =
+        mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    let generation = workspace
+        .advance_eligibility_barrier()
+        .map_err(store_error)?;
+    print_json(&serde_json::json!({ "eligibilityGeneration": generation }))
+}
+
+fn workspace_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
 }
 fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliError> {
     let document: CommandDocument =

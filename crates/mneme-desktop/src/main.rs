@@ -915,7 +915,7 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) {
     };
     let label = match action {
         NoteSettingsAction::Rename => "renamed",
-        NoteSettingsAction::Archive => "archived",
+        NoteSettingsAction::Archive => "is_archived",
         NoteSettingsAction::Restore => "restored",
     };
     match result {
@@ -1734,8 +1734,79 @@ fn italic_font() -> Font {
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn sidebar(state: &State) -> Element<'_, Message> {
+    let archived_label = if state.show_archived {
+        format!("Hide is_archived {}", state.archived_count)
+    } else {
+        format!("Archived {}", state.archived_count)
+    };
+    let summary = if state.notes_truncated {
+        format!(
+            "Showing {} of {} notes",
+            state.notes.len(),
+            state.notes_total
+        )
+    } else {
+        format!("{} notes", state.notes_total)
+    };
+    container(
+        column![
+            text("Notes").size(design::TEXT_MD).font(bold_font()),
+            text_input("Filter notes (Ctrl+P)", &state.note_filter)
+                .id(FOCUS_NOTE_FILTER)
+                .on_input(Message::NoteFilter)
+                .on_submit(Message::SearchNotes)
+                .style(design::text_input_style),
+            row![
+                button(text("Search").size(design::TEXT_SM))
+                    .padding([5, 9])
+                    .style(design::ghost_button)
+                    .on_press(Message::SearchNotes),
+                sidebar_archive_button(state, archived_label),
+            ]
+            .spacing(design::SPACE_XS),
+            scrollable(sidebar_listing(state))
+                .style(design::scrollable_style)
+                .height(Length::Fill),
+            text(summary)
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
+            sidebar_new_note(state),
+        ]
+        .spacing(design::SPACE_SM)
+        .padding(design::SPACE_MD),
+    )
+    .width(264)
+    .height(Length::Fill)
+    .style(design::card)
+    .into()
+}
+
+fn sidebar_archive_button(state: &State, label: String) -> Element<'static, Message> {
+    button(text(label).size(design::TEXT_SM))
+        .padding([5, 9])
+        .style(design::selectable(if state.show_archived {
+            design::Selected::Yes
+        } else {
+            design::Selected::No
+        }))
+        .on_press(Message::ToggleArchived)
+        .into()
+}
+
+fn sidebar_listing(state: &State) -> Element<'_, Message> {
+    let mut listing = column![sidebar_note_rows(state)].spacing(6);
+    if let Some(search) = state.search.as_ref() {
+        listing = listing.push(search_results(search));
+    }
+    if !state.search_message.is_empty() {
+        listing = listing.push(text(&state.search_message).size(11));
+    }
+    listing.into()
+}
+
+fn sidebar_note_rows(state: &State) -> Element<'_, Message> {
     let filter = state.note_filter.to_lowercase();
     let mut note_rows = column![].spacing(2);
     let mut visible = 0;
@@ -1766,7 +1837,7 @@ fn sidebar(state: &State) -> Element<'_, Message> {
             label
         };
         let label = if is_archived {
-            format!("{label} · archived")
+            format!("{label} · is_archived")
         } else {
             label
         };
@@ -1789,76 +1860,26 @@ fn sidebar(state: &State) -> Element<'_, Message> {
                 .style(design::faint_text),
         );
     }
-    let mut listing = column![note_rows].spacing(6);
-    if let Some(search) = state.search.as_ref() {
-        listing = listing.push(search_results(search));
-    }
-    if !state.search_message.is_empty() {
-        listing = listing.push(text(&state.search_message).size(11));
-    }
-    let summary = if state.notes_truncated {
-        format!(
-            "Showing {} of {} notes",
-            state.notes.len(),
-            state.notes_total
-        )
-    } else {
-        format!("{} notes", state.notes_total)
-    };
-    let archived_label = if state.show_archived {
-        format!("Hide archived {}", state.archived_count)
-    } else {
-        format!("Archived {}", state.archived_count)
-    };
-    container(
-        column![
-            text("Notes").size(design::TEXT_MD).font(bold_font()),
-            text_input("Filter notes (Ctrl+P)", &state.note_filter)
-                .id(FOCUS_NOTE_FILTER)
-                .on_input(Message::NoteFilter)
-                .on_submit(Message::SearchNotes)
-                .style(design::text_input_style),
-            row![
-                button(text("Search").size(design::TEXT_SM))
-                    .padding([5, 9])
-                    .style(design::ghost_button)
-                    .on_press(Message::SearchNotes),
-                button(text(archived_label).size(design::TEXT_SM))
-                    .padding([5, 9])
-                    .style(design::selectable(if state.show_archived {
-                        design::Selected::Yes
-                    } else {
-                        design::Selected::No
-                    }))
-                    .on_press(Message::ToggleArchived),
-            ]
-            .spacing(design::SPACE_XS),
-            scrollable(listing)
-                .style(design::scrollable_style)
-                .height(Length::Fill),
-            text(summary)
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
-            text_input("New note title (Ctrl+N)", &state.new_note_title)
-                .id(FOCUS_NEW_NOTE)
-                .on_input(Message::NewNoteTitle)
-                .on_submit(Message::CreateNote)
-                .style(design::text_input_style),
-            button(container(text("Create note")).center_x(Length::Fill))
-                .width(Length::Fill)
-                .padding([7, 12])
-                .style(design::primary_button)
-                .on_press(Message::CreateNote),
-            text(&state.notes_message)
-                .size(design::TEXT_SM)
-                .style(design::faint_text),
-        ]
-        .spacing(design::SPACE_SM)
-        .padding(design::SPACE_MD),
-    )
-    .width(264)
-    .height(Length::Fill)
-    .style(design::card)
+    note_rows.into()
+}
+
+fn sidebar_new_note(state: &State) -> Element<'_, Message> {
+    column![
+        text_input("New note title (Ctrl+N)", &state.new_note_title)
+            .id(FOCUS_NEW_NOTE)
+            .on_input(Message::NewNoteTitle)
+            .on_submit(Message::CreateNote)
+            .style(design::text_input_style),
+        button(container(text("Create note")).center_x(Length::Fill))
+            .width(Length::Fill)
+            .padding([7, 12])
+            .style(design::primary_button)
+            .on_press(Message::CreateNote),
+        text(&state.notes_message)
+            .size(design::TEXT_SM)
+            .style(design::faint_text),
+    ]
+    .spacing(design::SPACE_SM)
     .into()
 }
 
@@ -1923,199 +1944,90 @@ fn search_results(search: &NoteSearch) -> Element<'_, Message> {
     results.into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn main_pane(state: &State) -> Element<'_, Message> {
     if state.context_tab == ContextTab::Memory {
-        return container(
-            column![
-                row![
-                    column![
-                        text("Memory workbench")
-                            .size(design::TEXT_XL)
-                            .font(bold_font()),
-                        text("Bounded tables, graphs, evidence, checkpoints, and recall")
-                            .size(design::TEXT_SM)
-                            .style(design::muted_text),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    button("Back to note")
-                        .padding([5, 10])
-                        .style(design::secondary_button)
-                        .on_press(Message::SetContextTab(ContextTab::Links)),
+        return memory_pane(state);
+    }
+    note_pane(state)
+}
+
+fn memory_pane(state: &State) -> Element<'_, Message> {
+    container(
+        column![
+            row![
+                column![
+                    text("Memory workbench")
+                        .size(design::TEXT_XL)
+                        .font(bold_font()),
+                    text("Bounded tables, graphs, evidence, checkpoints, and recall")
+                        .size(design::TEXT_SM)
+                        .style(design::muted_text),
                 ]
-                .spacing(design::SPACE_MD)
-                .align_y(iced::Alignment::Center),
-                scrollable(memory_section(state))
-                    .style(design::scrollable_style)
-                    .height(Length::Fill),
+                .spacing(2)
+                .width(Length::Fill),
+                button("Back to note")
+                    .padding([5, 10])
+                    .style(design::secondary_button)
+                    .on_press(Message::SetContextTab(ContextTab::Links)),
             ]
             .spacing(design::SPACE_MD)
-            .padding(design::SPACE_LG),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(design::card)
-        .into();
-    }
+            .align_y(iced::Alignment::Center),
+            scrollable(memory_section(state))
+                .style(design::scrollable_style)
+                .height(Length::Fill),
+        ]
+        .spacing(design::SPACE_MD)
+        .padding(design::SPACE_LG),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(design::card)
+    .into()
+}
+
+fn note_pane(state: &State) -> Element<'_, Message> {
     let mut content = column![].spacing(10);
-    match state.controller.as_ref() {
-        Some(controller) => {
-            let document = controller.state();
+    if let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+    {
+        content = content.push(note_path_revision(state));
+        content = content.push(
+            text(document.title.clone())
+                .size(design::TEXT_TITLE)
+                .font(bold_font()),
+        );
+        content = content.push(active_note_actions(state));
+        if let Some(reason) = &document.unavailable {
             content = content.push(
-                row![
-                    text(document.path.clone())
-                        .size(design::TEXT_SM)
-                        .style(design::muted_text),
-                    text(format!("· revision {}", document.revision))
-                        .size(design::TEXT_SM)
-                        .style(design::faint_text),
-                ]
-                .spacing(design::SPACE_XS + 2.0),
+                text("Unavailable · current access and erasure policy suppress this view")
+                    .size(design::TEXT_MD)
+                    .style(design::danger_text),
             );
             content = content.push(
-                text(document.title.clone())
-                    .size(design::TEXT_TITLE)
-                    .font(bold_font()),
-            );
-            let mut actions = row![
-                button("Save")
-                    .padding([6, 14])
-                    .style(design::primary_button)
-                    .on_press(Message::Save),
-                button(if state.show_preview {
-                    "Hide preview"
-                } else {
-                    "Show preview"
-                })
-                .padding([6, 12])
-                .style(design::secondary_button)
-                .on_press(Message::TogglePreview),
-                button("Refresh")
-                    .padding([6, 12])
-                    .style(design::secondary_button)
-                    .on_press(Message::Refresh),
-                design::badge(
-                    if document.draft.is_some() {
-                        "DRAFT"
-                    } else {
-                        "COMMITTED"
-                    },
-                    if document.draft.is_some() {
-                        design::Role::Warning
-                    } else {
-                        design::Role::Success
-                    },
-                ),
-            ]
-            .spacing(design::SPACE_SM)
-            .align_y(iced::Alignment::Center);
-            if is_archived_path(&document.path) {
-                actions = actions.push(design::badge("ARCHIVED", design::Role::Neutral));
-            }
-            content = content.push(actions);
-            if let Some(reason) = &document.unavailable {
-                content = content.push(
-                    text("Unavailable · current access and erasure policy suppress this view")
-                        .size(design::TEXT_MD)
-                        .style(design::danger_text),
-                );
-                content = content.push(
-                    text(reason.clone())
-                        .size(design::TEXT_BASE)
-                        .style(design::muted_text),
-                );
-                content = content.push(
-                    button("Refresh canonical")
-                        .style(design::secondary_button)
-                        .on_press(Message::Refresh),
-                );
-            } else {
-                let editor = column![
-                    text("Source")
-                        .size(design::TEXT_SM)
-                        .style(design::muted_text),
-                    text_editor(&state.editor)
-                        .id(FOCUS_EDITOR)
-                        .placeholder("AsciiDoc source")
-                        .on_action(Message::Edit)
-                        .style(design::editor_style)
-                        .padding(10)
-                        .height(Length::Fill),
-                ]
-                .spacing(design::SPACE_XS)
-                .height(Length::Fill);
-                let body = if state.show_preview {
-                    row![
-                        editor.width(Length::FillPortion(1)),
-                        column![
-                            text("Preview")
-                                .size(design::TEXT_SM)
-                                .style(design::muted_text),
-                            container(
-                                scrollable(preview_content(state)).style(design::scrollable_style)
-                            )
-                            .padding(design::SPACE_SM)
-                            .height(Length::Fill)
-                            .width(Length::Fill)
-                            .style(design::raised_surface),
-                        ]
-                        .spacing(design::SPACE_XS)
-                        .height(Length::Fill)
-                        .width(Length::FillPortion(1)),
-                    ]
-                    .spacing(design::SPACE_MD)
-                    .height(Length::Fill)
-                } else {
-                    row![editor.width(Length::Fill)].height(Length::Fill)
-                };
-                content = content.push(body);
-                if !document.diagnostics.is_empty() {
-                    content = content.push(
-                        text(format!("Diagnostics: {}", document.diagnostics.join("; ")))
-                            .size(design::TEXT_SM)
-                            .style(design::danger_text),
-                    );
-                }
-            }
-        }
-        None => {
-            let title = if state.vault_created && state.notes.is_empty() {
-                "Your vault is ready"
-            } else {
-                "No note is open"
-            };
-            content = content.push(text(title).size(design::TEXT_XL).font(bold_font()));
-            if state.vault.is_none() {
-                content = content.push(
-                    text(state.message.clone())
-                        .size(design::TEXT_BASE)
-                        .style(design::danger_text),
-                );
-            } else {
-                content = content.push(
-                    text(if state.notes.is_empty() {
-                        "Create your first note in the sidebar."
-                    } else {
-                        "Choose a note from the sidebar, or create one with a title."
-                    })
+                text(reason.clone())
                     .size(design::TEXT_BASE)
                     .style(design::muted_text),
-                );
-            }
-            if let Some(vault) = state.vault.as_ref() {
+            );
+            content = content.push(
+                button("Refresh canonical")
+                    .style(design::secondary_button)
+                    .on_press(Message::Refresh),
+            );
+        } else {
+            content = content.push(note_editor_body(state));
+            if !document.diagnostics.is_empty() {
                 content = content.push(
-                    text(format!("Vault: {}", vault.root().display()))
-                        .size(design::TEXT_XS)
-                        .style(design::faint_text),
-                );
-                content = content.push(
-                    text("Press Ctrl+N to start writing, or use the new-note field.")
+                    text(format!("Diagnostics: {}", document.diagnostics.join("; ")))
                         .size(design::TEXT_SM)
-                        .style(design::faint_text),
+                        .style(design::danger_text),
                 );
             }
         }
+    } else {
+        content = content.push(empty_note_content(state));
     }
     if state.controller.is_some() {
         content = content.push(
@@ -2129,6 +2041,146 @@ fn main_pane(state: &State) -> Element<'_, Message> {
         .height(Length::Fill)
         .style(design::card)
         .into()
+}
+
+fn note_path_revision(state: &State) -> Element<'_, Message> {
+    let document = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state());
+    let Some(document) = document else {
+        return column![].into();
+    };
+    row![
+        text(document.path.clone())
+            .size(design::TEXT_SM)
+            .style(design::muted_text),
+        text(format!("· revision {}", document.revision))
+            .size(design::TEXT_SM)
+            .style(design::faint_text),
+    ]
+    .spacing(design::SPACE_XS + 2.0)
+    .into()
+}
+
+fn active_note_actions(state: &State) -> Element<'static, Message> {
+    let document = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state());
+    let is_draft = document.is_some_and(|document| document.draft.is_some());
+    let is_archived = document.is_some_and(|document| is_archived_path(&document.path));
+    let mut actions = row![
+        button("Save")
+            .padding([6, 14])
+            .style(design::primary_button)
+            .on_press(Message::Save),
+        button(if state.show_preview {
+            "Hide preview"
+        } else {
+            "Show preview"
+        })
+        .padding([6, 12])
+        .style(design::secondary_button)
+        .on_press(Message::TogglePreview),
+        button("Refresh")
+            .padding([6, 12])
+            .style(design::secondary_button)
+            .on_press(Message::Refresh),
+        design::badge(
+            if is_draft { "DRAFT" } else { "COMMITTED" },
+            if is_draft {
+                design::Role::Warning
+            } else {
+                design::Role::Success
+            },
+        ),
+    ]
+    .spacing(design::SPACE_SM)
+    .align_y(iced::Alignment::Center);
+    if is_archived {
+        actions = actions.push(design::badge("ARCHIVED", design::Role::Neutral));
+    }
+    actions.into()
+}
+
+fn note_editor_body(state: &State) -> Element<'_, Message> {
+    let editor = column![
+        text("Source")
+            .size(design::TEXT_SM)
+            .style(design::muted_text),
+        text_editor(&state.editor)
+            .id(FOCUS_EDITOR)
+            .placeholder("AsciiDoc source")
+            .on_action(Message::Edit)
+            .style(design::editor_style)
+            .padding(10)
+            .height(Length::Fill),
+    ]
+    .spacing(design::SPACE_XS)
+    .height(Length::Fill);
+    if state.show_preview {
+        row![
+            editor.width(Length::FillPortion(1)),
+            column![
+                text("Preview")
+                    .size(design::TEXT_SM)
+                    .style(design::muted_text),
+                container(scrollable(preview_content(state)).style(design::scrollable_style))
+                    .padding(design::SPACE_SM)
+                    .height(Length::Fill)
+                    .width(Length::Fill)
+                    .style(design::raised_surface),
+            ]
+            .spacing(design::SPACE_XS)
+            .height(Length::Fill)
+            .width(Length::FillPortion(1)),
+        ]
+        .spacing(design::SPACE_MD)
+        .height(Length::Fill)
+        .into()
+    } else {
+        row![editor.width(Length::Fill)].height(Length::Fill).into()
+    }
+}
+
+fn empty_note_content(state: &State) -> Element<'_, Message> {
+    let title = if state.vault_created && state.notes.is_empty() {
+        "Your vault is ready"
+    } else {
+        "No note is open"
+    };
+    let mut content = column![text(title).size(design::TEXT_XL).font(bold_font())].spacing(10);
+    if state.vault.is_none() {
+        content = content.push(
+            text(state.message.clone())
+                .size(design::TEXT_BASE)
+                .style(design::danger_text),
+        );
+    } else {
+        content = content.push(
+            text(if state.notes.is_empty() {
+                "Create your first note in the sidebar."
+            } else {
+                "Choose a note from the sidebar, or create one with a title."
+            })
+            .size(design::TEXT_BASE)
+            .style(design::muted_text),
+        );
+    }
+    if let Some(vault) = state.vault.as_ref() {
+        content = content.push(
+            text(format!("Vault: {}", vault.root().display()))
+                .size(design::TEXT_XS)
+                .style(design::faint_text),
+        );
+        content = content.push(
+            text("Press Ctrl+N to start writing, or use the new-note field.")
+                .size(design::TEXT_SM)
+                .style(design::faint_text),
+        );
+    }
+    content.into()
 }
 
 fn footer(state: &State) -> String {
@@ -2294,38 +2346,50 @@ fn link_row(link: &NoteLink) -> Element<'_, Message> {
     entry.into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn properties_section(state: &State) -> Element<'_, Message> {
-    let mut content = column![].spacing(8);
-    let Some(controller) = state.controller.as_ref() else {
-        return content.push(text("No note is open.").size(12)).into();
+    if state.controller.is_none() {
+        return column![text("No note is open.").size(12)].spacing(8).into();
+    }
+    let mut content = column![property_settings_section(state)].spacing(8);
+    if let Some(metadata) = property_metadata_section(state) {
+        content = content.push(metadata);
+    }
+    if let Some(values) = property_entity_values(state) {
+        content = content.push(values);
+    }
+    content = content.push(property_edit_form(state));
+    if let Some(selection) = property_selection_label(state) {
+        content = content.push(selection);
+    }
+    content.into()
+}
+
+fn property_settings_section(state: &State) -> Element<'_, Message> {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+    else {
+        return column![].into();
     };
-    let document = controller.state();
-    content = content.push(
+    let is_archived = is_archived_path(&document.path);
+    let mut content = column![
         text("Note settings")
             .size(design::TEXT_MD)
             .font(bold_font()),
-    );
-    content = content.push(
         text("Title")
             .size(design::TEXT_SM)
             .style(design::muted_text),
-    );
-    content = content.push(
         text_input("note title", &state.rename_title)
             .on_input(Message::RenameTitle)
             .style(design::text_input_style)
             .width(Length::Fill),
-    );
-    content = content.push(text("Path").size(design::TEXT_SM).style(design::muted_text));
-    content = content.push(
+        text("Path").size(design::TEXT_SM).style(design::muted_text),
         text_input("notes/name.adoc", &state.rename_path)
             .on_input(Message::RenamePath)
             .style(design::text_input_style)
             .width(Length::Fill),
-    );
-    let is_archived = is_archived_path(&document.path);
-    content = content.push(
         row![
             button("Rename")
                 .padding([5, 10])
@@ -2344,7 +2408,8 @@ fn properties_section(state: &State) -> Element<'_, Message> {
             },
         ]
         .spacing(design::SPACE_XS),
-    );
+    ]
+    .spacing(8);
     if document.draft.is_some() {
         content = content.push(
             text("Save or discard the draft before renaming or archiving.")
@@ -2359,6 +2424,15 @@ fn properties_section(state: &State) -> Element<'_, Message> {
                 .style(design::muted_text),
         );
     }
+    content.into()
+}
+
+fn property_metadata_section(state: &State) -> Option<Element<'_, Message>> {
+    let document = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())?;
+    let mut content = column![].spacing(8);
     let source_title = document
         .source
         .lines()
@@ -2366,7 +2440,8 @@ fn properties_section(state: &State) -> Element<'_, Message> {
         .and_then(|line| line.strip_prefix("= "))
         .map(str::trim)
         .unwrap_or_default();
-    if !source_title.is_empty() && source_title != document.title {
+    let has_source_title = !source_title.is_empty() && source_title != document.title;
+    if has_source_title {
         content = content.push(
             text(format!(
                 "Source title line is \"= {source_title}\"; rename changes the note title, not source bytes."
@@ -2375,6 +2450,7 @@ fn properties_section(state: &State) -> Element<'_, Message> {
             .style(design::faint_text),
         );
     }
+    let has_entity = document.entity.is_some();
     if let Some(entity) = document.entity {
         content = content.push(
             text(format!("Bound entity: {entity}"))
@@ -2382,59 +2458,71 @@ fn properties_section(state: &State) -> Element<'_, Message> {
                 .style(design::muted_text),
         );
     }
-    if let Some(entity) = document
+    if has_source_title || has_entity {
+        Some(content.into())
+    } else {
+        None
+    }
+}
+
+fn property_entity_values(state: &State) -> Option<Element<'_, Message>> {
+    let document = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())?;
+    let entity = document
         .cached_rows
         .iter()
-        .find(|entity| Some(entity.canonical) == document.entity)
-    {
-        for property in &entity.editable_properties {
-            content = content.push(property_row(property));
-        }
+        .find(|entity| Some(entity.canonical) == document.entity)?;
+    if entity.editable_properties.is_empty() {
+        return None;
     }
-    content = content.push(
+    let mut values = column![].spacing(8);
+    for property in &entity.editable_properties {
+        values = values.push(property_row(property));
+    }
+    Some(values.into())
+}
+
+fn property_edit_form(state: &State) -> Element<'_, Message> {
+    column![
         text("Property name")
             .size(design::TEXT_SM)
             .style(design::muted_text),
-    );
-    content = content.push(
         text_input("property name", &state.property_name)
             .id(FOCUS_PROPERTY_NAME)
             .on_input(Message::PropertyName)
             .style(design::text_input_style),
-    );
-    content = content.push(
         text("Property value")
             .size(design::TEXT_SM)
             .style(design::muted_text),
-    );
-    content = content.push(
         text_input("typed string value", &state.property_value)
             .id(FOCUS_PROPERTY_VALUE)
             .on_input(Message::PropertyValue)
             .style(design::text_input_style),
-    );
-    content = content.push(
         button(container(text("Commit string property")).center_x(Length::Fill))
             .width(Length::Fill)
             .padding([6, 10])
             .style(design::primary_button)
             .on_press(Message::CommitProperty),
-    );
-    content = content.push(
         button(container(text("Clear binding")).center_x(Length::Fill))
             .width(Length::Fill)
             .padding([6, 10])
             .style(design::secondary_button)
             .on_press(Message::ClearBinding),
-    );
-    if let Some(selection) = state.selection() {
-        content = content.push(
-            text(selection_label(&selection))
-                .size(design::TEXT_XS)
-                .style(design::faint_text),
-        );
-    }
-    content.into()
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn property_selection_label(state: &State) -> Option<Element<'_, Message>> {
+    let selection = state.selection()?;
+    Some(
+        text(selection_label(&selection))
+            .size(design::TEXT_XS)
+            .style(design::faint_text)
+            .into(),
+    )
 }
 
 fn memory_section(state: &State) -> Element<'_, Message> {
@@ -2602,9 +2690,38 @@ fn rich_spans(spans: &[Span]) -> Element<'static, Message> {
         .into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn table_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![
+    let mut section = column![table_controls(state)].spacing(6);
+    let Some(page) = state.table.as_ref() else {
+        section = section.push(text(if state.table_message.is_empty() {
+            "No table page loaded."
+        } else {
+            &state.table_message
+        }));
+        return section.into();
+    };
+    section = section.push(text(page.coverage_label()));
+    section = section.push(text(format!(
+        "table revision {} · scope {} · schema {} · rules {} · index {}",
+        page.metadata.revision,
+        page.metadata.scope,
+        page.metadata.schema_version,
+        page.metadata.rule_version,
+        page.metadata.index_version
+    )));
+    section = section.push(table_rows(state, page));
+    if let Some(selection) = table_selection(state, page) {
+        section = section.push(selection);
+    }
+    if !state.table_message.is_empty() {
+        section = section.push(text(&state.table_message));
+    }
+    section.into()
+}
+
+fn table_controls(state: &State) -> Element<'_, Message> {
+    column![
         text("Entity table").size(design::TEXT_MD).font(bold_font()),
         text("Bounded typed table; authored cells map to explicit property commands."),
         row![
@@ -2625,24 +2742,11 @@ fn table_section(state: &State) -> Element<'_, Message> {
         ]
         .spacing(8),
     ]
-    .spacing(6);
-    let Some(page) = state.table.as_ref() else {
-        section = section.push(text(if state.table_message.is_empty() {
-            "No table page loaded."
-        } else {
-            &state.table_message
-        }));
-        return section.into();
-    };
-    section = section.push(text(page.coverage_label()));
-    section = section.push(text(format!(
-        "table revision {} · scope {} · schema {} · rules {} · index {}",
-        page.metadata.revision,
-        page.metadata.scope,
-        page.metadata.schema_version,
-        page.metadata.rule_version,
-        page.metadata.index_version
-    )));
+    .spacing(6)
+    .into()
+}
+
+fn table_rows(state: &State, page: &TablePage) -> Element<'static, Message> {
     let mut header = row![text("Row").width(220.0)];
     for column in &page.columns {
         let marker = match &state.table_sort {
@@ -2657,7 +2761,7 @@ fn table_section(state: &State) -> Element<'_, Message> {
                 .on_press(Message::TableSort(column.id.clone())),
         );
     }
-    section = section.push(header);
+    let mut rows = column![header].spacing(6);
     for table_row in &page.rows {
         let mut line =
             row![text(format!("{} · {}", table_row.label, table_row.canonical)).width(220.0)];
@@ -2682,17 +2786,21 @@ fn table_section(state: &State) -> Element<'_, Message> {
                     }),
             );
         }
-        section = section.push(line);
+        rows = rows.push(line);
     }
+    rows.into()
+}
+
+fn table_selection<'a>(state: &'a State, page: &'a TablePage) -> Option<Element<'a, Message>> {
     if let Some((row, column)) = &state.table_selection
         && let Some(cell) = page.cell(*row, column)
     {
-        section = section.push(text(format!("Selected column {column}")));
+        let mut selection = column![text(format!("Selected column {column}"))].spacing(6);
         if let Some(explanation) = &cell.explanation {
-            section = section.push(text(explanation));
+            selection = selection.push(text(explanation));
         }
         if cell.mapping.is_some() {
-            section = section.push(
+            selection = selection.push(
                 row![
                     text_input("typed string cell value", &state.table_value)
                         .on_input(Message::TableValue)
@@ -2706,22 +2814,15 @@ fn table_section(state: &State) -> Element<'_, Message> {
                 .spacing(8),
             );
         }
+        Some(selection.into())
+    } else {
+        None
     }
-    if !state.table_message.is_empty() {
-        section = section.push(text(&state.table_message));
-    }
-    section.into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn graph_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![
-        text("Bounded graph")
-            .size(design::TEXT_MD)
-            .font(bold_font()),
-        text("Entity-only canonical relation view; omitted nodes or edges are not negative facts."),
-    ]
-    .spacing(6);
+    let mut section = column![graph_intro()].spacing(6);
     let Some(graph) = state.graph.as_ref() else {
         section = section.push(text(if state.graph_message.is_empty() {
             "No graph page loaded."
@@ -2739,25 +2840,54 @@ fn graph_section(state: &State) -> Element<'_, Message> {
         graph.metadata.rule_version,
         graph.metadata.index_version
     )));
-    section = section.push(text("Graph filter"));
-    section = section.push(
+    section = section.push(graph_filter_control(state));
+    let graph_filter = state.graph_filter.trim().to_lowercase();
+    section = section.push(graph_nodes(graph, &graph_filter));
+    section = section.push(graph_edges(graph, &graph_filter));
+    if let Some(selection) = graph_selection_detail(state, graph) {
+        section = section.push(selection);
+    }
+    if !state.graph_message.is_empty() {
+        section = section.push(text(&state.graph_message));
+    }
+    section.into()
+}
+
+fn graph_intro() -> Element<'static, Message> {
+    column![
+        text("Bounded graph")
+            .size(design::TEXT_MD)
+            .font(bold_font()),
+        text("Entity-only canonical relation view; omitted nodes or edges are not negative facts."),
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn graph_filter_control(state: &State) -> Element<'_, Message> {
+    column![
+        text("Graph filter"),
         text_input("filter node or edge labels", &state.graph_filter)
             .id(FOCUS_GRAPH_FILTER)
             .on_input(Message::GraphFilter)
             .style(design::text_input_style)
             .width(320.0),
-    );
-    let graph_filter = state.graph_filter.trim().to_lowercase();
-    section = section.push(text("Nodes (select to inspect entity and evidence)"));
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn graph_nodes(graph: &GraphPage, filter: &str) -> Element<'static, Message> {
+    let mut nodes = column![text("Nodes (select to inspect entity and evidence)")].spacing(6);
     for node in &graph.nodes {
-        if !graph_filter.is_empty()
+        if !filter.is_empty()
             && !format!("{} {}", node.label, node.canonical)
                 .to_lowercase()
-                .contains(&graph_filter)
+                .contains(filter)
         {
             continue;
         }
-        section = section.push(
+        nodes = nodes.push(
             button(
                 text(format!(
                     "{} · {} · depth {}",
@@ -2771,15 +2901,19 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             .on_press(Message::GraphNode(node.canonical)),
         );
     }
-    section = section.push(text("Edges (select to inspect provenance)"));
+    nodes.into()
+}
+
+fn graph_edges(graph: &GraphPage, filter: &str) -> Element<'static, Message> {
+    let mut edges = column![text("Edges (select to inspect provenance)")].spacing(6);
     for edge in &graph.edges {
-        if !graph_filter.is_empty()
+        if !filter.is_empty()
             && !format!(
                 "{} {} {} {}",
                 edge.provenance.relation_type, edge.canonical, edge.from, edge.to
             )
             .to_lowercase()
-            .contains(&graph_filter)
+            .contains(filter)
         {
             continue;
         }
@@ -2793,7 +2927,7 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             .iter()
             .find(|node| node.canonical == edge.to)
             .map_or_else(|| edge.to.to_string(), |node| node.label.clone());
-        section = section.push(
+        edges = edges.push(
             button(
                 text(format!(
                     "{from} --{}--> {to} · {}",
@@ -2807,88 +2941,92 @@ fn graph_section(state: &State) -> Element<'_, Message> {
             .on_press(Message::GraphEdge(edge.canonical)),
         );
     }
-    match &state.graph_selection {
-        Some(GraphSelection::Node(id)) => {
-            if let Some(node) = graph.nodes.iter().find(|node| node.canonical == *id) {
-                section = section.push(text(format!(
-                    "Entity {} · {} · depth {}",
-                    node.label, node.canonical, node.depth
-                )));
-                for property in &node.properties {
-                    section = section.push(property_row(property));
-                }
-                section = section.push(text(format!(
-                    "Bound documents: {}",
-                    if node.documents.is_empty() {
-                        "none in this bounded view".to_owned()
-                    } else {
-                        node.documents
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }
-                )));
-                section = section.push(text("Claims (select to inspect)"));
-                if node.assertions.is_empty() {
-                    section = section.push(text("none in this bounded view"));
-                }
-                for assertion in &node.assertions {
-                    section = section.push(
-                        button(text(format!("Inspect claim {assertion}")).size(design::TEXT_SM))
-                            .style(design::secondary_button)
-                            .on_press(Message::InspectClaim(*assertion)),
-                    );
-                }
-                section = section.push(text("Evidence (select to inspect)"));
-                if node.evidence.is_empty() {
-                    section = section.push(text("none in this bounded view"));
-                }
-                for evidence in &node.evidence {
-                    section = section.push(
-                        button(text(format!("Inspect evidence {evidence}")).size(design::TEXT_SM))
-                            .style(design::secondary_button)
-                            .on_press(Message::InspectEvidence(*evidence)),
-                    );
-                }
-            }
-        }
-        Some(GraphSelection::Edge(id)) => {
-            if let Some(edge) = graph.edges.iter().find(|edge| edge.canonical == *id) {
-                section = section.push(text(format!(
-                    "Relation {} · {} · revision {}",
-                    edge.canonical, edge.provenance.relation_type, edge.provenance.revision
-                )));
-                section = section.push(text(format!(
-                    "Recorded {} order {} · scope {}",
-                    edge.provenance.recorded.at(),
-                    edge.provenance.recorded.revision_order(),
-                    edge.provenance.scope
-                )));
-                section = section.push(text(format!(
-                    "Properties: {}",
-                    mneme_core::text::render(&edge.provenance.properties)
-                )));
-                section = section.push(text(&edge.provenance.explanation));
-            }
-        }
-        None => {}
-    }
-    if !state.graph_message.is_empty() {
-        section = section.push(text(&state.graph_message));
-    }
-    section.into()
+    edges.into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn inspector_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![
-        text("Claim and evidence inspector").size(design::TEXT_MD).font(bold_font()),
-        text(
-            "Valid time and recorded time are distinct. Exact bytes appear only when retained; unavailable sources are stated explicitly."
-        ),
-    ]
+fn graph_selection_detail<'a>(state: &State, graph: &'a GraphPage) -> Option<Element<'a, Message>> {
+    match &state.graph_selection {
+        Some(GraphSelection::Node(id)) => graph_node_detail(graph, *id),
+        Some(GraphSelection::Edge(id)) => graph_edge_detail(graph, *id),
+        None => None,
+    }
+}
+
+fn graph_node_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Message>> {
+    let node = graph.nodes.iter().find(|node| node.canonical == id)?;
+    let mut detail = column![text(format!(
+        "Entity {} · {} · depth {}",
+        node.label, node.canonical, node.depth
+    ))]
     .spacing(6);
+    for property in &node.properties {
+        detail = detail.push(property_row(property));
+    }
+    detail = detail.push(text(format!(
+        "Bound documents: {}",
+        if node.documents.is_empty() {
+            "none in this bounded view".to_owned()
+        } else {
+            node.documents
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    )));
+    detail = detail.push(text("Claims (select to inspect)"));
+    if node.assertions.is_empty() {
+        detail = detail.push(text("none in this bounded view"));
+    }
+    for assertion in &node.assertions {
+        detail = detail.push(
+            button(text(format!("Inspect claim {assertion}")).size(design::TEXT_SM))
+                .style(design::secondary_button)
+                .on_press(Message::InspectClaim(*assertion)),
+        );
+    }
+    detail = detail.push(text("Evidence (select to inspect)"));
+    if node.evidence.is_empty() {
+        detail = detail.push(text("none in this bounded view"));
+    }
+    for evidence in &node.evidence {
+        detail = detail.push(
+            button(text(format!("Inspect evidence {evidence}")).size(design::TEXT_SM))
+                .style(design::secondary_button)
+                .on_press(Message::InspectEvidence(*evidence)),
+        );
+    }
+    Some(detail.into())
+}
+
+fn graph_edge_detail(graph: &GraphPage, id: RecordId) -> Option<Element<'_, Message>> {
+    let edge = graph.edges.iter().find(|edge| edge.canonical == id)?;
+    Some(
+        column![
+            text(format!(
+                "Relation {} · {} · revision {}",
+                edge.canonical, edge.provenance.relation_type, edge.provenance.revision
+            )),
+            text(format!(
+                "Recorded {} order {} · scope {}",
+                edge.provenance.recorded.at(),
+                edge.provenance.recorded.revision_order(),
+                edge.provenance.scope
+            )),
+            text(format!(
+                "Properties: {}",
+                mneme_core::text::render(&edge.provenance.properties)
+            )),
+            text(&edge.provenance.explanation),
+        ]
+        .spacing(6)
+        .into(),
+    )
+}
+
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
+fn inspector_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![inspector_heading()].spacing(6);
     let Some(inspector) = state.claim_inspector.as_ref() else {
         if !state.claim_message.is_empty() {
             section = section.push(text(&state.claim_message));
@@ -2911,191 +3049,8 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
         ClaimInspector::Unavailable { target, reason, .. } => {
             section = section.push(text(format!("Unavailable target {target}: {reason}")));
         }
-        ClaimInspector::Available {
-            metadata,
-            explanation,
-            evidence,
-            ancestry_roots,
-        } => {
-            let assertion = &explanation.assertion;
-            let stance = match assertion.stance {
-                mneme_memory::Stance::Affirm => "affirm",
-                mneme_memory::Stance::Deny => "deny",
-                mneme_memory::Stance::Hypothesis => "hypothesis",
-            };
-            section = section.push(text(format!(
-                "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
-                assertion.record.record_id,
-                assertion.record.revision_id,
-                assertion.lifecycle.symbol(),
-                stance,
-                assertion.origin.symbol()
-            )));
-            section = section.push(text(format!(
-                "Subject {} · predicate {} · value {}",
-                assertion.subject,
-                assertion.predicate,
-                mneme_core::text::render(&assertion.value)
-            )));
-            section = section.push(text(format!(
-                "Valid time: {} · Recorded time: {} order {} · asserted by {}",
-                valid_time_label(&assertion.valid_time),
-                assertion.record.recorded.at(),
-                assertion.record.recorded.revision_order(),
-                assertion.asserted_by
-            )));
-            if let Some(superseded_by) = assertion.superseded_by {
-                section = section.push(text(format!("Superseded by {superseded_by}")));
-            }
-            section = section.push(text("Decisions"));
-            if explanation.decisions.is_empty() {
-                section = section.push(text("none recorded"));
-            }
-            for decision in &explanation.decisions {
-                section = section.push(text(format!(
-                    "{} · {} · by {} · {}",
-                    decision.decision_kind.name(),
-                    decision.outcome,
-                    decision.actor,
-                    decision.rationale
-                )));
-            }
-            if assertion.lifecycle == mneme_core::Lifecycle::Proposed {
-                section = section.push(text(format!(
-                    "Proposal base revision {} · affected entity {}",
-                    metadata.revision, assertion.subject
-                )));
-                let mut validation = Vec::with_capacity(evidence.len());
-                if evidence.is_empty() {
-                    validation.push("no supporting evidence records".to_owned());
-                }
-                for item in evidence {
-                    if !item.explanation.eligible || item.explanation.withdrawn {
-                        validation.push(format!(
-                            "evidence {} is not eligible to support the proposal",
-                            item.evidence
-                        ));
-                    }
-                    if item.explanation.availability.name() != "retained" {
-                        validation.push(format!(
-                            "source {} is {}",
-                            item.explanation.source,
-                            item.explanation.availability.name()
-                        ));
-                    }
-                }
-                if explanation.truncated {
-                    validation.push(
-                        "explanation is truncated; validation context is incomplete".to_owned(),
-                    );
-                }
-                section = section.push(text(if validation.is_empty() {
-                    "Validation: no issues detected in the bounded proposal context".to_owned()
-                } else {
-                    format!("Validation issues: {}", validation.join("; "))
-                }));
-                section = section.push(
-                    text_input("decision rationale", &state.proposal_rationale)
-                        .on_input(Message::ProposalRationale)
-                        .style(design::text_input_style)
-                        .width(Length::Fill),
-                );
-                section = section.push(
-                    row![
-                        button("Accept proposal")
-                            .style(design::primary_button)
-                            .on_press(Message::AcceptProposal),
-                        button("Reject proposal")
-                            .style(design::secondary_button)
-                            .on_press(Message::RejectProposal),
-                    ]
-                    .spacing(8),
-                );
-            }
-            section = section.push(text("Evidence and exact sources"));
-            if evidence.is_empty() {
-                section = section.push(text("no evidence records in the explanation"));
-            }
-            for item in evidence {
-                let detail = &item.explanation;
-                section = section.push(text(format!(
-                    "Evidence {} · {} · origin {} · source {} revision {} · availability {}",
-                    item.evidence,
-                    item.relation,
-                    item.origin,
-                    detail.source,
-                    detail.source_revision,
-                    detail.availability.name()
-                )));
-                match (detail.span_start, detail.span_end) {
-                    (Some(start), Some(end)) => {
-                        section = section.push(text(format!("Exact span: bytes {start}..={end}")));
-                    }
-                    _ => {
-                        section = section.push(text("Exact span: not recorded"));
-                    }
-                }
-                if let Some(excerpt) = &detail.excerpt {
-                    let text_value =
-                        String::from_utf8(excerpt.bytes.clone()).unwrap_or_else(|_| {
-                            format!(
-                                "[{} exact bytes; the excerpt is not valid UTF-8]",
-                                excerpt.bytes.len()
-                            )
-                        });
-                    section = section.push(text(format!(
-                        "Exact excerpt{}:\n{text_value}",
-                        if excerpt.truncated {
-                            " (truncated)"
-                        } else {
-                            ""
-                        }
-                    )));
-                } else {
-                    section = section.push(text(
-                        "No exact excerpt is available for this evidence state.",
-                    ));
-                }
-                section = section.push(text(format!(
-                    "withdrawn {} · eligible {} · ancestry roots {}",
-                    detail.withdrawn,
-                    detail.eligible,
-                    detail.ancestry_roots.len()
-                )));
-            }
-            section = section.push(text("Deduplicated ancestry roots"));
-            if ancestry_roots.is_empty() {
-                section = section.push(text("none recorded"));
-            }
-            for (source, revision) in ancestry_roots {
-                section = section.push(text(format!("{source}@{revision}")));
-            }
-            section = section.push(text(format!(
-                "Corroboration: {} independent supports · shared ancestry {}",
-                explanation.corroboration.independent_supports,
-                explanation.corroboration.shared_ancestry
-            )));
-            for (source, revision) in &explanation.corroboration.roots {
-                section = section.push(text(format!("root {source}@{revision}")));
-            }
-            section = section.push(text("Derivation support"));
-            if explanation.derivations.is_empty() {
-                section = section.push(text("none recorded"));
-            }
-            for derivation in &explanation.derivations {
-                section = section.push(text(format!(
-                    "rule {} version {} · eligible {} · {}",
-                    derivation.rule_id,
-                    derivation.rule_version,
-                    derivation.eligible,
-                    derivation.reasons.join("; ")
-                )));
-            }
-            if explanation.truncated {
-                section = section.push(text(
-                    "Explanation is truncated at the configured node/excerpt limit.",
-                ));
-            }
+        ClaimInspector::Available { .. } => {
+            section = section.push(inspector_available_content(state, inspector));
         }
     }
     if !state.claim_message.is_empty() {
@@ -3103,6 +3058,273 @@ fn inspector_section(state: &State) -> Element<'_, Message> {
     }
     if !state.proposal_message.is_empty() {
         section = section.push(text(&state.proposal_message));
+    }
+    section.into()
+}
+
+fn inspector_heading() -> Element<'static, Message> {
+    column![
+        text("Claim and evidence inspector").size(design::TEXT_MD).font(bold_font()),
+        text(
+            "Valid time and recorded time are distinct. Exact bytes appear only when retained; unavailable sources are stated explicitly."
+        ),
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn inspector_available_content<'a>(
+    state: &'a State,
+    inspector: &'a ClaimInspector,
+) -> Element<'a, Message> {
+    let ClaimInspector::Available { explanation, .. } = inspector else {
+        return column![].into();
+    };
+    let mut content = column![inspector_claim_summary(inspector)].spacing(6);
+    if explanation.assertion.lifecycle == mneme_core::Lifecycle::Proposed
+        && let Some(proposal) = inspector_proposal_controls(state, inspector)
+    {
+        content = content.push(proposal);
+    }
+    content = content.push(inspector_evidence_section(inspector));
+    content = content.push(inspector_ancestry_section(inspector));
+    content = content.push(inspector_derivation_section(inspector));
+    content.into()
+}
+
+fn inspector_claim_summary(inspector: &ClaimInspector) -> Element<'_, Message> {
+    let ClaimInspector::Available { explanation, .. } = inspector else {
+        return column![].into();
+    };
+    let assertion = &explanation.assertion;
+    let stance = match assertion.stance {
+        mneme_memory::Stance::Affirm => "affirm",
+        mneme_memory::Stance::Deny => "deny",
+        mneme_memory::Stance::Hypothesis => "hypothesis",
+    };
+    let mut summary = column![
+        text(format!(
+            "Claim {} · revision {} · lifecycle {} · stance {} · origin {}",
+            assertion.record.record_id,
+            assertion.record.revision_id,
+            assertion.lifecycle.symbol(),
+            stance,
+            assertion.origin.symbol()
+        )),
+        text(format!(
+            "Subject {} · predicate {} · value {}",
+            assertion.subject,
+            assertion.predicate,
+            mneme_core::text::render(&assertion.value)
+        )),
+        text(format!(
+            "Valid time: {} · Recorded time: {} order {} · asserted by {}",
+            valid_time_label(&assertion.valid_time),
+            assertion.record.recorded.at(),
+            assertion.record.recorded.revision_order(),
+            assertion.asserted_by
+        )),
+    ]
+    .spacing(6);
+    if let Some(superseded_by) = assertion.superseded_by {
+        summary = summary.push(text(format!("Superseded by {superseded_by}")));
+    }
+    summary = summary.push(text("Decisions"));
+    if explanation.decisions.is_empty() {
+        summary = summary.push(text("none recorded"));
+    }
+    for decision in &explanation.decisions {
+        summary = summary.push(text(format!(
+            "{} · {} · by {} · {}",
+            decision.decision_kind.name(),
+            decision.outcome,
+            decision.actor,
+            decision.rationale
+        )));
+    }
+    summary.into()
+}
+
+fn inspector_proposal_controls<'a>(
+    state: &'a State,
+    inspector: &ClaimInspector,
+) -> Option<Element<'a, Message>> {
+    let ClaimInspector::Available {
+        metadata,
+        explanation,
+        ..
+    } = inspector
+    else {
+        return None;
+    };
+    let assertion = &explanation.assertion;
+    if assertion.lifecycle != mneme_core::Lifecycle::Proposed {
+        return None;
+    }
+    Some(
+        column![
+            text(format!(
+                "Proposal base revision {} · affected entity {}",
+                metadata.revision, assertion.subject
+            )),
+            text(inspector_proposal_validation(inspector)),
+            text_input("decision rationale", &state.proposal_rationale)
+                .on_input(Message::ProposalRationale)
+                .style(design::text_input_style)
+                .width(Length::Fill),
+            row![
+                button("Accept proposal")
+                    .style(design::primary_button)
+                    .on_press(Message::AcceptProposal),
+                button("Reject proposal")
+                    .style(design::secondary_button)
+                    .on_press(Message::RejectProposal),
+            ]
+            .spacing(8),
+        ]
+        .spacing(6)
+        .into(),
+    )
+}
+
+fn inspector_proposal_validation(inspector: &ClaimInspector) -> String {
+    let ClaimInspector::Available {
+        explanation,
+        evidence,
+        ..
+    } = inspector
+    else {
+        return String::new();
+    };
+    let mut validation = Vec::with_capacity(evidence.len());
+    if evidence.is_empty() {
+        validation.push("no supporting evidence records".to_owned());
+    }
+    for item in evidence {
+        if !item.explanation.eligible || item.explanation.withdrawn {
+            validation.push(format!(
+                "evidence {} is not eligible to support the proposal",
+                item.evidence
+            ));
+        }
+        if item.explanation.availability.name() != "retained" {
+            validation.push(format!(
+                "source {} is {}",
+                item.explanation.source,
+                item.explanation.availability.name()
+            ));
+        }
+    }
+    if explanation.truncated {
+        validation.push("explanation is truncated; validation context is incomplete".to_owned());
+    }
+    if validation.is_empty() {
+        "Validation: no issues detected in the bounded proposal context".to_owned()
+    } else {
+        format!("Validation issues: {}", validation.join("; "))
+    }
+}
+
+fn inspector_evidence_section(inspector: &ClaimInspector) -> Element<'_, Message> {
+    let ClaimInspector::Available { evidence, .. } = inspector else {
+        return column![].into();
+    };
+    let mut section = column![text("Evidence and exact sources")].spacing(6);
+    if evidence.is_empty() {
+        section = section.push(text("no evidence records in the explanation"));
+    }
+    for item in evidence {
+        let detail = &item.explanation;
+        section = section.push(text(format!(
+            "Evidence {} · {} · origin {} · source {} revision {} · availability {}",
+            item.evidence,
+            item.relation,
+            item.origin,
+            detail.source,
+            detail.source_revision,
+            detail.availability.name()
+        )));
+        section = section.push(match (detail.span_start, detail.span_end) {
+            (Some(start), Some(end)) => text(format!("Exact span: bytes {start}..={end}")),
+            _ => text("Exact span: not recorded"),
+        });
+        if let Some(excerpt) = &detail.excerpt {
+            let text_value = String::from_utf8(excerpt.bytes.clone()).unwrap_or_else(|_| {
+                format!(
+                    "[{} exact bytes; the excerpt is not valid UTF-8]",
+                    excerpt.bytes.len()
+                )
+            });
+            section = section.push(text(format!(
+                "Exact excerpt{}:\n{text_value}",
+                if excerpt.truncated {
+                    " (truncated)"
+                } else {
+                    ""
+                }
+            )));
+        } else {
+            section = section.push(text(
+                "No exact excerpt is available for this evidence state.",
+            ));
+        }
+        section = section.push(text(format!(
+            "withdrawn {} · eligible {} · ancestry roots {}",
+            detail.withdrawn,
+            detail.eligible,
+            detail.ancestry_roots.len()
+        )));
+    }
+    section.into()
+}
+
+fn inspector_ancestry_section(inspector: &ClaimInspector) -> Element<'_, Message> {
+    let ClaimInspector::Available {
+        explanation,
+        ancestry_roots,
+        ..
+    } = inspector
+    else {
+        return column![].into();
+    };
+    let mut section = column![text("Deduplicated ancestry roots")].spacing(6);
+    if ancestry_roots.is_empty() {
+        section = section.push(text("none recorded"));
+    }
+    for (source, revision) in ancestry_roots {
+        section = section.push(text(format!("{source}@{revision}")));
+    }
+    section = section.push(text(format!(
+        "Corroboration: {} independent supports · shared ancestry {}",
+        explanation.corroboration.independent_supports, explanation.corroboration.shared_ancestry
+    )));
+    for (source, revision) in &explanation.corroboration.roots {
+        section = section.push(text(format!("root {source}@{revision}")));
+    }
+    section.into()
+}
+
+fn inspector_derivation_section(inspector: &ClaimInspector) -> Element<'_, Message> {
+    let ClaimInspector::Available { explanation, .. } = inspector else {
+        return column![].into();
+    };
+    let mut section = column![text("Derivation support")].spacing(6);
+    if explanation.derivations.is_empty() {
+        section = section.push(text("none recorded"));
+    }
+    for derivation in &explanation.derivations {
+        section = section.push(text(format!(
+            "rule {} version {} · eligible {} · {}",
+            derivation.rule_id,
+            derivation.rule_version,
+            derivation.eligible,
+            derivation.reasons.join("; ")
+        )));
+    }
+    if explanation.truncated {
+        section = section.push(text(
+            "Explanation is truncated at the configured node/excerpt limit.",
+        ));
     }
     section.into()
 }
@@ -3125,20 +3347,33 @@ fn valid_time_label(valid: &ValidTime) -> String {
     }
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn checkpoint_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![
+    let mut section = column![checkpoint_heading(), checkpoint_list(state)].spacing(6);
+    if let Some(detail) = checkpoint_detail(state) {
+        section = section.push(detail);
+    }
+    section.into()
+}
+
+fn checkpoint_heading() -> Element<'static, Message> {
+    column![
         text("Checkpoint / resume context")
             .size(design::TEXT_MD)
             .font(bold_font()),
         text("Opening a checkpoint is read-only; resume never executes an action."),
     ]
-    .spacing(6);
+    .spacing(6)
+    .into()
+}
+
+fn checkpoint_list(state: &State) -> Element<'_, Message> {
+    let mut list = column![].spacing(6);
     if state.checkpoints.is_empty() {
-        section = section.push(text("No checkpoints in the current authorized scope."));
+        list = list.push(text("No checkpoints in the current authorized scope."));
     }
     for summary in &state.checkpoints {
-        section = section.push(
+        list = list.push(
             button(
                 text(format!(
                     "{} · {} · {}",
@@ -3152,29 +3387,48 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
             .on_press(Message::InspectCheckpoint(summary.checkpoint)),
         );
     }
+    list.into()
+}
+
+fn checkpoint_detail(state: &State) -> Option<Element<'_, Message>> {
     let Some(checkpoint) = state.checkpoint.as_ref() else {
-        if !state.checkpoint_message.is_empty() {
-            section = section.push(text(&state.checkpoint_message));
-        }
-        return section.into();
+        return if state.checkpoint_message.is_empty() {
+            None
+        } else {
+            Some(text(&state.checkpoint_message).into())
+        };
     };
-    section = section.push(text(format!(
+    let mut detail = column![
+        checkpoint_snapshot(checkpoint),
+        checkpoint_episodes(checkpoint),
+        checkpoint_outcomes(checkpoint),
+    ]
+    .spacing(6);
+    if !state.checkpoint_message.is_empty() {
+        detail = detail.push(text(&state.checkpoint_message));
+    }
+    Some(detail.into())
+}
+
+fn checkpoint_snapshot(checkpoint: &CheckpointInspection) -> Element<'_, Message> {
+    let mut snapshot = column![text(format!(
         "Task {} · state {} · checkpoint revision {} · current revision {}",
         checkpoint.goal,
         checkpoint.state,
         checkpoint.checkpoint_revision,
         checkpoint.current_revision
-    )));
+    ))]
+    .spacing(6);
     if checkpoint.revision_changed {
-        section = section.push(text(
+        snapshot = snapshot.push(text(
             "Revision changed since this checkpoint; preconditions require review.",
         ));
     }
     if let Some(note) = &checkpoint.note {
-        section = section.push(text(format!("Note: {note}")));
+        snapshot = snapshot.push(text(format!("Note: {note}")));
     }
     if checkpoint.has_unresolved_attempts() {
-        section = section.push(text(format!(
+        snapshot = snapshot.push(text(format!(
             "Uncertain attempts (no verified outcome): {}",
             checkpoint
                 .unresolved_attempts
@@ -3183,10 +3437,15 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
-        section = section.push(text(
+        snapshot = snapshot.push(text(
             "Resume displays this uncertainty only; the uncertain action is not rerun.",
         ));
     }
+    snapshot.into()
+}
+
+fn checkpoint_episodes(checkpoint: &CheckpointInspection) -> Element<'_, Message> {
+    let mut episodes_view = column![].spacing(6);
     for (label, episodes) in [
         ("Planned / intent", &checkpoint.planned),
         ("Attempted", &checkpoint.attempts),
@@ -3194,12 +3453,12 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
         ("Outcomes", &checkpoint.outcomes),
         ("Other episodes", &checkpoint.other),
     ] {
-        section = section.push(text(label));
+        episodes_view = episodes_view.push(text(label));
         if episodes.is_empty() {
-            section = section.push(text("none in this checkpoint"));
+            episodes_view = episodes_view.push(text("none in this checkpoint"));
         }
         for episode in episodes {
-            section = section.push(text(format!(
+            episodes_view = episodes_view.push(text(format!(
                 "{} · {} · occurred {} · recorded {} order {} · {} · verified {}",
                 episode.record,
                 episode.episode_type,
@@ -3210,10 +3469,10 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
                 episode.verified
             )));
             if let Some(source) = episode.source {
-                section = section.push(text(format!("source {source}")));
+                episodes_view = episodes_view.push(text(format!("source {source}")));
             }
             if !episode.related.is_empty() {
-                section = section.push(text(format!(
+                episodes_view = episodes_view.push(text(format!(
                     "related {}",
                     episode
                         .related
@@ -3225,7 +3484,11 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
             }
         }
     }
-    section = section.push(text(format!(
+    episodes_view.into()
+}
+
+fn checkpoint_outcomes(checkpoint: &CheckpointInspection) -> Element<'_, Message> {
+    text(format!(
         "Verified outcomes: {}",
         if checkpoint.verified_outcomes.is_empty() {
             "none".to_owned()
@@ -3237,16 +3500,30 @@ fn checkpoint_section(state: &State) -> Element<'_, Message> {
                 .collect::<Vec<_>>()
                 .join(", ")
         }
-    )));
-    if !state.checkpoint_message.is_empty() {
-        section = section.push(text(&state.checkpoint_message));
+    ))
+    .into()
+}
+
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
+fn recall_section(state: &State) -> Element<'_, Message> {
+    let mut section = column![recall_controls(state)].spacing(6);
+    if let Some(active) = recall_active_execution(state) {
+        section = section.push(active);
+    }
+    if let Some(current) = recall_current_execution(state) {
+        section = section.push(current);
+    }
+    if let Some(superseded) = recall_superseded_responses(state) {
+        section = section.push(superseded);
+    }
+    if !state.recall_message.is_empty() {
+        section = section.push(text(&state.recall_message));
     }
     section.into()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn recall_section(state: &State) -> Element<'_, Message> {
-    let mut section = column![
+fn recall_controls(state: &State) -> Element<'_, Message> {
+    column![
         text("Recall execution").size(design::TEXT_MD).font(bold_font()),
         text("Execution status is separate from ranked result coverage; a top-k result never establishes absence."),
         row![
@@ -3266,86 +3543,103 @@ fn recall_section(state: &State) -> Element<'_, Message> {
         ]
         .spacing(8),
     ]
-    .spacing(6);
-    if let Some((query_id, query)) = state.recall.active_query() {
-        section = section.push(text(format!(
+    .spacing(6)
+    .into()
+}
+
+fn recall_active_execution(state: &State) -> Option<Element<'_, Message>> {
+    state.recall.active_query().map(|(query_id, query)| {
+        text(format!(
             "Execution: running · query {query_id} · {query} · cancellation available"
+        ))
+        .into()
+    })
+}
+
+fn recall_current_execution(state: &State) -> Option<Element<'_, Message>> {
+    let outcome = state.recall.current()?;
+    let mut current = column![text(format!(
+        "Execution status: {} · query {} · {}",
+        outcome.status.name(),
+        outcome.query_id,
+        outcome.query
+    ))]
+    .spacing(6);
+    if let Some(error) = &outcome.error {
+        current = current.push(text(format!("Failure: {error}")));
+    }
+    if let Some(response) = &outcome.response {
+        current = current.push(recall_response(response));
+    }
+    Some(current.into())
+}
+
+fn recall_response(response: &RecallResponse) -> Element<'_, Message> {
+    let mut details = column![text(format!(
+        "Coverage: served revision {} · exhaustive {} · absence established {} · truncated {} · omissions {}",
+        response.context.served_revision,
+        response.exhaustive,
+        response.absence_established,
+        response.truncated,
+        response.omissions.len()
+    ))]
+    .spacing(6);
+    let modes = response
+        .modes
+        .iter()
+        .map(|mode| format!("{}:{}", mode.mode.name(), mode.status.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !modes.is_empty() {
+        details = details.push(text(format!("Modes: {modes}")));
+    }
+    for candidate in response.candidates.iter().take(5) {
+        let text_value = candidate.text.chars().take(240).collect::<String>();
+        details = details.push(text(format!(
+            "{} · score {:.3} · independent {} · truncated {} · {}",
+            candidate.content_kind.name(),
+            candidate.score,
+            candidate.independent_support,
+            candidate.text_truncated,
+            text_value
         )));
     }
-    if let Some(outcome) = state.recall.current() {
-        section = section.push(text(format!(
-            "Execution status: {} · query {} · {}",
-            outcome.status.name(),
-            outcome.query_id,
-            outcome.query
-        )));
-        if let Some(error) = &outcome.error {
-            section = section.push(text(format!("Failure: {error}")));
-        }
-        if let Some(response) = &outcome.response {
-            section = section.push(text(format!(
-                "Coverage: served revision {} · exhaustive {} · absence established {} · truncated {} · omissions {}",
-                response.context.served_revision,
-                response.exhaustive,
-                response.absence_established,
-                response.truncated,
-                response.omissions.len()
-            )));
-            let modes = response
-                .modes
-                .iter()
-                .map(|mode| format!("{}:{}", mode.mode.name(), mode.status.name()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if !modes.is_empty() {
-                section = section.push(text(format!("Modes: {modes}")));
-            }
-            for candidate in response.candidates.iter().take(5) {
-                let text_value = candidate.text.chars().take(240).collect::<String>();
-                section = section.push(text(format!(
-                    "{} · score {:.3} · independent {} · truncated {} · {}",
-                    candidate.content_kind.name(),
-                    candidate.score,
-                    candidate.independent_support,
-                    candidate.text_truncated,
-                    text_value
-                )));
-            }
-            if response.exhaustive {
-                section = section.push(text(
-                    "The query reports exhaustive results; this is still a ranked recall response.",
-                ));
-            } else {
-                section = section.push(text("Coverage is ranked top-k, not all matching facts."));
-            }
-        }
-    }
-    if !state.recall.superseded().is_empty() {
-        section = section.push(text(
-            "Superseded responses retained (not displayed as current)",
+    if response.exhaustive {
+        details = details.push(text(
+            "The query reports exhaustive results; this is still a ranked recall response.",
         ));
-        for outcome in state.recall.superseded() {
-            let coverage = outcome.response.as_ref().map_or_else(
-                || "no response".to_owned(),
-                |response| {
-                    format!(
-                        "revision {} · exhaustive {} · truncated {}",
-                        response.context.served_revision, response.exhaustive, response.truncated
-                    )
-                },
-            );
-            section = section.push(text(format!(
-                "query {} · {} · status {} · {coverage}",
-                outcome.query_id,
-                outcome.query,
-                outcome.status.name()
-            )));
-        }
+    } else {
+        details = details.push(text("Coverage is ranked top-k, not all matching facts."));
     }
-    if !state.recall_message.is_empty() {
-        section = section.push(text(&state.recall_message));
+    details.into()
+}
+
+fn recall_superseded_responses(state: &State) -> Option<Element<'_, Message>> {
+    if state.recall.superseded().is_empty() {
+        return None;
     }
-    section.into()
+    let mut section = column![text(
+        "Superseded responses retained (not displayed as current)",
+    )]
+    .spacing(6);
+    for outcome in state.recall.superseded() {
+        let coverage = outcome.response.as_ref().map_or_else(
+            || "no response".to_owned(),
+            |response| {
+                format!(
+                    "revision {} · exhaustive {} · truncated {}",
+                    response.context.served_revision, response.exhaustive, response.truncated
+                )
+            },
+        );
+        section = section.push(text(format!(
+            "query {} · {} · status {} · {coverage}",
+            outcome.query_id,
+            outcome.query,
+            outcome.status.name()
+        )));
+    }
+    Some(section.into())
 }
 
 fn property_row(property: &PropertyControl) -> Element<'static, Message> {

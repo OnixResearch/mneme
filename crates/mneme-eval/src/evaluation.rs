@@ -238,7 +238,7 @@ fn evaluate_retrieval(
     };
     RetrievalEvaluation { stage, missed }
 }
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn evaluate_reading(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -260,86 +260,108 @@ fn evaluate_reading(
         }),
         crate::history::ExpectedLabel::Known { value } => {
             if retrieval_missed.contains(&claim.id) {
-                return Ok(ReadingEvaluation {
-                    stage: StageResult::unscored(format!(
-                        "reading is not scored because retrieval missed claim {}",
-                        claim.id
-                    )),
-                    scored: false,
-                    answer_correct: false,
-                    citations_valid: false,
-                });
+                return Ok(unscored_retrieval_miss(&claim.id));
             }
-            let is_answer_correct = answer.value.as_deref() == Some(value.as_str());
-            let mut is_citations_valid = true;
-            let mut citation_failures = Vec::with_capacity(answer.citations.len());
-            for citation in &answer.citations {
-                if let Err(reason) = validate_citation(
-                    bytes,
-                    &citation.event_id,
-                    citation.start,
-                    citation.end,
-                    &citation.quote,
-                ) {
-                    is_citations_valid = false;
-                    citation_failures.push(reason);
-                    continue;
-                }
-                if !citation_supports_claim(
-                    bytes,
-                    claim,
-                    &citation.claim_id,
-                    &citation.event_id,
-                    citation.start,
-                    citation.end,
-                    &citation.quote,
-                ) {
-                    is_citations_valid = false;
-                    citation_failures.push(format!(
-                        "citation for {} does not support the claim",
-                        citation.claim_id
-                    ));
-                }
-            }
-            let has_support = answer.citations.iter().any(|citation| {
-                citation_supports_claim(
-                    bytes,
-                    claim,
-                    &citation.claim_id,
-                    &citation.event_id,
-                    citation.start,
-                    citation.end,
-                    &citation.quote,
-                )
-            });
-            if answer.citations.is_empty() {
-                is_citations_valid = false;
-                citation_failures.push("answer has no citations".to_owned());
-            } else if !has_support {
-                is_citations_valid = false;
-            }
-            let stage = if !is_answer_correct {
-                StageResult::failed(format!(
-                    "reader answered {:?}; expected {}",
-                    answer.value, value
-                ))
-            } else if !is_citations_valid {
-                StageResult::failed(format!(
-                    "reader citations do not support the answer: {}",
-                    citation_failures.join("; ")
-                ))
-            } else {
-                StageResult::passed()
-            };
-            Ok(ReadingEvaluation {
-                stage,
-                scored: true,
-                answer_correct: is_answer_correct,
-                citations_valid: is_citations_valid,
-            })
+            Ok(evaluate_known_reading(bytes, claim, answer, value))
         }
     }
 }
+
+fn unscored_retrieval_miss(claim_id: &str) -> ReadingEvaluation {
+    ReadingEvaluation {
+        stage: StageResult::unscored(format!(
+            "reading is not scored because retrieval missed claim {claim_id}"
+        )),
+        scored: false,
+        answer_correct: false,
+        citations_valid: false,
+    }
+}
+
+fn evaluate_known_reading(
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    claim: &crate::history::ExpectedClaim,
+    answer: &ReaderAnswer,
+    value: &str,
+) -> ReadingEvaluation {
+    let is_answer_correct = answer.value.as_deref() == Some(value);
+    let (is_citations_valid, citation_failures) = validate_reading_citations(bytes, claim, answer);
+    let stage = if !is_answer_correct {
+        StageResult::failed(format!(
+            "reader answered {:?}; expected {}",
+            answer.value, value
+        ))
+    } else if !is_citations_valid {
+        StageResult::failed(format!(
+            "reader citations do not support the answer: {}",
+            citation_failures.join("; ")
+        ))
+    } else {
+        StageResult::passed()
+    };
+    ReadingEvaluation {
+        stage,
+        scored: true,
+        answer_correct: is_answer_correct,
+        citations_valid: is_citations_valid,
+    }
+}
+
+fn validate_reading_citations(
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    claim: &crate::history::ExpectedClaim,
+    answer: &ReaderAnswer,
+) -> (bool, Vec<String>) {
+    let mut is_valid = true;
+    let mut failures = Vec::with_capacity(answer.citations.len());
+    for citation in &answer.citations {
+        if let Err(reason) = validate_citation(
+            bytes,
+            &citation.event_id,
+            citation.start,
+            citation.end,
+            &citation.quote,
+        ) {
+            is_valid = false;
+            failures.push(reason);
+            continue;
+        }
+        if !citation_supports_claim(
+            bytes,
+            claim,
+            &citation.claim_id,
+            &citation.event_id,
+            citation.start,
+            citation.end,
+            &citation.quote,
+        ) {
+            is_valid = false;
+            failures.push(format!(
+                "citation for {} does not support the claim",
+                citation.claim_id
+            ));
+        }
+    }
+    let has_support = answer.citations.iter().any(|citation| {
+        citation_supports_claim(
+            bytes,
+            claim,
+            &citation.claim_id,
+            &citation.event_id,
+            citation.start,
+            citation.end,
+            &citation.quote,
+        )
+    });
+    if answer.citations.is_empty() {
+        is_valid = false;
+        failures.push("answer has no citations".to_owned());
+    } else if !has_support {
+        is_valid = false;
+    }
+    (is_valid, failures)
+}
+
 fn oracle_context(
     history: &crate::history::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,

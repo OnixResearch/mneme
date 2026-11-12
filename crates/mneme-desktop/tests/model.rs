@@ -17,89 +17,16 @@ struct Harness {
 }
 
 impl Harness {
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn new() -> Self {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path().to_path_buf();
-        let mut workspace = mneme_store::Workspace::create(
-            &root,
-            mneme_store::WorkspaceConfig {
-                clock: Box::new(mneme_store::FixedClock::new(
-                    mneme_core::Timestamp::from_nanos(1_000),
-                )),
-                faults: Box::new(mneme_store::NoFaults),
-            },
-        )
-        .expect("workspace");
-        let base = workspace.current_revision().expect("base");
-        workspace
-            .commit(mneme_store::CommitCommand {
-                base,
-                actor: "ui-test".to_owned(),
-                scope: scope(),
-                idempotency_key: "entity".to_owned(),
-                records: vec![mneme_store::RecordDraft {
-                    schema_version: 1,
-                    kind: mneme_core::RecordKind::Entity,
-                    record_id: mneme_core::fixtures::entity_id(),
-                    revision_id: rev(0x0b),
-                    predecessor: None,
-                    scope: scope(),
-                    payload: {
-                        let mut payload = mneme_core::fixtures::entity().payload;
-                        payload.insert(
-                            mneme_core::Symbol::from("properties"),
-                            mneme_core::Value::symbol_dictionary([(
-                                mneme_core::Symbol::from("nested"),
-                                mneme_core::Value::sequence(vec![mneme_core::Value::integer(1)]),
-                            )]),
-                        );
-                        payload
-                    },
-                }],
-                source_blobs: Vec::new(),
-                publications: Vec::new(),
-                import_candidates: Vec::new(),
-                retention: None,
-            })
-            .expect("entity");
-        let source = format!(
-            "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
-            mneme_core::fixtures::entity_id().to_hex()
-        );
-        mneme_store::blob::publish_working_file(&root, "docs/notes.adoc", source.as_bytes())
-            .expect("working file");
-        let base = workspace.current_revision().expect("base");
-        let mut documents = mneme_doc::Documents::new(&mut workspace);
-        let imported = documents
-            .import_working_file(mneme_doc::ImportRequest {
-                actor: "ui-test".to_owned(),
-                scope: scope(),
-                base_revision: base,
-                idempotency_key: "document".to_owned(),
-                document_id: None,
-                path: "docs/notes.adoc".to_owned(),
-                title: Some("Cedar Notes".to_owned()),
-                policy: mneme_doc::DocumentPolicy {
-                    allowed_roots: vec![String::new()],
-                    max_depth: 8,
-                    max_inputs: 64,
-                    max_total_source_bytes: 4 * 1024 * 1024,
-                    max_expanded_bytes: 8 * 1024 * 1024,
-                    max_time_ms: 1_000,
-                },
-                render_config: mneme_doc::RenderConfig {
-                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                    include_entity_metadata: true,
-                    max_output_bytes: 8 * 1024 * 1024,
-                    max_time_ms: 1_000,
-                },
-            })
-            .expect("document");
+        let mut workspace = create_model_workspace(&root);
+        let document = import_model_document(&root, &mut workspace);
         Harness {
             _temp: temp,
             root,
-            document: imported.document_id,
+            document,
         }
     }
 
@@ -131,6 +58,89 @@ impl Harness {
         )
         .expect("open")
     }
+}
+
+fn create_model_workspace(root: &std::path::Path) -> mneme_store::Workspace {
+    let mut workspace = mneme_store::Workspace::create(
+        root,
+        mneme_store::WorkspaceConfig {
+            clock: Box::new(mneme_store::FixedClock::new(
+                mneme_core::Timestamp::from_nanos(1_000),
+            )),
+            faults: Box::new(mneme_store::NoFaults),
+        },
+    )
+    .expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    let mut payload = mneme_core::fixtures::entity().payload;
+    payload.insert(
+        mneme_core::Symbol::from("properties"),
+        mneme_core::Value::symbol_dictionary([(
+            mneme_core::Symbol::from("nested"),
+            mneme_core::Value::sequence(vec![mneme_core::Value::integer(1)]),
+        )]),
+    );
+    workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "entity".to_owned(),
+            records: vec![mneme_store::RecordDraft {
+                schema_version: 1,
+                kind: mneme_core::RecordKind::Entity,
+                record_id: mneme_core::fixtures::entity_id(),
+                revision_id: rev(0x0b),
+                predecessor: None,
+                scope: scope(),
+                payload,
+            }],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("entity");
+    workspace
+}
+
+fn import_model_document(
+    root: &std::path::Path,
+    workspace: &mut mneme_store::Workspace,
+) -> mneme_core::RecordId {
+    let source = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    mneme_store::blob::publish_working_file(root, "docs/notes.adoc", source.as_bytes())
+        .expect("working file");
+    let base = workspace.current_revision().expect("base");
+    mneme_doc::Documents::new(workspace)
+        .import_working_file(mneme_doc::ImportRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "document".to_owned(),
+            document_id: None,
+            path: "docs/notes.adoc".to_owned(),
+            title: Some("Cedar Notes".to_owned()),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+        })
+        .expect("document")
+        .document_id
 }
 
 fn add_entity(
@@ -276,7 +286,7 @@ struct CheckpointFixture {
     outcome: mneme_core::RecordId,
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
     let mut workspace = mneme_store::Workspace::open(
         root,
@@ -287,14 +297,33 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
     )
     .expect("workspace");
     let base = workspace.current_revision().expect("base");
-    let intent = mneme_core::RecordId::from_bytes([0x61; 16]);
-    let attempt = mneme_core::RecordId::from_bytes([0x62; 16]);
-    let observation = mneme_core::RecordId::from_bytes([0x63; 16]);
-    let outcome = mneme_core::RecordId::from_bytes([0x64; 16]);
-    let checkpoint = mneme_core::RecordId::from_bytes([0x65; 16]);
-    let records = vec![
+    let fixture = CheckpointFixture {
+        intent: mneme_core::RecordId::from_bytes([0x61; 16]),
+        attempt: mneme_core::RecordId::from_bytes([0x62; 16]),
+        observation: mneme_core::RecordId::from_bytes([0x63; 16]),
+        outcome: mneme_core::RecordId::from_bytes([0x64; 16]),
+        checkpoint: mneme_core::RecordId::from_bytes([0x65; 16]),
+    };
+    mneme_memory::Memory::new(&mut workspace)
+        .commit(mneme_memory::MemoryBatch {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "checkpoint-fixture".to_owned(),
+            records: checkpoint_fixture_records(base, &fixture),
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("checkpoint batch");
+    fixture
+}
+
+fn checkpoint_fixture_records(
+    base: mneme_core::WorkspaceRevisionId,
+    fixture: &CheckpointFixture,
+) -> Vec<mneme_store::RecordDraft> {
+    vec![
         mneme_memory::build_episode(
-            intent,
+            fixture.intent,
             rev(0x61),
             &scope(),
             "ui-test",
@@ -305,7 +334,7 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
             &[],
         ),
         mneme_memory::build_episode(
-            attempt,
+            fixture.attempt,
             rev(0x62),
             &scope(),
             "ui-test",
@@ -316,7 +345,7 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
             &[],
         ),
         mneme_memory::build_episode(
-            observation,
+            fixture.observation,
             rev(0x63),
             &scope(),
             "ui-test",
@@ -327,7 +356,7 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
             &[],
         ),
         mneme_memory::build_episode(
-            outcome,
+            fixture.outcome,
             rev(0x64),
             &scope(),
             "ui-test",
@@ -338,45 +367,28 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
             &[],
         ),
         mneme_memory::build_checkpoint(
-            checkpoint,
+            fixture.checkpoint,
             rev(0x65),
             &scope(),
             "resume the external task",
             "paused",
             &[
-                mneme_core::Reference::local(intent, mneme_core::RecordKind::Episode),
-                mneme_core::Reference::local(attempt, mneme_core::RecordKind::Episode),
-                mneme_core::Reference::local(observation, mneme_core::RecordKind::Episode),
-                mneme_core::Reference::local(outcome, mneme_core::RecordKind::Episode),
+                mneme_core::Reference::local(fixture.intent, mneme_core::RecordKind::Episode),
+                mneme_core::Reference::local(fixture.attempt, mneme_core::RecordKind::Episode),
+                mneme_core::Reference::local(fixture.observation, mneme_core::RecordKind::Episode),
+                mneme_core::Reference::local(fixture.outcome, mneme_core::RecordKind::Episode),
             ],
             &[mneme_core::Reference::local(
-                outcome,
+                fixture.outcome,
                 mneme_core::RecordKind::Episode,
             )],
             base,
             Some("read-only resume fixture"),
         ),
-    ];
-    mneme_memory::Memory::new(&mut workspace)
-        .commit(mneme_memory::MemoryBatch {
-            actor: "ui-test".to_owned(),
-            scope: scope(),
-            idempotency_key: "checkpoint-fixture".to_owned(),
-            records,
-            source_blobs: Vec::new(),
-            publications: Vec::new(),
-        })
-        .expect("checkpoint batch");
-    CheckpointFixture {
-        checkpoint,
-        intent,
-        attempt,
-        observation,
-        outcome,
-    }
+    ]
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFixture {
     let mut workspace = mneme_store::Workspace::open(
         root,
@@ -393,11 +405,38 @@ fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFix
     let bytes = mneme_doc::Documents::new(&mut workspace)
         .source_bytes(document)
         .expect("source bytes");
-    let span = mneme_core::SourceSpan::new(0, 6).expect("span");
     let excerpt = String::from_utf8(bytes[..=6].to_vec()).expect("excerpt text");
     let assertion = mneme_core::RecordId::from_bytes([0x41; 16]);
     let evidence_one = mneme_core::RecordId::from_bytes([0x42; 16]);
     let evidence_two = mneme_core::RecordId::from_bytes([0x43; 16]);
+    let span = mneme_core::SourceSpan::new(0, 6).expect("span");
+    let records = claim_fixture_records(&source, span, assertion, evidence_one, evidence_two);
+    mneme_memory::Memory::new(&mut workspace)
+        .commit(mneme_memory::MemoryBatch {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            idempotency_key: "inspector-claim".to_owned(),
+            records,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("claim batch");
+    ClaimFixture {
+        assertion,
+        evidence: vec![evidence_one, evidence_two],
+        source: source.source,
+        source_revision: source.revision,
+        excerpt,
+    }
+}
+
+fn claim_fixture_records(
+    source: &mneme_doc::SourcePin,
+    span: mneme_core::SourceSpan,
+    assertion: mneme_core::RecordId,
+    evidence_one: mneme_core::RecordId,
+    evidence_two: mneme_core::RecordId,
+) -> Vec<mneme_store::RecordDraft> {
     let assertion_draft = mneme_memory::build_proposed_assertion(
         assertion,
         rev(0x41),
@@ -445,23 +484,7 @@ fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFix
             mneme_core::RecordKind::Evidence,
         )],
     );
-    mneme_memory::Memory::new(&mut workspace)
-        .commit(mneme_memory::MemoryBatch {
-            actor: "ui-test".to_owned(),
-            scope: scope(),
-            idempotency_key: "inspector-claim".to_owned(),
-            records: vec![assertion_draft, first_evidence, second_evidence],
-            source_blobs: Vec::new(),
-            publications: Vec::new(),
-        })
-        .expect("claim batch");
-    ClaimFixture {
-        assertion,
-        evidence: vec![evidence_one, evidence_two],
-        source: source.source,
-        source_revision: source.revision,
-        excerpt,
-    }
+    vec![assertion_draft, first_evidence, second_evidence]
 }
 
 fn recall_response(status: mneme_recall::RecallExecution) -> mneme_recall::RecallResponse {

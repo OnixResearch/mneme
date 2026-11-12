@@ -93,164 +93,232 @@ enum Pending {
 }
 
 /// Parse the documented subset into blocks. Unsupported lines are skipped.
-#[allow(unknown_lints, function_length, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn parse(source: &str) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    let mut paragraph: Vec<String> = Vec::new();
-    let mut list: Option<(ListKind, Vec<ListItem>)> = None;
-    let mut code: Option<(Option<String>, Vec<String>)> = None;
-    let mut quote: Option<Vec<String>> = None;
-    let mut is_in_comment = false;
-    let mut pending = Pending::None;
-
+    let mut parser = Parser::new();
+    let line_count = source.lines().count();
+    parser.blocks.reserve(line_count);
+    parser.paragraph.reserve(line_count);
     for line in source.lines() {
+        parser.parse_line(line);
+    }
+    parser.finish()
+}
+
+struct Parser {
+    blocks: Vec<Block>,
+    paragraph: Vec<String>,
+    list: Option<(ListKind, Vec<ListItem>)>,
+    code: Option<(Option<String>, Vec<String>)>,
+    quote: Option<Vec<String>>,
+    is_in_comment: bool,
+    pending: Pending,
+}
+
+impl Parser {
+    fn new() -> Self {
+        Parser {
+            blocks: Vec::new(),
+            paragraph: Vec::new(),
+            list: None,
+            code: None,
+            quote: None,
+            is_in_comment: false,
+            pending: Pending::None,
+        }
+    }
+
+    fn parse_line(&mut self, line: &str) {
         let trimmed = line.trim();
-        if code.is_some() {
-            if is_delimiter(trimmed, '-') || is_delimiter(trimmed, '.') {
-                if let Some((language, lines)) = code.take() {
-                    blocks.push(Block::Code { language, lines });
-                }
-            } else if let Some((_, lines)) = code.as_mut() {
-                lines.push(line.to_owned());
-            }
-            continue;
+        if self.parse_code_line(line, trimmed)
+            || self.parse_quote_line(line, trimmed)
+            || self.parse_comment_line(trimmed)
+            || self.parse_directive_line(trimmed)
+            || self.parse_heading_list_line(line, trimmed)
+        {
+            return;
         }
-        if quote.is_some() {
-            if is_delimiter(trimmed, '_') {
-                if let Some(lines) = quote.take() {
-                    blocks.push(Block::Quote(quote_lines(&lines)));
-                }
-            } else if let Some(lines) = quote.as_mut() {
-                lines.push(line.to_owned());
-            }
-            continue;
-        }
-        if is_in_comment {
-            if trimmed.starts_with("////") {
-                is_in_comment = false;
-            }
-            continue;
-        }
-        if trimmed.is_empty() {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            continue;
-        }
-        if trimmed.starts_with("////") {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            is_in_comment = true;
-            continue;
+        self.parse_paragraph_line(trimmed);
+    }
+
+    fn parse_code_line(&mut self, line: &str, trimmed: &str) -> bool {
+        if self.code.is_none() {
+            return false;
         }
         if is_delimiter(trimmed, '-') || is_delimiter(trimmed, '.') {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            let language = match std::mem::replace(&mut pending, Pending::None) {
+            if let Some((language, lines)) = self.code.take() {
+                self.blocks.push(Block::Code { language, lines });
+            }
+        } else if let Some((_, lines)) = self.code.as_mut() {
+            lines.push(line.to_owned());
+        }
+        true
+    }
+
+    fn parse_quote_line(&mut self, line: &str, trimmed: &str) -> bool {
+        if self.quote.is_none() {
+            return false;
+        }
+        if is_delimiter(trimmed, '_') {
+            if let Some(lines) = self.quote.take() {
+                self.blocks.push(Block::Quote(quote_lines(&lines)));
+            }
+        } else if let Some(lines) = self.quote.as_mut() {
+            lines.push(line.to_owned());
+        }
+        true
+    }
+
+    fn parse_comment_line(&mut self, trimmed: &str) -> bool {
+        if !self.is_in_comment {
+            return false;
+        }
+        if trimmed.starts_with("////") {
+            self.is_in_comment = false;
+        }
+        true
+    }
+
+    fn parse_directive_line(&mut self, trimmed: &str) -> bool {
+        if trimmed.is_empty() {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            return true;
+        }
+        if trimmed.starts_with("////") {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.is_in_comment = true;
+            return true;
+        }
+        if is_delimiter(trimmed, '-') || is_delimiter(trimmed, '.') {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            let language = match std::mem::replace(&mut self.pending, Pending::None) {
                 Pending::Source(language) => language,
                 Pending::None | Pending::Quote | Pending::Admonition(_) => None,
             };
-            code = Some((language, Vec::new()));
-            continue;
+            self.code = Some((language, Vec::new()));
+            return true;
         }
         if is_delimiter(trimmed, '_') {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            pending = Pending::None;
-            quote = Some(Vec::new());
-            continue;
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::None;
+            self.quote = Some(Vec::new());
+            return true;
         }
+        self.parse_directive_tail(trimmed)
+    }
+
+    fn parse_directive_tail(&mut self, trimmed: &str) -> bool {
         if is_delimiter(trimmed, '=') || is_delimiter(trimmed, '*') {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            pending = Pending::None;
-            continue;
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::None;
+            return true;
         }
         if trimmed == "'''" {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            blocks.push(Block::Rule);
-            continue;
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.blocks.push(Block::Rule);
+            return true;
         }
         if let Some(attribute) = parse_attribute_line(trimmed) {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            pending = attribute;
-            continue;
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = attribute;
+            return true;
         }
         if is_document_attribute(trimmed) || is_block_macro(trimmed) {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            pending = Pending::None;
-            continue;
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::None;
+            return true;
         }
+        false
+    }
+
+    fn parse_heading_list_line(&mut self, line: &str, trimmed: &str) -> bool {
         if let Some((level, text)) = parse_heading(trimmed) {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            pending = Pending::None;
-            blocks.push(Block::Heading { level, text });
-            continue;
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::None;
+            self.blocks.push(Block::Heading { level, text });
+            return true;
         }
         if let Some((kind, depth, text)) = parse_list_item(line) {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            match list.as_mut() {
-                Some((current, items)) if *current == kind => {
-                    items.push(ListItem {
-                        depth,
-                        spans: parse_inline(text),
-                    });
-                }
-                _ => {
-                    flush_list(&mut list, &mut blocks);
-                    list = Some((
-                        kind,
-                        vec![ListItem {
-                            depth,
-                            spans: parse_inline(text),
-                        }],
-                    ));
-                }
-            }
-            continue;
+            self.parse_list_item(kind, depth, text);
+            return true;
         }
         if let Some((kind, text)) = parse_admonition(trimmed) {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            flush_list(&mut list, &mut blocks);
-            pending = Pending::None;
-            blocks.push(Block::Admonition {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::None;
+            self.blocks.push(Block::Admonition {
                 kind,
                 spans: parse_inline(text),
             });
-            continue;
+            return true;
         }
-        let admonition = match std::mem::replace(&mut pending, Pending::None) {
+        false
+    }
+
+    fn parse_list_item(&mut self, kind: ListKind, depth: usize, text: &str) {
+        flush_paragraph(&mut self.paragraph, &mut self.blocks);
+        match self.list.as_mut() {
+            Some((current, items)) if *current == kind => {
+                items.push(ListItem {
+                    depth,
+                    spans: parse_inline(text),
+                });
+            }
+            _ => {
+                flush_list(&mut self.list, &mut self.blocks);
+                self.list = Some((
+                    kind,
+                    vec![ListItem {
+                        depth,
+                        spans: parse_inline(text),
+                    }],
+                ));
+            }
+        }
+    }
+
+    fn parse_paragraph_line(&mut self, trimmed: &str) {
+        let admonition = match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::Admonition(kind) => Some(kind),
             other => {
-                pending = other;
+                self.pending = other;
                 None
             }
         };
-        flush_list(&mut list, &mut blocks);
+        flush_list(&mut self.list, &mut self.blocks);
         if let Some(kind) = admonition {
-            flush_paragraph(&mut paragraph, &mut blocks);
-            blocks.push(Block::Admonition {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            self.blocks.push(Block::Admonition {
                 kind,
                 spans: parse_inline(trimmed),
             });
         } else {
-            paragraph.push(trimmed.to_owned());
+            self.paragraph.push(trimmed.to_owned());
         }
     }
-    flush_paragraph(&mut paragraph, &mut blocks);
-    flush_list(&mut list, &mut blocks);
-    if let Some((_, lines)) = code {
-        blocks.push(Block::Code {
-            language: None,
-            lines,
-        });
+
+    fn finish(mut self) -> Vec<Block> {
+        flush_paragraph(&mut self.paragraph, &mut self.blocks);
+        flush_list(&mut self.list, &mut self.blocks);
+        if let Some((_, lines)) = self.code {
+            self.blocks.push(Block::Code {
+                language: None,
+                lines,
+            });
+        }
+        if let Some(lines) = self.quote {
+            self.blocks.push(Block::Quote(quote_lines(&lines)));
+        }
+        self.blocks
     }
-    if let Some(lines) = quote {
-        blocks.push(Block::Quote(quote_lines(&lines)));
-    }
-    blocks
 }
 
 fn quote_lines(lines: &[String]) -> Vec<Vec<Span>> {
@@ -409,103 +477,128 @@ fn is_block_macro(line: &str) -> bool {
 }
 
 /// Parse inline spans. Unknown or unterminated markup stays literal text.
-#[allow(unknown_lints, function_length, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn parse_inline(text: &str) -> Vec<Span> {
-    let characters: Vec<char> = text.chars().collect();
-    let mut spans = Vec::new();
-    let mut text_run = String::new();
+    let character_count = text.chars().count();
+    let mut characters = Vec::with_capacity(character_count);
+    characters.extend(text.chars());
+    let mut spans = Vec::with_capacity(characters.len());
+    let mut text_run = String::with_capacity(text.len());
     let mut index = 0;
     while index < characters.len() {
-        let character = characters[index];
-        if character == '\\'
+        if characters[index] == '\\'
             && let Some(next) = characters.get(index + 1)
         {
             text_run.push(*next);
             index += 2;
             continue;
         }
-        if character == '`'
-            && let Some(end) = find_unescaped(&characters, index + 1, '`')
-        {
-            flush_text(&mut text_run, &mut spans);
-            spans.push(Span::Code(characters[index + 1..end].iter().collect()));
-            index = end + 1;
+        if let Some(next) = parse_inline_markup(&characters, index, &mut text_run, &mut spans) {
+            index = next;
             continue;
         }
-        if character == '*'
-            && characters.get(index + 1) != Some(&'*')
-            && let Some(end) = find_unescaped(&characters, index + 1, '*')
-        {
+        if let Some((target, next)) = parse_url(&characters, index) {
             flush_text(&mut text_run, &mut spans);
-            spans.push(Span::Strong(characters[index + 1..end].iter().collect()));
-            index = end + 1;
+            spans.push(Span::Link {
+                label: target.clone(),
+                target,
+                wiki: false,
+            });
+            index = next;
             continue;
         }
-        if character == '_'
-            && let Some(end) = find_unescaped(&characters, index + 1, '_')
-        {
-            flush_text(&mut text_run, &mut spans);
-            spans.push(Span::Emphasis(characters[index + 1..end].iter().collect()));
-            index = end + 1;
-            continue;
-        }
-        if character == '['
-            && characters.get(index + 1) == Some(&'[')
-            && let Some(end) = find_wiki_end(&characters, index + 2)
-        {
-            let raw: String = characters[index + 2..end].iter().collect();
-            if let Some((target, label)) = split_wiki_target(&raw) {
-                flush_text(&mut text_run, &mut spans);
-                spans.push(Span::Link {
-                    label,
-                    target,
-                    wiki: true,
-                });
-                index = end + 2;
-                continue;
-            }
-        }
-        if character == 'l' && starts_with(&characters, index, "link:") {
-            let rest_index = index + "link:".chars().count();
-            if let Some((target, label, next)) = parse_link_macro(&characters, rest_index) {
-                flush_text(&mut text_run, &mut spans);
-                spans.push(Span::Link {
-                    label,
-                    target,
-                    wiki: false,
-                });
-                index = next;
-                continue;
-            }
-        }
-        if character == 'h'
-            && (starts_with(&characters, index, "http://")
-                || starts_with(&characters, index, "https://"))
-        {
-            let start = index;
-            while index < characters.len()
-                && !characters[index].is_whitespace()
-                && characters[index] != ']'
-                && characters[index] != ')'
-            {
-                index += 1;
-            }
-            let target: String = characters[start..index].iter().collect();
-            if !target.is_empty() {
-                flush_text(&mut text_run, &mut spans);
-                spans.push(Span::Link {
-                    label: target.clone(),
-                    target,
-                    wiki: false,
-                });
-                continue;
-            }
-        }
-        text_run.push(character);
+        text_run.push(characters[index]);
         index += 1;
     }
     flush_text(&mut text_run, &mut spans);
     spans
+}
+
+fn parse_inline_markup(
+    characters: &[char],
+    index: usize,
+    text_run: &mut String,
+    spans: &mut Vec<Span>,
+) -> Option<usize> {
+    let character = characters[index];
+    if character == '`'
+        && let Some(end) = find_unescaped(characters, index + 1, '`')
+    {
+        flush_text(text_run, spans);
+        spans.push(Span::Code(characters[index + 1..end].iter().collect()));
+        return Some(end + 1);
+    }
+    if character == '*'
+        && characters.get(index + 1) != Some(&'*')
+        && let Some(end) = find_unescaped(characters, index + 1, '*')
+    {
+        flush_text(text_run, spans);
+        spans.push(Span::Strong(characters[index + 1..end].iter().collect()));
+        return Some(end + 1);
+    }
+    if character == '_'
+        && let Some(end) = find_unescaped(characters, index + 1, '_')
+    {
+        flush_text(text_run, spans);
+        spans.push(Span::Emphasis(characters[index + 1..end].iter().collect()));
+        return Some(end + 1);
+    }
+    parse_inline_link(characters, index, text_run, spans)
+}
+
+fn parse_inline_link(
+    characters: &[char],
+    index: usize,
+    text_run: &mut String,
+    spans: &mut Vec<Span>,
+) -> Option<usize> {
+    if characters[index] == '['
+        && characters.get(index + 1) == Some(&'[')
+        && let Some(end) = find_wiki_end(characters, index + 2)
+    {
+        let raw: String = characters[index + 2..end].iter().collect();
+        if let Some((target, label)) = split_wiki_target(&raw) {
+            flush_text(text_run, spans);
+            spans.push(Span::Link {
+                label,
+                target,
+                wiki: true,
+            });
+            return Some(end + 2);
+        }
+    }
+    if characters[index] == 'l' && starts_with(characters, index, "link:") {
+        let rest_index = index + "link:".chars().count();
+        if let Some((target, label, next)) = parse_link_macro(characters, rest_index) {
+            flush_text(text_run, spans);
+            spans.push(Span::Link {
+                label,
+                target,
+                wiki: false,
+            });
+            return Some(next);
+        }
+    }
+    None
+}
+
+fn parse_url(characters: &[char], start: usize) -> Option<(String, usize)> {
+    if characters[start] != 'h'
+        || !(starts_with(characters, start, "http://")
+            || starts_with(characters, start, "https://"))
+    {
+        return None;
+    }
+    let mut end = start;
+    while end < characters.len()
+        && !characters[end].is_whitespace()
+        && characters[end] != ']'
+        && characters[end] != ')'
+    {
+        end += 1;
+    }
+    let target: String = characters[start..end].iter().collect();
+    (!target.is_empty()).then_some((target, end))
 }
 
 fn starts_with(characters: &[char], start: usize, prefix: &str) -> bool {

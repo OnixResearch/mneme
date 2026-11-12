@@ -111,13 +111,41 @@ pub fn load_manifest(root: &std::path::Path) -> Result<FixtureManifest, HarnessE
 }
 
 /// Run every required suite and produce a report.
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn run(
     fixtures_root: &std::path::Path,
     required: &RequiredCapabilities,
     generated_at: Option<String>,
 ) -> Result<Report, HarnessError> {
     let manifest = load_manifest(fixtures_root)?;
+    let by_suite = group_fixtures(fixtures_root, &manifest);
+    let suite_ids = all_suite_ids(required, &manifest);
+    let suites = run_suites(fixtures_root, required, &by_suite, suite_ids)?;
+    let totals = totals_for_suites(&suites);
+    let (capabilities, mut reasons) = capability_outcomes(required, &suites);
+    reasons.extend(unassigned_failure_reasons(required, &suites));
+    let correctness_gates = capability_gates(&capabilities);
+    Ok(Report {
+        format: REPORT_FORMAT.to_owned(),
+        version: REPORT_VERSION,
+        fixture_schema_version: fixture::FIXTURE_SCHEMA_VERSION,
+        generated_at,
+        capabilities,
+        suites,
+        totals,
+        satisfied: reasons.is_empty(),
+        reasons,
+        correctness_gates,
+        quality_metrics: Vec::new(),
+        budgets: Vec::new(),
+        latency: Vec::new(),
+    })
+}
+
+fn group_fixtures(
+    fixtures_root: &std::path::Path,
+    manifest: &FixtureManifest,
+) -> std::collections::BTreeMap<String, Vec<ResolvedFixture>> {
     let mut by_suite: std::collections::BTreeMap<String, Vec<ResolvedFixture>> =
         std::collections::BTreeMap::new();
     for entry in &manifest.fixtures {
@@ -129,20 +157,32 @@ pub fn run(
                 path: fixtures_root.join(&entry.path),
             });
     }
+    by_suite
+}
 
-    let mut suite_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+fn all_suite_ids(
+    required: &RequiredCapabilities,
+    manifest: &FixtureManifest,
+) -> std::collections::BTreeSet<String> {
+    let mut suite_ids = std::collections::BTreeSet::new();
     for capability in &required.capabilities {
         for suite in &capability.suites {
             suite_ids.insert(suite.clone());
         }
     }
-    // Also run fixtures that are registered in the manifest but not required:
-    // authored evidence should never become invisible just because a manifest
-    // entry is stale.
+    // Keep stale or optional manifest fixtures visible in the report.
     for entry in &manifest.fixtures {
         suite_ids.insert(entry.suite.clone());
     }
+    suite_ids
+}
 
+fn run_suites(
+    fixtures_root: &std::path::Path,
+    required: &RequiredCapabilities,
+    by_suite: &std::collections::BTreeMap<String, Vec<ResolvedFixture>>,
+    suite_ids: std::collections::BTreeSet<String>,
+) -> Result<Vec<SuiteOutcome>, HarnessError> {
     let mut suites = Vec::with_capacity(suite_ids.len());
     for suite_id in suite_ids {
         let capability = required
@@ -166,30 +206,27 @@ pub fn run(
         };
         suites.push(outcome);
     }
+    Ok(suites)
+}
 
+fn totals_for_suites(suites: &[SuiteOutcome]) -> Totals {
     let mut totals = Totals::default();
-    for suite in &suites {
+    for suite in suites {
         for case in &suite.cases {
             totals.add(case.status);
         }
     }
+    totals
+}
 
+fn capability_outcomes(
+    required: &RequiredCapabilities,
+    suites: &[SuiteOutcome],
+) -> (Vec<CapabilityOutcome>, Vec<String>) {
     let mut reasons = Vec::new();
     let mut capabilities = Vec::new();
     for requirement in &required.capabilities {
-        let mut status = Status::Passed;
-        let mut details = Vec::with_capacity(requirement.suites.len());
-        for suite_id in &requirement.suites {
-            let Some(suite) = suites.iter().find(|suite| &suite.id == suite_id) else {
-                status = Status::Unimplemented;
-                details.push(format!("suite {suite_id} has no outcome"));
-                continue;
-            };
-            status = merge_status(status, suite.status);
-            if suite.status != Status::Passed {
-                details.push(format!("suite {suite_id} is {}", suite.status));
-            }
-        }
+        let (status, details) = capability_status(requirement, suites);
         if status != Status::Passed {
             reasons.push(format!(
                 "{}: {} ({})",
@@ -210,40 +247,55 @@ pub fn run(
             },
         });
     }
+    (capabilities, reasons)
+}
 
-    for suite in &suites {
-        let is_required_suite = required
-            .capabilities
-            .iter()
-            .any(|capability| capability.suites.contains(&suite.id));
-        if !is_required_suite && suite.status == Status::Failed {
-            reasons.push(format!("unassigned suite {} failed", suite.id));
+fn capability_status(
+    requirement: &RequiredCapability,
+    suites: &[SuiteOutcome],
+) -> (Status, Vec<String>) {
+    let mut status = Status::Passed;
+    let mut details = Vec::with_capacity(requirement.suites.len());
+    for suite_id in &requirement.suites {
+        let Some(suite) = suites.iter().find(|suite| &suite.id == suite_id) else {
+            status = Status::Unimplemented;
+            details.push(format!("suite {suite_id} has no outcome"));
+            continue;
+        };
+        status = merge_status(status, suite.status);
+        if suite.status != Status::Passed {
+            details.push(format!("suite {suite_id} is {}", suite.status));
         }
     }
+    (status, details)
+}
 
-    let correctness_gates = capabilities
+fn unassigned_failure_reasons(
+    required: &RequiredCapabilities,
+    suites: &[SuiteOutcome],
+) -> Vec<String> {
+    suites
+        .iter()
+        .filter(|suite| {
+            !required
+                .capabilities
+                .iter()
+                .any(|capability| capability.suites.contains(&suite.id))
+                && suite.status == Status::Failed
+        })
+        .map(|suite| format!("unassigned suite {} failed", suite.id))
+        .collect()
+}
+
+fn capability_gates(capabilities: &[CapabilityOutcome]) -> Vec<GateResult> {
+    capabilities
         .iter()
         .map(|capability| GateResult {
             name: format!("capability:{}", capability.capability),
             status: capability.status,
             detail: capability.detail.clone(),
         })
-        .collect();
-    Ok(Report {
-        format: REPORT_FORMAT.to_owned(),
-        version: REPORT_VERSION,
-        fixture_schema_version: fixture::FIXTURE_SCHEMA_VERSION,
-        generated_at,
-        capabilities,
-        suites,
-        totals,
-        satisfied: reasons.is_empty(),
-        reasons,
-        correctness_gates,
-        quality_metrics: Vec::new(),
-        budgets: Vec::new(),
-        latency: Vec::new(),
-    })
+        .collect()
 }
 
 fn merge_status(current: Status, next: Status) -> Status {

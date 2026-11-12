@@ -443,6 +443,15 @@ pub struct CheckpointInspection {
     pub unresolved_attempts: Vec<mneme_core::RecordId>,
 }
 
+struct CheckpointEpisodeGroups {
+    planned: Vec<CheckpointEpisode>,
+    attempts: Vec<CheckpointEpisode>,
+    observations: Vec<CheckpointEpisode>,
+    outcomes: Vec<CheckpointEpisode>,
+    other: Vec<CheckpointEpisode>,
+    unresolved_attempts: Vec<mneme_core::RecordId>,
+}
+
 impl CheckpointInspection {
     /// Resume is deliberately read-only. This flag names the uncertainty for
     /// the UI; it is not an instruction to execute the next step.
@@ -1122,23 +1131,10 @@ impl WorkspaceController {
 
     /// Save the current draft through the document coordinator. The draft is
     /// retained on any validation, conflict, or publication-race failure.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn save_draft(&mut self) -> Result<UiOutcome, UiError> {
-        if self.state.unavailable.is_some() {
-            return Err(UiError::Denied);
-        }
-        let draft = self
-            .state
-            .draft
-            .clone()
-            .ok_or_else(|| UiError::State("no unsaved draft".to_owned()))?;
-        let mut workspace = mneme_store::Workspace::open(
-            &self.workspace_root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let draft = self.draft_for_save()?;
+        let mut workspace = open_workspace(&self.workspace_root)?;
         let generation = workspace.eligibility_generation()?;
         if generation != self.state.generation {
             self.refresh()?;
@@ -1146,106 +1142,87 @@ impl WorkspaceController {
                 "erasure/authorization generation changed; draft retained".to_owned(),
             ));
         }
-        // Refuse to overwrite a working file that external editing changed.
-        let working = self
-            .workspace_root
-            .join("working")
-            .join(draft.path.trim_start_matches('/'));
-        if let Ok(existing) = std::fs::read(&working)
-            && existing != self.state.source.as_bytes()
-            && existing != draft.source.as_bytes()
-        {
-            return Err(UiError::Conflict(
-                "working file changed externally; draft retained".to_owned(),
-            ));
-        }
+        verify_working_draft(&self.workspace_root, &self.state.source, &draft)?;
         mneme_store::blob::publish_working_file(
             &self.workspace_root,
             &draft.path,
             draft.source.as_bytes(),
         )
         .map_err(|error| UiError::Io(error.to_string()))?;
-        let request = mneme_doc::ImportRequest {
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-            base_revision: draft.base_revision,
-            idempotency_key: draft.idempotency_key.clone(),
-            document_id: Some(self.document),
-            path: draft.path.clone(),
-            title: draft.title.clone(),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-        };
+        let request = draft_import_request(&self.actor, &self.scope, self.document, &draft);
         let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request);
         match result {
-            Ok(revision) => {
-                let outcome = UiOutcome {
+            Ok(revision) => self.complete_draft_save(
+                &workspace,
+                &draft,
+                UiOutcome {
                     revision: workspace.current_revision()?,
                     generation: workspace.eligibility_generation()?,
                     status: "committed".to_owned(),
                     publication: publication_label(&revision.publications),
-                };
-                self.state.source = draft.source.clone();
-                self.state.revision = outcome.revision;
-                self.state.generation = outcome.generation;
-                self.state.draft = None;
-                self.state.status = outcome.status.clone();
-                self.state.publication = outcome.publication.clone();
-                self.drafts.remove(self.document)?;
-                self.state.diagnostics = diagnostics(&self.state.source);
-                self.cache_committed_view(&workspace);
-                Ok(outcome)
-            }
-            Err(error) => {
-                if let Some(committed) = workspace.command_outcome_by_key(
-                    &self.actor,
-                    &self.scope,
-                    &draft.idempotency_key,
-                )? {
-                    let is_pending = committed.publications.iter().any(|publication| {
-                        matches!(
-                            publication.state,
-                            mneme_store::PublicationState::Pending
-                                | mneme_store::PublicationState::Failed
-                        )
-                    });
-                    let outcome = UiOutcome {
-                        revision: committed.revision,
-                        generation: workspace.eligibility_generation()?,
-                        status: if is_pending {
-                            "committed; publication pending".to_owned()
-                        } else {
-                            "committed".to_owned()
-                        },
-                        publication: publication_label(&committed.publications),
-                    };
-                    self.state.source = draft.source.clone();
-                    self.state.revision = outcome.revision;
-                    self.state.generation = outcome.generation;
-                    self.state.draft = None;
-                    self.state.status = outcome.status.clone();
-                    self.state.publication = outcome.publication.clone();
-                    self.drafts.remove(self.document)?;
-                    self.state.diagnostics = diagnostics(&self.state.source);
-                    self.cache_committed_view(&workspace);
-                    return Ok(outcome);
-                }
-                self.state.status = format!("save failed: {error}");
-                Err(error.into())
-            }
+                },
+            ),
+            Err(error) => self.recover_draft_save(&workspace, &draft, error),
         }
+    }
+
+    fn draft_for_save(&self) -> Result<Draft, UiError> {
+        if self.state.unavailable.is_some() {
+            return Err(UiError::Denied);
+        }
+        self.state
+            .draft
+            .clone()
+            .ok_or_else(|| UiError::State("no unsaved draft".to_owned()))
+    }
+
+    fn complete_draft_save(
+        &mut self,
+        workspace: &mneme_store::Workspace,
+        draft: &Draft,
+        outcome: UiOutcome,
+    ) -> Result<UiOutcome, UiError> {
+        self.state.source = draft.source.clone();
+        self.state.revision = outcome.revision;
+        self.state.generation = outcome.generation;
+        self.state.draft = None;
+        self.state.status = outcome.status.clone();
+        self.state.publication = outcome.publication.clone();
+        self.drafts.remove(self.document)?;
+        self.state.diagnostics = diagnostics(&self.state.source);
+        self.cache_committed_view(workspace);
+        Ok(outcome)
+    }
+
+    fn recover_draft_save(
+        &mut self,
+        workspace: &mneme_store::Workspace,
+        draft: &Draft,
+        error: mneme_doc::DocumentError,
+    ) -> Result<UiOutcome, UiError> {
+        if let Some(committed) =
+            workspace.command_outcome_by_key(&self.actor, &self.scope, &draft.idempotency_key)?
+        {
+            let is_pending = committed.publications.iter().any(|publication| {
+                matches!(
+                    publication.state,
+                    mneme_store::PublicationState::Pending | mneme_store::PublicationState::Failed
+                )
+            });
+            let outcome = UiOutcome {
+                revision: committed.revision,
+                generation: workspace.eligibility_generation()?,
+                status: if is_pending {
+                    "committed; publication pending".to_owned()
+                } else {
+                    "committed".to_owned()
+                },
+                publication: publication_label(&committed.publications),
+            };
+            return self.complete_draft_save(workspace, draft, outcome);
+        }
+        self.state.status = format!("save failed: {error}");
+        Err(error.into())
     }
 
     /// Commit one typed entity property, preserving document source bytes.
@@ -1429,138 +1406,14 @@ impl WorkspaceController {
 
     /// Inspect one claim with bounded evidence, time, ancestry, and derivation
     /// details. A forgotten or missing target remains explicit.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn claim_inspector(&self, claim: mneme_core::RecordId) -> Result<ClaimInspector, UiError> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.workspace_root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let mut workspace = open_workspace(&self.workspace_root)?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let suppressions = workspace.active_suppressions()?;
         let memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
-        let assertion = match view.assertion(claim) {
-            Ok(assertion) => assertion,
-            Err(error) => {
-                if let Some(reason) = suppression_reason(&suppressions, claim) {
-                    return Ok(ClaimInspector::Unavailable {
-                        metadata,
-                        target: claim,
-                        reason,
-                    });
-                }
-                return Err(error.into());
-            }
-        };
-        if assertion.record.scope != self.scope {
-            return Err(UiError::Denied);
-        }
-        let mut details = std::collections::BTreeMap::new();
-        let max_details = assertion.evidence.len();
-        for evidence_id in &assertion.evidence {
-            if details.len() >= max_details {
-                break;
-            }
-            let evidence = match view.evidence(*evidence_id) {
-                Ok(evidence) => evidence,
-                Err(error) => {
-                    if let Some(reason) = suppression_reason(&suppressions, *evidence_id) {
-                        return Ok(ClaimInspector::Unavailable {
-                            metadata,
-                            target: *evidence_id,
-                            reason,
-                        });
-                    }
-                    return Err(error.into());
-                }
-            };
-            if evidence.record.scope != self.scope {
-                return Err(UiError::Denied);
-            }
-            let source = match view.evidence_source(&evidence) {
-                Ok(source) => source,
-                Err(error) => {
-                    if let Some(reason) = suppression_reason(&suppressions, evidence.source) {
-                        return Ok(ClaimInspector::Unavailable {
-                            metadata,
-                            target: evidence.source,
-                            reason,
-                        });
-                    }
-                    return Err(error.into());
-                }
-            };
-            if source.record.scope != self.scope {
-                return Err(UiError::Denied);
-            }
-            details.insert(
-                *evidence_id,
-                (
-                    match evidence.relation {
-                        mneme_memory::SupportRelation::Supports => "supports",
-                        mneme_memory::SupportRelation::Challenges => "challenges",
-                    }
-                    .to_owned(),
-                    evidence.origin.symbol().to_owned(),
-                ),
-            );
-        }
-        let explanation = view.explain(
-            claim,
-            mneme_memory::Policy {
-                max_explanation_nodes: INSPECTOR_MAX_NODES,
-                max_excerpt_bytes: INSPECTOR_MAX_EXCERPT_BYTES,
-            },
-        )?;
-        for decision in &explanation.decisions {
-            if decision.record.scope != self.scope {
-                return Err(UiError::Denied);
-            }
-        }
-        for derivation in &explanation.derivations {
-            if view.derivation(derivation.derivation)?.record.scope != self.scope {
-                return Err(UiError::Denied);
-            }
-        }
-        for (source, _) in &explanation.corroboration.roots {
-            if let Ok(record) = view.record(*source)
-                && record.scope != self.scope
-            {
-                return Err(UiError::Denied);
-            }
-        }
-        let evidence = explanation
-            .evidence
-            .iter()
-            .map(|item| {
-                let (relation, origin) = details
-                    .get(&item.evidence)
-                    .cloned()
-                    .unwrap_or_else(|| ("unknown".to_owned(), "unknown".to_owned()));
-                ClaimEvidence {
-                    evidence: item.evidence,
-                    relation,
-                    origin,
-                    explanation: item.clone(),
-                }
-            })
-            .collect();
-        let ancestry_roots = explanation
-            .evidence
-            .iter()
-            .flat_map(|item| item.ancestry_roots.iter().copied())
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        Ok(ClaimInspector::Available {
-            metadata,
-            explanation: Box::new(explanation),
-            evidence,
-            ancestry_roots,
-        })
+        inspect_claim_view(&view, claim, &self.scope, metadata, &suppressions)
     }
 
     /// Inspect the claim reached by one evidence record.
@@ -1615,7 +1468,7 @@ impl WorkspaceController {
         self.decide_proposal(inspector, false, rationale)
     }
 
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn decide_proposal(
         &mut self,
         inspector: &ClaimInspector,
@@ -1633,13 +1486,7 @@ impl WorkspaceController {
             ));
         };
         let claim = explanation.assertion.record.record_id;
-        let mut workspace = mneme_store::Workspace::open(
-            &self.workspace_root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let mut workspace = open_workspace(&self.workspace_root)?;
         let current_metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         if current_metadata.revision != metadata.revision
             || current_metadata.generation != metadata.generation
@@ -1651,76 +1498,16 @@ impl WorkspaceController {
         }
         let mut memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
-        let current = view.assertion(claim)?;
-        if current.record.scope != self.scope {
-            return Err(UiError::Denied);
-        }
-        if current.lifecycle != mneme_core::Lifecycle::Proposed {
-            return Err(UiError::Conflict(
-                "proposal is no longer proposed; reopen the current claim".to_owned(),
-            ));
-        }
-        if current.record.revision_id != explanation.assertion.record.revision_id {
-            return Err(UiError::Conflict(
-                "proposal revision changed; reopen the proposal".to_owned(),
-            ));
-        }
-        let action = if accept { "accept" } else { "reject" };
-        let rationale = if rationale.trim().is_empty() {
-            if accept {
-                "accepted from the desktop proposal view"
-            } else {
-                "rejected from the desktop proposal view"
-            }
-        } else {
-            rationale.trim()
-        };
-        let seed = format!("{action}:{claim}:{}:{}", metadata.revision, self.actor);
-        let decision_id = derived_record_id(&format!("proposal-decision:{seed}"));
-        let decision_revision = derived_revision_id(&format!("proposal-decision-rev:{seed}"));
-        let revised_revision = derived_revision_id(&format!("proposal-revised-rev:{seed}"));
-        let (decision_kind, lifecycle, outcome) = if accept {
-            (
-                mneme_memory::DecisionKind::Acceptance,
-                mneme_core::Lifecycle::Accepted,
-                "accepted",
-            )
-        } else {
-            (
-                mneme_memory::DecisionKind::Retraction,
-                mneme_core::Lifecycle::Retracted,
-                "retracted",
-            )
-        };
-        let decision = mneme_memory::build_decision(
-            decision_id,
-            decision_revision,
-            &self.scope,
-            decision_kind,
-            claim,
-            &self.actor,
-            "desktop-ui/v1",
-            metadata.revision,
-            outcome,
+        let current = validate_current_proposal(&view, claim, &self.scope, explanation)?;
+        let batch = proposal_decision_batch(
+            metadata,
+            accept,
             rationale,
-            &[],
-            &[],
-        );
-        let revised = mneme_memory::build_assertion_revision(
+            &self.actor,
+            &self.scope,
+            claim,
             &current.record,
-            revised_revision,
-            lifecycle,
-            mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision),
-            None,
         );
-        let batch = mneme_memory::MemoryBatch {
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-            idempotency_key: format!("ui-proposal-{action}-{claim}-{}", metadata.revision),
-            records: vec![decision, revised],
-            source_blobs: Vec::new(),
-            publications: Vec::new(),
-        };
         drop(view);
         let outcome = memory
             .commit_at_base(batch, metadata.revision)
@@ -1779,18 +1566,12 @@ impl WorkspaceController {
 
     /// Build a read-only checkpoint/resume context. This method never executes
     /// a planned or attempted external action.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn checkpoint_inspector(
         &self,
         checkpoint: mneme_core::RecordId,
     ) -> Result<CheckpointInspection, UiError> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.workspace_root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let mut workspace = open_workspace(&self.workspace_root)?;
         let metadata = ViewMetadata::capture(&workspace, &self.scope)?;
         let memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
@@ -1803,76 +1584,13 @@ impl WorkspaceController {
         }
         let (checkpoint_revision, episode_ids, verified_ids) =
             view.checkpoint_revision(checkpoint)?;
-        let goal = record
-            .payload
-            .get("goal")
-            .and_then(mneme_core::Value::as_string)
-            .unwrap_or("<unnamed task>")
-            .to_owned();
-        let state = record
-            .payload
-            .get("state")
-            .and_then(mneme_core::Value::as_symbol)
-            .map_or("unknown", |symbol| symbol.as_str())
-            .to_owned();
-        let note = record
-            .payload
-            .get("note")
-            .and_then(mneme_core::Value::as_string)
-            .map(str::to_owned);
+        let goal = checkpoint_goal(record);
+        let state = checkpoint_state(record);
+        let note = checkpoint_note(record);
         let verified_ids = verified_ids
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>();
-        let mut planned = Vec::with_capacity(episode_ids.len());
-        let mut attempts = Vec::with_capacity(episode_ids.len());
-        let mut observations = Vec::with_capacity(episode_ids.len());
-        let mut outcomes = Vec::with_capacity(episode_ids.len());
-        let mut other = Vec::with_capacity(episode_ids.len());
-        let mut unresolved_attempts = Vec::with_capacity(episode_ids.len());
-        for episode_id in episode_ids {
-            let episode = view.episode(episode_id)?;
-            if episode.record.scope != self.scope {
-                return Err(UiError::Denied);
-            }
-            if let Some(source) = episode.source
-                && let Ok(source_record) = view.record(source)
-                && source_record.scope != self.scope
-            {
-                return Err(UiError::Denied);
-            }
-            for related in &episode.related {
-                if let Ok(related_record) = view.record(*related)
-                    && related_record.scope != self.scope
-                {
-                    return Err(UiError::Denied);
-                }
-            }
-            let is_verified = verified_ids.contains(&episode_id);
-            let entry = CheckpointEpisode {
-                record: episode_id,
-                episode_type: episode.episode_type.name().to_owned(),
-                actor: episode.actor,
-                occurred: episode.occurred,
-                recorded: episode.record.recorded,
-                summary: episode.summary,
-                source: episode.source,
-                related: episode.related.into_iter().collect(),
-                verified: is_verified,
-            };
-            match episode.episode_type {
-                mneme_memory::EpisodeType::Intent => planned.push(entry),
-                mneme_memory::EpisodeType::Attempt => {
-                    if !is_verified {
-                        unresolved_attempts.push(episode_id);
-                    }
-                    attempts.push(entry);
-                }
-                mneme_memory::EpisodeType::Observation => observations.push(entry),
-                mneme_memory::EpisodeType::Outcome => outcomes.push(entry),
-                _ => other.push(entry),
-            }
-        }
-        unresolved_attempts.sort_by_key(|id| id.to_hex());
+        let episodes = checkpoint_episode_groups(&view, episode_ids, &verified_ids, &self.scope)?;
         let current_revision = view.revision();
         Ok(CheckpointInspection {
             metadata,
@@ -1883,13 +1601,13 @@ impl WorkspaceController {
             checkpoint_revision,
             current_revision,
             revision_changed: checkpoint_revision != current_revision,
-            planned,
-            attempts,
-            observations,
-            outcomes,
-            other,
+            planned: episodes.planned,
+            attempts: episodes.attempts,
+            observations: episodes.observations,
+            outcomes: episodes.outcomes,
+            other: episodes.other,
             verified_outcomes: verified_ids.into_iter().collect(),
-            unresolved_attempts,
+            unresolved_attempts: episodes.unresolved_attempts,
         })
     }
 
@@ -2114,12 +1832,42 @@ fn table_display(value: &mneme_core::Value) -> String {
         .map_or_else(|| mneme_core::text::render(value), str::to_owned)
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn build_table_page(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     query: &TableQuery,
 ) -> Result<TablePage, UiError> {
+    let (limit, filter) = validate_table_query(query)?;
+    let snapshot = workspace.snapshot()?;
+    let metadata = ViewMetadata::from_snapshot(&snapshot, scope);
+    let (property_names, documents_by_entity) = table_schema_data(&snapshot, scope);
+    let columns = table_columns(&property_names);
+    let mut rows = table_rows(&snapshot, scope, &property_names, &documents_by_entity);
+    if let Some(filter) = filter {
+        rows.retain(|row| {
+            row.label.to_lowercase().contains(&filter)
+                || row
+                    .cells
+                    .iter()
+                    .any(|cell| cell.display.to_lowercase().contains(&filter))
+        });
+    }
+    let total_matching = rows.len();
+    sort_table_rows(&mut rows, &columns, query.sort.as_ref())?;
+    let rows = rows.into_iter().skip(query.offset).take(limit).collect();
+    Ok(TablePage {
+        metadata,
+        columns,
+        rows,
+        total_matching,
+        offset: query.offset,
+        limit,
+        ordering: OrderingCoverage::LoadedPage,
+    })
+}
+
+fn validate_table_query(query: &TableQuery) -> Result<(usize, Option<String>), UiError> {
     if query.limit == 0 {
         return Err(UiError::State(
             "table page size must be positive".to_owned(),
@@ -2135,9 +1883,16 @@ fn build_table_page(
         Some(filter) if !filter.text.trim().is_empty() => Some(filter.text.to_lowercase()),
         _ => None,
     };
-    let snapshot = workspace.snapshot()?;
-    let metadata = ViewMetadata::from_snapshot(&snapshot, scope);
+    Ok((limit, filter))
+}
 
+fn table_schema_data(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+) -> (
+    std::collections::BTreeSet<String>,
+    std::collections::BTreeMap<mneme_core::RecordId, usize>,
+) {
     let mut property_names = std::collections::BTreeSet::new();
     let mut documents_by_entity = std::collections::BTreeMap::new();
     for record in snapshot
@@ -2167,7 +1922,10 @@ fn build_table_page(
             _ => {}
         }
     }
+    (property_names, documents_by_entity)
+}
 
+fn table_columns(property_names: &std::collections::BTreeSet<String>) -> Vec<TableColumn> {
     let mut columns = property_names
         .iter()
         .map(|name| TableColumn {
@@ -2181,100 +1939,118 @@ fn build_table_page(
         label: "Bound documents".to_owned(),
         kind: TableColumnKind::BoundDocuments,
     });
+    columns
+}
 
-    let mut rows = Vec::with_capacity(snapshot.records.len());
-    for record in snapshot
+fn table_rows(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    property_names: &std::collections::BTreeSet<String>,
+    documents_by_entity: &std::collections::BTreeMap<mneme_core::RecordId, usize>,
+) -> Vec<TableRow> {
+    snapshot
         .records
         .iter()
         .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
-    {
-        let label = record
-            .payload
-            .get("label")
-            .and_then(mneme_core::Value::as_string)
-            .unwrap_or("<unlabelled>")
-            .to_owned();
-        let properties = record
-            .payload
-            .get("properties")
-            .and_then(mneme_core::Value::as_dictionary)
-            .cloned()
-            .unwrap_or_default();
-        let mut cells = Vec::with_capacity(columns.len());
-        for name in &property_names {
-            let (display, typed, mapping, explanation) =
-                match properties.get(&mneme_core::Value::symbol(name.clone())) {
-                    Some(value) if editable_scalar(value) => (
-                        table_display(value),
-                        Some(value.clone()),
-                        Some(TableCellMapping {
-                            entity: record.record_id,
-                            property: name.clone(),
-                        }),
-                        None,
-                    ),
-                    Some(value) => (
-                        table_display(value),
-                        Some(value.clone()),
-                        None,
-                        Some(
-                            "unsupported typed property; inspect as data, not an editable string"
-                                .to_owned(),
-                        ),
-                    ),
-                    None => (
-                        String::new(),
-                        None,
-                        None,
-                        Some(
-                            "property is absent; add it through the property editor before editing"
-                                .to_owned(),
-                        ),
-                    ),
-                };
-            cells.push(TableCell {
-                column: format!("property:{name}"),
-                display,
-                typed,
-                mapping,
-                explanation,
-            });
-        }
-        let documents = documents_by_entity
+        .map(|record| table_entity_row(record, property_names, documents_by_entity))
+        .collect()
+}
+
+fn table_entity_row(
+    record: &mneme_core::RecordEnvelope,
+    property_names: &std::collections::BTreeSet<String>,
+    documents_by_entity: &std::collections::BTreeMap<mneme_core::RecordId, usize>,
+) -> TableRow {
+    let label = record
+        .payload
+        .get("label")
+        .and_then(mneme_core::Value::as_string)
+        .unwrap_or("<unlabelled>")
+        .to_owned();
+    let properties = record
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .cloned()
+        .unwrap_or_default();
+    let mut cells = property_names
+        .iter()
+        .map(|name| table_property_cell(record.record_id, name, &properties))
+        .collect::<Vec<_>>();
+    cells.push(table_document_cell(
+        documents_by_entity
             .get(&record.record_id)
             .copied()
-            .unwrap_or(0);
-        cells.push(TableCell {
-            column: "computed:bound-documents".to_owned(),
-            display: documents.to_string(),
-            typed: Some(mneme_core::Value::integer(
-                documents as i64,
-            )),
-            mapping: None,
-            explanation: Some(
-                "computed from document bindings; edit bound documents or authored entity properties"
-                    .to_owned(),
-            ),
-        });
-        rows.push(TableRow {
-            projection: ProjectionId(format!("component.{}", record.record_id)),
-            canonical: record.record_id,
-            label,
-            cells,
-        });
+            .unwrap_or(0),
+    ));
+    TableRow {
+        projection: ProjectionId(format!("component.{}", record.record_id)),
+        canonical: record.record_id,
+        label,
+        cells,
     }
+}
 
-    if let Some(filter) = filter {
-        rows.retain(|row| {
-            row.label.to_lowercase().contains(&filter)
-                || row
-                    .cells
-                    .iter()
-                    .any(|cell| cell.display.to_lowercase().contains(&filter))
-        });
+fn table_property_cell(
+    entity: mneme_core::RecordId,
+    name: &str,
+    properties: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+) -> TableCell {
+    let (display, typed, mapping, explanation) = match properties
+        .get(&mneme_core::Value::symbol(name.to_owned()))
+    {
+        Some(value) if editable_scalar(value) => (
+            table_display(value),
+            Some(value.clone()),
+            Some(TableCellMapping {
+                entity,
+                property: name.to_owned(),
+            }),
+            None,
+        ),
+        Some(value) => (
+            table_display(value),
+            Some(value.clone()),
+            None,
+            Some("unsupported typed property; inspect as data, not an editable string".to_owned()),
+        ),
+        None => (
+            String::new(),
+            None,
+            None,
+            Some(
+                "property is absent; add it through the property editor before editing".to_owned(),
+            ),
+        ),
+    };
+    TableCell {
+        column: format!("property:{name}"),
+        display,
+        typed,
+        mapping,
+        explanation,
     }
-    let total_matching = rows.len();
-    if let Some(sort) = &query.sort {
+}
+
+fn table_document_cell(documents: usize) -> TableCell {
+    TableCell {
+        column: "computed:bound-documents".to_owned(),
+        display: documents.to_string(),
+        typed: Some(mneme_core::Value::integer(documents as i64)),
+        mapping: None,
+        explanation: Some(
+            "computed from document bindings; edit bound documents or authored entity properties"
+                .to_owned(),
+        ),
+    }
+}
+
+fn sort_table_rows(
+    rows: &mut [TableRow],
+    columns: &[TableColumn],
+    sort: Option<&TableSort>,
+) -> Result<(), UiError> {
+    if let Some(sort) = sort {
         if !columns.iter().any(|column| column.id == sort.column) {
             return Err(UiError::State(format!(
                 "unknown table column {}",
@@ -2304,16 +2080,421 @@ fn build_table_page(
     } else {
         rows.sort_by_key(|left| left.canonical.to_hex());
     }
-    let rows = rows.into_iter().skip(query.offset).take(limit).collect();
-    Ok(TablePage {
+    Ok(())
+}
+
+fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, UiError> {
+    Ok(mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )?)
+}
+
+fn verify_working_draft(
+    root: &std::path::Path,
+    source: &str,
+    draft: &Draft,
+) -> Result<(), UiError> {
+    let working = root
+        .join("working")
+        .join(draft.path.trim_start_matches('/'));
+    if let Ok(existing) = std::fs::read(&working)
+        && existing != source.as_bytes()
+        && existing != draft.source.as_bytes()
+    {
+        return Err(UiError::Conflict(
+            "working file changed externally; draft retained".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn draft_import_request(
+    actor: &str,
+    scope: &mneme_core::ScopeId,
+    document: mneme_core::RecordId,
+    draft: &Draft,
+) -> mneme_doc::ImportRequest {
+    mneme_doc::ImportRequest {
+        actor: actor.to_owned(),
+        scope: scope.clone(),
+        base_revision: draft.base_revision,
+        idempotency_key: draft.idempotency_key.clone(),
+        document_id: Some(document),
+        path: draft.path.clone(),
+        title: draft.title.clone(),
+        policy: mneme_doc::DocumentPolicy {
+            allowed_roots: vec![String::new()],
+            max_depth: 8,
+            max_inputs: 64,
+            max_total_source_bytes: 4 * 1024 * 1024,
+            max_expanded_bytes: 8 * 1024 * 1024,
+            max_time_ms: 1_000,
+        },
+        render_config: mneme_doc::RenderConfig {
+            version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+            include_entity_metadata: true,
+            max_output_bytes: 8 * 1024 * 1024,
+            max_time_ms: 1_000,
+        },
+    }
+}
+
+fn checkpoint_goal(record: &mneme_core::RecordEnvelope) -> String {
+    record
+        .payload
+        .get("goal")
+        .and_then(mneme_core::Value::as_string)
+        .unwrap_or("<unnamed task>")
+        .to_owned()
+}
+
+fn checkpoint_state(record: &mneme_core::RecordEnvelope) -> String {
+    record
+        .payload
+        .get("state")
+        .and_then(mneme_core::Value::as_symbol)
+        .map_or("unknown", |symbol| symbol.as_str())
+        .to_owned()
+}
+
+fn checkpoint_note(record: &mneme_core::RecordEnvelope) -> Option<String> {
+    record
+        .payload
+        .get("note")
+        .and_then(mneme_core::Value::as_string)
+        .map(str::to_owned)
+}
+
+fn checkpoint_episode_groups(
+    view: &mneme_memory::MemoryView,
+    episode_ids: std::collections::BTreeSet<mneme_core::RecordId>,
+    verified_ids: &std::collections::BTreeSet<mneme_core::RecordId>,
+    scope: &mneme_core::ScopeId,
+) -> Result<CheckpointEpisodeGroups, UiError> {
+    let capacity = episode_ids.len();
+    let mut groups = CheckpointEpisodeGroups {
+        planned: Vec::with_capacity(capacity),
+        attempts: Vec::with_capacity(capacity),
+        observations: Vec::with_capacity(capacity),
+        outcomes: Vec::with_capacity(capacity),
+        other: Vec::with_capacity(capacity),
+        unresolved_attempts: Vec::with_capacity(capacity),
+    };
+    for episode_id in episode_ids {
+        let is_verified = verified_ids.contains(&episode_id);
+        let (episode_type, entry) = checkpoint_episode_entry(view, episode_id, scope, is_verified)?;
+        match episode_type {
+            mneme_memory::EpisodeType::Intent => groups.planned.push(entry),
+            mneme_memory::EpisodeType::Attempt => {
+                if !is_verified {
+                    groups.unresolved_attempts.push(episode_id);
+                }
+                groups.attempts.push(entry);
+            }
+            mneme_memory::EpisodeType::Observation => groups.observations.push(entry),
+            mneme_memory::EpisodeType::Outcome => groups.outcomes.push(entry),
+            _ => groups.other.push(entry),
+        }
+    }
+    groups.unresolved_attempts.sort_by_key(|id| id.to_hex());
+    Ok(groups)
+}
+
+fn checkpoint_episode_entry(
+    view: &mneme_memory::MemoryView,
+    episode_id: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
+    verified: bool,
+) -> Result<(mneme_memory::EpisodeType, CheckpointEpisode), UiError> {
+    let episode = view.episode(episode_id)?;
+    if episode.record.scope != *scope {
+        return Err(UiError::Denied);
+    }
+    if let Some(source) = episode.source
+        && let Ok(source_record) = view.record(source)
+        && source_record.scope != *scope
+    {
+        return Err(UiError::Denied);
+    }
+    for related in &episode.related {
+        if let Ok(related_record) = view.record(*related)
+            && related_record.scope != *scope
+        {
+            return Err(UiError::Denied);
+        }
+    }
+    let episode_type = episode.episode_type;
+    let entry = CheckpointEpisode {
+        record: episode_id,
+        episode_type: episode_type.name().to_owned(),
+        actor: episode.actor,
+        occurred: episode.occurred,
+        recorded: episode.record.recorded,
+        summary: episode.summary,
+        source: episode.source,
+        related: episode.related.into_iter().collect(),
+        verified,
+    };
+    Ok((episode_type, entry))
+}
+
+type ClaimEvidenceDetails = std::collections::BTreeMap<mneme_core::RecordId, (String, String)>;
+
+fn validate_current_proposal(
+    view: &mneme_memory::MemoryView,
+    claim: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
+    explanation: &mneme_memory::Explanation,
+) -> Result<mneme_memory::AssertionView, UiError> {
+    let current = view.assertion(claim)?;
+    if current.record.scope != *scope {
+        return Err(UiError::Denied);
+    }
+    if current.lifecycle != mneme_core::Lifecycle::Proposed {
+        return Err(UiError::Conflict(
+            "proposal is no longer proposed; reopen the current claim".to_owned(),
+        ));
+    }
+    if current.record.revision_id != explanation.assertion.record.revision_id {
+        return Err(UiError::Conflict(
+            "proposal revision changed; reopen the proposal".to_owned(),
+        ));
+    }
+    Ok(current)
+}
+
+#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)] // parameter groups mirror one cohesive context
+fn proposal_decision_batch(
+    metadata: &ViewMetadata,
+    accept: bool,
+    rationale: &str,
+    actor: &str,
+    scope: &mneme_core::ScopeId,
+    claim: mneme_core::RecordId,
+    current: &mneme_core::RecordEnvelope,
+) -> mneme_memory::MemoryBatch {
+    let action = if accept { "accept" } else { "reject" };
+    let rationale = if rationale.trim().is_empty() {
+        if accept {
+            "accepted from the desktop proposal view"
+        } else {
+            "rejected from the desktop proposal view"
+        }
+    } else {
+        rationale.trim()
+    };
+    let seed = format!("{action}:{claim}:{}:{actor}", metadata.revision);
+    let decision_id = derived_record_id(&format!("proposal-decision:{seed}"));
+    let decision_revision = derived_revision_id(&format!("proposal-decision-rev:{seed}"));
+    let revised_revision = derived_revision_id(&format!("proposal-revised-rev:{seed}"));
+    let (decision_kind, lifecycle, outcome) = if accept {
+        (
+            mneme_memory::DecisionKind::Acceptance,
+            mneme_core::Lifecycle::Accepted,
+            "accepted",
+        )
+    } else {
+        (
+            mneme_memory::DecisionKind::Retraction,
+            mneme_core::Lifecycle::Retracted,
+            "retracted",
+        )
+    };
+    let decision = mneme_memory::build_decision(
+        decision_id,
+        decision_revision,
+        scope,
+        decision_kind,
+        claim,
+        actor,
+        "desktop-ui/v1",
+        metadata.revision,
+        outcome,
+        rationale,
+        &[],
+        &[],
+    );
+    let revised = mneme_memory::build_assertion_revision(
+        current,
+        revised_revision,
+        lifecycle,
+        mneme_core::Reference::local(decision_id, mneme_core::RecordKind::Decision),
+        None,
+    );
+    mneme_memory::MemoryBatch {
+        actor: actor.to_owned(),
+        scope: scope.clone(),
+        idempotency_key: format!("ui-proposal-{action}-{claim}-{}", metadata.revision),
+        records: vec![decision, revised],
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+    }
+}
+
+fn inspect_claim_view(
+    view: &mneme_memory::MemoryView,
+    claim: mneme_core::RecordId,
+    scope: &mneme_core::ScopeId,
+    metadata: ViewMetadata,
+    suppressions: &[mneme_store::RetentionSuppression],
+) -> Result<ClaimInspector, UiError> {
+    let assertion = match view.assertion(claim) {
+        Ok(assertion) => assertion,
+        Err(error) => {
+            if let Some(reason) = suppression_reason(suppressions, claim) {
+                return Ok(ClaimInspector::Unavailable {
+                    metadata,
+                    target: claim,
+                    reason,
+                });
+            }
+            return Err(error.into());
+        }
+    };
+    if assertion.record.scope != *scope {
+        return Err(UiError::Denied);
+    }
+    let details = match claim_evidence_details(view, &assertion, scope, &metadata, suppressions)? {
+        Ok(details) => details,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    let explanation = view.explain(
+        claim,
+        mneme_memory::Policy {
+            max_explanation_nodes: INSPECTOR_MAX_NODES,
+            max_excerpt_bytes: INSPECTOR_MAX_EXCERPT_BYTES,
+        },
+    )?;
+    validate_claim_explanation(view, &explanation, scope)?;
+    let (evidence, ancestry_roots) = claim_explanation_evidence(&explanation, &details);
+    Ok(ClaimInspector::Available {
         metadata,
-        columns,
-        rows,
-        total_matching,
-        offset: query.offset,
-        limit,
-        ordering: OrderingCoverage::LoadedPage,
+        explanation: Box::new(explanation),
+        evidence,
+        ancestry_roots,
     })
+}
+
+fn claim_evidence_details(
+    view: &mneme_memory::MemoryView,
+    assertion: &mneme_memory::AssertionView,
+    scope: &mneme_core::ScopeId,
+    metadata: &ViewMetadata,
+    suppressions: &[mneme_store::RetentionSuppression],
+) -> Result<Result<ClaimEvidenceDetails, ClaimInspector>, UiError> {
+    let mut details = ClaimEvidenceDetails::new();
+    let max_details = assertion.evidence.len();
+    for evidence_id in &assertion.evidence {
+        if details.len() >= max_details {
+            break;
+        }
+        let evidence = match view.evidence(*evidence_id) {
+            Ok(evidence) => evidence,
+            Err(error) => {
+                if let Some(reason) = suppression_reason(suppressions, *evidence_id) {
+                    return Ok(Err(ClaimInspector::Unavailable {
+                        metadata: metadata.clone(),
+                        target: *evidence_id,
+                        reason,
+                    }));
+                }
+                return Err(error.into());
+            }
+        };
+        if evidence.record.scope != *scope {
+            return Err(UiError::Denied);
+        }
+        let source = match view.evidence_source(&evidence) {
+            Ok(source) => source,
+            Err(error) => {
+                if let Some(reason) = suppression_reason(suppressions, evidence.source) {
+                    return Ok(Err(ClaimInspector::Unavailable {
+                        metadata: metadata.clone(),
+                        target: evidence.source,
+                        reason,
+                    }));
+                }
+                return Err(error.into());
+            }
+        };
+        if source.record.scope != *scope {
+            return Err(UiError::Denied);
+        }
+        details.insert(
+            *evidence_id,
+            (
+                match evidence.relation {
+                    mneme_memory::SupportRelation::Supports => "supports",
+                    mneme_memory::SupportRelation::Challenges => "challenges",
+                }
+                .to_owned(),
+                evidence.origin.symbol().to_owned(),
+            ),
+        );
+    }
+    Ok(Ok(details))
+}
+
+fn validate_claim_explanation(
+    view: &mneme_memory::MemoryView,
+    explanation: &mneme_memory::Explanation,
+    scope: &mneme_core::ScopeId,
+) -> Result<(), UiError> {
+    for decision in &explanation.decisions {
+        if decision.record.scope != *scope {
+            return Err(UiError::Denied);
+        }
+    }
+    for derivation in &explanation.derivations {
+        if view.derivation(derivation.derivation)?.record.scope != *scope {
+            return Err(UiError::Denied);
+        }
+    }
+    for (source, _) in &explanation.corroboration.roots {
+        if let Ok(record) = view.record(*source)
+            && record.scope != *scope
+        {
+            return Err(UiError::Denied);
+        }
+    }
+    Ok(())
+}
+
+fn claim_explanation_evidence(
+    explanation: &mneme_memory::Explanation,
+    details: &ClaimEvidenceDetails,
+) -> (
+    Vec<ClaimEvidence>,
+    Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
+) {
+    let evidence = explanation
+        .evidence
+        .iter()
+        .map(|item| {
+            let (relation, origin) = details
+                .get(&item.evidence)
+                .cloned()
+                .unwrap_or_else(|| ("unknown".to_owned(), "unknown".to_owned()));
+            ClaimEvidence {
+                evidence: item.evidence,
+                relation,
+                origin,
+                explanation: item.clone(),
+            }
+        })
+        .collect();
+    let ancestry_roots = explanation
+        .evidence
+        .iter()
+        .flat_map(|item| item.ancestry_roots.iter().copied())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    (evidence, ancestry_roots)
 }
 
 fn suppression_reason(
@@ -2380,20 +2561,13 @@ fn entity_property_controls(record: &mneme_core::RecordEnvelope) -> Vec<Property
         .unwrap_or_default()
 }
 
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn build_graph_page(
     workspace: &mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     query: &GraphQuery,
 ) -> Result<GraphPage, UiError> {
-    if query.max_nodes == 0 {
-        return Err(UiError::State(
-            "graph node limit must be positive".to_owned(),
-        ));
-    }
-    let max_nodes = query.max_nodes.min(GRAPH_MAX_NODES);
-    let max_edges = query.max_edges.min(GRAPH_MAX_EDGES);
-    let max_depth = query.max_depth.min(GRAPH_MAX_DEPTH);
+    let (max_nodes, max_edges, max_depth) = graph_limits(query)?;
     let snapshot = workspace.snapshot()?;
     let root = snapshot
         .records
@@ -2415,19 +2589,84 @@ fn build_graph_page(
         .filter(|record| record.scope == *scope && record.kind == mneme_core::RecordKind::Entity)
         .map(|record| (record.record_id, record))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let indexes = graph_record_indexes(&snapshot, scope);
+    let (relations, adjacency, ignored_non_entity_relations) =
+        graph_relations(&snapshot, scope, &entities);
+    let walk = walk_graph(
+        root.record_id,
+        &relations,
+        &adjacency,
+        max_nodes,
+        max_edges,
+        max_depth,
+    );
+    let mut nodes = graph_nodes(&walk, &entities, &indexes)?;
+    nodes.sort_by_key(|node| node.canonical.to_hex());
+    let mut edges = walk.edges.into_values().collect::<Vec<_>>();
+    edges.sort_by_key(|edge| edge.canonical.to_hex());
+    Ok(GraphPage {
+        metadata,
+        nodes,
+        edges,
+        max_nodes,
+        max_edges,
+        max_depth,
+        coverage: GraphCoverage {
+            node_limit_reached: walk.node_limit_reached,
+            edge_limit_reached: walk.edge_limit_reached,
+            depth_limit_reached: walk.depth_limit_reached,
+            ignored_non_entity_relations,
+        },
+    })
+}
 
-    let mut documents_by_entity: std::collections::BTreeMap<
-        mneme_core::RecordId,
-        Vec<mneme_core::RecordId>,
-    > = std::collections::BTreeMap::new();
-    let mut assertions_by_subject: std::collections::BTreeMap<
-        mneme_core::RecordId,
-        Vec<mneme_core::RecordId>,
-    > = std::collections::BTreeMap::new();
-    let mut evidence_by_assertion: std::collections::BTreeMap<
-        mneme_core::RecordId,
-        Vec<mneme_core::RecordId>,
-    > = std::collections::BTreeMap::new();
+fn graph_limits(query: &GraphQuery) -> Result<(usize, usize, usize), UiError> {
+    if query.max_nodes == 0 {
+        return Err(UiError::State(
+            "graph node limit must be positive".to_owned(),
+        ));
+    }
+    Ok((
+        query.max_nodes.min(GRAPH_MAX_NODES),
+        query.max_edges.min(GRAPH_MAX_EDGES),
+        query.max_depth.min(GRAPH_MAX_DEPTH),
+    ))
+}
+
+struct GraphRecordIndexes {
+    documents_by_entity:
+        std::collections::BTreeMap<mneme_core::RecordId, Vec<mneme_core::RecordId>>,
+    assertions_by_subject:
+        std::collections::BTreeMap<mneme_core::RecordId, Vec<mneme_core::RecordId>>,
+    evidence_by_assertion:
+        std::collections::BTreeMap<mneme_core::RecordId, Vec<mneme_core::RecordId>>,
+}
+
+type GraphRelation = (
+    mneme_core::RecordEnvelope,
+    mneme_core::RecordId,
+    mneme_core::RecordId,
+);
+type GraphAdjacency = std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>>;
+
+struct GraphWalk {
+    included: std::collections::BTreeSet<mneme_core::RecordId>,
+    depths: std::collections::BTreeMap<mneme_core::RecordId, usize>,
+    edges: std::collections::HashMap<mneme_core::RecordId, GraphEdge>,
+    node_limit_reached: bool,
+    edge_limit_reached: bool,
+    depth_limit_reached: bool,
+}
+
+fn graph_record_indexes(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+) -> GraphRecordIndexes {
+    let mut indexes = GraphRecordIndexes {
+        documents_by_entity: std::collections::BTreeMap::new(),
+        assertions_by_subject: std::collections::BTreeMap::new(),
+        evidence_by_assertion: std::collections::BTreeMap::new(),
+    };
     for record in snapshot
         .records
         .iter()
@@ -2438,7 +2677,8 @@ fn build_graph_page(
                 if let Ok(document) = mneme_doc::DocumentView::parse(record.clone())
                     && let Some(entity) = document.entity
                 {
-                    documents_by_entity
+                    indexes
+                        .documents_by_entity
                         .entry(entity)
                         .or_default()
                         .push(record.record_id);
@@ -2446,7 +2686,8 @@ fn build_graph_page(
             }
             mneme_core::RecordKind::Assertion => {
                 if let Some(subject) = record.payload.get("subject").and_then(reference_target) {
-                    assertions_by_subject
+                    indexes
+                        .assertions_by_subject
                         .entry(subject)
                         .or_default()
                         .push(record.record_id);
@@ -2455,7 +2696,8 @@ fn build_graph_page(
             mneme_core::RecordKind::Evidence => {
                 if let Some(assertion) = record.payload.get("assertion").and_then(reference_target)
                 {
-                    evidence_by_assertion
+                    indexes
+                        .evidence_by_assertion
                         .entry(assertion)
                         .or_default()
                         .push(record.record_id);
@@ -2464,11 +2706,17 @@ fn build_graph_page(
             _ => {}
         }
     }
+    indexes
+}
 
+fn graph_relations(
+    snapshot: &mneme_store::Snapshot,
+    scope: &mneme_core::ScopeId,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope>,
+) -> (Vec<GraphRelation>, GraphAdjacency, usize) {
     let mut relations = Vec::with_capacity(snapshot.records.len());
-    let mut adjacency: std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    let mut ignored_non_entity_relations = 0;
+    let mut adjacency = GraphAdjacency::new();
+    let mut ignored = 0;
     for record in snapshot
         .records
         .iter()
@@ -2477,11 +2725,11 @@ fn build_graph_page(
         let from = record.payload.get("from").and_then(reference_target);
         let to = record.payload.get("to").and_then(reference_target);
         let (Some(from), Some(to)) = (from, to) else {
-            ignored_non_entity_relations += 1;
+            ignored += 1;
             continue;
         };
         if !entities.contains_key(&from) || !entities.contains_key(&to) {
-            ignored_non_entity_relations += 1;
+            ignored += 1;
             continue;
         }
         let index = relations.len();
@@ -2489,93 +2737,146 @@ fn build_graph_page(
         adjacency.entry(from).or_default().push(index);
         adjacency.entry(to).or_default().push(index);
     }
+    (relations, adjacency, ignored)
+}
 
-    let mut included = std::collections::BTreeSet::from([root.record_id]);
-    let mut depths = std::collections::BTreeMap::from([(root.record_id, 0usize)]);
-    let mut queue = std::collections::VecDeque::from([(root.record_id, 0usize)]);
-    let mut edges: std::collections::HashMap<mneme_core::RecordId, GraphEdge> =
-        std::collections::HashMap::with_capacity(max_edges);
-    let mut is_node_limit_reached = false;
-    let mut is_edge_limit_reached = false;
-    let mut is_depth_limit_reached = false;
+#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)] // parameter groups mirror one cohesive context
+fn walk_graph(
+    root: mneme_core::RecordId,
+    relations: &[GraphRelation],
+    adjacency: &GraphAdjacency,
+    max_nodes: usize,
+    max_edges: usize,
+    max_depth: usize,
+) -> GraphWalk {
+    let mut walk = GraphWalk {
+        included: std::collections::BTreeSet::from([root]),
+        depths: std::collections::BTreeMap::from([(root, 0usize)]),
+        edges: std::collections::HashMap::with_capacity(max_edges),
+        node_limit_reached: false,
+        edge_limit_reached: false,
+        depth_limit_reached: false,
+    };
+    let mut queue = std::collections::VecDeque::from([(root, 0usize)]);
     while let Some((node, depth)) = queue.pop_front() {
         let Some(indices) = adjacency.get(&node) else {
             continue;
         };
         for index in indices {
-            let (relation, from, to) = &relations[*index];
-            if edges.contains_key(&relation.record_id) {
-                continue;
-            }
-            let other = if *from == node { *to } else { *from };
-            if edges.len() >= max_edges {
-                is_edge_limit_reached = true;
-                continue;
-            }
-            if !included.contains(&other) {
-                if depth >= max_depth {
-                    is_depth_limit_reached = true;
-                    continue;
-                }
-                if included.len() >= max_nodes {
-                    is_node_limit_reached = true;
-                    continue;
-                }
-                included.insert(other);
-                depths.insert(other, depth + 1);
-                queue.push_back((other, depth + 1));
-            }
-            let relation_type = relation
-                .payload
-                .get("relation-type")
-                .and_then(mneme_core::Value::as_symbol)
-                .map_or("<untyped>", |symbol| symbol.as_str())
-                .to_owned();
-            let properties = relation
-                .payload
-                .get("properties")
-                .cloned()
-                .unwrap_or_else(|| mneme_core::Value::dictionary([]));
-            if edges.len() >= max_edges {
-                is_edge_limit_reached = true;
-                continue;
-            }
-            edges.insert(
-                relation.record_id,
-                GraphEdge {
-                    projection: ProjectionId(format!("edge.{}", relation.record_id)),
-                    canonical: relation.record_id,
-                    from: *from,
-                    to: *to,
-                    provenance: GraphEdgeProvenance {
-                        relation: relation.record_id,
-                        revision: relation.revision_id,
-                        recorded: relation.recorded,
-                        scope: relation.scope.clone(),
-                        relation_type,
-                        properties,
-                        explanation: format!(
-                            "canonical relation record {} at revision {}; this is available edge provenance, not a derived-rule claim",
-                            relation.record_id, relation.revision_id
-                        ),
-                    },
-                },
+            visit_graph_relation(
+                &mut walk, node, depth, *index, relations, &mut queue, max_nodes, max_edges,
+                max_depth,
             );
         }
     }
+    walk
+}
 
-    let mut nodes = included
-        .into_iter()
+#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)] // parameter groups mirror one cohesive context
+fn visit_graph_relation(
+    walk: &mut GraphWalk,
+    node: mneme_core::RecordId,
+    depth: usize,
+    index: usize,
+    relations: &[GraphRelation],
+    queue: &mut std::collections::VecDeque<(mneme_core::RecordId, usize)>,
+    max_nodes: usize,
+    max_edges: usize,
+    max_depth: usize,
+) {
+    let (relation, from, to) = &relations[index];
+    if walk.edges.contains_key(&relation.record_id) {
+        return;
+    }
+    let other = if *from == node { *to } else { *from };
+    if walk.edges.len() >= max_edges {
+        walk.edge_limit_reached = true;
+        return;
+    }
+    if !walk.included.contains(&other) {
+        if depth >= max_depth {
+            walk.depth_limit_reached = true;
+            return;
+        }
+        if walk.included.len() >= max_nodes {
+            walk.node_limit_reached = true;
+            return;
+        }
+        walk.included.insert(other);
+        walk.depths.insert(other, depth + 1);
+        queue.push_back((other, depth + 1));
+    }
+    add_graph_edge(walk, relation, *from, *to, max_edges);
+}
+
+fn add_graph_edge(
+    walk: &mut GraphWalk,
+    relation: &mneme_core::RecordEnvelope,
+    from: mneme_core::RecordId,
+    to: mneme_core::RecordId,
+    max_edges: usize,
+) {
+    let relation_type = relation
+        .payload
+        .get("relation-type")
+        .and_then(mneme_core::Value::as_symbol)
+        .map_or("<untyped>", |symbol| symbol.as_str())
+        .to_owned();
+    let properties = relation
+        .payload
+        .get("properties")
+        .cloned()
+        .unwrap_or_else(|| mneme_core::Value::dictionary([]));
+    if walk.edges.len() >= max_edges {
+        walk.edge_limit_reached = true;
+        return;
+    }
+    walk.edges.insert(
+        relation.record_id,
+        GraphEdge {
+            projection: ProjectionId(format!("edge.{}", relation.record_id)),
+            canonical: relation.record_id,
+            from,
+            to,
+            provenance: GraphEdgeProvenance {
+                relation: relation.record_id,
+                revision: relation.revision_id,
+                recorded: relation.recorded,
+                scope: relation.scope.clone(),
+                relation_type,
+                properties,
+                explanation: format!(
+                    "canonical relation record {} at revision {}; this is available edge provenance, not a derived-rule claim",
+                    relation.record_id, relation.revision_id
+                ),
+            },
+        },
+    );
+}
+
+fn graph_nodes(
+    walk: &GraphWalk,
+    entities: &std::collections::BTreeMap<mneme_core::RecordId, &mneme_core::RecordEnvelope>,
+    indexes: &GraphRecordIndexes,
+) -> Result<Vec<GraphNode>, UiError> {
+    walk.included
+        .iter()
+        .copied()
         .map(|id| {
             let record = entities
                 .get(&id)
                 .copied()
                 .ok_or(mneme_doc::DocumentError::Missing(id))?;
-            let assertions = assertions_by_subject.get(&id).cloned().unwrap_or_default();
+            let assertions = indexes
+                .assertions_by_subject
+                .get(&id)
+                .cloned()
+                .unwrap_or_default();
             let evidence = assertions
                 .iter()
                 .flat_map(|assertion| {
-                    evidence_by_assertion
+                    indexes
+                        .evidence_by_assertion
                         .get(assertion)
                         .cloned()
                         .unwrap_or_default()
@@ -2592,31 +2893,18 @@ fn build_graph_page(
                     .and_then(mneme_core::Value::as_string)
                     .unwrap_or("<unlabelled>")
                     .to_owned(),
-                depth: depths.get(&id).copied().unwrap_or(0),
+                depth: walk.depths.get(&id).copied().unwrap_or(0),
                 properties: entity_property_controls(record),
-                documents: documents_by_entity.get(&id).cloned().unwrap_or_default(),
+                documents: indexes
+                    .documents_by_entity
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default(),
                 assertions,
                 evidence,
             })
         })
-        .collect::<Result<Vec<_>, UiError>>()?;
-    nodes.sort_by_key(|node| node.canonical.to_hex());
-    let mut edges = edges.into_values().collect::<Vec<_>>();
-    edges.sort_by_key(|edge| edge.canonical.to_hex());
-    Ok(GraphPage {
-        metadata,
-        nodes,
-        edges,
-        max_nodes,
-        max_edges,
-        max_depth,
-        coverage: GraphCoverage {
-            node_limit_reached: is_node_limit_reached,
-            edge_limit_reached: is_edge_limit_reached,
-            depth_limit_reached: is_depth_limit_reached,
-            ignored_non_entity_relations,
-        },
-    })
+        .collect()
 }
 
 fn source_snippets(source: &str) -> Vec<String> {

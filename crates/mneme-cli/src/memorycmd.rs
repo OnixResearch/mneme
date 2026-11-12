@@ -1,7 +1,7 @@
 //! Memory inspection commands: explanations, beliefs, conflicts, and lineage.
 
 /// Execute one memory inspection command.
-#[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         crate::MemoryCmd::Explain {
@@ -9,124 +9,25 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             assertion,
             max_nodes,
             max_excerpt_bytes,
-        } => {
-            let mut workspace = open(&root)?;
-            let memory = mneme_memory::Memory::new(&mut workspace);
-            let assertion = parse_record(&assertion)?;
-            let explanation = memory
-                .explain(
-                    assertion,
-                    mneme_memory::Policy {
-                        max_explanation_nodes: max_nodes,
-                        max_excerpt_bytes,
-                    },
-                )
-                .map_err(memory_error)?;
-            print(&serde_json::json!({
-                "workspaceRevision": explanation.workspace_revision.to_hex(),
-                "assertion": assertion_json(&explanation.assertion),
-                "decisions": explanation.decisions.iter().map(|decision| serde_json::json!({
-                    "recordId": decision.record.record_id.to_hex(),
-                    "kind": decision.decision_kind.name(),
-                    "actor": decision.actor,
-                    "policy": decision.policy,
-                    "outcome": decision.outcome,
-                    "rationale": decision.rationale,
-                    "inputRevision": decision.input_revision.to_hex(),
-                })).collect::<Vec<_>>(),
-                "evidence": explanation.evidence.iter().map(evidence_json).collect::<Vec<_>>(),
-                "derivations": explanation.derivations.iter().map(|alternative| serde_json::json!({
-                    "recordId": alternative.derivation.to_hex(),
-                    "ruleId": alternative.rule_id,
-                    "ruleVersion": alternative.rule_version,
-                    "eligible": alternative.eligible,
-                    "reasons": alternative.reasons,
-                })).collect::<Vec<_>>(),
-                "corroboration": corroboration_json(&explanation.corroboration),
-                "truncated": explanation.truncated,
-            }))
-        }
+        } => run_explain(root, assertion, max_nodes, max_excerpt_bytes),
         crate::MemoryCmd::Beliefs {
             root,
             scope,
             at,
             include_hypothetical,
             include_disputed,
-        } => {
-            let mut workspace = open(&root)?;
-            let view = belief_view(
-                &scope,
-                &at,
-                BeliefFilter {
-                    include_hypothetical,
-                    include_disputed,
-                },
-            )?;
-            let memory = mneme_memory::Memory::new(&mut workspace);
-            let beliefs = memory.beliefs(&view).map_err(memory_error)?;
-            print(&serde_json::json!({
-                "revision": view_revision(&memory)?,
-                "scope": view.scope.to_string(),
-                "at": view.at.to_rfc3339(),
-                "beliefs": beliefs.iter().map(assertion_json).collect::<Vec<_>>(),
-            }))
-        }
-        crate::MemoryCmd::Conflicts { root, scope, at } => {
-            let mut workspace = open(&root)?;
-            let view = belief_view(
-                &scope,
-                &at,
-                BeliefFilter {
-                    include_hypothetical: false,
-                    include_disputed: true,
-                },
-            )?;
-            let memory = mneme_memory::Memory::new(&mut workspace);
-            let conflicts = memory.conflicts(&view).map_err(memory_error)?;
-            print(&serde_json::json!({
-                "conflicts": conflicts.iter().map(|conflict| serde_json::json!({
-                    "subject": conflict.subject.to_hex(),
-                    "predicate": conflict.predicate,
-                    "assertions": conflict.assertions.iter().map(assertion_json).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
-            }))
-        }
-        crate::MemoryCmd::Corroboration { root, assertion } => {
-            let mut workspace = open(&root)?;
-            let assertion = parse_record(&assertion)?;
-            let memory = mneme_memory::Memory::new(&mut workspace);
-            let corroboration = memory
-                .view()
-                .map_err(memory_error)?
-                .corroboration(assertion)
-                .map_err(memory_error)?;
-            print(&corroboration_json(&corroboration))
-        }
-        crate::MemoryCmd::Revisions { root, record } => {
-            let mut workspace = open(&root)?;
-            let record = parse_record(&record)?;
-            let memory = mneme_memory::Memory::new(&mut workspace);
-            let revisions = memory.revisions(record).map_err(memory_error)?;
-            let mut entries = Vec::with_capacity(revisions.len());
-            for envelope in revisions {
-                let entry = match mneme_memory::AssertionView::parse(envelope.clone()) {
-                    Ok(assertion) => serde_json::json!({
-                        "revisionId": envelope.revision_id.to_hex(),
-                        "kind": envelope.kind.symbol(),
-                        "lifecycle": assertion.lifecycle.symbol(),
-                        "value": mneme_core::encode_value(&assertion.value),
-                        "fullDigest": envelope.full_digest().to_hex(),
-                    }),
-                    Err(_) => serde_json::json!({
-                        "revisionId": envelope.revision_id.to_hex(),
-                        "kind": envelope.kind.symbol(),
-                        "fullDigest": envelope.full_digest().to_hex(),
-                    }),
-                };
-                entries.push(entry);
-            }
-            print(&serde_json::json!(entries))
-        }
+        } => run_beliefs(
+            root,
+            scope,
+            at,
+            BeliefInclude {
+                hypothetical: include_hypothetical,
+                disputed: include_disputed,
+            },
+        ),
+        crate::MemoryCmd::Conflicts { root, scope, at } => run_conflicts(root, scope, at),
+        crate::MemoryCmd::Corroboration { root, assertion } => run_corroboration(root, assertion),
+        crate::MemoryCmd::Revisions { root, record } => run_revisions(root, record),
         crate::MemoryCmd::Retain {
             root,
             operation,
@@ -138,79 +39,286 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             digest,
             effective,
             dry_run,
-        } => {
-            let mut workspace = open(&root)?;
-            let operation = parse_operation(&operation)?;
-            let scope = parse_scope(&scope)?;
-            let selector = parse_selector(operation, source, assertion, digest)?;
-            let effective = effective
-                .map(|text| mneme_core::Timestamp::parse(&text))
-                .transpose()
-                .map_err(|message| crate::CliError::Message(message.to_owned()))?;
-            let request = mneme_retention::RetentionRequest {
-                actor,
-                scope,
-                base_revision: workspace.current_revision().map_err(store_error)?,
-                idempotency_key,
-                operation,
-                selector,
-                effective,
-                policy: mneme_retention::RetentionPolicy {
-                    version: mneme_retention::POLICY_VERSION.to_owned(),
-                    retain_assertion_after_prune: true,
-                    block_content_replay: true,
-                    retain_withdrawn_evidence_metadata: true,
-                },
-            };
-            let mut retention = mneme_retention::Retention::new(&mut workspace);
-            if dry_run {
-                let plan = retention.plan(request).map_err(retention_error)?;
-                print(&plan_json(&plan))
-            } else {
-                let result = retention.execute(request).map_err(retention_error)?;
-                print(&result_json(&result))
-            }
-        }
+        } => run_retain(RetentionArgs {
+            root,
+            operation,
+            scope,
+            actor,
+            idempotency_key,
+            source,
+            assertion,
+            digest,
+            effective,
+            dry_run,
+        }),
         crate::MemoryCmd::RetentionStatus { root, operation } => {
-            let workspace = open(&root)?;
-            let operation = workspace
-                .retention_operation(&operation)
-                .map_err(store_error)?
-                .ok_or_else(|| {
-                    crate::CliError::Message("retention operation is missing".to_owned())
-                })?;
-            let locations = workspace
-                .retention_locations(&operation.operation_id)
-                .map_err(store_error)?;
-            print(&serde_json::json!({
-                "operationId": operation.operation_id,
-                "operationKind": operation.operation_kind,
-                "state": operation.state.as_str(),
-                "generation": operation.generation,
-                "logicalWithdrawal": true,
-                "locations": locations.iter().map(location_json).collect::<Vec<_>>(),
-                "retainedMetadata": operation.retained_metadata,
-            }))
+            run_retention_status(root, operation)
         }
         crate::MemoryCmd::RetentionResume { root, operation } => {
-            let mut workspace = open(&root)?;
-            let mut retention = mneme_retention::Retention::new(&mut workspace);
-            let result = retention.resume(&operation).map_err(retention_error)?;
-            print(&result_json(&result))
+            run_retention_resume(root, operation)
         }
         crate::MemoryCmd::RetentionCancel { root, operation } => {
-            let mut workspace = open(&root)?;
-            let mut retention = mneme_retention::Retention::new(&mut workspace);
-            let result = retention.cancel(&operation).map_err(retention_error)?;
-            print(&result_json(&result))
+            run_retention_cancel(root, operation)
         }
         crate::MemoryCmd::RetentionAudit { root, operation } => {
-            let mut workspace = open(&root)?;
-            let retention = mneme_retention::Retention::new(&mut workspace);
-            let audit = retention.audit(&operation).map_err(retention_error)?;
-            print(&audit_json(&audit))
+            run_retention_audit(root, operation)
         }
     }
+}
+
+fn run_explain(
+    root: std::path::PathBuf,
+    assertion: String,
+    max_nodes: usize,
+    max_excerpt_bytes: usize,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let memory = mneme_memory::Memory::new(&mut workspace);
+    let assertion = parse_record(&assertion)?;
+    let explanation = memory
+        .explain(
+            assertion,
+            mneme_memory::Policy {
+                max_explanation_nodes: max_nodes,
+                max_excerpt_bytes,
+            },
+        )
+        .map_err(memory_error)?;
+    print(&serde_json::json!({
+        "workspaceRevision": explanation.workspace_revision.to_hex(),
+        "assertion": assertion_json(&explanation.assertion),
+        "decisions": explanation.decisions.iter().map(|decision| serde_json::json!({
+            "recordId": decision.record.record_id.to_hex(),
+            "kind": decision.decision_kind.name(),
+            "actor": decision.actor,
+            "policy": decision.policy,
+            "outcome": decision.outcome,
+            "rationale": decision.rationale,
+            "inputRevision": decision.input_revision.to_hex(),
+        })).collect::<Vec<_>>(),
+        "evidence": explanation.evidence.iter().map(evidence_json).collect::<Vec<_>>(),
+        "derivations": explanation.derivations.iter().map(|alternative| serde_json::json!({
+            "recordId": alternative.derivation.to_hex(),
+            "ruleId": alternative.rule_id,
+            "ruleVersion": alternative.rule_version,
+            "eligible": alternative.eligible,
+            "reasons": alternative.reasons,
+        })).collect::<Vec<_>>(),
+        "corroboration": corroboration_json(&explanation.corroboration),
+        "truncated": explanation.truncated,
+    }))
+}
+
+#[derive(Clone, Copy)]
+struct BeliefInclude {
+    hypothetical: bool,
+    disputed: bool,
+}
+
+fn run_beliefs(
+    root: std::path::PathBuf,
+    scope: String,
+    at: String,
+    include: BeliefInclude,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let view = belief_view(
+        &scope,
+        &at,
+        BeliefFilter {
+            include_hypothetical: include.hypothetical,
+            include_disputed: include.disputed,
+        },
+    )?;
+    let memory = mneme_memory::Memory::new(&mut workspace);
+    let beliefs = memory.beliefs(&view).map_err(memory_error)?;
+    print(&serde_json::json!({
+        "revision": view_revision(&memory)?,
+        "scope": view.scope.to_string(),
+        "at": view.at.to_rfc3339(),
+        "beliefs": beliefs.iter().map(assertion_json).collect::<Vec<_>>(),
+    }))
+}
+
+fn run_conflicts(
+    root: std::path::PathBuf,
+    scope: String,
+    at: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let view = belief_view(
+        &scope,
+        &at,
+        BeliefFilter {
+            include_hypothetical: false,
+            include_disputed: true,
+        },
+    )?;
+    let memory = mneme_memory::Memory::new(&mut workspace);
+    let conflicts = memory.conflicts(&view).map_err(memory_error)?;
+    print(&serde_json::json!({
+        "conflicts": conflicts.iter().map(|conflict| serde_json::json!({
+            "subject": conflict.subject.to_hex(),
+            "predicate": conflict.predicate,
+            "assertions": conflict.assertions.iter().map(assertion_json).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+fn run_corroboration(
+    root: std::path::PathBuf,
+    assertion: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let assertion = parse_record(&assertion)?;
+    let memory = mneme_memory::Memory::new(&mut workspace);
+    let corroboration = memory
+        .view()
+        .map_err(memory_error)?
+        .corroboration(assertion)
+        .map_err(memory_error)?;
+    print(&corroboration_json(&corroboration))
+}
+
+fn run_revisions(
+    root: std::path::PathBuf,
+    record: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let record = parse_record(&record)?;
+    let memory = mneme_memory::Memory::new(&mut workspace);
+    let revisions = memory.revisions(record).map_err(memory_error)?;
+    let mut entries = Vec::with_capacity(revisions.len());
+    for envelope in revisions {
+        let entry = match mneme_memory::AssertionView::parse(envelope.clone()) {
+            Ok(assertion) => serde_json::json!({
+                "revisionId": envelope.revision_id.to_hex(),
+                "kind": envelope.kind.symbol(),
+                "lifecycle": assertion.lifecycle.symbol(),
+                "value": mneme_core::encode_value(&assertion.value),
+                "fullDigest": envelope.full_digest().to_hex(),
+            }),
+            Err(_) => serde_json::json!({
+                "revisionId": envelope.revision_id.to_hex(),
+                "kind": envelope.kind.symbol(),
+                "fullDigest": envelope.full_digest().to_hex(),
+            }),
+        };
+        entries.push(entry);
+    }
+    print(&serde_json::json!(entries))
+}
+
+struct RetentionArgs {
+    root: std::path::PathBuf,
+    operation: String,
+    scope: String,
+    actor: String,
+    idempotency_key: String,
+    source: Option<String>,
+    assertion: Option<String>,
+    digest: Option<String>,
+    effective: Option<String>,
+    dry_run: bool,
+}
+
+fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliError> {
+    let RetentionArgs {
+        root,
+        operation,
+        scope,
+        actor,
+        idempotency_key,
+        source,
+        assertion,
+        digest,
+        effective,
+        dry_run,
+    } = args;
+    let mut workspace = open(&root)?;
+    let operation = parse_operation(&operation)?;
+    let scope = parse_scope(&scope)?;
+    let selector = parse_selector(operation, source, assertion, digest)?;
+    let effective = effective
+        .map(|text| mneme_core::Timestamp::parse(&text))
+        .transpose()
+        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let request = mneme_retention::RetentionRequest {
+        actor,
+        scope,
+        base_revision: workspace.current_revision().map_err(store_error)?,
+        idempotency_key,
+        operation,
+        selector,
+        effective,
+        policy: mneme_retention::RetentionPolicy {
+            version: mneme_retention::POLICY_VERSION.to_owned(),
+            retain_assertion_after_prune: true,
+            block_content_replay: true,
+            retain_withdrawn_evidence_metadata: true,
+        },
+    };
+    let mut retention = mneme_retention::Retention::new(&mut workspace);
+    if dry_run {
+        let plan = retention.plan(request).map_err(retention_error)?;
+        print(&plan_json(&plan))
+    } else {
+        let result = retention.execute(request).map_err(retention_error)?;
+        print(&result_json(&result))
+    }
+}
+
+fn run_retention_status(
+    root: std::path::PathBuf,
+    operation: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let workspace = open(&root)?;
+    let operation = workspace
+        .retention_operation(&operation)
+        .map_err(store_error)?
+        .ok_or_else(|| crate::CliError::Message("retention operation is missing".to_owned()))?;
+    let locations = workspace
+        .retention_locations(&operation.operation_id)
+        .map_err(store_error)?;
+    print(&serde_json::json!({
+        "operationId": operation.operation_id,
+        "operationKind": operation.operation_kind,
+        "state": operation.state.as_str(),
+        "generation": operation.generation,
+        "logicalWithdrawal": true,
+        "locations": locations.iter().map(location_json).collect::<Vec<_>>(),
+        "retainedMetadata": operation.retained_metadata,
+    }))
+}
+
+fn run_retention_resume(
+    root: std::path::PathBuf,
+    operation: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let mut retention = mneme_retention::Retention::new(&mut workspace);
+    let result = retention.resume(&operation).map_err(retention_error)?;
+    print(&result_json(&result))
+}
+
+fn run_retention_cancel(
+    root: std::path::PathBuf,
+    operation: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let mut retention = mneme_retention::Retention::new(&mut workspace);
+    let result = retention.cancel(&operation).map_err(retention_error)?;
+    print(&result_json(&result))
+}
+
+fn run_retention_audit(
+    root: std::path::PathBuf,
+    operation: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mut workspace = open(&root)?;
+    let retention = mneme_retention::Retention::new(&mut workspace);
+    let audit = retention.audit(&operation).map_err(retention_error)?;
+    print(&audit_json(&audit))
 }
 
 fn parse_operation(text: &str) -> Result<mneme_retention::OperationKind, crate::CliError> {

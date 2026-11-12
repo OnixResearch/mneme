@@ -185,61 +185,99 @@ pub struct BaselineComparison {
     pub groups: Vec<BaselineGroup>,
 }
 /// Build controlled comparison groups and report missing baselines.
-#[allow(unknown_lints, function_length, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn compare_baselines(
     runs: &[BaselineRun],
     expected: &[BaselineFamily],
 ) -> Result<BaselineComparison, String> {
+    let max_baseline_entries = 1_000_000;
+    if runs.len() > max_baseline_entries || expected.len() > max_baseline_entries {
+        return Err("baseline comparison exceeds the 1M input bound".to_owned());
+    }
     for run in runs {
         run.validate()?;
     }
-    let mut groups: Vec<BaselineGroup> = Vec::new();
-    let mut unavailable: Vec<(usize, BaselineFamily, String)> = Vec::new();
+    let mut groups: Vec<BaselineGroup> = Vec::with_capacity(runs.len());
+    let mut unavailable: Vec<(usize, BaselineFamily, String)> = Vec::with_capacity(runs.len());
     for run in runs {
-        let condition = run.condition();
-        let group_index = groups
-            .iter()
-            .position(|group| group.condition == condition)
-            .unwrap_or_else(|| {
-                groups.push(BaselineGroup {
-                    condition,
-                    available: std::collections::BTreeMap::new(),
-                    missing: std::collections::BTreeMap::new(),
-                });
-                groups.len() - 1
-            });
-        let status = run.manifest.backend.availability.non_pass_status();
-        if let Some(status) = status {
-            let reason = match &run.manifest.backend.availability {
-                crate::runmanifest::BackendAvailability::Available => "available".to_owned(),
-                crate::runmanifest::BackendAvailability::Unavailable { reason } => {
-                    format!("{status}: {reason}")
-                }
-                crate::runmanifest::BackendAvailability::Unlicensed { reason } => {
-                    format!("unlicensed ({status}): {reason}")
-                }
-            };
-            unavailable.push((group_index, run.family, reason));
-            continue;
-        }
-        let label = run.label();
-        if groups[group_index].available.contains_key(&label) {
-            return Err(format!("duplicate baseline label {label} in one condition"));
-        }
-        groups[group_index].available.insert(
-            label.clone(),
-            BaselineScore {
-                label,
-                family: run.family,
-                ablation: run.ablation,
-                cases: run.metrics.cases,
-                correct: run.metrics.correct,
-                score: run.metrics.score(),
-                context_bytes: run.metrics.context_bytes,
-                elapsed_ms: run.metrics.elapsed_ms,
-            },
-        );
+        add_comparison_run(run, &mut groups, &mut unavailable)?;
     }
+    record_unavailable_runs(&mut groups, unavailable);
+    let max_expected_families = expected.len();
+    let mut expected_set = std::collections::BTreeSet::new();
+    for family in expected.iter().copied() {
+        if !expected_set.contains(&family) && expected_set.len() >= max_expected_families {
+            return Err("expected baseline family set exceeds its input bound".to_owned());
+        }
+        expected_set.insert(family);
+    }
+    add_expected_baselines(&mut groups, &expected_set);
+    Ok(BaselineComparison { groups })
+}
+
+fn add_comparison_run(
+    run: &BaselineRun,
+    groups: &mut Vec<BaselineGroup>,
+    unavailable: &mut Vec<(usize, BaselineFamily, String)>,
+) -> Result<(), String> {
+    let group_index = comparison_group_index(groups, run.condition());
+    if let Some(status) = run.manifest.backend.availability.non_pass_status() {
+        unavailable.push((group_index, run.family, unavailable_reason(run, status)));
+        return Ok(());
+    }
+    let label = run.label();
+    if groups[group_index].available.contains_key(&label) {
+        return Err(format!("duplicate baseline label {label} in one condition"));
+    }
+    groups[group_index].available.insert(
+        label.clone(),
+        BaselineScore {
+            label,
+            family: run.family,
+            ablation: run.ablation,
+            cases: run.metrics.cases,
+            correct: run.metrics.correct,
+            score: run.metrics.score(),
+            context_bytes: run.metrics.context_bytes,
+            elapsed_ms: run.metrics.elapsed_ms,
+        },
+    );
+    Ok(())
+}
+
+fn comparison_group_index(
+    groups: &mut Vec<BaselineGroup>,
+    condition: ComparisonCondition,
+) -> usize {
+    groups
+        .iter()
+        .position(|group| group.condition == condition)
+        .unwrap_or_else(|| {
+            groups.push(BaselineGroup {
+                condition,
+                available: std::collections::BTreeMap::new(),
+                missing: std::collections::BTreeMap::new(),
+            });
+            groups.len() - 1
+        })
+}
+
+fn unavailable_reason(run: &BaselineRun, status: crate::report::Status) -> String {
+    match &run.manifest.backend.availability {
+        crate::runmanifest::BackendAvailability::Available => "available".to_owned(),
+        crate::runmanifest::BackendAvailability::Unavailable { reason } => {
+            format!("{status}: {reason}")
+        }
+        crate::runmanifest::BackendAvailability::Unlicensed { reason } => {
+            format!("unlicensed ({status}): {reason}")
+        }
+    }
+}
+
+fn record_unavailable_runs(
+    groups: &mut [BaselineGroup],
+    unavailable: Vec<(usize, BaselineFamily, String)>,
+) {
     for (index, family, reason) in unavailable {
         if !groups[index]
             .available
@@ -249,12 +287,14 @@ pub fn compare_baselines(
             groups[index].missing.insert(family, reason);
         }
     }
-    let expected_set = expected
-        .iter()
-        .copied()
-        .collect::<std::collections::BTreeSet<_>>();
-    for group in &mut groups {
-        for family in &expected_set {
+}
+
+fn add_expected_baselines(
+    groups: &mut [BaselineGroup],
+    expected: &std::collections::BTreeSet<BaselineFamily>,
+) {
+    for group in groups {
+        for family in expected {
             if group
                 .available
                 .values()
@@ -268,7 +308,6 @@ pub fn compare_baselines(
                 .or_insert_with(|| "baseline not configured".to_owned());
         }
     }
-    Ok(BaselineComparison { groups })
 }
 /// Supported optional external benchmark families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

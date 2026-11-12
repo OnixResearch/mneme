@@ -332,9 +332,20 @@ impl Report {
     }
 
     /// A human-readable summary.
-    #[allow(unknown_lints, function_length)] // Octet structural exception: cohesive state-machine code; split tracked separately
+    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn render_human(&self) -> String {
         let mut output = String::new();
+        self.render_correctness_gates(&mut output);
+        self.render_capabilities(&mut output);
+        self.render_suites(&mut output);
+        self.render_quality_metrics(&mut output);
+        self.render_budgets(&mut output);
+        self.render_latency(&mut output);
+        self.render_result(&mut output);
+        output
+    }
+
+    fn render_correctness_gates(&self, output: &mut String) {
         if !self.correctness_gates.is_empty() {
             output.push_str("correctness gates:\n");
             for gate in &self.correctness_gates {
@@ -349,6 +360,9 @@ impl Report {
                 ));
             }
         }
+    }
+
+    fn render_capabilities(&self, output: &mut String) {
         for capability in &self.capabilities {
             output.push_str(&format!(
                 "{} ({}): {}",
@@ -359,6 +373,9 @@ impl Report {
             }
             output.push('\n');
         }
+    }
+
+    fn render_suites(&self, output: &mut String) {
         for suite in &self.suites {
             let passed = suite
                 .cases
@@ -398,6 +415,9 @@ impl Report {
                 }
             }
         }
+    }
+
+    fn render_quality_metrics(&self, output: &mut String) {
         if !self.quality_metrics.is_empty() {
             output.push_str("quality metrics:\n");
             for metric in &self.quality_metrics {
@@ -407,6 +427,9 @@ impl Report {
                 ));
             }
         }
+    }
+
+    fn render_budgets(&self, output: &mut String) {
         if !self.budgets.is_empty() {
             output.push_str("budgets:\n");
             for budget in &self.budgets {
@@ -420,6 +443,9 @@ impl Report {
                 ));
             }
         }
+    }
+
+    fn render_latency(&self, output: &mut String) {
         if !self.latency.is_empty() {
             output.push_str("latency:\n");
             for latency in &self.latency {
@@ -439,6 +465,9 @@ impl Report {
                 output.push('\n');
             }
         }
+    }
+
+    fn render_result(&self, output: &mut String) {
         output.push_str(&format!(
             "totals: passed {}, failed {}, skipped {}, unimplemented {}\n",
             self.totals.passed, self.totals.failed, self.totals.skipped, self.totals.unimplemented
@@ -451,6 +480,5 @@ impl Report {
                 output.push_str(&format!("  reason: {reason}\n"));
             }
         }
-        output
     }
 }

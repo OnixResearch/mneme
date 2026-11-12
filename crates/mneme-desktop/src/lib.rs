@@ -43,9 +43,9 @@ pub fn headless_render_smoke() -> Result<String, String> {
 ///
 /// Returns `dark-digest,light-digest`. The digests must differ and both
 /// surfaces must contain visible pixels.
-#[allow(unknown_lints, unbounded_collection_growth)] // Octet structural exception: cohesive state-machine code; split tracked separately
+#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn themed_render_smoke() -> Result<String, String> {
-    let mut digests = Vec::new();
+    let mut digests = Vec::with_capacity(2);
     for mode in [design::ThemeMode::Dark, design::ThemeMode::Light] {
         let mut surface =
             iced_widgets::headless::HeadlessSurface::new(520, 320, iced::Color::WHITE)
