@@ -89,10 +89,12 @@ impl Harness {
             rid(id),
             rev(revision),
             &scope(),
-            bytes,
-            "text/asciidoc",
-            Some(mneme_core::fixtures::entity_id()),
-            None,
+            mneme_memory::SourceOptions {
+                bytes,
+                media_type: "text/asciidoc",
+                entity: Some(mneme_core::fixtures::entity_id()),
+                path_hint: None,
+            },
         )
         .map_err(|error| error.to_string())?;
         self.commit(key, vec![source], vec![blob])
@@ -114,16 +116,18 @@ impl Harness {
             rid(0x40),
             rev(0x41),
             &scope(),
-            mneme_core::fixtures::entity_id(),
-            "storage-policy",
-            mneme_core::Value::string("retain exact bytes"),
-            mneme_memory::Stance::Affirm,
-            mneme_core::Origin::AuthoredStatement,
-            "author",
-            mneme_core::ValidTime::always(),
-            &references,
-            None,
-            None,
+            mneme_memory::ProposedAssertionOptions {
+                subject: mneme_core::fixtures::entity_id(),
+                predicate: "storage-policy",
+                value: mneme_core::Value::string("retain exact bytes"),
+                stance: mneme_memory::Stance::Affirm,
+                origin: mneme_core::Origin::AuthoredStatement,
+                asserted_by: "author",
+                valid_time: mneme_core::ValidTime::always(),
+                evidence: &references,
+                extraction: None,
+                superseded_by: None,
+            },
         );
         self.commit(
             "assertion-batch",
@@ -144,15 +148,17 @@ impl Harness {
             rid(0x50),
             rev(0x51),
             &scope(),
-            mneme_memory::DecisionKind::Acceptance,
-            rid(0x40),
-            "author",
-            "evaluation-policy/v1",
-            self.workspace.current_revision().map_err(store_text)?,
-            "accepted",
-            "suite acceptance",
-            &[],
-            &[],
+            mneme_memory::DecisionOptions {
+                kind: mneme_memory::DecisionKind::Acceptance,
+                target: rid(0x40),
+                actor: "author",
+                policy: "evaluation-policy/v1",
+                input_revision: self.workspace.current_revision().map_err(store_text)?,
+                outcome: "accepted",
+                rationale: "suite acceptance",
+                evidence: &[],
+                related: &[],
+            },
         );
         let accepted = mneme_memory::build_assertion_revision(
             &current,
@@ -211,28 +217,32 @@ fn evidence_set(
         rid(0x30),
         rev(0x31),
         &scope(),
-        rid(0x40),
-        rid(0x20),
-        rev(0x21),
-        Some(span),
-        Some("anchor"),
-        mneme_memory::SupportRelation::Supports,
-        mneme_core::Origin::AuthoredStatement,
-        &[],
+        mneme_memory::EvidenceOptions {
+            assertion: rid(0x40),
+            source: rid(0x20),
+            source_revision: rev(0x21),
+            span: Some(span),
+            anchor: Some("anchor"),
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_core::Origin::AuthoredStatement,
+            ancestry: &[],
+        },
     )];
     if with_second_source {
         evidence.push(mneme_memory::build_evidence(
             rid(0x32),
             rev(0x33),
             &scope(),
-            rid(0x40),
-            rid(0x22),
-            rev(0x23),
-            Some(span),
-            Some("anchor"),
-            mneme_memory::SupportRelation::Supports,
-            mneme_core::Origin::AuthoredStatement,
-            &[],
+            mneme_memory::EvidenceOptions {
+                assertion: rid(0x40),
+                source: rid(0x22),
+                source_revision: rev(0x23),
+                span: Some(span),
+                anchor: Some("anchor"),
+                relation: mneme_memory::SupportRelation::Supports,
+                origin: mneme_core::Origin::AuthoredStatement,
+                ancestry: &[],
+            },
         ));
     }
     evidence
@@ -440,10 +450,12 @@ fn extracted_3() -> Result<(), String> {
         rid(0x24),
         rev(0x25),
         &other_scope(),
-        SOURCE_A,
-        "text/asciidoc",
-        None,
-        None,
+        mneme_memory::SourceOptions {
+            bytes: SOURCE_A,
+            media_type: "text/asciidoc",
+            entity: None,
+            path_hint: None,
+        },
     )
     .map_err(|error| error.to_string())?;
     harness.commit_in_scope("other", other_scope(), vec![other], vec![blob])?;
@@ -491,10 +503,12 @@ fn run_replay(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
                 rid(0x26),
                 rev(0x27),
                 &scope(),
-                SOURCE_A,
-                "text/asciidoc",
-                None,
-                None,
+                mneme_memory::SourceOptions {
+                    bytes: SOURCE_A,
+                    media_type: "text/asciidoc",
+                    entity: None,
+                    path_hint: None,
+                },
             )
             .map_err(|error| error.to_string())?;
             let base = harness.workspace.current_revision().map_err(store_text)?;

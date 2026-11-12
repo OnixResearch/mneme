@@ -35,6 +35,27 @@ struct Harness {
     workspace: mneme_store::Workspace,
 }
 
+struct ProposalOptions<'a> {
+    key: &'a str,
+    evidence_byte: u8,
+    assertion_byte: u8,
+    predicate: &'a str,
+    value: &'a str,
+    valid_time: mneme_core::ValidTime,
+    span: Option<mneme_core::SourceSpan>,
+    extraction: Option<(&'a str, &'a str)>,
+}
+
+struct DecisionOptions<'a> {
+    key: &'a str,
+    assertion: mneme_core::RecordId,
+    lifecycle: mneme_core::Lifecycle,
+    decision_byte: u8,
+    kind: mneme_memory::DecisionKind,
+    outcome: &'a str,
+    related: &'a [mneme_core::Reference],
+}
+
 impl Harness {
     fn new(source: &[u8]) -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -66,10 +87,12 @@ impl Harness {
                 SOURCE_ID,
                 SOURCE_REV,
                 &scope(),
-                source,
-                "text/asciidoc",
-                Some(mneme_core::fixtures::entity_id()),
-                Some("project.adoc"),
+                mneme_memory::SourceOptions {
+                    bytes: source,
+                    media_type: "text/asciidoc",
+                    entity: Some(mneme_core::fixtures::entity_id()),
+                    path_hint: Some("project.adoc"),
+                },
             )
             .map_err(|error| error.to_string())?;
             memory
@@ -103,18 +126,17 @@ impl Harness {
             .map_err(|error| error.to_string())
     }
 
-    #[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)]
-    fn propose(
-        &mut self,
-        key: &str,
-        evidence_byte: u8,
-        assertion_byte: u8,
-        predicate: &str,
-        value: &str,
-        valid_time: mneme_core::ValidTime,
-        span: Option<mneme_core::SourceSpan>,
-        extraction: Option<(&str, &str)>,
-    ) -> Result<mneme_core::RecordId, String> {
+    fn propose(&mut self, options: ProposalOptions<'_>) -> Result<mneme_core::RecordId, String> {
+        let ProposalOptions {
+            key,
+            evidence_byte,
+            assertion_byte,
+            predicate,
+            value,
+            valid_time,
+            span,
+            extraction,
+        } = options;
         let origin = if extraction.is_some() {
             mneme_core::Origin::ModelExtraction
         } else {
@@ -124,63 +146,68 @@ impl Harness {
             rid(evidence_byte),
             rev(evidence_byte + 1),
             &scope(),
-            rid(assertion_byte),
-            SOURCE_ID,
-            SOURCE_REV,
-            span,
-            Some("storage-decision"),
-            mneme_memory::SupportRelation::Supports,
-            origin,
-            &[],
+            mneme_memory::EvidenceOptions {
+                assertion: rid(assertion_byte),
+                source: SOURCE_ID,
+                source_revision: SOURCE_REV,
+                span,
+                anchor: Some("storage-decision"),
+                relation: mneme_memory::SupportRelation::Supports,
+                origin,
+                ancestry: &[],
+            },
         );
         let assertion = mneme_memory::build_proposed_assertion(
             rid(assertion_byte),
             rev(assertion_byte + 1),
             &scope(),
-            mneme_core::fixtures::entity_id(),
-            predicate,
-            mneme_core::Value::string(value),
-            mneme_memory::Stance::Affirm,
-            origin,
-            "evaluation author",
-            valid_time,
-            &[mneme_core::Reference::local(
-                rid(evidence_byte),
-                mneme_core::RecordKind::Evidence,
-            )],
-            extraction,
-            None,
+            mneme_memory::ProposedAssertionOptions {
+                subject: mneme_core::fixtures::entity_id(),
+                predicate,
+                value: mneme_core::Value::string(value),
+                stance: mneme_memory::Stance::Affirm,
+                origin,
+                asserted_by: "evaluation author",
+                valid_time,
+                evidence: &[mneme_core::Reference::local(
+                    rid(evidence_byte),
+                    mneme_core::RecordKind::Evidence,
+                )],
+                extraction,
+                superseded_by: None,
+            },
         );
         self.commit(key, vec![evidence, assertion], Vec::new())?;
         Ok(rid(assertion_byte))
     }
 
-    #[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)]
-    fn decide(
-        &mut self,
-        key: &str,
-        assertion: mneme_core::RecordId,
-        lifecycle: mneme_core::Lifecycle,
-        decision_byte: u8,
-        kind: mneme_memory::DecisionKind,
-        outcome: &str,
-        related: &[mneme_core::Reference],
-    ) -> Result<(), String> {
+    fn decide(&mut self, options: DecisionOptions<'_>) -> Result<(), String> {
+        let DecisionOptions {
+            key,
+            assertion,
+            lifecycle,
+            decision_byte,
+            kind,
+            outcome,
+            related,
+        } = options;
         let base = self.workspace.current_revision().map_err(store_text)?;
         let current = latest(&self.workspace, assertion)?;
         let decision = mneme_memory::build_decision(
             rid(decision_byte),
             rev(decision_byte + 1),
             &scope(),
-            kind,
-            assertion,
-            "policy actor",
-            "evaluation-policy/v1",
-            base,
-            outcome,
-            "explicit evaluation decision",
-            &[],
-            related,
+            mneme_memory::DecisionOptions {
+                kind,
+                target: assertion,
+                actor: "policy actor",
+                policy: "evaluation-policy/v1",
+                input_revision: base,
+                outcome,
+                rationale: "explicit evaluation decision",
+                evidence: &[],
+                related,
+            },
         );
         let revision = mneme_memory::build_assertion_revision(
             &current,
@@ -203,16 +230,18 @@ impl Harness {
             rid(assertion_byte),
             rev(assertion_byte + 1),
             &scope(),
-            mneme_core::fixtures::entity_id(),
-            predicate,
-            mneme_core::Value::string(value),
-            mneme_memory::Stance::Affirm,
-            mneme_core::Origin::AuthoredStatement,
-            "evaluation author",
-            mneme_core::ValidTime::always(),
-            &[],
-            None,
-            None,
+            mneme_memory::ProposedAssertionOptions {
+                subject: mneme_core::fixtures::entity_id(),
+                predicate,
+                value: mneme_core::Value::string(value),
+                stance: mneme_memory::Stance::Affirm,
+                origin: mneme_core::Origin::AuthoredStatement,
+                asserted_by: "evaluation author",
+                valid_time: mneme_core::ValidTime::always(),
+                evidence: &[],
+                extraction: None,
+                superseded_by: None,
+            },
         );
         self.commit(key, vec![assertion], Vec::new())?;
         Ok(rid(assertion_byte))
@@ -276,25 +305,25 @@ fn exact_span(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
         .windows(6)
         .position(|window| window == b"SQLite")
         .ok_or_else(|| "fixture lacks SQLite".to_owned())? as u64;
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        Some(mneme_core::SourceSpan::new(sqlite, sqlite + 5).expect("span")),
-        None,
-    )?;
-    harness.decide(
-        "accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: Some(mneme_core::SourceSpan::new(sqlite, sqlite + 5).expect("span")),
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let explanation = memory
         .explain(
@@ -318,16 +347,16 @@ fn exact_span(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
 fn invalid_span(harness: &mut Harness) -> Result<(), String> {
     let before = harness.workspace.status().map_err(store_text)?;
     let error = harness
-        .propose(
-            "bad-span",
-            0x10,
-            0x20,
-            "storage-engine",
-            "SQLite",
-            mneme_core::ValidTime::always(),
-            Some(mneme_core::SourceSpan::new(0, 10_000).expect("span")),
-            None,
-        )
+        .propose(ProposalOptions {
+            key: "bad-span",
+            evidence_byte: 0x10,
+            assertion_byte: 0x20,
+            predicate: "storage-engine",
+            value: "SQLite",
+            valid_time: mneme_core::ValidTime::always(),
+            span: Some(mneme_core::SourceSpan::new(0, 10_000).expect("span")),
+            extraction: None,
+        })
         .expect_err("span must fail");
     if !error.contains("beyond") {
         return Err(error);
@@ -344,34 +373,36 @@ fn source_change(bytes: Vec<u8>, mut harness: Harness) -> Result<(), String> {
         .windows(6)
         .position(|window| window == b"SQLite")
         .ok_or_else(|| "fixture lacks SQLite".to_owned())? as u64;
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        Some(mneme_core::SourceSpan::new(sqlite, sqlite + 5).expect("span")),
-        None,
-    )?;
-    harness.decide(
-        "accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: Some(mneme_core::SourceSpan::new(sqlite, sqlite + 5).expect("span")),
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let changed = String::from_utf8_lossy(&bytes).replace("SQLite", "LMDB");
     let (mut source, blob) = mneme_memory::build_source(
         SOURCE_ID,
         rev(0x53),
         &scope(),
-        changed.as_bytes(),
-        "text/asciidoc",
-        Some(mneme_core::fixtures::entity_id()),
-        Some("project.adoc"),
+        mneme_memory::SourceOptions {
+            bytes: changed.as_bytes(),
+            media_type: "text/asciidoc",
+            entity: Some(mneme_core::fixtures::entity_id()),
+            path_hint: Some("project.adoc"),
+        },
     )
     .map_err(|error| error.to_string())?;
     source.predecessor = Some(SOURCE_REV);
@@ -414,16 +445,16 @@ fn run_lifecycle(root: &std::path::Path, case: &crate::fixture::Case) -> Result<
 }
 
 fn proposal(harness: &mut Harness) -> Result<(), String> {
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let view = belief_view("2026-11-10T00:00:00Z");
     if !memory.beliefs(&view).map_err(|e| e.to_string())?.is_empty() {
@@ -447,25 +478,25 @@ fn proposal(harness: &mut Harness) -> Result<(), String> {
 }
 
 fn acceptance(harness: &mut Harness) -> Result<(), String> {
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    harness.decide(
-        "accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let beliefs = memory
         .beliefs(&belief_view("2026-11-10T00:00:00Z"))
@@ -477,25 +508,25 @@ fn acceptance(harness: &mut Harness) -> Result<(), String> {
 }
 
 fn temporal_correction(harness: &mut Harness) -> Result<(), String> {
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    harness.decide(
-        "accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let accepted = latest(&harness.workspace, assertion)?;
     let mut corrected = mneme_memory::build_assertion_revision(
         &accepted,
@@ -522,15 +553,17 @@ fn temporal_correction(harness: &mut Harness) -> Result<(), String> {
         rid(0x32),
         rev(0x33),
         &scope(),
-        mneme_memory::DecisionKind::Acceptance,
-        assertion,
-        "policy actor",
-        "correction-policy/v1",
-        base,
-        "accepted",
-        "corrected after review",
-        &[],
-        &[],
+        mneme_memory::DecisionOptions {
+            kind: mneme_memory::DecisionKind::Acceptance,
+            target: assertion,
+            actor: "policy actor",
+            policy: "correction-policy/v1",
+            input_revision: base,
+            outcome: "accepted",
+            rationale: "corrected after review",
+            evidence: &[],
+            related: &[],
+        },
     );
     harness.commit("correction", vec![decision, corrected], Vec::new())?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
@@ -598,32 +631,36 @@ fn extraction_lineage(mut harness: Harness) -> Result<(), String> {
         rid(0x10),
         rev(0x11),
         &scope(),
-        rid(0x20),
-        SOURCE_ID,
-        SOURCE_REV,
-        None,
-        Some("storage-decision"),
-        mneme_memory::SupportRelation::Supports,
-        mneme_core::Origin::ModelExtraction,
-        &[],
+        mneme_memory::EvidenceOptions {
+            assertion: rid(0x20),
+            source: SOURCE_ID,
+            source_revision: SOURCE_REV,
+            span: None,
+            anchor: Some("storage-decision"),
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_core::Origin::ModelExtraction,
+            ancestry: &[],
+        },
     );
     let assertion = mneme_memory::build_proposed_assertion(
         rid(0x20),
         rev(0x21),
         &scope(),
-        mneme_core::fixtures::entity_id(),
-        "storage-engine",
-        mneme_core::Value::string("SQLite"),
-        mneme_memory::Stance::Affirm,
-        mneme_core::Origin::ModelExtraction,
-        "extractor",
-        mneme_core::ValidTime::always(),
-        &[mneme_core::Reference::local(
-            rid(0x10),
-            mneme_core::RecordKind::Evidence,
-        )],
-        None,
-        None,
+        mneme_memory::ProposedAssertionOptions {
+            subject: mneme_core::fixtures::entity_id(),
+            predicate: "storage-engine",
+            value: mneme_core::Value::string("SQLite"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::ModelExtraction,
+            asserted_by: "extractor",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[mneme_core::Reference::local(
+                rid(0x10),
+                mneme_core::RecordKind::Evidence,
+            )],
+            extraction: None,
+            superseded_by: None,
+        },
     );
     let error = harness
         .commit("extraction", vec![evidence, assertion], Vec::new())
@@ -651,25 +688,25 @@ fn run_time(root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), S
 
 fn future(harness: &mut Harness) -> Result<(), String> {
     let future = mneme_core::Timestamp::parse("2030-01-01T00:00:00Z").expect("future");
-    let assertion = harness.propose(
-        "future",
-        0x10,
-        0x20,
-        "future-change",
-        "scheduled",
-        mneme_core::ValidTime::since(future),
-        None,
-        None,
-    )?;
-    harness.decide(
-        "future-accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "future",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "future-change",
+        value: "scheduled",
+        valid_time: mneme_core::ValidTime::since(future),
+        span: None,
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "future-accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     if !memory
         .beliefs(&belief_view("2026-11-10T00:00:00Z"))
@@ -697,32 +734,36 @@ fn hypothesis(mut harness: Harness) -> Result<(), String> {
         rid(0x10),
         rev(0x11),
         &hypothesis_scope,
-        rid(0x20),
-        SOURCE_ID,
-        SOURCE_REV,
-        None,
-        Some("storage-decision"),
-        mneme_memory::SupportRelation::Supports,
-        mneme_core::Origin::AuthoredStatement,
-        &[],
+        mneme_memory::EvidenceOptions {
+            assertion: rid(0x20),
+            source: SOURCE_ID,
+            source_revision: SOURCE_REV,
+            span: None,
+            anchor: Some("storage-decision"),
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_core::Origin::AuthoredStatement,
+            ancestry: &[],
+        },
     );
     let assertion = mneme_memory::build_proposed_assertion(
         rid(0x20),
         rev(0x21),
         &hypothesis_scope,
-        mneme_core::fixtures::entity_id(),
-        "device-state",
-        mneme_core::Value::string("maybe-offline"),
-        mneme_memory::Stance::Hypothesis,
-        mneme_core::Origin::AuthoredStatement,
-        "planner",
-        mneme_core::ValidTime::always(),
-        &[mneme_core::Reference::local(
-            rid(0x10),
-            mneme_core::RecordKind::Evidence,
-        )],
-        None,
-        None,
+        mneme_memory::ProposedAssertionOptions {
+            subject: mneme_core::fixtures::entity_id(),
+            predicate: "device-state",
+            value: mneme_core::Value::string("maybe-offline"),
+            stance: mneme_memory::Stance::Hypothesis,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "planner",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[mneme_core::Reference::local(
+                rid(0x10),
+                mneme_core::RecordKind::Evidence,
+            )],
+            extraction: None,
+            superseded_by: None,
+        },
     );
     let mut memory = mneme_memory::Memory::new(&mut harness.workspace);
     memory
@@ -764,63 +805,63 @@ fn run_support(root: &std::path::Path, case: &crate::fixture::Case) -> Result<()
 }
 
 fn derivations(harness: &mut Harness) -> Result<(), String> {
-    let premise_one = harness.propose(
-        "p1",
-        0x10,
-        0x20,
-        "premise-one",
-        "yes",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    let premise_two = harness.propose(
-        "p2",
-        0x12,
-        0x24,
-        "premise-two",
-        "yes",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    let premise_three = harness.propose(
-        "p3",
-        0x14,
-        0x28,
-        "premise-three",
-        "yes",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    harness.decide(
-        "p1a",
-        premise_one,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
-    harness.decide(
-        "p2a",
-        premise_two,
-        mneme_core::Lifecycle::Accepted,
-        0x32,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
-    harness.decide(
-        "p3a",
-        premise_three,
-        mneme_core::Lifecycle::Accepted,
-        0x34,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+    let premise_one = harness.propose(ProposalOptions {
+        key: "p1",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "premise-one",
+        value: "yes",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    let premise_two = harness.propose(ProposalOptions {
+        key: "p2",
+        evidence_byte: 0x12,
+        assertion_byte: 0x24,
+        predicate: "premise-two",
+        value: "yes",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    let premise_three = harness.propose(ProposalOptions {
+        key: "p3",
+        evidence_byte: 0x14,
+        assertion_byte: 0x28,
+        predicate: "premise-three",
+        value: "yes",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "p1a",
+        assertion: premise_one,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
+    harness.decide(DecisionOptions {
+        key: "p2a",
+        assertion: premise_two,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x32,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
+    harness.decide(DecisionOptions {
+        key: "p3a",
+        assertion: premise_three,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x34,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let conclusion = accept_conclusion(harness)?;
     retraction_lineage(
         harness,
@@ -832,15 +873,15 @@ fn derivations(harness: &mut Harness) -> Result<(), String> {
 
 fn accept_conclusion(harness: &mut Harness) -> Result<mneme_core::RecordId, String> {
     let conclusion = harness.propose_bare("conclusion", 0x2c, "conclusion", "derived")?;
-    harness.decide(
-        "conclusion-a",
-        conclusion,
-        mneme_core::Lifecycle::Accepted,
-        0x36,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+    harness.decide(DecisionOptions {
+        key: "conclusion-a",
+        assertion: conclusion,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x36,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     Ok(conclusion)
 }
 
@@ -854,44 +895,48 @@ fn retraction_lineage(
         rid(0x40),
         rev(0x41),
         &scope(),
-        conclusion,
-        &[
-            mneme_core::Reference::local(premises[0], mneme_core::RecordKind::Assertion),
-            mneme_core::Reference::local(premises[1], mneme_core::RecordKind::Assertion),
-        ],
-        "eval-rule",
-        1,
-        base,
-        "complete",
+        mneme_memory::DerivationOptions {
+            conclusion,
+            premises: &[
+                mneme_core::Reference::local(premises[0], mneme_core::RecordKind::Assertion),
+                mneme_core::Reference::local(premises[1], mneme_core::RecordKind::Assertion),
+            ],
+            rule_id: "eval-rule",
+            rule_version: 1,
+            evaluation_revision: base,
+            completeness: "complete",
+        },
     );
     let derivation_two = mneme_memory::build_derivation(
         rid(0x42),
         rev(0x43),
         &scope(),
-        conclusion,
-        &[mneme_core::Reference::local(
-            premises[2],
-            mneme_core::RecordKind::Assertion,
-        )],
-        "eval-rule-alt",
-        1,
-        base,
-        "complete",
+        mneme_memory::DerivationOptions {
+            conclusion,
+            premises: &[mneme_core::Reference::local(
+                premises[2],
+                mneme_core::RecordKind::Assertion,
+            )],
+            rule_id: "eval-rule-alt",
+            rule_version: 1,
+            evaluation_revision: base,
+            completeness: "complete",
+        },
     );
     harness.commit(
         "derivations",
         vec![derivation_one, derivation_two],
         Vec::new(),
     )?;
-    harness.decide(
-        "retract-p1",
-        premises[0],
-        mneme_core::Lifecycle::Retracted,
-        0x38,
-        mneme_memory::DecisionKind::Retraction,
-        "retracted",
-        &[],
-    )?;
+    harness.decide(DecisionOptions {
+        key: "retract-p1",
+        assertion: premises[0],
+        lifecycle: mneme_core::Lifecycle::Retracted,
+        decision_byte: 0x38,
+        kind: mneme_memory::DecisionKind::Retraction,
+        outcome: "retracted",
+        related: &[],
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let view = memory.view().map_err(|e| e.to_string())?;
     if !view.assertion_eligible(conclusion) {
@@ -914,52 +959,56 @@ fn retraction_lineage(
 fn cycles(harness: &mut Harness) -> Result<(), String> {
     let first = harness.propose_bare("a", 0x20, "cycle-a", "a")?;
     let second = harness.propose_bare("b", 0x24, "cycle-b", "b")?;
-    harness.decide(
-        "a-accept",
-        first,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
-    harness.decide(
-        "b-accept",
-        second,
-        mneme_core::Lifecycle::Accepted,
-        0x32,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+    harness.decide(DecisionOptions {
+        key: "a-accept",
+        assertion: first,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
+    harness.decide(DecisionOptions {
+        key: "b-accept",
+        assertion: second,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x32,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let base = harness.workspace.current_revision().map_err(store_text)?;
     let derivation_a = mneme_memory::build_derivation(
         rid(0x40),
         rev(0x41),
         &scope(),
-        first,
-        &[mneme_core::Reference::local(
-            second,
-            mneme_core::RecordKind::Assertion,
-        )],
-        "cycle-rule",
-        1,
-        base,
-        "complete",
+        mneme_memory::DerivationOptions {
+            conclusion: first,
+            premises: &[mneme_core::Reference::local(
+                second,
+                mneme_core::RecordKind::Assertion,
+            )],
+            rule_id: "cycle-rule",
+            rule_version: 1,
+            evaluation_revision: base,
+            completeness: "complete",
+        },
     );
     let derivation_b = mneme_memory::build_derivation(
         rid(0x42),
         rev(0x43),
         &scope(),
-        second,
-        &[mneme_core::Reference::local(
-            first,
-            mneme_core::RecordKind::Assertion,
-        )],
-        "cycle-rule",
-        1,
-        base,
-        "complete",
+        mneme_memory::DerivationOptions {
+            conclusion: second,
+            premises: &[mneme_core::Reference::local(
+                first,
+                mneme_core::RecordKind::Assertion,
+            )],
+            rule_id: "cycle-rule",
+            rule_version: 1,
+            evaluation_revision: base,
+            completeness: "complete",
+        },
     );
     harness.commit("cycles", vec![derivation_a, derivation_b], Vec::new())?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
@@ -976,20 +1025,22 @@ fn corroboration(harness: &mut Harness) -> Result<(), String> {
         assertion_id,
         rev(0x21),
         &scope(),
-        mneme_core::fixtures::entity_id(),
-        "corroborated",
-        mneme_core::Value::string("yes"),
-        mneme_memory::Stance::Affirm,
-        mneme_core::Origin::AuthoredStatement,
-        "author",
-        mneme_core::ValidTime::always(),
-        &[
-            mneme_core::Reference::local(rid(0x10), mneme_core::RecordKind::Evidence),
-            mneme_core::Reference::local(rid(0x12), mneme_core::RecordKind::Evidence),
-            mneme_core::Reference::local(rid(0x14), mneme_core::RecordKind::Evidence),
-        ],
-        None,
-        None,
+        mneme_memory::ProposedAssertionOptions {
+            subject: mneme_core::fixtures::entity_id(),
+            predicate: "corroborated",
+            value: mneme_core::Value::string("yes"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "author",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[
+                mneme_core::Reference::local(rid(0x10), mneme_core::RecordKind::Evidence),
+                mneme_core::Reference::local(rid(0x12), mneme_core::RecordKind::Evidence),
+                mneme_core::Reference::local(rid(0x14), mneme_core::RecordKind::Evidence),
+            ],
+            extraction: None,
+            superseded_by: None,
+        },
     );
     let mut evidence = Vec::with_capacity(4);
     for (index, byte) in [0x10_u8, 0x12, 0x14].into_iter().enumerate() {
@@ -1005,27 +1056,39 @@ fn corroboration(harness: &mut Harness) -> Result<(), String> {
             rid(byte),
             rev(byte + 1),
             &scope(),
-            assertion_id,
-            SOURCE_ID,
-            SOURCE_REV,
-            Some(mneme_core::SourceSpan::new(index as u64, index as u64 + 1).expect("span")),
-            None,
-            mneme_memory::SupportRelation::Supports,
-            mneme_core::Origin::AuthoredStatement,
-            &ancestry,
+            mneme_memory::EvidenceOptions {
+                assertion: assertion_id,
+                source: SOURCE_ID,
+                source_revision: SOURCE_REV,
+                span: Some(
+                    mneme_core::SourceSpan::new(index as u64, index as u64 + 1).expect("span"),
+                ),
+                anchor: None,
+                relation: mneme_memory::SupportRelation::Supports,
+                origin: mneme_core::Origin::AuthoredStatement,
+                ancestry: &ancestry,
+            },
         ));
     }
     evidence.push(assertion);
     harness.commit("corroboration", evidence, Vec::new())?;
-    harness.decide(
-        "corroboration-accept",
-        assertion_id,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+    harness.decide(DecisionOptions {
+        key: "corroboration-accept",
+        assertion: assertion_id,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
+    assert_corroboration(harness, assertion_id)?;
+    Ok(())
+}
+
+fn assert_corroboration(
+    harness: &mut Harness,
+    assertion_id: mneme_core::RecordId,
+) -> Result<(), String> {
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let corroboration = memory
         .view()
@@ -1039,44 +1102,44 @@ fn corroboration(harness: &mut Harness) -> Result<(), String> {
 }
 
 fn conflicts(mut harness: Harness) -> Result<(), String> {
-    let first = harness.propose(
-        "first",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    let second = harness.propose(
-        "second",
-        0x12,
-        0x24,
-        "storage-engine",
-        "LMDB",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    harness.decide(
-        "first-a",
-        first,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
-    harness.decide(
-        "second-a",
-        second,
-        mneme_core::Lifecycle::Accepted,
-        0x32,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+    let first = harness.propose(ProposalOptions {
+        key: "first",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    let second = harness.propose(ProposalOptions {
+        key: "second",
+        evidence_byte: 0x12,
+        assertion_byte: 0x24,
+        predicate: "storage-engine",
+        value: "LMDB",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "first-a",
+        assertion: first,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
+    harness.decide(DecisionOptions {
+        key: "second-a",
+        assertion: second,
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x32,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let conflicts = memory
         .conflicts(&belief_view("2026-11-10T00:00:00Z"))
@@ -1106,14 +1169,14 @@ fn run_explanation(root: &std::path::Path, case: &crate::fixture::Case) -> Resul
 }
 
 fn pruned(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        Some(
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: Some(
             mneme_core::SourceSpan::new(
                 bytes
                     .windows(6)
@@ -1127,25 +1190,27 @@ fn pruned(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
             )
             .map_err(|error| error.to_string())?,
         ),
-        None,
-    )?;
-    harness.decide(
-        "accept",
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let mut pruned = mneme_memory::build_unavailable_source(
         SOURCE_ID,
         rev(0x53),
         &scope(),
-        "raw bytes pruned under policy",
-        "pruned",
-        Some(mneme_core::fixtures::entity_id()),
-        Some("project.adoc"),
+        mneme_memory::UnavailableSourceOptions {
+            reason: "raw bytes pruned under policy",
+            availability: "pruned",
+            entity: Some(mneme_core::fixtures::entity_id()),
+            path_hint: Some("project.adoc"),
+        },
     );
     pruned.predecessor = Some(SOURCE_REV);
     harness.commit("prune", vec![pruned], Vec::new())?;
@@ -1169,25 +1234,25 @@ fn pruned(bytes: &[u8], harness: &mut Harness) -> Result<(), String> {
 }
 
 fn corrupt(bytes: Vec<u8>, harness: &mut Harness) -> Result<(), String> {
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        None,
-        None,
-    )?;
-    harness.decide(
-        "accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: None,
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let digest = mneme_core::ContentDigest::of_source_bytes(&bytes);
     let path = mneme_store::blob::blob_path(harness.temp.path(), digest);
     std::fs::remove_file(&path).map_err(|error| error.to_string())?;
@@ -1209,25 +1274,25 @@ fn corrupt(bytes: Vec<u8>, harness: &mut Harness) -> Result<(), String> {
 }
 
 fn bounded(mut harness: Harness) -> Result<(), String> {
-    let assertion = harness.propose(
-        "proposal",
-        0x10,
-        0x20,
-        "storage-engine",
-        "SQLite",
-        mneme_core::ValidTime::always(),
-        Some(mneme_core::SourceSpan::new(0, 3).expect("span")),
-        None,
-    )?;
-    harness.decide(
-        "accept",
+    let assertion = harness.propose(ProposalOptions {
+        key: "proposal",
+        evidence_byte: 0x10,
+        assertion_byte: 0x20,
+        predicate: "storage-engine",
+        value: "SQLite",
+        valid_time: mneme_core::ValidTime::always(),
+        span: Some(mneme_core::SourceSpan::new(0, 3).expect("span")),
+        extraction: None,
+    })?;
+    harness.decide(DecisionOptions {
+        key: "accept",
         assertion,
-        mneme_core::Lifecycle::Accepted,
-        0x30,
-        mneme_memory::DecisionKind::Acceptance,
-        "accepted",
-        &[],
-    )?;
+        lifecycle: mneme_core::Lifecycle::Accepted,
+        decision_byte: 0x30,
+        kind: mneme_memory::DecisionKind::Acceptance,
+        outcome: "accepted",
+        related: &[],
+    })?;
     let memory = mneme_memory::Memory::new(&mut harness.workspace);
     let explanation = memory
         .explain(

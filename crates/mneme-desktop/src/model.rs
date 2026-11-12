@@ -1262,13 +1262,15 @@ impl WorkspaceController {
         let current = workspace.current_revision()?;
         let key = format!("ui-property-{}-{}-{}", self.document, name, current);
         let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
-            &self.actor,
-            &self.scope,
-            current,
-            &key,
-            entity,
-            name,
-            Some(value),
+            mneme_doc::EntityPropertyEditRequest {
+                actor: &self.actor,
+                scope: &self.scope,
+                base_revision: current,
+                idempotency_key: &key,
+                entity_id: entity,
+                property: name,
+                value: Some(value),
+            },
         )?;
         let after = mneme_doc::Documents::new(&mut workspace).source_bytes(self.document)?;
         if after != before.as_bytes() {
@@ -1499,15 +1501,15 @@ impl WorkspaceController {
         let mut memory = mneme_memory::Memory::new(&mut workspace);
         let view = memory.view()?;
         let current = validate_current_proposal(&view, claim, &self.scope, explanation)?;
-        let batch = proposal_decision_batch(
+        let batch = proposal_decision_batch(ProposalDecisionOptions {
             metadata,
             accept,
             rationale,
-            &self.actor,
-            &self.scope,
+            actor: &self.actor,
+            scope: &self.scope,
             claim,
-            &current.record,
-        );
+            current: &current.record,
+        });
         drop(view);
         let outcome = memory
             .commit_at_base(batch, metadata.revision)
@@ -1657,13 +1659,15 @@ impl WorkspaceController {
         let base = workspace.current_revision()?;
         let key = format!("ui-table-{}-{}-{}", mapping.entity, mapping.property, base);
         let revision = mneme_doc::Documents::new(&mut workspace).edit_entity_property(
-            &self.actor,
-            &self.scope,
-            base,
-            &key,
-            mapping.entity,
-            &mapping.property,
-            Some(value),
+            mneme_doc::EntityPropertyEditRequest {
+                actor: &self.actor,
+                scope: &self.scope,
+                base_revision: base,
+                idempotency_key: &key,
+                entity_id: mapping.entity,
+                property: &mapping.property,
+                value: Some(value),
+            },
         )?;
         let generation = workspace.eligibility_generation()?;
         self.state.revision = revision;
@@ -2267,16 +2271,26 @@ fn validate_current_proposal(
     Ok(current)
 }
 
-#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)] // parameter groups mirror one cohesive context
-fn proposal_decision_batch(
-    metadata: &ViewMetadata,
+struct ProposalDecisionOptions<'a> {
+    metadata: &'a ViewMetadata,
     accept: bool,
-    rationale: &str,
-    actor: &str,
-    scope: &mneme_core::ScopeId,
+    rationale: &'a str,
+    actor: &'a str,
+    scope: &'a mneme_core::ScopeId,
     claim: mneme_core::RecordId,
-    current: &mneme_core::RecordEnvelope,
-) -> mneme_memory::MemoryBatch {
+    current: &'a mneme_core::RecordEnvelope,
+}
+
+fn proposal_decision_batch(options: ProposalDecisionOptions<'_>) -> mneme_memory::MemoryBatch {
+    let ProposalDecisionOptions {
+        metadata,
+        accept,
+        rationale,
+        actor,
+        scope,
+        claim,
+        current,
+    } = options;
     let action = if accept { "accept" } else { "reject" };
     let rationale = if rationale.trim().is_empty() {
         if accept {
@@ -2308,15 +2322,17 @@ fn proposal_decision_batch(
         decision_id,
         decision_revision,
         scope,
-        decision_kind,
-        claim,
-        actor,
-        "desktop-ui/v1",
-        metadata.revision,
-        outcome,
-        rationale,
-        &[],
-        &[],
+        mneme_memory::DecisionOptions {
+            kind: decision_kind,
+            target: claim,
+            actor,
+            policy: "desktop-ui/v1",
+            input_revision: metadata.revision,
+            outcome,
+            rationale,
+            evidence: &[],
+            related: &[],
+        },
     );
     let revised = mneme_memory::build_assertion_revision(
         current,
@@ -2592,14 +2608,14 @@ fn build_graph_page(
     let indexes = graph_record_indexes(&snapshot, scope);
     let (relations, adjacency, ignored_non_entity_relations) =
         graph_relations(&snapshot, scope, &entities);
-    let walk = walk_graph(
-        root.record_id,
-        &relations,
-        &adjacency,
+    let walk = walk_graph(GraphWalkOptions {
+        root: root.record_id,
+        relations: &relations,
+        adjacency: &adjacency,
         max_nodes,
         max_edges,
         max_depth,
-    );
+    });
     let mut nodes = graph_nodes(&walk, &entities, &indexes)?;
     nodes.sort_by_key(|node| node.canonical.to_hex());
     let mut edges = walk.edges.into_values().collect::<Vec<_>>();
@@ -2656,6 +2672,25 @@ struct GraphWalk {
     node_limit_reached: bool,
     edge_limit_reached: bool,
     depth_limit_reached: bool,
+}
+
+struct GraphWalkOptions<'a> {
+    root: mneme_core::RecordId,
+    relations: &'a [GraphRelation],
+    adjacency: &'a GraphAdjacency,
+    max_nodes: usize,
+    max_edges: usize,
+    max_depth: usize,
+}
+
+struct GraphVisitOptions<'a> {
+    node: mneme_core::RecordId,
+    depth: usize,
+    index: usize,
+    relations: &'a [GraphRelation],
+    max_nodes: usize,
+    max_edges: usize,
+    max_depth: usize,
 }
 
 fn graph_record_indexes(
@@ -2740,15 +2775,15 @@ fn graph_relations(
     (relations, adjacency, ignored)
 }
 
-#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)] // parameter groups mirror one cohesive context
-fn walk_graph(
-    root: mneme_core::RecordId,
-    relations: &[GraphRelation],
-    adjacency: &GraphAdjacency,
-    max_nodes: usize,
-    max_edges: usize,
-    max_depth: usize,
-) -> GraphWalk {
+fn walk_graph(options: GraphWalkOptions<'_>) -> GraphWalk {
+    let GraphWalkOptions {
+        root,
+        relations,
+        adjacency,
+        max_nodes,
+        max_edges,
+        max_depth,
+    } = options;
     let mut walk = GraphWalk {
         included: std::collections::BTreeSet::from([root]),
         depths: std::collections::BTreeMap::from([(root, 0usize)]),
@@ -2764,26 +2799,37 @@ fn walk_graph(
         };
         for index in indices {
             visit_graph_relation(
-                &mut walk, node, depth, *index, relations, &mut queue, max_nodes, max_edges,
-                max_depth,
+                &mut walk,
+                &mut queue,
+                GraphVisitOptions {
+                    node,
+                    depth,
+                    index: *index,
+                    relations,
+                    max_nodes,
+                    max_edges,
+                    max_depth,
+                },
             );
         }
     }
     walk
 }
 
-#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)] // parameter groups mirror one cohesive context
 fn visit_graph_relation(
     walk: &mut GraphWalk,
-    node: mneme_core::RecordId,
-    depth: usize,
-    index: usize,
-    relations: &[GraphRelation],
     queue: &mut std::collections::VecDeque<(mneme_core::RecordId, usize)>,
-    max_nodes: usize,
-    max_edges: usize,
-    max_depth: usize,
+    options: GraphVisitOptions<'_>,
 ) {
+    let GraphVisitOptions {
+        node,
+        depth,
+        index,
+        relations,
+        max_nodes,
+        max_edges,
+        max_depth,
+    } = options;
     let (relation, from, to) = &relations[index];
     if walk.edges.contains_key(&relation.record_id) {
         return;

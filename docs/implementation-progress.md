@@ -2269,6 +2269,8 @@ Thirteenth pass: removed the final `function_length` exceptions; every long func
 
 Fourteenth pass: removed every `unbounded_collection_growth` exception by adding reservations and direct local bounds (61 -> 0). Function-length exceptions are also zero. Remaining structural allow tokens: 48 path-segment, 39 parameter-list, 14 recursion, 1 macro import.
 
+Fifteenth pass: removed every `too_many_parameters` exception by introducing named option structs across memory, desktop, eval, doc, datalog, recall, prolog, and store APIs. Function-length and collection-growth exceptions remain at zero. Remaining: 48 path-segment exceptions, 11 recursion exceptions, 1 macro-import exception.
+
 This is a partial burn-down, not a claim that all 72 lints are clean. The
 remaining families require further import qualification, constructor changes,
 reservations, function/file splits, and recursion rewrites. The ratchet keeps

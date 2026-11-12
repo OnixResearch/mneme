@@ -208,14 +208,17 @@ fn constant(value: mneme_core::Value) -> mneme_datalog::Term {
 }
 
 fn bundle(rules: Vec<mneme_datalog::Rule>, complete: &[&str]) -> mneme_datalog::RuleBundle {
-    mneme_datalog::RuleBundle::new(
-        "base",
-        "1",
-        3,
-        std::collections::BTreeMap::from([("entity".to_owned(), 3), ("relation".to_owned(), 3)]),
-        complete.iter().map(|name| (*name).to_owned()).collect(),
+    mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
+        id: "base".to_owned(),
+        version: "1".to_owned(),
+        schema_version: 3,
+        base_predicates: std::collections::BTreeMap::from([
+            ("entity".to_owned(), 3),
+            ("relation".to_owned(), 3),
+        ]),
+        complete_predicates: complete.iter().map(|name| (*name).to_owned()).collect(),
         rules,
-    )
+    })
 }
 
 fn path_bundle() -> mneme_datalog::RuleBundle {
@@ -271,14 +274,16 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
         rid(0x30),
         rev(0x31),
         &scope(),
-        rid(0x40),
-        rid(0x20),
-        rev(0x21),
-        Some(span),
-        Some("a"),
-        mneme_memory::SupportRelation::Supports,
-        mneme_core::Origin::AuthoredStatement,
-        &[],
+        mneme_memory::EvidenceOptions {
+            assertion: rid(0x40),
+            source: rid(0x20),
+            source_revision: rev(0x21),
+            span: Some(span),
+            anchor: Some("a"),
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_core::Origin::AuthoredStatement,
+            ancestry: &[],
+        },
     );
     let evidence_ref =
         mneme_core::Reference::local(evidence.record_id, mneme_core::RecordKind::Evidence);
@@ -286,16 +291,18 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
         rid(0x40),
         rev(0x41),
         &scope(),
-        rid(0x10),
-        "claim",
-        mneme_core::Value::string("retained"),
-        mneme_memory::Stance::Affirm,
-        mneme_core::Origin::AuthoredStatement,
-        "author",
-        mneme_core::ValidTime::always(),
-        &[evidence_ref],
-        None,
-        None,
+        mneme_memory::ProposedAssertionOptions {
+            subject: rid(0x10),
+            predicate: "claim",
+            value: mneme_core::Value::string("retained"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_core::Origin::AuthoredStatement,
+            asserted_by: "author",
+            valid_time: mneme_core::ValidTime::always(),
+            evidence: &[evidence_ref],
+            extraction: None,
+            superseded_by: None,
+        },
     );
     harness.commit("evidence", vec![evidence, assertion], Vec::new())?;
     let current = harness
@@ -309,15 +316,17 @@ fn add_assertion_support(harness: &mut Harness) -> Result<(), String> {
         rid(0x50),
         rev(0x51),
         &scope(),
-        mneme_memory::DecisionKind::Acceptance,
-        rid(0x40),
-        "author",
-        "datalog-policy/v1",
-        harness.workspace.current_revision().map_err(store_text)?,
-        "accepted",
-        "datalog fixture",
-        &[],
-        &[],
+        mneme_memory::DecisionOptions {
+            kind: mneme_memory::DecisionKind::Acceptance,
+            target: rid(0x40),
+            actor: "author",
+            policy: "datalog-policy/v1",
+            input_revision: harness.workspace.current_revision().map_err(store_text)?,
+            outcome: "accepted",
+            rationale: "datalog fixture",
+            evidence: &[],
+            related: &[],
+        },
     );
     let accepted = mneme_memory::build_assertion_revision(
         &current,
@@ -336,23 +345,25 @@ fn build_source_fixture() -> Result<(mneme_store::RecordDraft, mneme_store::Sour
         rid(0x20),
         rev(0x21),
         &scope(),
-        source_bytes,
-        "text/asciidoc",
-        Some(rid(0x10)),
-        Some("a.adoc"),
+        mneme_memory::SourceOptions {
+            bytes: source_bytes,
+            media_type: "text/asciidoc",
+            entity: Some(rid(0x10)),
+            path_hint: Some("a.adoc"),
+        },
     )
     .map_err(memory_text)?;
     Ok((source_record, source_blob))
 }
 
 fn claim_bundle() -> mneme_datalog::RuleBundle {
-    mneme_datalog::RuleBundle::new(
-        "base",
-        "1",
-        3,
-        std::collections::BTreeMap::from([("assertion".to_owned(), 4)]),
-        std::collections::BTreeSet::from(["assertion".to_owned()]),
-        vec![mneme_datalog::Rule::new(
+    mneme_datalog::RuleBundle::new(mneme_datalog::RuleBundleOptions {
+        id: "base".to_owned(),
+        version: "1".to_owned(),
+        schema_version: 3,
+        base_predicates: std::collections::BTreeMap::from([("assertion".to_owned(), 4)]),
+        complete_predicates: std::collections::BTreeSet::from(["assertion".to_owned()]),
+        rules: vec![mneme_datalog::Rule::new(
             "claim",
             atom("claim", vec![var("subject"), var("value")]),
             vec![mneme_datalog::Literal::Positive(atom(
@@ -365,7 +376,7 @@ fn claim_bundle() -> mneme_datalog::RuleBundle {
                 ],
             ))],
         )],
-    )
+    })
 }
 
 fn run_rules(_root: &std::path::Path, case: &crate::fixture::Case) -> Result<(), String> {

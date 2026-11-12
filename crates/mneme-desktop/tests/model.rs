@@ -322,73 +322,77 @@ fn checkpoint_fixture_records(
     fixture: &CheckpointFixture,
 ) -> Vec<mneme_store::RecordDraft> {
     vec![
-        mneme_memory::build_episode(
-            fixture.intent,
-            rev(0x61),
-            &scope(),
-            "ui-test",
-            "intent",
-            mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(20)),
-            "plan the external step",
-            None,
-            &[],
-        ),
-        mneme_memory::build_episode(
+        checkpoint_episode(fixture.intent, 0x61, "intent", "plan the external step", 20),
+        checkpoint_episode(
             fixture.attempt,
-            rev(0x62),
-            &scope(),
-            "ui-test",
+            0x62,
             "attempt",
-            mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(21)),
             "attempted the external step",
-            None,
-            &[],
+            21,
         ),
-        mneme_memory::build_episode(
+        checkpoint_episode(
             fixture.observation,
-            rev(0x63),
-            &scope(),
-            "ui-test",
+            0x63,
             "observation",
-            mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(22)),
             "observed an uncertain response",
-            None,
-            &[],
+            22,
         ),
-        mneme_memory::build_episode(
+        checkpoint_episode(
             fixture.outcome,
-            rev(0x64),
-            &scope(),
-            "ui-test",
+            0x64,
             "outcome",
-            mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(23)),
             "verified the audit log",
-            None,
-            &[],
+            23,
         ),
         mneme_memory::build_checkpoint(
             fixture.checkpoint,
             rev(0x65),
             &scope(),
-            "resume the external task",
-            "paused",
-            &[
-                mneme_core::Reference::local(fixture.intent, mneme_core::RecordKind::Episode),
-                mneme_core::Reference::local(fixture.attempt, mneme_core::RecordKind::Episode),
-                mneme_core::Reference::local(fixture.observation, mneme_core::RecordKind::Episode),
-                mneme_core::Reference::local(fixture.outcome, mneme_core::RecordKind::Episode),
-            ],
-            &[mneme_core::Reference::local(
-                fixture.outcome,
-                mneme_core::RecordKind::Episode,
-            )],
-            base,
-            Some("read-only resume fixture"),
+            mneme_memory::CheckpointOptions {
+                goal: "resume the external task",
+                state: "paused",
+                episodes: &[
+                    mneme_core::Reference::local(fixture.intent, mneme_core::RecordKind::Episode),
+                    mneme_core::Reference::local(fixture.attempt, mneme_core::RecordKind::Episode),
+                    mneme_core::Reference::local(
+                        fixture.observation,
+                        mneme_core::RecordKind::Episode,
+                    ),
+                    mneme_core::Reference::local(fixture.outcome, mneme_core::RecordKind::Episode),
+                ],
+                verified_outcomes: &[mneme_core::Reference::local(
+                    fixture.outcome,
+                    mneme_core::RecordKind::Episode,
+                )],
+                revision: base,
+                note: Some("read-only resume fixture"),
+            },
         ),
     ]
 }
 
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
+fn checkpoint_episode(
+    id: mneme_core::RecordId,
+    revision_byte: u8,
+    episode_type: &'static str,
+    summary: &'static str,
+    nanos: i64,
+) -> mneme_store::RecordDraft {
+    mneme_memory::build_episode(
+        id,
+        rev(revision_byte),
+        &scope(),
+        mneme_memory::EpisodeOptions {
+            actor: "ui-test",
+            episode_type,
+            occurred: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(nanos)),
+            summary,
+            source: None,
+            related: &[],
+        },
+    )
+}
+
 fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFixture {
     let mut workspace = mneme_store::Workspace::open(
         root,
@@ -441,48 +445,54 @@ fn claim_fixture_records(
         assertion,
         rev(0x41),
         &scope(),
-        mneme_core::fixtures::entity_id(),
-        "storage-engine",
-        mneme_core::Value::string("SQLite"),
-        mneme_memory::Stance::Affirm,
-        mneme_memory::Origin::AuthoredStatement,
-        "synthetic author",
-        mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(10)),
-        &[
-            mneme_core::Reference::local(evidence_one, mneme_core::RecordKind::Evidence),
-            mneme_core::Reference::local(evidence_two, mneme_core::RecordKind::Evidence),
-        ],
-        None,
-        None,
+        mneme_memory::ProposedAssertionOptions {
+            subject: mneme_core::fixtures::entity_id(),
+            predicate: "storage-engine",
+            value: mneme_core::Value::string("SQLite"),
+            stance: mneme_memory::Stance::Affirm,
+            origin: mneme_memory::Origin::AuthoredStatement,
+            asserted_by: "synthetic author",
+            valid_time: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(10)),
+            evidence: &[
+                mneme_core::Reference::local(evidence_one, mneme_core::RecordKind::Evidence),
+                mneme_core::Reference::local(evidence_two, mneme_core::RecordKind::Evidence),
+            ],
+            extraction: None,
+            superseded_by: None,
+        },
     );
     let first_evidence = mneme_memory::build_evidence(
         evidence_one,
         rev(0x42),
         &scope(),
-        assertion,
-        source.source,
-        source.revision,
-        Some(span),
-        None,
-        mneme_memory::SupportRelation::Supports,
-        mneme_memory::Origin::AuthoredStatement,
-        &[],
+        mneme_memory::EvidenceOptions {
+            assertion,
+            source: source.source,
+            source_revision: source.revision,
+            span: Some(span),
+            anchor: None,
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_memory::Origin::AuthoredStatement,
+            ancestry: &[],
+        },
     );
     let second_evidence = mneme_memory::build_evidence(
         evidence_two,
         rev(0x43),
         &scope(),
-        assertion,
-        source.source,
-        source.revision,
-        Some(span),
-        None,
-        mneme_memory::SupportRelation::Supports,
-        mneme_memory::Origin::AuthoredStatement,
-        &[mneme_core::Reference::local(
-            evidence_one,
-            mneme_core::RecordKind::Evidence,
-        )],
+        mneme_memory::EvidenceOptions {
+            assertion,
+            source: source.source,
+            source_revision: source.revision,
+            span: Some(span),
+            anchor: None,
+            relation: mneme_memory::SupportRelation::Supports,
+            origin: mneme_memory::Origin::AuthoredStatement,
+            ancestry: &[mneme_core::Reference::local(
+                evidence_one,
+                mneme_core::RecordKind::Evidence,
+            )],
+        },
     );
     vec![assertion_draft, first_evidence, second_evidence]
 }

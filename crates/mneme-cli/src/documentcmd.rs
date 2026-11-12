@@ -155,15 +155,15 @@ fn run_property(command: crate::DocumentCmd) -> Result<std::process::ExitCode, c
     let mut workspace = open(&root)?;
     let base = workspace.current_revision().map_err(store_error)?;
     let revision = mneme_doc::Documents::new(&mut workspace)
-        .edit_entity_property(
-            &actor,
-            &parse_scope(&scope)?,
-            base,
-            &idempotency_key,
-            parse_record(&entity)?,
-            &property,
-            Some(mneme_core::Value::string(value)),
-        )
+        .edit_entity_property(mneme_doc::EntityPropertyEditRequest {
+            actor: &actor,
+            scope: &parse_scope(&scope)?,
+            base_revision: base,
+            idempotency_key: &idempotency_key,
+            entity_id: parse_record(&entity)?,
+            property: &property,
+            value: Some(mneme_core::Value::string(value)),
+        })
         .map_err(document_error)?;
     print(&serde_json::json!({"workspaceRevision": revision.to_hex()}))
 }

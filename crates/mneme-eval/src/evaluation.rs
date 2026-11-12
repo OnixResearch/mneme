@@ -167,11 +167,13 @@ fn evaluate_extraction(
                 && citation_supports_claim(
                     bytes,
                     claim,
-                    &candidate.claim_id,
-                    &candidate.event_id,
-                    candidate.start,
-                    candidate.end,
-                    &candidate.quote,
+                    CitationSupport {
+                        claim_id: &candidate.claim_id,
+                        event_id: &candidate.event_id,
+                        start: candidate.start,
+                        end: candidate.end,
+                        quote: &candidate.quote,
+                    },
                 )
         });
         if !is_supported {
@@ -215,11 +217,13 @@ fn evaluate_retrieval(
             citation_supports_claim(
                 bytes,
                 claim,
-                &citation.claim_id,
-                &citation.event_id,
-                citation.start,
-                citation.end,
-                &citation.quote,
+                CitationSupport {
+                    claim_id: &citation.claim_id,
+                    event_id: &citation.event_id,
+                    start: citation.start,
+                    end: citation.end,
+                    quote: &citation.quote,
+                },
             )
         });
         if !is_covered {
@@ -329,11 +333,13 @@ fn validate_reading_citations(
         if !citation_supports_claim(
             bytes,
             claim,
-            &citation.claim_id,
-            &citation.event_id,
-            citation.start,
-            citation.end,
-            &citation.quote,
+            CitationSupport {
+                claim_id: &citation.claim_id,
+                event_id: &citation.event_id,
+                start: citation.start,
+                end: citation.end,
+                quote: &citation.quote,
+            },
         ) {
             is_valid = false;
             failures.push(format!(
@@ -346,11 +352,13 @@ fn validate_reading_citations(
         citation_supports_claim(
             bytes,
             claim,
-            &citation.claim_id,
-            &citation.event_id,
-            citation.start,
-            citation.end,
-            &citation.quote,
+            CitationSupport {
+                claim_id: &citation.claim_id,
+                event_id: &citation.event_id,
+                start: citation.start,
+                end: citation.end,
+                quote: &citation.quote,
+            },
         )
     });
     if answer.citations.is_empty() {
@@ -437,25 +445,36 @@ fn validate_citation(
     }
     Ok(())
 }
-#[allow(unknown_lints, clippy::too_many_arguments, too_many_parameters)]
+struct CitationSupport<'a> {
+    claim_id: &'a str,
+    event_id: &'a str,
+    start: u64,
+    end: u64,
+    quote: &'a str,
+}
+
 fn citation_supports_claim(
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     claim: &crate::history::ExpectedClaim,
-    citation_claim_id: &str,
-    event_id: &str,
-    start: u64,
-    end: u64,
-    quote: &str,
+    citation: CitationSupport<'_>,
 ) -> bool {
-    if citation_claim_id != claim.id {
+    if citation.claim_id != claim.id {
         return false;
     }
-    if validate_citation(bytes, event_id, start, end, quote).is_err() {
+    if validate_citation(
+        bytes,
+        citation.event_id,
+        citation.start,
+        citation.end,
+        citation.quote,
+    )
+    .is_err()
+    {
         return false;
     }
     claim.evidence.iter().any(|evidence| {
-        evidence.span.event_id == event_id
-            && evidence.span.start <= start
-            && end <= evidence.span.end
+        evidence.span.event_id == citation.event_id
+            && evidence.span.start <= citation.start
+            && citation.end <= evidence.span.end
     })
 }
