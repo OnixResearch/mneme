@@ -1,0 +1,551 @@
+//! BEIR retrieval over one shared corpus, with the standard local corpus,
+//! query and qrels files.
+
+use serde::Deserialize;
+
+/// This adapter follows the BEIR input protocol without claiming an upstream
+/// harness revision that the local dataset does not provide.
+pub const HARNESS_REVISION: &str = "mneme-eval::benchmark::beir@1";
+/// Cut-offs used by the existing TREC-style benchmark metrics.
+pub const K_VALUES: [usize; 5] = super::metrics::TREC_K_VALUES;
+
+const CONSTRAINTS: [&str; 3] = [
+    "the dataset's upstream licence applies; read from a local copy that the repository never commits or downloads",
+    "retrieval only: no reader, judge or online call takes part",
+    "results are not question-answering accuracy",
+];
+
+const PREPROCESSING: &str = "documents are title + \" \" + text in corpus file order; \
+     only query IDs named in qrels are judged, kept in queries.jsonl order; each query ranks \
+     against the full shared corpus; qrels are query-id/corpus-id/score TSV with graded \
+     nonnegative labels; nDCG, recall and capped recall use the existing TREC-style metrics";
+
+#[derive(Debug, Deserialize)]
+struct Document {
+    #[serde(rename = "_id")]
+    id: String,
+    #[serde(default = "String::new")]
+    title: String,
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Query {
+    #[serde(rename = "_id")]
+    id: String,
+    text: String,
+}
+
+struct Corpus {
+    ids: Vec<String>,
+    texts: Vec<String>,
+}
+
+struct Dataset {
+    inputs: Vec<super::InputFile>,
+    corpus: Corpus,
+    queries: Vec<Query>,
+    qrels: std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
+}
+
+struct Rankings {
+    retriever: super::Retriever,
+    ranked: Vec<super::recall::Ranked>,
+}
+
+struct QueryScorer<'a> {
+    ids: &'a [&'a str],
+    qrels: &'a std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
+    rankings: &'a [Rankings],
+    ranked_depth: usize,
+}
+
+/// Rank every selected query over the one shared BEIR corpus.
+///
+/// `progress` is called with the number of selected queries done and the total.
+pub fn run(
+    data_dir: &std::path::Path,
+    split: &str,
+    options: &super::Options,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<super::Report, String> {
+    let dataset = load(data_dir, split)?;
+    let judged_queries: Vec<&Query> = dataset
+        .queries
+        .iter()
+        .filter(|query| dataset.qrels.contains_key(&query.id))
+        .collect();
+    let selected = options
+        .limit
+        .unwrap_or(judged_queries.len())
+        .min(judged_queries.len());
+    let queries = &judged_queries[..selected];
+    let ids: Vec<&str> = dataset.corpus.ids.iter().map(String::as_str).collect();
+    let texts: Vec<&str> = dataset.corpus.texts.iter().map(String::as_str).collect();
+    let mut ingest = Vec::new();
+    let mut rankings = bm25_rankings(&texts, queries, &options.retrievers);
+    rankings.extend(recall_rankings(
+        &texts,
+        queries,
+        &options.retrievers,
+        &mut ingest,
+    ));
+    let scorer = QueryScorer {
+        ids: &ids,
+        qrels: &dataset.qrels,
+        rankings: &rankings,
+        ranked_depth: options.ranked_depth,
+    };
+    let mut rows = Vec::with_capacity(selected);
+    for (index, query) in queries.iter().enumerate() {
+        rows.push(query_row(query, split, index, &scorer)?);
+        progress(index.saturating_add(1), selected);
+    }
+    report(rows, dataset, (data_dir, split), ingest, options)
+}
+
+fn load(data_dir: &std::path::Path, split: &str) -> Result<Dataset, String> {
+    validate_split(split)?;
+    let mut inputs = Vec::with_capacity(3);
+    let corpus_path = data_dir.join("corpus.jsonl");
+    let corpus = load_corpus(&corpus_path, &mut inputs)?;
+    let queries_path = data_dir.join("queries.jsonl");
+    let queries = load_queries(&queries_path, &mut inputs)?;
+    let corpus_ids: std::collections::HashSet<&str> =
+        corpus.ids.iter().map(String::as_str).collect();
+    let query_ids: std::collections::HashSet<&str> =
+        queries.iter().map(|query| query.id.as_str()).collect();
+    let qrels_path = data_dir.join("qrels").join(format!("{split}.tsv"));
+    let qrels = read_qrels(&qrels_path, &query_ids, &corpus_ids, &mut inputs)?;
+    validate_relevance(&qrels, &qrels_path)?;
+    Ok(Dataset {
+        inputs,
+        corpus,
+        queries,
+        qrels,
+    })
+}
+
+fn validate_split(split: &str) -> Result<(), String> {
+    if split.trim().is_empty()
+        || split == "."
+        || split == ".."
+        || split.contains('/')
+        || split.contains('\\')
+    {
+        return Err(format!("invalid BEIR split name {split:?}"));
+    }
+    Ok(())
+}
+
+fn load_corpus(
+    path: &std::path::Path,
+    inputs: &mut Vec<super::InputFile>,
+) -> Result<Corpus, String> {
+    let documents: Vec<Document> = read_json_lines(path, inputs)?;
+    if documents.is_empty() {
+        return Err(format!("{} has no corpus documents", path.display()));
+    }
+    let mut ids = Vec::with_capacity(documents.len());
+    let mut texts = Vec::with_capacity(documents.len());
+    for (index, document) in documents.into_iter().enumerate() {
+        if document.id.trim().is_empty() {
+            return Err(format!(
+                "{} line {} has an empty corpus document id",
+                path.display(),
+                index.saturating_add(1)
+            ));
+        }
+        texts.push(format!("{} {}", document.title, document.text));
+        ids.push(document.id);
+    }
+    let mut corpus_ids = std::collections::HashSet::with_capacity(ids.len());
+    for id in &ids {
+        if !corpus_ids.insert(id.as_str()) {
+            return Err(format!(
+                "{} repeats corpus document id {id:?}",
+                path.display()
+            ));
+        }
+    }
+    Ok(Corpus { ids, texts })
+}
+
+fn load_queries(
+    path: &std::path::Path,
+    inputs: &mut Vec<super::InputFile>,
+) -> Result<Vec<Query>, String> {
+    let queries: Vec<Query> = read_json_lines(path, inputs)?;
+    if queries.is_empty() {
+        return Err(format!("{} has no queries", path.display()));
+    }
+    let mut query_ids = std::collections::HashSet::with_capacity(queries.len());
+    for query in &queries {
+        if query.id.trim().is_empty() {
+            return Err(format!("{} has an empty query id", path.display()));
+        }
+        if !query_ids.insert(query.id.as_str()) {
+            return Err(format!(
+                "{} repeats query id {:?}",
+                path.display(),
+                query.id
+            ));
+        }
+    }
+    Ok(queries)
+}
+
+fn validate_relevance(
+    qrels: &std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    if qrels.is_empty() {
+        return Err(format!("{} has no judged queries", path.display()));
+    }
+    for (query_id, labels) in qrels {
+        if !labels.values().any(|score| *score > 0) {
+            return Err(format!(
+                "{} has an empty relevant set for query {:?}",
+                path.display(),
+                query_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_json_lines<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    inputs: &mut Vec<super::InputFile>,
+) -> Result<Vec<T>, String> {
+    let (input, bytes) = super::InputFile::read(path)?;
+    inputs.push(input);
+    let text = String::from_utf8(bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(number, line)| {
+            serde_json::from_str(line).map_err(|error| {
+                format!(
+                    "{} line {}: {error}",
+                    path.display(),
+                    number.saturating_add(1)
+                )
+            })
+        })
+        .collect()
+}
+
+fn read_qrels(
+    path: &std::path::Path,
+    query_ids: &std::collections::HashSet<&str>,
+    corpus_ids: &std::collections::HashSet<&str>,
+    inputs: &mut Vec<super::InputFile>,
+) -> Result<std::collections::HashMap<String, std::collections::BTreeMap<String, i64>>, String> {
+    let (input, bytes) = super::InputFile::read(path)?;
+    inputs.push(input);
+    let text = String::from_utf8(bytes)
+        .map_err(|error| format!("{} is not UTF-8: {error}", path.display()))?;
+    let mut lines = text.lines().enumerate();
+    let Some((_, header)) = lines.next() else {
+        return Err(format!("{} has no qrels header", path.display()));
+    };
+    if header.trim_end_matches('\r') != "query-id\tcorpus-id\tscore" {
+        return Err(format!(
+            "{} has an invalid qrels header; expected query-id, corpus-id, score",
+            path.display()
+        ));
+    }
+    let mut qrels: std::collections::HashMap<String, std::collections::BTreeMap<String, i64>> =
+        std::collections::HashMap::new();
+    for (number, line) in lines {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let line_number = number.saturating_add(1);
+        let (query_id, corpus_id, score) =
+            parse_qrel(path, line_number, line, query_ids, corpus_ids)?;
+        if let Some(previous) = qrels
+            .get(&query_id)
+            .and_then(|judgments| judgments.get(&corpus_id))
+            .copied()
+        {
+            if previous != score {
+                return Err(format!(
+                    "{} line {} conflicts with an earlier qrel for query {:?} and corpus {:?}",
+                    path.display(),
+                    line_number,
+                    query_id,
+                    corpus_id
+                ));
+            }
+            return Err(format!(
+                "{} line {} duplicates qrel for query {:?} and corpus {:?}",
+                path.display(),
+                line_number,
+                query_id,
+                corpus_id
+            ));
+        }
+        qrels.entry(query_id).or_default().insert(corpus_id, score);
+    }
+    Ok(qrels)
+}
+
+fn parse_qrel(
+    path: &std::path::Path,
+    number: usize,
+    line: &str,
+    query_ids: &std::collections::HashSet<&str>,
+    corpus_ids: &std::collections::HashSet<&str>,
+) -> Result<(String, String, i64), String> {
+    let mut fields = line.split('\t');
+    let (Some(query_id), Some(corpus_id), Some(score)) =
+        (fields.next(), fields.next(), fields.next())
+    else {
+        return Err(format!(
+            "{} line {number} does not hold three tab-separated fields",
+            path.display()
+        ));
+    };
+    if fields.next().is_some() {
+        return Err(format!(
+            "{} line {number} does not hold three tab-separated fields",
+            path.display()
+        ));
+    }
+    if query_id.trim().is_empty() || corpus_id.trim().is_empty() {
+        return Err(format!(
+            "{} line {number} has an empty query or corpus id",
+            path.display()
+        ));
+    }
+    if !query_ids.contains(query_id) {
+        return Err(format!(
+            "{} line {number} references missing query id {:?}",
+            path.display(),
+            query_id
+        ));
+    }
+    if !corpus_ids.contains(corpus_id) {
+        return Err(format!(
+            "{} line {number} references missing corpus id {:?}",
+            path.display(),
+            corpus_id
+        ));
+    }
+    let score = score.parse::<i64>().map_err(|error| {
+        format!(
+            "{} line {number} has an invalid relevance score: {error}",
+            path.display()
+        )
+    })?;
+    if score < 0 {
+        return Err(format!(
+            "{} line {number} has negative relevance score {score}",
+            path.display()
+        ));
+    }
+    Ok((query_id.to_owned(), corpus_id.to_owned(), score))
+}
+
+fn bm25_rankings(
+    texts: &[&str],
+    queries: &[&Query],
+    retrievers: &[super::Retriever],
+) -> Vec<Rankings> {
+    let mut rankings = Vec::with_capacity(retrievers.len());
+    for retriever in retrievers {
+        let Some(tokenizer) = retriever.tokenizer() else {
+            continue;
+        };
+        let documents: Vec<Vec<String>> = texts.iter().map(|text| tokenizer.tokens(text)).collect();
+        let statistics = super::bm25::Statistics::new(&documents);
+        let scorer = super::bm25::Scorer::new(&statistics, &documents);
+        let ranked = queries
+            .iter()
+            .map(|query| {
+                let (order, micros) =
+                    super::measure(|| scorer.ranking(&tokenizer.tokens(&query.text)));
+                super::recall::Ranked {
+                    order,
+                    status: "complete",
+                    reason: None,
+                    micros,
+                }
+            })
+            .collect();
+        rankings.push(Rankings {
+            retriever: *retriever,
+            ranked,
+        });
+    }
+    rankings
+}
+
+fn recall_rankings(
+    texts: &[&str],
+    queries: &[&Query],
+    retrievers: &[super::Retriever],
+    ingest: &mut Vec<u64>,
+) -> Vec<Rankings> {
+    let selected: Vec<(super::Retriever, super::recall::Configuration)> = retrievers
+        .iter()
+        .filter_map(|retriever| {
+            retriever
+                .recall()
+                .map(|configuration| (*retriever, configuration))
+        })
+        .collect();
+    if selected.is_empty() || queries.is_empty() {
+        return Vec::new();
+    }
+    let (scene, commit_micros) = super::measure(|| super::recall::Scene::ingest(texts));
+    let mut scene = match scene {
+        Ok(scene) => scene,
+        Err(reason) => {
+            return selected
+                .iter()
+                .map(|(retriever, _)| failed_rankings(*retriever, queries.len(), &reason))
+                .collect();
+        }
+    };
+    let configurations: Vec<super::recall::Configuration> = selected
+        .iter()
+        .map(|(_, configuration)| *configuration)
+        .collect();
+    let query_texts: Vec<&str> = queries.iter().map(|query| query.text.as_str()).collect();
+    let answers = scene.rank(&query_texts, &configurations);
+    ingest.push(commit_micros.saturating_add(answers.index_micros));
+    let mut rankings: Vec<Rankings> = selected
+        .iter()
+        .map(|(retriever, _)| Rankings {
+            retriever: *retriever,
+            ranked: Vec::with_capacity(queries.len()),
+        })
+        .collect();
+    for row in answers.ranked {
+        for (column, answer) in rankings.iter_mut().zip(row) {
+            column.ranked.push(answer);
+        }
+    }
+    rankings
+}
+
+fn failed_rankings(retriever: super::Retriever, queries: usize, reason: &str) -> Rankings {
+    Rankings {
+        retriever,
+        ranked: vec![
+            super::recall::Ranked {
+                order: Vec::new(),
+                status: "failed",
+                reason: Some(reason.to_owned()),
+                micros: 0,
+            };
+            queries
+        ],
+    }
+}
+
+fn query_row(
+    query: &Query,
+    split: &str,
+    index: usize,
+    scorer: &QueryScorer<'_>,
+) -> Result<super::QueryRow, String> {
+    let labels = scorer
+        .qrels
+        .get(&query.id)
+        .ok_or_else(|| format!("query {:?} has no qrels", query.id))?;
+    let judgements = super::metrics::Judgements::new(labels);
+    let results = scorer
+        .rankings
+        .iter()
+        .map(|rankings| {
+            let ranked = rankings.ranked.get(index).ok_or_else(|| {
+                format!(
+                    "no ranking for query {:?} in {}",
+                    query.id,
+                    rankings.retriever.id()
+                )
+            })?;
+            let metrics = super::metrics::score_ranking(
+                &ranked.order,
+                scorer.ids,
+                Some(&judgements),
+                &K_VALUES,
+            );
+            let result = super::result(
+                super::Ranking {
+                    order: &ranked.order,
+                    status: ranked.status,
+                    reason: ranked.reason.clone(),
+                    micros: ranked.micros,
+                },
+                scorer.ids,
+                scorer.ranked_depth,
+                metrics,
+            );
+            Ok((rankings.retriever.id().to_owned(), result))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(super::QueryRow {
+        id: query.id.clone(),
+        subset: split.to_owned(),
+        scene: None,
+        excluded: None,
+        results,
+    })
+}
+
+fn report(
+    rows: Vec<super::QueryRow>,
+    dataset: Dataset,
+    (data_dir, split): (&std::path::Path, &str),
+    ingest: Vec<u64>,
+    options: &super::Options,
+) -> Result<super::Report, String> {
+    let dataset_queries = dataset.qrels.len();
+    let adapter = super::declaration(
+        crate::comparisons::ExternalBenchmark::Beir,
+        &options.dataset_revision,
+        HARNESS_REVISION,
+        PREPROCESSING,
+        &CONSTRAINTS,
+    )?;
+    let incomplete_reasons = super::incomplete_reasons(&rows, dataset_queries, &options.retrievers);
+    let task = data_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "local dataset".to_owned());
+    Ok(super::Report {
+        format: super::REPORT_FORMAT.to_owned(),
+        version: super::REPORT_VERSION,
+        benchmark: "beir".to_owned(),
+        adapter,
+        binary_version: super::binary_version(),
+        source_revision: super::source_revision(),
+        generated_at: options.generated_at.clone(),
+        inputs: dataset.inputs,
+        granularity: Some(split.to_owned()),
+        task: Some(task),
+        k_values: K_VALUES.to_vec(),
+        ranked_depth: options.ranked_depth,
+        limit: options.limit,
+        dataset_queries,
+        complete: incomplete_reasons.is_empty(),
+        incomplete_reasons,
+        exclusions: super::exclusions(&rows),
+        ingest: (!ingest.is_empty()).then(|| super::Timing::from_samples(&ingest)),
+        headline: ["ndcg@10", "recall@10", "rcap@10"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+        averaging: super::Averaging::Queries,
+        retrievers: super::summarize(&rows, &options.retrievers),
+        queries: rows,
+    })
+}

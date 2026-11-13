@@ -14,6 +14,14 @@ pub(super) enum CommandInstruction {
     Document(DocumentInstruction),
     /// Changes the note list through the vault.
     Note(NoteInstruction),
+    /// Imports local image bytes for insertion into the open note draft.
+    ImageImport {
+        path: std::path::PathBuf,
+        caption: String,
+        scope: mneme_core::ScopeId,
+        base: mneme_core::WorkspaceRevisionId,
+        key: String,
+    },
 }
 
 impl CommandInstruction {
@@ -22,6 +30,7 @@ impl CommandInstruction {
         match self {
             CommandInstruction::Document(instruction) => instruction.label(),
             CommandInstruction::Note(instruction) => instruction.label(),
+            CommandInstruction::ImageImport { .. } => "importing the image",
         }
     }
 
@@ -30,6 +39,7 @@ impl CommandInstruction {
         match self {
             CommandInstruction::Document(instruction) => instruction.panel(),
             CommandInstruction::Note(instruction) => instruction.panel(),
+            CommandInstruction::ImageImport { .. } => Panel::Image,
         }
     }
 }
@@ -48,6 +58,8 @@ enum Panel {
     Table,
     /// The proposal controls of the claim inspector.
     Proposal,
+    /// The image attachment controls beside the note editor.
+    Image,
 }
 
 /// Write one outcome message to the panel that reports it.
@@ -57,6 +69,7 @@ fn report(state: &mut State, panel: Panel, message: String) {
         Panel::Settings => state.settings_message = message,
         Panel::Table => state.table_message = message,
         Panel::Proposal => state.proposal_message = message,
+        Panel::Image => state.attachments.message = message,
     }
 }
 
@@ -69,6 +82,8 @@ pub(super) enum DocumentInstruction {
     DiscardDraft,
     RebaseDraft,
     SaveAsCopy,
+    /// Refresh the note and rebase its unsaved draft after importing an image.
+    RebaseAfterImageImport,
     EditProperty {
         selection: mneme_desktop::model::Selection,
         name: String,
@@ -100,6 +115,7 @@ impl DocumentInstruction {
             DocumentInstruction::DiscardDraft => "discarding the draft",
             DocumentInstruction::RebaseDraft => "rebasing the draft",
             DocumentInstruction::SaveAsCopy => "saving the draft as a copy",
+            DocumentInstruction::RebaseAfterImageImport => "rebasing the image draft",
             DocumentInstruction::EditProperty { .. } => "committing the property",
             DocumentInstruction::ChangeBinding { .. } => "changing the binding",
             DocumentInstruction::EditTableCell { .. } => "committing the table cell",
@@ -114,6 +130,7 @@ impl DocumentInstruction {
             | DocumentInstruction::Refresh(_)
             | DocumentInstruction::EditProperty { .. }
             | DocumentInstruction::ChangeBinding { .. } => Panel::Header,
+            DocumentInstruction::RebaseAfterImageImport => Panel::Image,
             DocumentInstruction::DiscardDraft
             | DocumentInstruction::RebaseDraft
             | DocumentInstruction::SaveAsCopy => Panel::Settings,
@@ -195,6 +212,8 @@ pub(super) enum CommandOutcome {
         document: mneme_core::RecordId,
         announcement: NoteAnnouncement,
     },
+    /// The image source committed; the note remains a local unsaved draft.
+    ImageImported(mneme_doc::images::Imported),
 }
 
 /// The controller and report a completed document command returns.
@@ -392,6 +411,35 @@ fn rebase_command(
     }
 }
 
+/// Refresh the document revision and safely rebase after an image import.
+fn rebase_after_image_import(
+    mut controller: mneme_desktop::model::WorkspaceController,
+) -> Result<CommandOutcome, CommandFailure> {
+    if let Err(error) = controller.refresh() {
+        let mut failure = command_failure(controller, &error);
+        failure.message = format!(
+            "the image is in the unsaved draft, but the draft could not be refreshed: {}",
+            failure.message
+        );
+        return Err(failure);
+    }
+    match controller.apply(mneme_desktop::model::UiIntent::RebaseDraft) {
+        Ok(_) => Ok(changed(
+            controller,
+            "image inserted · draft rebased to the current revision · note not saved".to_owned(),
+            CommitEffect::Draft,
+        )),
+        Err(error) => {
+            let mut failure = command_failure(controller, &error);
+            failure.message = format!(
+                "the image is in the unsaved draft, but the draft could not be rebased: {}",
+                failure.message
+            );
+            Err(failure)
+        }
+    }
+}
+
 /// Commit the draft as a new note.
 fn copy_command(
     mut controller: mneme_desktop::model::WorkspaceController,
@@ -488,6 +536,7 @@ fn run_document_command(
         DocumentInstruction::DiscardDraft => discard_command(controller),
         DocumentInstruction::RebaseDraft => rebase_command(controller),
         DocumentInstruction::SaveAsCopy => copy_command(controller),
+        DocumentInstruction::RebaseAfterImageImport => rebase_after_image_import(controller),
         DocumentInstruction::EditProperty {
             selection,
             name,
@@ -579,6 +628,33 @@ fn run_note_command(
     }
 }
 
+/// Import one explicitly selected local image file.
+fn import_image_command(
+    vault: &mneme_desktop::notes::Vault,
+    path: std::path::PathBuf,
+    scope: mneme_core::ScopeId,
+    base: mneme_core::WorkspaceRevisionId,
+    key: String,
+) -> Result<CommandOutcome, CommandFailure> {
+    let bytes =
+        mneme_doc::images::read_file(&path).map_err(|error| failure(error.to_string(), false))?;
+    let mut workspace = vault
+        .open_workspace_handle()
+        .map_err(|error| failure(error.to_string(), false))?;
+    mneme_doc::images::import(
+        &mut workspace,
+        mneme_doc::images::ImportRequest {
+            actor: DESKTOP_ACTOR.to_owned(),
+            scope,
+            base,
+            key,
+        },
+        &bytes,
+    )
+    .map(CommandOutcome::ImageImported)
+    .map_err(|error| failure(error.to_string(), false))
+}
+
 /// Run one command. This opens workspace handles and commits, so it never runs
 /// on the UI thread.
 pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
@@ -594,6 +670,13 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
         CommandInstruction::Note(instruction) => {
             run_note_command(&request.vault, subject, instruction)
         }
+        CommandInstruction::ImageImport {
+            path,
+            scope,
+            base,
+            key,
+            ..
+        } => import_image_command(&request.vault, path, scope, base, key),
     };
     CommandResult {
         generation,
@@ -624,13 +707,20 @@ pub(super) fn begin_command(
         .as_ref()
         .map(|controller| controller.state().document);
     let is_document = matches!(instruction, CommandInstruction::Document(_));
+    let needs_document =
+        is_document || matches!(instruction, CommandInstruction::ImageImport { .. });
     let controller = if is_document {
         state.controller.clone()
     } else {
         None
     };
-    if is_document && controller.is_none() {
-        state.message = "no note is open".to_owned();
+    if needs_document && document.is_none() {
+        let message = "no note is open".to_owned();
+        if matches!(instruction, CommandInstruction::ImageImport { .. }) {
+            state.attachments.message = message;
+        } else {
+            state.message = message;
+        }
         return iced::Task::none();
     }
     let label = instruction.label();
@@ -794,6 +884,83 @@ fn clear_created_title(state: &mut State, finished: Option<&CommandInstruction>)
     }
 }
 
+/// Append one block to the current editor text, rather than the stale command
+/// snapshot, so typing during an image read is preserved.
+fn append_image_macro(source: &str, macro_line: &str) -> String {
+    let mut appended = String::with_capacity(source.len().saturating_add(macro_line.len() + 2));
+    appended.push_str(source);
+    if !source.is_empty() && !source.ends_with("\n\n") {
+        if source.ends_with('\n') {
+            appended.push('\n');
+        } else {
+            appended.push_str("\n\n");
+        }
+    }
+    appended.push_str(macro_line);
+    appended.push('\n');
+    appended
+}
+
+/// Apply a committed image import without saving the note source.
+fn apply_image_import(
+    state: &mut State,
+    imported: mneme_doc::images::Imported,
+    finished: Option<&CommandInstruction>,
+) -> iced::Task<Message> {
+    let Some(CommandInstruction::ImageImport { caption, .. }) = finished else {
+        state.attachments.message = "image imported; the note remains unsaved".to_owned();
+        return iced::Task::none();
+    };
+    let caption = match mneme_doc::images::encode_caption(caption) {
+        Ok(caption) => caption,
+        Err(error) => {
+            state.attachments.message = format!(
+                "image imported at revision {}; note not saved and no macro inserted: {error}",
+                imported.workspace_revision
+            );
+            return iced::Task::none();
+        }
+    };
+    let macro_line = format!(
+        "image::{}[{caption}]",
+        mneme_doc::images::target(imported.pin)
+    );
+    let current = state.editor.text();
+    let source = append_image_macro(current.as_str(), &macro_line);
+    state.editor = iced::widget::text_editor::Content::with_text(&source);
+    state.edit_sequence = state.edit_sequence.saturating_add(1);
+    let saved_as_draft = state
+        .controller
+        .as_mut()
+        .map(|controller| controller.set_draft(source.as_str()));
+    state.refresh_preview();
+    let image_reads = reads::begin_images(state);
+    match saved_as_draft {
+        Some(Ok(())) => {
+            state.attachments.message = format!(
+                "image imported at revision {}; macro added to the unsaved note draft",
+                imported.workspace_revision
+            );
+            let rebase = begin_command(
+                state,
+                CommandInstruction::Document(DocumentInstruction::RebaseAfterImageImport),
+            );
+            iced::Task::batch([image_reads, rebase])
+        }
+        Some(Err(error)) => {
+            state.attachments.message = format!(
+                "image imported; macro is in the editor but its draft could not be persisted: {error}. The note was not saved"
+            );
+            image_reads
+        }
+        None => {
+            state.attachments.message =
+                "image imported, but no note is open; the note was not changed".to_owned();
+            image_reads
+        }
+    }
+}
+
 /// Apply the state a failed document command left behind.
 ///
 /// `finished` is the command that failed. A failed refresh means the current
@@ -876,6 +1043,13 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
             let load = begin_note_load(state, document, announcement);
             let notes = reads::begin_read(state, reads::ReadKind::Notes, "", None);
             iced::Task::batch([load, notes])
+        }
+        Ok(CommandOutcome::ImageImported(imported)) => {
+            if has_moved_note {
+                report_other_note(state, label, subject, None);
+                return iced::Task::none();
+            }
+            apply_image_import(state, imported, finished.as_ref())
         }
         Err(mut error) => {
             if has_moved_note {

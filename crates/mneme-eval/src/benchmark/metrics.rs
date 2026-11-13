@@ -123,6 +123,8 @@ pub struct Judgements<'a> {
     relevant: usize,
 }
 
+pub(crate) const TREC_K_VALUES: [usize; 5] = [1, 5, 10, 25, 50];
+
 impl<'a> Judgements<'a> {
     /// Judgements over one query's labels. Labels of 0 or below are not
     /// relevant, as in `trec_eval`.
@@ -173,6 +175,36 @@ impl<'a> Judgements<'a> {
     fn gain_of(&self, id: &str) -> f64 {
         self.labels.get(id).map_or(0.0, |label| gain(*label))
     }
+}
+
+/// nDCG, recall and capped recall for one ranking at each requested cut-off.
+pub(crate) fn score_ranking(
+    order: &[usize],
+    ids: &[&str],
+    judgements: Option<&Judgements<'_>>,
+    cutoffs: &[usize],
+) -> std::collections::BTreeMap<String, f64> {
+    let ranked: Vec<&str> = order
+        .iter()
+        .filter_map(|position| ids.get(*position).copied())
+        .collect();
+    cutoffs
+        .iter()
+        .flat_map(|cutoff| {
+            let (ndcg, recall, capped) = judgements.map_or((0.0, 0.0, 0.0), |judgements| {
+                (
+                    judgements.ndcg(&ranked, *cutoff),
+                    judgements.recall(&ranked, *cutoff),
+                    judgements.capped_recall(&ranked, *cutoff),
+                )
+            });
+            [
+                (format!("ndcg@{cutoff}"), ndcg),
+                (format!("recall@{cutoff}"), recall),
+                (format!("rcap@{cutoff}"), capped),
+            ]
+        })
+        .collect()
 }
 
 fn trec_dcg(gains: impl Iterator<Item = f64>, k: usize) -> f64 {

@@ -3,6 +3,12 @@
   "version": 1,
   "fixtures": [
     {
+      "id": "image-attachments",
+      "suite": "images/attachments",
+      "path": "images/attachments.json",
+      "description": "Exact image retention, safe preview, scope and forget boundaries, and authored caption recall."
+    },
+    {
       "id": "ui-snapshot",
       "suite": "ui/snapshot",
       "path": "ui/snapshot.json",
@@ -307,6 +313,12 @@
       "suite": "recall/ranking",
       "path": "recall/ranking.json",
       "description": "Rarity weighting, stems, statistics confined to readable documents, and phrase precedence."
+    },
+    {
+      "id": "recall-auxiliary",
+      "suite": "recall/auxiliary",
+      "path": "recall/auxiliary.json",
+      "description": "Weighted lexical/trigram influence and zero-lexical typo rescue."
     },
     {
       "id": "api-cli",

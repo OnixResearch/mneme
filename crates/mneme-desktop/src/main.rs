@@ -27,6 +27,10 @@ const BACKLINK_PAGE: usize = 20;
 const RECALL_TEXT_CHARS: usize = 240;
 /// The actor every desktop command is attributed to.
 const DESKTOP_ACTOR: &str = "desktop-user";
+/// Maximum distinct pinned images considered by one native preview.
+const MAX_PREVIEW_IMAGES: usize = 8;
+/// Maximum total decoded pixel memory retained by one note preview.
+const MAX_PREVIEW_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusTarget {
@@ -73,6 +77,15 @@ enum ContextTab {
     Links,
     Properties,
     Engine,
+}
+
+enum PreviewImage {
+    Loading,
+    Ready {
+        handle: iced::widget::image::Handle,
+        rgba_bytes: usize,
+    },
+    Unavailable,
 }
 
 const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>        Workspace root (default: $MNEME_WORKSPACE,\n                                $XDG_DATA_HOME/mneme, ~/.local/share/mneme,\n                                then ./mneme)\n      --scope <SCOPE>          Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>          Open one document by canonical record ID\n      --render-shell <DIR>     Render the shell headlessly for DIR and print\n                                the region evidence, then exit\n  -h, --help                   Print this help\n  -V, --version                Print version\n";
@@ -327,6 +340,17 @@ struct Work {
     command: commands::InFlight,
 }
 
+#[derive(Default)]
+struct Attachments {
+    /// Bounded decoded handles keyed by the canonical pinned target.
+    cache: std::collections::BTreeMap<String, PreviewImage>,
+    /// Targets in the newest image-load request, avoiding duplicate work.
+    pending: Vec<String>,
+    path: String,
+    caption: String,
+    message: String,
+}
+
 struct State {
     dark: bool,
     vault_created: bool,
@@ -355,6 +379,7 @@ struct State {
     preview_parses: usize,
     preview_limited: bool,
     show_preview: bool,
+    attachments: Attachments,
     links: Option<mneme_desktop::notes::NoteLinks>,
     links_message: String,
     backlink_limit: usize,
@@ -433,6 +458,7 @@ impl Default for State {
             preview_parses: 0,
             preview_limited: false,
             show_preview: true,
+            attachments: Attachments::default(),
             links: None,
             links_message: String::new(),
             backlink_limit: BACKLINK_PAGE,
@@ -680,6 +706,9 @@ enum GraphSelection {
 enum Message {
     NoteFilter(String),
     NewNoteTitle(String),
+    ImagePath(String),
+    ImageCaption(String),
+    AttachImage,
     CreateNote,
     OpenNote(mneme_core::RecordId),
     OpenLink(String),
@@ -1204,8 +1233,9 @@ fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
         // it and leave the old note on screen.
         return notes;
     }
+    let images = reads::begin_images(state);
     let panels = begin_panel_load(state, PanelScope::All);
-    iced::Task::batch([notes, panels])
+    iced::Task::batch([notes, panels, images])
 }
 
 /// Dispatch one note load, in the background or inline.
@@ -1220,6 +1250,9 @@ fn begin_note_load(
     }
     // Reads for the outgoing note must not repopulate a pane afterwards.
     reads::cancel_all(state);
+    state.attachments.cache.clear();
+    state.attachments.pending.clear();
+    state.attachments.message.clear();
     let generation = state.begin_load(LoadWait::Note(document), LOAD_STATUS_NOTE);
     let Some(input) = note_load_input(state, document, generation) else {
         return iced::Task::none();
@@ -1389,7 +1422,7 @@ fn apply_note_load(
             // A failed load never clears the note on screen or its draft.
             state.message = error;
             append_announcement_suffix(state, announcement);
-            return iced::Task::none();
+            return reads::begin_images(state);
         }
     };
     let title = loaded.controller.state().title.clone();
@@ -1406,6 +1439,7 @@ fn apply_note_load(
         state.recall_message = "recall responses cleared: erasure generation changed".to_owned();
     }
     state.editor = iced::widget::text_editor::Content::with_text(loaded.controller.draft_source());
+    clear_attachment_preview(state);
     state.preview_source.clear();
     state.recovery = loaded.controller.state().recovery.clone();
     state.recall_runner = Some(loaded.controller.recall_runner());
@@ -1441,9 +1475,16 @@ fn apply_note_load(
         state.settings_message = settings.to_owned();
     }
     if announcement.is_focus_requested {
-        return focus_source_editor(state);
+        let images = reads::begin_images(state);
+        return iced::Task::batch([focus_source_editor(state), images]);
     }
-    iced::Task::none()
+    reads::begin_images(state)
+}
+
+fn clear_attachment_preview(state: &mut State) {
+    state.attachments.cache.clear();
+    state.attachments.pending.clear();
+    state.attachments.message.clear();
 }
 
 /// Apply one completed panel reload, unless a newer load superseded it.
@@ -1519,6 +1560,8 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.checkpoint_message = format!("checkpoints cleared: {reason}");
     state.preview.clear();
     state.preview_source.clear();
+    state.attachments.cache.clear();
+    state.attachments.pending.clear();
     state.recall = mneme_desktop::model::RecallSession::new();
     state.recall_message = format!("recall responses cleared: {reason}");
 }
@@ -1540,9 +1583,13 @@ fn adopt_controller(
         .controller
         .as_ref()
         .is_some_and(|previous| previous.state().generation != generation);
+    let is_document_or_scope_changed = state.controller.as_ref().is_some_and(|previous| {
+        previous.state().document != controller.state().document
+            || previous.state().scope != controller.state().scope
+    });
     state.controller = Some(controller);
-    if is_generation_changed {
-        invalidate_content_caches(state, "erasure generation changed");
+    if is_generation_changed || is_document_or_scope_changed {
+        invalidate_content_caches(state, "document, scope or erasure generation changed");
     }
     is_generation_changed
 }
@@ -1874,6 +1921,21 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
+        _ => update_attachments(state, message),
+    }
+}
+
+fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message> {
+    match message {
+        Message::ImagePath(path) => {
+            state.attachments.path = path;
+            iced::Task::none()
+        }
+        Message::ImageCaption(caption) => {
+            state.attachments.caption = caption;
+            iced::Task::none()
+        }
+        Message::AttachImage => handle_attach_image(state),
         _ => update_navigation(state, message),
     }
 }
@@ -1935,10 +1997,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::DiscardDraft => handle_draft_action(state, DraftAction::Discard),
         Message::RebaseDraft => handle_draft_action(state, DraftAction::Rebase),
         Message::SaveAsCopy => handle_draft_action(state, DraftAction::SaveAsCopy),
-        Message::Edit(action) => {
-            handle_edit(state, action);
-            iced::Task::none()
-        }
+        Message::Edit(action) => handle_edit(state, action),
         Message::Save => handle_save(state),
         Message::Refresh => handle_refresh(state),
         Message::Revalidate => handle_revalidate(state),
@@ -2327,13 +2386,16 @@ fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
     ))
 }
 
-fn handle_edit(state: &mut State, action: iced::widget::text_editor::Action) {
+fn handle_edit(
+    state: &mut State,
+    action: iced::widget::text_editor::Action,
+) -> iced::Task<Message> {
     let is_edit = action.is_edit();
     state.editor.perform(action);
     if !is_edit {
         // Focus, click, drag, scroll, selection and cursor moves change the
         // editor view only; they must never persist a draft (DesktopAudit-9).
-        return;
+        return iced::Task::none();
     }
     // A command in flight compares this counter, not the text: an edit made
     // while it ran must never be replaced by the command result (DesktopAudit-11).
@@ -2341,7 +2403,7 @@ fn handle_edit(state: &mut State, action: iced::widget::text_editor::Action) {
     let text = state.editor.text();
     let outcome = {
         let Some(controller) = state.controller.as_mut() else {
-            return;
+            return iced::Task::none();
         };
         if controller.state().unavailable.is_some() {
             Err("the document is unavailable; the draft was not saved".to_owned())
@@ -2368,9 +2430,76 @@ fn handle_edit(state: &mut State, action: iced::widget::text_editor::Action) {
                 state.message = message;
             }
             state.refresh_preview();
+            reads::begin_images(state)
         }
-        Err(message) => state.message = message,
+        Err(message) => {
+            state.message = message;
+            iced::Task::none()
+        }
     }
+}
+
+fn handle_attach_image(state: &mut State) -> iced::Task<Message> {
+    if state.work.command.instruction.is_some() {
+        state.attachments.message = "wait for the current workspace command to finish".to_owned();
+        return iced::Task::none();
+    }
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+    else {
+        state.attachments.message = "open a note before attaching an image".to_owned();
+        return iced::Task::none();
+    };
+    if document.unavailable.is_some() {
+        state.attachments.message =
+            "the current note is unavailable; image import was not started".to_owned();
+        return iced::Task::none();
+    }
+    let path = state.attachments.path.trim();
+    if path.is_empty() {
+        state.attachments.message = "enter a local image path".to_owned();
+        return iced::Task::none();
+    }
+    let caption = state.attachments.caption.clone();
+    if caption
+        .chars()
+        .take(mneme_doc::images::MAX_CAPTION_CHARS + 1)
+        .count()
+        > mneme_doc::images::MAX_CAPTION_CHARS
+        || caption
+            .chars()
+            .any(|character| character == '\n' || character == '\r')
+    {
+        state.attachments.message = format!(
+            "caption must be one line and at most {} characters",
+            mneme_doc::images::MAX_CAPTION_CHARS
+        );
+        return iced::Task::none();
+    }
+    let base = document.revision;
+    let scope = document.scope.clone();
+    let Ok(nonce) = mneme_store::payload::random_bytes() else {
+        state.attachments.message =
+            "a fresh command identity is unavailable; image import was not started".to_owned();
+        return iced::Task::none();
+    };
+    let key = format!(
+        "desktop-image-{}",
+        mneme_core::RecordId::from_bytes(nonce).to_hex()
+    );
+    state.attachments.message = "importing the local image off the UI thread …".to_owned();
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::ImageImport {
+            path: std::path::PathBuf::from(path),
+            caption,
+            scope,
+            base,
+            key,
+        },
+    )
 }
 
 fn handle_save(state: &mut State) -> iced::Task<Message> {
@@ -2667,7 +2796,7 @@ fn view(state: &State) -> iced::Element<'_, Message> {
             layout,
             views::header_bar(state, layout),
             views::sidebar(state, layout),
-            views::main_pane(state),
+            views::main_pane(state, layout),
             views::context_pane(state, layout),
         )
     });

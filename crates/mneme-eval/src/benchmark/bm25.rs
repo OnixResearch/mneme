@@ -44,7 +44,8 @@ impl Statistics {
     /// Statistics over a corpus given as token lists, in corpus order.
     pub fn new<I>(documents: I) -> Self
     where
-        I: IntoIterator<Item = Vec<String>>,
+        I: IntoIterator,
+        I::Item: AsRef<[String]>,
     {
         let mut frequency: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
@@ -52,6 +53,7 @@ impl Statistics {
         let mut count = 0_usize;
         let mut total_length = 0_usize;
         for tokens in documents {
+            let tokens = tokens.as_ref();
             count = count.saturating_add(1);
             total_length = total_length.saturating_add(tokens.len());
             // A document adds at most one vocabulary entry per token.
@@ -59,7 +61,7 @@ impl Statistics {
             order.reserve(tokens.len());
             let mut seen: std::collections::HashSet<&str> =
                 std::collections::HashSet::with_capacity(tokens.len());
-            for token in &tokens {
+            for token in tokens {
                 if seen.insert(token.as_str()) {
                     match frequency.get_mut(token.as_str()) {
                         Some(documents) => *documents = documents.saturating_add(1),
@@ -199,7 +201,7 @@ mod tests {
     #[test]
     fn scores_match_the_okapi_formula() {
         let corpus = tokens(&["cat dog", "cat", "bird fish fish"]);
-        let statistics = Statistics::new(corpus.clone());
+        let statistics = Statistics::new(&corpus);
         let scorer = Scorer::new(&statistics, &corpus);
         let scores = scorer.scores(&Tokenizer::SplitSpace.tokens("fish"));
         // fish: n = 1 of N = 3; idf = ln(2.5) - ln(1.5); doc 2 has tf 2, length 3.
@@ -219,7 +221,7 @@ mod tests {
     fn common_terms_take_the_epsilon_floor() {
         // "cat" is in 3 of 4 documents: idf = ln(1.5) - ln(3.5) < 0.
         let corpus = tokens(&["cat a", "cat b", "cat c", "d"]);
-        let statistics = Statistics::new(corpus.clone());
+        let statistics = Statistics::new(&corpus);
         let values: Vec<f64> = ["cat", "a", "b", "c", "d"]
             .iter()
             .map(|term| {
@@ -238,7 +240,7 @@ mod tests {
     #[test]
     fn statistics_cover_the_corpus_while_scores_cover_candidates() {
         let corpus = tokens(&["x y", "x", "z"]);
-        let statistics = Statistics::new(corpus.clone());
+        let statistics = Statistics::new(&corpus);
         let candidates = vec![corpus[2].clone(), corpus[0].clone()];
         let scorer = Scorer::new(&statistics, &candidates);
         assert_eq!(

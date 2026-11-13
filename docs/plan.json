@@ -249,6 +249,45 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking"
+    },
+    {
+      "id": "add-beir-retrieval-benchmarks",
+      "capability": "beir-retrieval-benchmarks",
+      "kind": "tooling",
+      "phase": 10,
+      "dependencies": [
+        "add-external-retrieval-benchmarks",
+        "add-weighted-lexical-ranking"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks"
+    },
+    {
+      "id": "add-weighted-rank-fusion",
+      "capability": "auxiliary-rank-fusion",
+      "phase": 10,
+      "dependencies": [
+        "add-hybrid-recall",
+        "add-weighted-lexical-ranking",
+        "add-external-retrieval-benchmarks"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-13-add-weighted-rank-fusion"
+    },
+    {
+      "id": "add-image-attachments",
+      "capability": "image-attachments",
+      "phase": 10,
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-evidence-memory",
+        "add-retention-and-retraction",
+        "add-asciidoc-documents",
+        "add-agent-memory-api",
+        "add-notes-vault"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-13-add-image-attachments"
     }
   ]
 }

@@ -292,6 +292,12 @@ impl Vault {
         &self.scope
     }
 
+    /// Open a workspace handle that shares this vault's verified-record cache.
+    /// Image import and preview reads use the same custody path as note reads.
+    pub fn open_workspace_handle(&self) -> Result<mneme_store::Workspace, crate::model::UiError> {
+        crate::model::open_workspace(&self.root, &self.cache)
+    }
+
     /// List committed notes in the authorized scope.
     ///
     /// A note whose retained source is forgotten is absent from the committed

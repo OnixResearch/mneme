@@ -3,6 +3,7 @@
 // intentional suite module layout
 
 pub mod api;
+pub mod auxiliary;
 pub mod baselines;
 pub mod consolidation;
 pub mod continuation;
@@ -10,6 +11,7 @@ pub mod datalog;
 pub mod documents;
 pub mod evaluation;
 pub mod evidence;
+pub mod images;
 pub mod prolog;
 pub mod ranking;
 pub mod recall;
@@ -52,6 +54,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("documents/anchors", documents::anchors),
     ("documents/preview", documents::preview),
     ("documents/conflicts", documents::conflicts),
+    ("images/attachments", images::attachments),
     ("consolidation/summary", consolidation::summary),
     ("consolidation/promotion", consolidation::promotion),
     ("consolidation/invalidation", consolidation::invalidation),
@@ -70,6 +73,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("recall/budget", recall::budget),
     ("recall/scope", recall::scope_suite),
     ("recall/ranking", ranking::relevance),
+    ("recall/auxiliary", auxiliary::recall),
     ("api/cli", api::cli),
     ("api/mcp", api::mcp),
     ("api/errors", api::errors),

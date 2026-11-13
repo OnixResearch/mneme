@@ -1,6 +1,6 @@
 # Implementation coverage
 
-Status: 2026-11-12. Coverage is recorded capability by capability. A row names
+Status: 2026-11-13. Coverage is recorded capability by capability. A row names
 the requirement or scenario, the implementation that owns it, and executable
 evidence with its current result. Module and test names are the ones in the tree
 at this commit. `limitation` means the behavior is narrower than the requirement
@@ -425,6 +425,41 @@ The `recall/ranking` cases were checked against three mutants of the scoring
 (no rarity weighting, no stemming, no phrase bonus); each mutant failed exactly
 the case written for it.
 
+## Auxiliary rank fusion (`add-weighted-rank-fusion`, archived)
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Approximate matches have bounded influence | `mneme-recall` weighted reciprocal-rank contributions, k=60, version `weighted-rrf-k60-lex4-vector1-v2`; raw scores retained | required `recall/auxiliary` case `lexical-dominates-fuzzy`; production LongMemEval session/turn runs and SciFact against independent rank replay | passed; lexical-only remains better |
+| Auxiliary retrieval remains usable without lexical matches | trigram weight 1 when no nonempty lexical ranking participates, otherwise 0.25 | required `recall/auxiliary` case `zero-lexical-vector-rescue`; existing `recall/fusion` cases unchanged | passed |
+
+The frozen SciFact comparison passed its stated acceptance rule, with 22,500
+per-query metrics checked independently. Means, paired intervals and the
+shuffled-vector control are recorded in [Retrieval benchmarks](benchmarks.md#weighted-auxiliary-fusion).
+
+## BEIR retrieval benchmarks (`add-beir-retrieval-benchmarks`, archived)
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Shared corpus is independent of relevance labels | `benchmark::beir` loads all documents once and uses qrels only in scoring | `ranks_the_full_shared_corpus_in_query_order_and_scores_graded_qrels`; actual `mneme eval benchmark beir` over all 5,183 SciFact abstracts | passed |
+| Identity and judgments fail closed | corpus/query identity and qrel validation | `duplicate_corpus_and_query_ids_are_rejected`, `malformed_files_and_missing_qrels_references_are_rejected`, `conflicting_qrels_and_empty_relevant_sets_are_rejected`, `negative_relevance_scores_are_rejected` | passed |
+| Reproducible graded retrieval evidence; partial runs remain incomplete | input digests, configuration, per-query rankings, metrics and status in the existing report | `a_limited_run_keeps_its_subset_and_is_incomplete`; CLI limited-run refusal and explicit `--allow-incomplete`; full SciFact test/reference comparison | passed |
+
+## Image attachments (`add-image-attachments`, archived)
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Exact bounded source bytes; malformed input does not commit | `mneme-doc::images` validation, canonical import, request fingerprint and retained read | required `images/attachments` case `malformed-image-no-commit`; image module bounds, decode and idempotency regressions | passed |
+| Pinned revision independent of external files | retained source pin and original blob bytes in HTML/native preview | required `retained-image-preview`; CLI/HTML and actual desktop reopen after the external PNG was renamed | passed |
+| Caller scope precedes image disclosure | `ApiCommand::ImageRead`, CLI and MCP `mneme_image` share authorized retained access | required `scoped-agent-image-read`; real MCP subprocess returned exact PNG image content for the allowed pin | passed |
+| Native/HTML previews are passive and current barriers invalidate pixels | bounded image loader, generation-fenced native cache, final read-generation check, unavailable marker | required `forgotten-image-withheld`; actual desktop forget cleared one cached image while independent shared bytes remained visible; historical CLI/MCP withheld the forgotten pin | passed |
+| Descriptions remain attributed searchable text | captions remain authored AsciiDoc; image MIME bodies excluded from text indexing and completeness claims | required `caption-recall-is-text`; escaped caption rendered and typing during native import preserved through save/reopen | passed; no OCR or semantic visual retrieval |
+
+The native proof used the release application at 1200×900 and 720×867 under
+Xvfb; [UI evaluation](ui-evaluation.md#pinned-image-attachments) records its
+scope. Source pins in prose are not typed evidence-ancestry edges. Forgetting
+an image leaves the note/caption intact, and an independently live image source
+may retain shared physical bytes; the retention receipt reports that limit.
+
 ## Datalog views (`add-datalog-views`)
 
 Archived 2026-11-10 as
@@ -751,14 +786,14 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All twenty-two changes are archived; there is
+`openspec/specs/memory-evaluation/`. All twenty-five changes are archived; there is
 no active change.
 
 ## Incomplete capabilities
 
-All seventeen product capabilities in
+All nineteen product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set, all twenty-two changes are implemented and
+have a registered required suite set, all twenty-five changes are implemented and
 archived, and there is no active change. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -767,6 +802,7 @@ are limitations of the shipped implementation, not unfinished capabilities.
 | --- | --- | --- | --- |
 | `add-verified-decision-kernel` | `verified-decision-kernel` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; baseline [`openspec/specs/verified-decision-kernel/spec.md`](../openspec/specs/verified-decision-kernel/spec.md) |
 | `add-external-retrieval-benchmarks` | `external-retrieval-benchmarks` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks`; baseline [`openspec/specs/external-retrieval-benchmarks/spec.md`](../openspec/specs/external-retrieval-benchmarks/spec.md) |
+| `add-beir-retrieval-benchmarks` | `beir-retrieval-benchmarks` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks`; baseline [`openspec/specs/beir-retrieval-benchmarks/spec.md`](../openspec/specs/beir-retrieval-benchmarks/spec.md) |
 
 Open rows in this file, with the reason each is not a pass:
 
@@ -777,8 +813,9 @@ Open rows in this file, with the reason each is not a pass:
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |
 | workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |
 | verified-decision-kernel | proof trusted base | the proofs cover the translation of the kernel only; the [README](../README.md#trusted-base-and-non-claims) lists the trusted base and non-claims |
-| memory-retrieval | fused ranking quality | opt-in fused mode (lexical plus trigram vector, reciprocal-rank fusion) ranks below lexical mode alone on four of eight benchmark runs, by up to 0.154 NDCG@10; every product default uses lexical mode ([Retrieval benchmarks](benchmarks.md#reading-the-results)) |
-| lexical-relevance | parameter selection and language | b was chosen on the same benchmarks the results are reported on, with no held-out set; the stemmer is English only ([Retrieval benchmarks](benchmarks.md#limits)) |
+| memory-retrieval, auxiliary-rank-fusion | fused ranking quality | quarter-weight trigram fusion improves equal RRF but remains below lexical-only on LongMemEval_S and held-out SciFact; every product default uses lexical mode; the six LMEB tasks were not rerun for this change ([Retrieval benchmarks](benchmarks.md#weighted-auxiliary-fusion)) |
+| lexical-relevance | parameter selection and language | b was chosen on the reported conversational benchmarks rather than a held-out set; SciFact is a later transfer check; the stemmer is English only ([Retrieval benchmarks](benchmarks.md#measurement-limits)) |
+| image-attachments | visual interpretation and ancestry | PNG/JPEG retention and display do not implement OCR, generated captions, learned image retrieval or a vision reader; a prose image pin is not a typed evidence-ancestry edge |
 
 ## Verification log (2026-11-11)
 

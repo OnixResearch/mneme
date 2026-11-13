@@ -1,0 +1,27 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "recall/auxiliary",
+  "cases": [
+    {
+      "id": "lexical-dominates-fuzzy",
+      "expect": "lexical-dominance",
+      "value": {
+        "query": "SQLitte",
+        "exact-text": "Project ledger confirms the rare SQLitte deployment exception for the snowflake transport, reviewed during the Tuesday migration planning meeting with the platform reliability group.",
+        "exact-marker": "SQLitte",
+        "fuzzy-text": "SQLite",
+        "fuzzy-marker": "SQLite"
+      }
+    },
+    {
+      "id": "zero-lexical-vector-rescue",
+      "expect": "vector-rescue",
+      "value": {
+        "query": "SQLitte",
+        "fuzzy-text": "SQLite",
+        "fuzzy-marker": "SQLite"
+      }
+    }
+  ]
+}

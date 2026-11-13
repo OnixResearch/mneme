@@ -129,3 +129,21 @@ baselines, explicit failures and separate correctness/usefulness measurements.
 Measured retrieval scores on LongMemEval and LMEB are in
 [Retrieval benchmarks](benchmarks.md); they are rankings, not question-answering
 accuracy.
+
+## Retrieval fusion and images (reviewed 2026-11-13)
+
+| Primary paper | Applicable result | Mneme decision and limit |
+| --- | --- | --- |
+| Cormack, Clarke and Büttcher, [Reciprocal Rank Fusion](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf), SIGIR 2009 | Combines ranks with `sum(1/(k+rank))`; the authors fixed k=60 in a pilot. | Keep a versioned inspectable rank policy. The paper does not establish that a weak character matcher should have equal weight to BM25. |
+| Bruch, Gai and Ingber, [An Analysis of Fusion Functions for Hybrid Retrieval](https://arxiv.org/abs/2210.11934), TOIS 2023 | RRF is parameter-sensitive; calibrated convex combinations outperformed it in the studied lexical/learned-semantic settings. | Freeze weights before new test data. Do not transfer their semantic-model effect sizes to Mneme's trigrams or claim quarter weighting is optimal. |
+| Radford et al., [Learning Transferable Visual Models From Natural Language Supervision](https://arxiv.org/abs/2103.00020), 2021 | CLIP supports text/image retrieval, with limitations on counting, fine-grained recognition and distribution shift. | A future learned image mode needs a pinned model and an independent retrieval evaluation. Storing/rendering images is not CLIP-style search. |
+| Zhai et al., [Sigmoid Loss for Language Image Pre-Training](https://arxiv.org/abs/2303.15343), 2023 | SigLIP trains pairwise text/image similarity without a global softmax. | Candidate future local image encoder; no model adoption or score-calibration claim follows from the paper alone. |
+| Wei et al., [UniIR: Training and Benchmarking Universal Multimodal Information Retrievers](https://arxiv.org/abs/2311.17136), 2023 | M-BEIR tests multiple query/candidate modalities; modality bias can break mixed-pool retrieval. | Image retrieval must be a separately reported mode, not raw image cosine added to text scores. |
+| Maharana et al., [Evaluating Very Long-Term Conversational Memory of LLM Agents](https://arxiv.org/abs/2402.17753), ACL 2024 | LoCoMo replaces images with captions for its QA evaluation, with OCR-related limitations. | A caption-only result is a text proxy. Captions are authored or derived evidence, not a substitute for retaining original image bytes. |
+| Ren et al., [MemLens](https://arxiv.org/abs/2605.14906), 2026 | Multimodal long-term memory across 789 questions; its image ablation demonstrates dependence on visual evidence. | Strong next multimodal-memory evaluation once a vision reader exists. Current image attachments do not imply MemLens answer capability. |
+
+The resulting implementation separates exact retained image bytes from authored
+captions, keeps all image access subject to current scope/retention, and leaves
+OCR, generated captions and semantic image vectors unimplemented rather than
+silently substituting a text-only proxy. Future generated descriptions must cite
+the exact source image and the generating model/configuration.

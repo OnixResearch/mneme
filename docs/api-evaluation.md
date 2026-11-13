@@ -18,6 +18,8 @@ limits. It does not claim a remote service or production identity system.
 - `revise` — explicit supersede/correct, dispute, or retract transition.
 - `resume` — read-only checkpoint view with episodes, attempts, observations,
   verified outcomes, and changed-revision disclosure.
+- `image.read` — exact retained PNG/JPEG source revision, media type, dimensions,
+  digest and typed original bytes; no local-file or network fallback.
 - `forget` — retention-backed logical and physical progress receipt.
 - `proposal.inspect` — retained proposal status without promotion.
 - `capabilities` — versions, operations, and modes.
@@ -76,6 +78,13 @@ file must be protected by host filesystem permissions.
   messages are written to stdout; diagnostics go to stderr. The server keeps
   one shared record cache for its lifetime, and it runs startup recovery before
   serving: each publication intent it settles is reported on standard error.
+- MCP tool `mneme_image` takes `scope`, canonical `target` and optional workspace
+  `revision`. It returns metadata plus MCP `image` content containing base64
+  PNG/JPEG bytes. The shared API authorizes scope before opening content and
+  rechecks the current eligibility generation before delivery; forgotten
+  historical pins are unavailable too. This tool neither imports files nor
+  generates image descriptions. The equivalent tagged `image.read` payload
+  uses `scope`, `source`, `source-revision` and optional `revision`.
 
 The `api/cli`, `api/mcp`, and `api/errors` suites compare direct core calls with
 the CLI and MCP adapters at the same workspace revision and test denied scope,

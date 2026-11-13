@@ -492,6 +492,265 @@ fn demo_state() -> (tempfile::TempDir, State) {
 }
 
 #[test]
+fn image_import_appends_to_edits_made_in_flight_without_saving_the_note() {
+    let (_temp, mut state) = demo_state();
+    let document = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .document;
+    let scope = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .scope
+        .clone();
+    let base = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .revision;
+    let committed_source = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .source
+        .clone();
+    let instruction = commands::CommandInstruction::ImageImport {
+        path: std::path::PathBuf::from("unused.png"),
+        caption: "captured ] caption".to_owned(),
+        scope,
+        base,
+        key: "image-import-test".to_owned(),
+    };
+    state.work.command.instruction = Some(instruction.clone());
+    state.work.command.generation = 4;
+    state.work.command.edit_mark = state.edit_sequence;
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Move(
+            iced::widget::text_editor::Motion::DocumentEnd,
+        )),
+    );
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('x'),
+        )),
+    );
+    let pin = mneme_doc::SourcePin {
+        source: mneme_core::RecordId::from_bytes([0x31; 16]),
+        revision: mneme_core::RevisionId::from_bytes([0x42; 16]),
+    };
+    let imported = mneme_doc::images::Imported {
+        pin,
+        digest: mneme_core::ContentDigest::of_source_bytes(b"image bytes"),
+        media_type: "image/png",
+        width: 1,
+        height: 1,
+        workspace_revision: base,
+    };
+    let result = commands::CommandResult {
+        generation: 4,
+        subject: Some(document),
+        label: "importing the image",
+        outcome: Ok(commands::CommandOutcome::ImageImported(imported)),
+    };
+    let _ = commands::apply_command(&mut state, result);
+    let current = state.editor.text();
+    assert!(current.contains('x'));
+    assert!(current.contains(&mneme_doc::images::target(pin)));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source(),
+        current
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .source,
+        committed_source
+    );
+    assert!(state.preview.iter().any(|block| matches!(
+        block,
+        mneme_desktop::preview::Block::Image {
+            pin: Some(parsed),
+            caption,
+            ..
+        } if *parsed == pin && caption == "captured ] caption"
+    )));
+}
+
+fn pixel_image() -> mneme_doc::images::Decoded {
+    mneme_doc::images::Decoded {
+        media_type: "image/png",
+        width: 1,
+        height: 1,
+        rgba: vec![230, 20, 10, 255],
+    }
+}
+
+fn image_read_result(
+    document: mneme_core::RecordId,
+    scope: mneme_core::ScopeId,
+    eligibility_generation: u64,
+    read_generation: u64,
+    target: String,
+) -> reads::ReadResult {
+    reads::ReadResult {
+        kind: reads::ReadKind::Images,
+        generation: read_generation,
+        outcome: reads::ReadOutcome::Images(reads::ImageReadOutcome {
+            document: Some(document),
+            scope: Some(scope),
+            eligibility_generation: Some(eligibility_generation),
+            observed_generation: Some(eligibility_generation),
+            images: vec![(target, Ok(pixel_image()))],
+        }),
+    }
+}
+
+#[test]
+fn superseded_or_mis_scoped_image_deliveries_never_create_handles() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let document = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .document;
+    let scope = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .scope
+        .clone();
+    let eligibility_generation = state
+        .controller
+        .as_ref()
+        .expect("open note")
+        .state()
+        .generation;
+    let first_pin = mneme_doc::SourcePin {
+        source: mneme_core::RecordId::from_bytes([0x41; 16]),
+        revision: mneme_core::RevisionId::from_bytes([0x51; 16]),
+    };
+    let first_target = mneme_doc::images::target(first_pin);
+    state.preview = vec![mneme_desktop::preview::Block::Image {
+        target: first_target.clone(),
+        pin: Some(first_pin),
+        caption: "first".to_owned(),
+    }];
+    let _first_task = reads::begin_images(&mut state);
+    let first_generation = state.work.reads.generation(reads::ReadKind::Images);
+
+    let second_pin = mneme_doc::SourcePin {
+        source: mneme_core::RecordId::from_bytes([0x42; 16]),
+        revision: mneme_core::RevisionId::from_bytes([0x52; 16]),
+    };
+    let second_target = mneme_doc::images::target(second_pin);
+    state.preview = vec![mneme_desktop::preview::Block::Image {
+        target: second_target.clone(),
+        pin: Some(second_pin),
+        caption: "second".to_owned(),
+    }];
+    let _second_task = reads::begin_images(&mut state);
+    let second_generation = state.work.reads.generation(reads::ReadKind::Images);
+    assert!(second_generation > first_generation);
+
+    let stale = image_read_result(
+        document,
+        scope.clone(),
+        eligibility_generation,
+        first_generation,
+        first_target.clone(),
+    );
+    let _ = update(
+        &mut state,
+        Message::ReadFinished {
+            result: Delivery::new(stale),
+        },
+    );
+    assert!(!state.attachments.cache.contains_key(&first_target));
+    assert!(matches!(
+        state.attachments.cache.get(&second_target),
+        Some(PreviewImage::Loading)
+    ));
+
+    let wrong_scope = parse_scope("project:other").expect("other scope");
+    let mis_scoped = image_read_result(
+        document,
+        wrong_scope,
+        eligibility_generation,
+        second_generation,
+        second_target.clone(),
+    );
+    let _ = update(
+        &mut state,
+        Message::ReadFinished {
+            result: Delivery::new(mis_scoped),
+        },
+    );
+    assert!(matches!(
+        state.attachments.cache.get(&second_target),
+        Some(PreviewImage::Unavailable)
+    ));
+}
+
+#[test]
+fn native_preview_renders_decoded_rgba_through_iced_image_widget() {
+    let pin = mneme_doc::SourcePin {
+        source: mneme_core::RecordId::from_bytes([0x61; 16]),
+        revision: mneme_core::RevisionId::from_bytes([0x71; 16]),
+    };
+    let target = mneme_doc::images::target(pin);
+    let state = State {
+        preview: vec![mneme_desktop::preview::Block::Image {
+            target: target.clone(),
+            pin: Some(pin),
+            caption: "sample".to_owned(),
+        }],
+        attachments: Attachments {
+            cache: std::collections::BTreeMap::from([(
+                target,
+                PreviewImage::Ready {
+                    handle: iced::widget::image::Handle::from_rgba(1, 1, vec![230, 20, 10, 255]),
+                    rgba_bytes: 4,
+                },
+            )]),
+            ..Attachments::default()
+        },
+        ..State::default()
+    };
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(320, 360, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(
+        views::preview_content(&state).map(|_| ()),
+        &iced::Theme::Light,
+    );
+    assert!(
+        capture
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| { pixel[0] > 180 && pixel[0] > pixel[1].saturating_mul(3) })
+    );
+}
+
+#[test]
 fn shell_creates_and_opens_a_note() {
     let (_temp, mut state) = demo_state();
     assert_eq!(state.notes.len(), 2);
@@ -1919,6 +2178,8 @@ fn deliver_read(
         controller: state.controller.clone(),
         text: text.to_owned(),
         target,
+        images: Vec::new(),
+        image_pixel_budget: 0,
     };
     let result = reads::run_read(request);
     let message = Message::ReadFinished {

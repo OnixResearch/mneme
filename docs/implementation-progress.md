@@ -2553,6 +2553,92 @@ all-lint baseline accepts 2,245 identities, all in the existing baseline lints.
 Opt-in fused mode now ranks below lexical alone on four runs; that is recorded
 as an open item, not changed here.
 
+## Auxiliary fusion, BEIR and image attachments: 2026-11-13
+
+Changes `add-weighted-rank-fusion`, `add-beir-retrieval-benchmarks` (tooling),
+and `add-image-attachments` implement the requested retrieval improvements,
+independent-domain evaluation and local image support. The plan now contains
+nineteen product and six tooling capabilities across fourteen Rust crates.
+
+- Recall uses `weighted-rrf-k60-lex4-vector1-v2`: quarter-weight character
+  trigrams alongside a nonempty lexical ranking; full-strength vector-only
+  and zero-lexical rescue. Raw score components remain inspectable. The
+  required `recall/auxiliary` cases cover both branches.
+- `mneme eval benchmark beir` reads a complete shared corpus and graded qrels,
+  validates identities and judgments, and records the existing input-bound
+  per-query report. Six BEIR integration regressions exercise distractors,
+  grades, duplicate/missing identities, malformed inputs, relevance labels and
+  incomplete query limits. The actual CLI's strict and explicitly incomplete
+  paths were exercised on a miniature dataset.
+- The fixed fusion policy improves equal-RRF NDCG@10 from 0.8270 to 0.8735
+  on LongMemEval_S sessions, from 0.6659 to 0.7036 on turns, and from 0.5815
+  to 0.6391 on previously unseen SciFact test. The SciFact paired interval
+  versus equal RRF is [+0.0376, +0.0781]; the unchanged acceptance rule passes.
+  Lexical-only remains better and remains the default. The six LMEB tasks
+  were not rerun for this fusion change. Full measurements, the shuffled
+  control and limits are in [Retrieval benchmarks](benchmarks.md#weighted-auxiliary-fusion).
+- `mneme-doc::images` validates bounded PNG/JPEG input and reuses canonical
+  source revisions and retention. CLI import/read, passive HTML preview,
+  `image.read`, MCP `mneme_image`, and native note attachment all use retained
+  pins rather than external-file fallback. Authored captions remain text;
+  image bodies are excluded from lexical/trigram indexing with honest
+  incomplete corpus coverage. No kernel decision changed.
+
+Executed verification before archival: explicit-package rustfmt check,
+workspace Clippy with warnings denied, all-target/all-feature locked workspace
+tests (885 passed, 0 failed), release CLI/desktop build, strict Octet (0
+findings), and the release binary's strict evaluation (227 cases passed, none
+failed/skipped/unimplemented, all 19 product capabilities satisfied). The
+all-lint baseline was refreshed to 2,327 reviewed identities, all new
+identities within the existing ten accepted lint families.
+
+Native proof used the actual release window under Xvfb at 1200×900 and
+720×867: attach PNG, keep typing while import runs, save, reopen after renaming
+the external image, and forget while pixels were cached. The forgotten image
+became unavailable; the authored caption and independently retained shared
+image remained. Historical CLI/MCP reads withheld the forgotten pin. The
+retention receipt correctly reported logical withdrawal with shared physical
+bytes retained, not complete physical erasure. Native accessibility was
+unavailable; this is Linux/X11 visual evidence only. The proof service was
+stopped afterward.
+
+Raw datasets/reports and reference scripts remain outside the repository in
+`~/.cache/mneme-bench`; image proof artifacts are under
+`/tmp/mneme-image-proof-ilipedvi`. The final SciFact run used release executable
+SHA-256 `46cdeb86fccd0f3dca4f67ae16326bb99942f5066c451df1a202498ee0ae865f`.
+Its independent reference check compared all 22,500 metrics with maximum
+absolute difference 0, reproduced all 300 weighted rankings, and passed the
+frozen paired acceptance rule. No parameters changed after that comparison.
+Papers and their actual adoption boundaries are in
+[Primary references](references.md#retrieval-fusion-and-images-reviewed-2026-11-13).
+OCR, generated captions, semantic image retrieval and visual question answering
+remain unimplemented; note image syntax is not a typed evidence-ancestry edge.
+
+The source-bound nine-gate completion run
+`2026-11-13T20-16-26-864Z-bdaf2f6e` passed: specifications (25 baselines;
+35 tooling tests), explicit-package format, Clippy, 885 workspace tests,
+doctest checks, kernel proofs, 227 strict acceptance cases, the real default
+Nix package, and all compatible Nix flake checks including both Octet profiles.
+The unchanged kernel translation passed all 128 theorems over 47 functions
+with standard axioms only. The controller recorded `complete` with source
+fingerprint `5c59219560af593033f96796540b5624841749e02a380cf1c5d3edb3d40fa887`.
+Verification covers x86_64-linux; other platforms were not checked. An earlier
+specification-gate attempt found an outdated `benchmarks.md#limits` link;
+it was corrected to `#measurement-limits` before the successful full run.
+
+Retained reproduction artifacts:
+
+- `~/.cache/mneme-bench/scifact-weighted-fusion-final.json`, SHA-256
+  `2831f79682d0d9f5ca69bcf3fd5f4246aafcd5cdf488c2bc4e5f1d80e7ccaced`.
+- `~/.cache/mneme-bench/scifact-weighted-fusion-final.check.json`, SHA-256
+  `50baa36b38f109d66cecef85c307e88995bd77b15896fe9e39ad8277d1276f92`.
+- `~/.cache/mneme-bench/ref/check_beir_report_20261113.py`, SHA-256
+  `a1dc03c82e72ead1f6edd29a30b8d2b358ac4b159fe8895775870a162c7eef3e`;
+  execute with `~/.cache/mneme-bench/ref/venv/bin/python` and the report path.
+
+The implementation is committed locally after verification. No push or
+replacement of the workstation's installed application is part of this slice.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

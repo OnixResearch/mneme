@@ -89,6 +89,36 @@ offers rebase, discard, or save-as-a-copy rather than an overwrite
 
 ## Interaction verification
 
+### Pinned image attachments
+
+Open a note, enter a **Local PNG/JPEG path** and optional **Caption**, then
+choose **Attach image**. Import commits the exact image bytes separately and
+appends `image::mneme-image:SOURCE/REVISION[caption]` to the latest unsaved
+draft. Typing during import is preserved. Save explicitly to commit the note;
+the background refresh/rebase handles the image import's new workspace revision.
+The compact layout stacks the path above the caption/button row.
+
+Native preview decodes outside the view function and uses Iced RGBA image
+handles, at most eight distinct images and 64 MiB of cached pixels per note.
+Images preserve aspect ratio without a fixed empty-height band; long pins wrap
+inside the source pane. Escaped brackets/backslashes in captions have the same
+meaning in native and HTML preview. A stale document, scope or eligibility
+generation cannot receive an old image delivery. A generation change clears
+pixels; unavailable images retain their caption and an **Image unavailable**
+marker, never a filesystem or network fallback.
+
+Verification used the actual release window under Xvfb at 1200×900 and
+720×867: attach, type, save, restart after renaming the external PNG, and
+forget while pixels were cached. CLI/MCP historical reads withheld the
+forgotten pin. An independently retained reference to the same bytes remained
+visible, and retention correctly reported shared bytes rather than complete
+physical cleanup. The host's native accessibility connection was unavailable;
+this is Linux/X11 visual evidence, not screen-reader, browser or mobile evidence.
+
+The implementation does not perform OCR, generated captioning, semantic image
+retrieval or visual question answering. Captions remain authored text; a note's
+image macro is not a typed evidence-ancestry edge.
+
 `crates/mneme-desktop/tests/headless.rs` renders a real Iced widget tree with
 the pinned Rats theme through `iced_widgets::headless::HeadlessSurface`, without
 a display server, and checks non-white pixels and a content digest. The source

@@ -46,6 +46,13 @@ pub enum Block {
         kind: AdmonitionKind,
         spans: Vec<Span>,
     },
+    /// An explicit pinned image reference. Invalid targets remain visible as
+    /// unavailable blocks, but are never resolved as paths or URLs.
+    Image {
+        target: String,
+        pin: Option<mneme_doc::SourcePin>,
+        caption: String,
+    },
     Rule,
 }
 
@@ -255,6 +262,17 @@ impl Parser {
             flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = attribute;
+            return true;
+        }
+        if let Some((target, pin, caption)) = parse_image_macro(trimmed) {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::None;
+            self.blocks.push(Block::Image {
+                target,
+                pin,
+                caption,
+            });
             return true;
         }
         if is_document_attribute(trimmed) || is_block_macro(trimmed) {
@@ -522,6 +540,19 @@ fn is_block_macro(line: &str) -> bool {
     ["include::", "image::", "ifdef::", "ifndef::", "endif::"]
         .iter()
         .any(|prefix| line.starts_with(prefix))
+}
+
+/// Parse a single-line `image::TARGET[caption]` block without resolving any
+/// filesystem path or URL. The pinned target grammar is owned by mneme-doc.
+fn parse_image_macro(line: &str) -> Option<(String, Option<mneme_doc::SourcePin>, String)> {
+    let (target, caption) = mneme_doc::images::parse_block(line)?;
+    let target = if target.len() <= 128 {
+        target.to_owned()
+    } else {
+        String::new()
+    };
+    let pin = mneme_doc::images::parse_target(&target).ok();
+    Some((target, pin, caption.into_owned()))
 }
 
 /// Parse inline spans. Unknown or unterminated markup stays literal text.
@@ -922,10 +953,60 @@ image::photo.png[]
 Visible
 ";
         let blocks = parse(source);
-        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks.len(), 2);
         assert!(
-            matches!(&blocks[0], Block::Paragraph(spans) if matches!(&spans[0], Span::Text(text) if text == "Visible"))
+            matches!(&blocks[0], Block::Image { pin: None, caption, .. } if caption.is_empty())
         );
+        assert!(matches!(&blocks[1], Block::Paragraph(spans)
+            if matches!(&spans[0], Span::Text(text) if text == "Visible")));
+    }
+
+    #[test]
+    fn parses_canonical_pinned_image_with_authored_caption() {
+        let pin = mneme_doc::SourcePin {
+            source: mneme_core::RecordId::from_bytes([0x31; 16]),
+            revision: mneme_core::RevisionId::from_bytes([0x42; 16]),
+        };
+        let target = mneme_doc::images::target(pin);
+        let blocks = parse(&format!("image::{target}[a caption]"));
+        assert!(matches!(
+            blocks.as_slice(),
+            [Block::Image {
+                pin: Some(parsed),
+                caption,
+                ..
+            }] if *parsed == pin && caption == "a caption"
+        ));
+    }
+
+    #[test]
+    fn invalid_image_target_keeps_caption_as_an_unavailable_block() {
+        let blocks = parse("image::file:///tmp/photo.png[local photo]");
+        assert!(matches!(
+            blocks.as_slice(),
+            [Block::Image {
+                pin: None,
+                caption,
+                ..
+            }] if caption == "local photo"
+        ));
+    }
+
+    #[test]
+    fn image_caption_escapes_closing_brackets_without_expanding() {
+        let pin = mneme_doc::SourcePin {
+            source: mneme_core::RecordId::from_bytes([0x51; 16]),
+            revision: mneme_core::RevisionId::from_bytes([0x62; 16]),
+        };
+        let macro_line = format!(
+            "image::{}[caption \\] with \\\\]",
+            mneme_doc::images::target(pin)
+        );
+        let blocks = parse(&macro_line);
+        assert!(matches!(
+            blocks.as_slice(),
+            [Block::Image { caption, .. }] if caption == "caption ] with \\"
+        ));
     }
 
     #[test]

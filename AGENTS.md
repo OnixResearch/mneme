@@ -3,16 +3,17 @@
 ## Current state
 
 This repository contains specifications plus an implemented Rust workspace of
-fourteen crates. [`docs/plan.json`](docs/plan.json) lists twenty-two changes:
-seventeen product capabilities and five tooling capabilities; all twenty-two are
+fourteen crates. [`docs/plan.json`](docs/plan.json) lists twenty-five changes:
+nineteen product capabilities and six tooling capabilities; all twenty-five are
 implemented and archived with populated baselines in `openspec/specs/`, and
 there is no active change. The baselines are typed records, workspace
-transactions, evidence memory, memory retention, Datalog views, memory
-retrieval and lexical relevance, document authoring, the agent memory API and stdio MCP, the native
+transactions, evidence memory, memory retention, Datalog views,
+memory retrieval, lexical relevance and auxiliary rank fusion, document authoring
+and image attachments, the agent memory API and stdio MCP, the native
 desktop workspace (notes vault, note management, visual system, launcher),
 memory consolidation, the optional Prolog adapter, memory evaluation, the three
 Octet lint gates, the verified decision kernel, and the external retrieval
-benchmarks (`mneme eval benchmark`, results in
+benchmarks including BEIR (`mneme eval benchmark`, results in
 [docs/benchmarks.md](docs/benchmarks.md)). `crates/mneme-kernel` holds
 the pure decision functions, the shells take their decisions from it, and
 `proofs/kernel` holds the Charon/Aeneas Lean translation with its theorems. An

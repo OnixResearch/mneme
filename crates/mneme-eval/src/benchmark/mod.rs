@@ -8,6 +8,7 @@
 //! every query with its status, ranking and metrics; a failure lowers a score
 //! instead of disappearing from it.
 
+pub mod beir;
 pub(crate) mod bm25;
 pub mod lmeb;
 pub mod longmemeval;

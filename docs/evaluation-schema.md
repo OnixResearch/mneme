@@ -119,7 +119,7 @@ condition.
 
 These schemas do not download external datasets, call an external model, or
 claim an evaluation result. They do not make an unavailable adapter pass.
-The LongMemEval and LMEB retrieval adapters (`mneme eval benchmark`) are
+The LongMemEval, LMEB and BEIR retrieval adapters (`mneme eval benchmark`) are
 implemented: they read a caller-supplied local copy of the data and run no
 model. Answer-protocol runs and the LongMemEval-V2 adapter remain
 unimplemented and must carry pinned revisions, preprocessing, a reader and
@@ -342,7 +342,7 @@ fixture-authored, so they examine grouping, missing-baseline reporting and
 refusals, not a backend.
 
 `mneme.external-benchmark-adapter` version `1` declares LongMemEval,
-LongMemEval-V2 or LMEB with pinned dataset and harness revisions,
+LongMemEval-V2, LMEB or BEIR with pinned dataset and harness revisions,
 preprocessing, at least one data-use constraint, and availability. Its
 `protocol` is `answer` (the default, for declarations written before retrieval
 runs existed) or `retrieval`. An answer declaration must pin its reader; a
@@ -354,7 +354,7 @@ benchmark claim.
 
 ## Benchmark reports
 
-`mneme eval benchmark longmemeval` and `mneme eval benchmark lmeb` write
+`mneme eval benchmark longmemeval`, `lmeb` and `beir` write
 `mneme.benchmark-report` version `1`, compact JSON, through a temporary file;
 a run removes the previous report before it starts. The report holds:
 
@@ -363,7 +363,8 @@ a run removes the previous report before it starts. The report holds:
   preprocessing and data-use constraints;
 - `inputs` — path, size and SHA-256 of every file the run read;
 - `binaryVersion`, `sourceRevision` (when the build recorded one),
-  `generatedAt`, `granularity` (LongMemEval) or `task` (LMEB), `kValues`,
+  `generatedAt`, `granularity` (LongMemEval granularity or BEIR split),
+  `task` (LMEB task or BEIR directory name), `kValues`,
   `rankedDepth` and `limit`;
 - `datasetQueries`, `complete` and `incompleteReasons`: a run is complete only
   when it ranked every dataset query and every retriever answered every query
@@ -378,7 +379,7 @@ a run removes the previous report before it starts. The report holds:
   (`subsetMean`), per-subset means and query counts, and microsecond timing of
   each ranking call;
 - `headline` and `averaging` — the metrics the summary prints and whether it
-  averages over queries (LongMemEval) or subsets (LMEB);
+  averages over queries (LongMemEval/BEIR) or subsets (LMEB);
 - `queries` — every query with its question type or subset, scene, exclusion
   and, per retriever, status, reason, number of ranked documents, ranked
   identifiers to `rankedDepth` (0 keeps the whole ranking), metrics and
@@ -388,6 +389,15 @@ A query recall cannot answer completely keeps its row with status
 `incomplete` or `failed` and its reason, and its metrics count in the averages
 with the ranking it did return. [Retrieval benchmarks](benchmarks.md) records
 the protocol, the reproduction commands and the measured results.
+
+BEIR reads `corpus.jsonl` (`_id`, optional `title`, `text`), `queries.jsonl`
+(`_id`, `text`), and `qrels/<split>.tsv` with the header
+`query-id<TAB>corpus-id<TAB>score`. IDs are nonempty unique strings; missing
+identities, duplicate/conflicting judgments, negative scores and queries
+without positive relevance are refused. Only qrel-named queries are scored,
+against the full corpus, with graded nDCG and positive-label recall/capped
+recall. Qrels never select candidate documents. `--limit` is explicitly
+incomplete and exits unsuccessfully unless `--allow-incomplete` is selected.
 
 ## Report observations
 

@@ -9,9 +9,9 @@ use serde::Deserialize;
 
 /// The reference harness this protocol follows.
 pub const HARNESS_REVISION: &str =
-    "github.com/KaLM-Embedding/LMEB@a02ae842598183ed162fc90c58ffaae5eec89f12";
+    "github.com/KaLM-Embedding/LMEB@a02ae842598183ed162d6bfb59d56a6fec4bd95c0";
 /// The reference cut-offs.
-pub const K_VALUES: [usize; 5] = [1, 5, 10, 25, 50];
+pub const K_VALUES: [usize; 5] = super::metrics::TREC_K_VALUES;
 
 const CONSTRAINTS: [&str; 3] = [
     "every dataset keeps its upstream licence (LoCoMo: CC BY-NC 4.0); read from a local copy that the repository never commits or downloads",
@@ -386,7 +386,12 @@ impl Context<'_> {
                     .get(index)
                     .cloned()
                     .unwrap_or_else(missing_answer);
-                let values = metrics(&ranked.order, ids, judgements.as_ref());
+                let values = super::metrics::score_ranking(
+                    &ranked.order,
+                    ids,
+                    judgements.as_ref(),
+                    &K_VALUES,
+                );
                 let result = super::result(
                     super::Ranking {
                         order: &ranked.order,
@@ -502,35 +507,6 @@ fn bm25_rankings(baselines: &[Baseline], texts: &[&str], queries: &[&str]) -> Ve
                 retriever: baseline.retriever,
                 ranked,
             }
-        })
-        .collect()
-}
-
-/// nDCG, recall and capped recall at every cut-off.
-fn metrics(
-    order: &[usize],
-    ids: &[&str],
-    judgements: Option<&super::metrics::Judgements<'_>>,
-) -> std::collections::BTreeMap<String, f64> {
-    let ranked: Vec<&str> = order
-        .iter()
-        .filter_map(|position| ids.get(*position).copied())
-        .collect();
-    K_VALUES
-        .iter()
-        .flat_map(|k| {
-            let (ndcg, recall, capped) = judgements.map_or((0.0, 0.0, 0.0), |judgements| {
-                (
-                    judgements.ndcg(&ranked, *k),
-                    judgements.recall(&ranked, *k),
-                    judgements.capped_recall(&ranked, *k),
-                )
-            });
-            [
-                (format!("ndcg@{k}"), ndcg),
-                (format!("recall@{k}"), recall),
-                (format!("rcap@{k}"), capped),
-            ]
         })
         .collect()
 }

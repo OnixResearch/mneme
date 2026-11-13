@@ -21,6 +21,7 @@ pub(super) enum ReadKind {
     Evidence,
     Checkpoint,
     Link,
+    Images,
 }
 
 impl ReadKind {
@@ -34,6 +35,7 @@ impl ReadKind {
             ReadKind::Evidence => "loading the evidence inspector …",
             ReadKind::Checkpoint => "loading the checkpoint inspector …",
             ReadKind::Link => "resolving the link …",
+            ReadKind::Images => "loading pinned images …",
         }
     }
 
@@ -48,6 +50,7 @@ impl ReadKind {
             }
             ReadKind::Checkpoint => format!("checkpoint list unavailable: {reason}"),
             ReadKind::Link => format!("link resolution unavailable: {reason}"),
+            ReadKind::Images => format!("image preview unavailable: {reason}"),
         }
     }
 
@@ -55,9 +58,11 @@ impl ReadKind {
     fn needs_document(self) -> bool {
         match self {
             ReadKind::Notes | ReadKind::Search | ReadKind::Link => false,
-            ReadKind::Metadata | ReadKind::Claim | ReadKind::Evidence | ReadKind::Checkpoint => {
-                true
-            }
+            ReadKind::Metadata
+            | ReadKind::Claim
+            | ReadKind::Evidence
+            | ReadKind::Checkpoint
+            | ReadKind::Images => true,
         }
     }
 }
@@ -73,6 +78,7 @@ pub(super) struct ReadGens {
     inspector: u64,
     checkpoint: u64,
     link: u64,
+    images: u64,
 }
 
 impl ReadGens {
@@ -84,6 +90,7 @@ impl ReadGens {
             ReadKind::Claim | ReadKind::Evidence => &mut self.inspector,
             ReadKind::Checkpoint => &mut self.checkpoint,
             ReadKind::Link => &mut self.link,
+            ReadKind::Images => &mut self.images,
         }
     }
 
@@ -108,6 +115,7 @@ impl ReadGens {
             ReadKind::Claim | ReadKind::Evidence => self.inspector,
             ReadKind::Checkpoint => self.checkpoint,
             ReadKind::Link => self.link,
+            ReadKind::Images => self.images,
         }
     }
 
@@ -119,6 +127,11 @@ impl ReadGens {
         self.inspector = self.inspector.saturating_add(1);
         self.checkpoint = self.checkpoint.saturating_add(1);
         self.link = self.link.saturating_add(1);
+        self.images = self.images.saturating_add(1);
+    }
+
+    fn cancel_images(&mut self) {
+        self.images = self.images.saturating_add(1);
     }
 }
 
@@ -131,6 +144,25 @@ pub(super) struct ReadRequest {
     pub(super) controller: Option<mneme_desktop::model::WorkspaceController>,
     pub(super) text: String,
     pub(super) target: Option<mneme_core::RecordId>,
+    /// Canonical image references for one bounded batch read.
+    pub(super) images: Vec<ImageReference>,
+    /// Remaining decoded-pixel memory reserved for the batch.
+    pub(super) image_pixel_budget: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct ImageReference {
+    pub(super) target: String,
+    pub(super) pin: mneme_doc::SourcePin,
+}
+
+/// One decoded image result and the document-view identity it was read for.
+pub(super) struct ImageReadOutcome {
+    pub(super) document: Option<mneme_core::RecordId>,
+    pub(super) scope: Option<mneme_core::ScopeId>,
+    pub(super) eligibility_generation: Option<u64>,
+    pub(super) observed_generation: Option<u64>,
+    pub(super) images: Vec<(String, Result<mneme_doc::images::Decoded, String>)>,
 }
 
 /// What one read returned, owned so it can cross the task boundary.
@@ -145,6 +177,7 @@ pub(super) enum ReadOutcome {
         target: String,
         resolution: Result<mneme_desktop::notes::LinkResolution, String>,
     },
+    Images(ImageReadOutcome),
 }
 
 /// One completed read and the generation it belongs to.
@@ -152,6 +185,87 @@ pub(super) struct ReadResult {
     pub(super) kind: ReadKind,
     pub(super) generation: u64,
     pub(super) outcome: ReadOutcome,
+}
+
+/// Load and fully decode the current image batch on the background worker.
+fn load_images(request: &ReadRequest) -> ImageReadOutcome {
+    let Some(controller) = request.controller.as_ref() else {
+        return ImageReadOutcome {
+            document: None,
+            scope: None,
+            eligibility_generation: None,
+            observed_generation: None,
+            images: unavailable_image_batch(request),
+        };
+    };
+    let document = controller.state();
+    let expected_generation = document.generation;
+    let scope = document.scope.clone();
+    let mut outcome = ImageReadOutcome {
+        document: Some(document.document),
+        scope: Some(scope.clone()),
+        eligibility_generation: Some(expected_generation),
+        observed_generation: None,
+        images: Vec::with_capacity(request.images.len().min(super::MAX_PREVIEW_IMAGES)),
+    };
+    if document.unavailable.is_some() {
+        outcome.images = unavailable_image_batch(request);
+        return outcome;
+    }
+    let mut workspace = match request.vault.open_workspace_handle() {
+        Ok(workspace) => workspace,
+        Err(_) => {
+            outcome.images = unavailable_image_batch(request);
+            return outcome;
+        }
+    };
+    outcome.observed_generation = workspace.eligibility_generation().ok();
+    if outcome.observed_generation != Some(expected_generation) {
+        outcome.images = unavailable_image_batch(request);
+        return outcome;
+    }
+    let mut pixel_bytes = 0usize;
+    for image in request.images.iter().take(super::MAX_PREVIEW_IMAGES) {
+        if pixel_bytes >= request.image_pixel_budget {
+            outcome
+                .images
+                .push((image.target.clone(), Err("image unavailable".to_owned())));
+            continue;
+        }
+        let result = match mneme_doc::images::load_decoded(&mut workspace, &scope, image.pin, None)
+        {
+            Ok((loaded, decoded))
+                if loaded.generation == expected_generation
+                    && loaded.pin == image.pin
+                    && loaded.media_type == decoded.media_type
+                    && decoded.rgba.len()
+                        <= request.image_pixel_budget.saturating_sub(pixel_bytes) =>
+            {
+                pixel_bytes = pixel_bytes.saturating_add(decoded.rgba.len());
+                Ok(decoded)
+            }
+            Ok(_) | Err(_) => Err("image unavailable".to_owned()),
+        };
+        outcome.images.push((image.target.clone(), result));
+    }
+    outcome.observed_generation = workspace.eligibility_generation().ok();
+    if outcome.observed_generation != Some(expected_generation) {
+        for (_, image) in &mut outcome.images {
+            *image = Err("image unavailable".to_owned());
+        }
+    }
+    outcome
+}
+
+fn unavailable_image_batch(
+    request: &ReadRequest,
+) -> Vec<(String, Result<mneme_doc::images::Decoded, String>)> {
+    request
+        .images
+        .iter()
+        .take(super::MAX_PREVIEW_IMAGES)
+        .map(|image| (image.target.clone(), Err("image unavailable".to_owned())))
+        .collect()
 }
 
 /// Read one inspector through a fresh controller for the open document.
@@ -206,6 +320,7 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
                 .map_err(|error| error.to_string()),
             target: request.text,
         },
+        ReadKind::Images => ReadOutcome::Images(load_images(&request)),
     };
     ReadResult {
         kind: request.kind,
@@ -225,6 +340,7 @@ fn show_pending(state: &mut State, kind: ReadKind) {
         ReadKind::Claim | ReadKind::Evidence => state.claim_message = pending,
         ReadKind::Checkpoint => state.checkpoint_message = pending,
         ReadKind::Link => state.work.load_status = pending,
+        ReadKind::Images => {}
     }
 }
 
@@ -249,6 +365,7 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
             state.work.load_status.clear();
             state.message = message;
         }
+        ReadKind::Images => state.attachments.message = message,
     }
 }
 
@@ -281,6 +398,8 @@ pub(super) fn begin_read(
         controller,
         text: text.to_owned(),
         target,
+        images: Vec::new(),
+        image_pixel_budget: 0,
     };
     match state.work.dispatch {
         LoadDispatch::Inline => {
@@ -303,11 +422,17 @@ pub(super) fn begin_read(
 /// later is dropped.
 pub(super) fn supersede_all(state: &mut State) {
     state.work.reads.cancel_all();
+    state.attachments.pending.clear();
 }
 
 /// Supersede every running read and clear their pending texts.
 pub(super) fn cancel_all(state: &mut State) {
     supersede_all(state);
+    for image in state.attachments.cache.values_mut() {
+        if matches!(image, super::PreviewImage::Loading) {
+            *image = super::PreviewImage::Unavailable;
+        }
+    }
     state.notes_message.clear();
     state.search_message.clear();
     state.claim_message.clear();
@@ -340,7 +465,211 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
             iced::Task::none()
         }
         ReadOutcome::Link { target, resolution } => apply_link(state, &target, resolution),
+        ReadOutcome::Images(outcome) => {
+            apply_images(state, result.generation, outcome);
+            iced::Task::none()
+        }
     }
+}
+
+/// Begin one bounded batch load for current valid pinned image blocks.
+pub(super) fn begin_images(state: &mut State) -> iced::Task<Message> {
+    if state
+        .controller
+        .as_ref()
+        .is_none_or(|controller| controller.state().unavailable.is_some())
+    {
+        cancel_images(state);
+        state.attachments.cache.clear();
+        return iced::Task::none();
+    }
+    let (references, pending) = prepare_image_references(state);
+    if pending.is_empty() {
+        if !state.attachments.pending.is_empty() {
+            cancel_images(state);
+        }
+        return iced::Task::none();
+    }
+    if state.attachments.pending == pending {
+        return iced::Task::none();
+    }
+    let cached_bytes = state
+        .attachments
+        .cache
+        .values()
+        .fold(0usize, |total, image| match image {
+            super::PreviewImage::Ready { rgba_bytes, .. } => total.saturating_add(*rgba_bytes),
+            super::PreviewImage::Loading | super::PreviewImage::Unavailable => total,
+        });
+    let pixel_budget = super::MAX_PREVIEW_IMAGE_BYTES.saturating_sub(cached_bytes);
+    if pixel_budget == 0 {
+        for target in &pending {
+            state
+                .attachments
+                .cache
+                .insert(target.clone(), super::PreviewImage::Unavailable);
+        }
+        cancel_images(state);
+        return iced::Task::none();
+    }
+    let Some(vault) = state.vault.clone() else {
+        for target in &pending {
+            state
+                .attachments
+                .cache
+                .insert(target.clone(), super::PreviewImage::Unavailable);
+        }
+        cancel_images(state);
+        return iced::Task::none();
+    };
+    let images = pending
+        .iter()
+        .filter_map(|target| {
+            references.get(target).copied().map(|pin| ImageReference {
+                target: target.clone(),
+                pin,
+            })
+        })
+        .collect();
+    let generation = state.work.reads.next(ReadKind::Images);
+    state.attachments.pending = pending;
+    let request = ReadRequest {
+        kind: ReadKind::Images,
+        generation,
+        vault,
+        controller: state.controller.clone(),
+        text: String::new(),
+        target: None,
+        images,
+        image_pixel_budget: pixel_budget,
+    };
+    dispatch_read(state, request)
+}
+
+fn dispatch_read(state: &mut State, request: ReadRequest) -> iced::Task<Message> {
+    match state.work.dispatch {
+        LoadDispatch::Inline => {
+            let result = run_read(request);
+            apply_read(state, result)
+        }
+        LoadDispatch::Background => {
+            iced::Task::perform(async move { run_read(request) }, |result| {
+                Message::ReadFinished {
+                    result: Delivery::new(result),
+                }
+            })
+        }
+    }
+}
+
+fn prepare_image_references(
+    state: &mut State,
+) -> (
+    std::collections::BTreeMap<String, mneme_doc::SourcePin>,
+    Vec<String>,
+) {
+    let mut references = std::collections::BTreeMap::new();
+    for block in &state.preview {
+        if let mneme_desktop::preview::Block::Image { pin: Some(pin), .. } = block {
+            references
+                .entry(mneme_doc::images::target(*pin))
+                .or_insert(*pin);
+        }
+    }
+    references = references
+        .into_iter()
+        .take(super::MAX_PREVIEW_IMAGES)
+        .collect();
+    state
+        .attachments
+        .cache
+        .retain(|target, _| references.contains_key(target));
+    for target in references.keys() {
+        state
+            .attachments
+            .cache
+            .entry(target.clone())
+            .or_insert(super::PreviewImage::Loading);
+    }
+    let pending: Vec<String> = references
+        .keys()
+        .filter(|target| {
+            matches!(
+                state.attachments.cache.get(*target),
+                Some(super::PreviewImage::Loading)
+            )
+        })
+        .cloned()
+        .collect();
+    (references, pending)
+}
+
+/// Invalidate the newest image load; stale deliveries can no longer apply.
+pub(super) fn cancel_images(state: &mut State) {
+    state.work.reads.cancel_images();
+    state.attachments.pending.clear();
+    for image in state.attachments.cache.values_mut() {
+        if matches!(image, super::PreviewImage::Loading) {
+            *image = super::PreviewImage::Unavailable;
+        }
+    }
+}
+
+/// Apply image pixels only to the exact current document, scope and eligibility
+/// generation that authorized the read.
+fn apply_images(state: &mut State, generation: u64, outcome: ImageReadOutcome) {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+    else {
+        return;
+    };
+    if outcome.document != Some(document.document)
+        || outcome.scope.as_ref() != Some(&document.scope)
+        || outcome.eligibility_generation != Some(document.generation)
+        || state.work.reads.generation(ReadKind::Images) != generation
+    {
+        if state.work.reads.generation(ReadKind::Images) == generation {
+            for image in state.attachments.cache.values_mut() {
+                if matches!(image, super::PreviewImage::Loading) {
+                    *image = super::PreviewImage::Unavailable;
+                }
+            }
+            state.attachments.pending.clear();
+        }
+        return;
+    }
+    if outcome
+        .observed_generation
+        .is_some_and(|observed| observed != document.generation)
+    {
+        super::invalidate_content_caches(state, "image read crossed an eligibility change");
+        return;
+    }
+    for (target, image) in outcome.images {
+        let Some(status) = state.attachments.cache.get_mut(&target) else {
+            continue;
+        };
+        if !matches!(status, super::PreviewImage::Loading) {
+            continue;
+        }
+        *status = match image {
+            Ok(decoded) => {
+                let rgba_bytes = decoded.rgba.len();
+                super::PreviewImage::Ready {
+                    handle: iced::widget::image::Handle::from_rgba(
+                        decoded.width,
+                        decoded.height,
+                        decoded.rgba,
+                    ),
+                    rgba_bytes,
+                }
+            }
+            Err(_) => super::PreviewImage::Unavailable,
+        };
+    }
+    state.attachments.pending.clear();
 }
 
 /// Apply one note-list read.

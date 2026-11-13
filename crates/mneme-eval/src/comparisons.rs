@@ -369,6 +369,8 @@ pub enum ExternalBenchmark {
     LongMemEvalV2,
     #[serde(rename = "lmeb")]
     Lmeb,
+    #[serde(rename = "beir")]
+    Beir,
 }
 /// What an external run measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

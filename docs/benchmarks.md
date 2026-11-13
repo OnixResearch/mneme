@@ -9,6 +9,10 @@ The [first runs](#first-runs-unweighted-lexical-ranking), with the unweighted
 measurements on public benchmarks. They are not question-answering accuracy and
 are not comparable with LongMemEval or LoCoMo QA leaderboards.
 
+The first LongMemEval and LMEB tables retain the equal-weight `rrf-k60-v1`
+fusion measurements. Current weighted-fusion results and the independent
+SciFact transfer check are in [Weighted auxiliary fusion](#weighted-auxiliary-fusion).
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
@@ -235,7 +239,86 @@ at `9e0b455f` and LMEB's `bm25.py` and `metric.py` at `a02ae842`.
   (the agent API, consolidation and the desktop recall panel) uses lexical mode
   alone; fused mode is opt-in.
 
-## Limits
+## Weighted auxiliary fusion
+
+Policy `weighted-rrf-k60-lex4-vector1-v2` keeps k=60 and weights lexical and
+structured rankings by 1. Character-trigram ranking receives weight 0.25 when
+a nonempty lexical ranking participates, otherwise 1. The quarter weight and
+acceptance rule were fixed before inspecting SciFact test results. Product
+defaults remain lexical-only; no learned embedding or vision model was added.
+
+NDCG@10 through production recall:
+
+| Run | Scored queries | Equal RRF | Weighted RRF | Lexical only |
+| --- | ---: | ---: | ---: | ---: |
+| LongMemEval_S sessions | 419 | 0.8270 | 0.8735 | 0.8898 |
+| LongMemEval_S turns | 419 | 0.6659 | 0.7036 | 0.7170 |
+| BEIR SciFact test | 300 | 0.5815 | 0.6391 | 0.6786 |
+
+The two LongMemEval runs reproduce the frozen development replay and keep
+lexical/vector rankings unchanged. Their per-query metrics agree with the
+reference implementation within 1.1e-16. They are not held-out comparisons.
+
+SciFact ranks every query against all 5,183 abstracts, with title and text
+concatenated. All 22,500 per-query metric comparisons against `pytrec_eval`
+and capped-recall arithmetic agree exactly. An independent rank replay
+reproduces all 300 production weighted rankings, then evaluates equal RRF
+and a deterministic shuffled-vector control on the same candidates.
+
+| SciFact paired contrast | Mean NDCG@10 difference | Bootstrap 95% interval |
+| --- | ---: | --- |
+| Weighted − equal RRF | +0.0576 | [+0.0376, +0.0781] |
+| Weighted − lexical | −0.0395 | [−0.0638, −0.0159] |
+| Weighted − shuffled-vector fusion | +0.0365 | [+0.0066, +0.0640] |
+
+These use 2,000 paired resamples, seed 20261113. The frozen acceptance rule
+was a nonnegative mean change from equal RRF and an interval lower bound no
+worse than −0.01: **passed**. Lexical-only still wins. The six LMEB tasks were
+not rerun for this fusion change; their earlier equal-RRF rows remain labelled
+above. NFCorpus remains untouched, not another tuning set.
+
+For SciFact, `bm25-split-space` scores 0.5162 NDCG@10, `bm25-mneme-terms`
+0.6786, and character-trigram-only 0.4560. This evaluates text evidence
+ranking, not claim verification or image understanding.
+
+```bash
+mneme eval benchmark beir --data-dir beir/scifact --split test \
+  --dataset-revision beir/scifact-536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165 \
+  --ranked-depth 0 --report scifact.json
+```
+
+The report binds `corpus.jsonl` to SHA-256
+`dec31c8182f3d744c7d2c09423756fd1d17cbef75808db13ba01cc0aab4d1ac6`,
+`queries.jsonl` to `8ff84a7c903f722981cd8d595c022660140c51867b27608a6d4910db86080313`,
+and `qrels/test.tsv` to `0864bb985e0ca2367ba217977e72004d549054b2b06666ed9d4825ac7c21284c`.
+The external reference checker creates a fresh `pytrec_eval` 0.5 evaluator per
+ranking: reusing one with comma-separated cutoffs dropped all but the first
+cutoff after its first call. Missing metric keys fail rather than count as zero.
+
+## Additional benchmark selection (2026-11-13)
+
+The following are new evaluation targets, not scores for unexecuted systems.
+
+| Benchmark | Task and available data | Decision |
+| --- | --- | --- |
+| [BEIR SciFact](https://github.com/beir-cellar/beir/wiki/Datasets-available) | 300 judged claims, 5,183 scientific abstracts; nDCG@10 and recall. BEIR's test is the original SciFact development split, not its hidden test. | New unseen-domain ranking check through the BEIR adapter; full corpus, no test-set parameter tuning. |
+| [MemLens](https://arxiv.org/abs/2605.14906) / [release](https://huggingface.co/datasets/xiyuRenBill/MEMLENS/tree/afa101a1907cc37db40b50d649547964387b96b7) | 789 multimodal-memory questions at four context lengths; per-turn images and captions. Answer scoring requires a vision reader and judge. | Best next memory-specific image benchmark. Attachment rendering alone cannot answer it. |
+| [M-BEIR](https://huggingface.co/datasets/TIGER-Lab/M-BEIR/tree/023f7cc5425e15e3c93f6146f7295c28eae767dc) | Eight multimodal tasks, about 190K queries and a 5.6M global pool; released images occupy about 169 GB. | Useful later for a real image retrieval mode; too broad to treat caption search as equivalent. Source-dataset licenses remain applicable despite the aggregate card's license. |
+| [ViDoRe V3](https://arxiv.org/abs/2601.08620) | Visual-document pages with images, extracted Markdown, graded qrels and multilingual queries. | Separate pixel retrieval from text retrieval over extracted Markdown; the latter is an explicitly derived-text baseline. |
+| [Flickr30k](https://shannon.cs.illinois.edu/DenotationGraph/) 1K test | 1,000 images, five captions each; text-to-image and image-to-text Recall@1/5/10. Non-commercial research terms and underlying image rights apply. | A held-out-caption proxy can exercise caption search, but is not comparable with CLIP image retrieval. No images downloaded for this change. |
+| [Mem-Gallery](https://arxiv.org/abs/2601.03515) | Multimodal conversation scenarios with 1,490 images; model/judge-driven evaluation. | Research candidate, not executable baseline image support. No result claimed. |
+
+SciFact's [authoritative license](https://github.com/allenai/scifact/blob/master/LICENSE.md)
+assigns CC BY 4.0 to claims and annotations and ODC-By 1.0 to abstracts. Older
+mirrors quote conflicting/non-commercial terms; the data stays outside this
+repository and is not redistributed. The official BEIR archive has MD5
+`5f7d1de60b170fc8027bb7898e2efca1` and locally verified SHA-256
+`536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165`.
+
+See [primary research](references.md#retrieval-fusion-and-images-reviewed-2026-11-13)
+for the rank-fusion and image-model evidence guiding these choices.
+
+## Measurement limits
 
 - Ranking only. Answer accuracy needs a reader and a judge, which these runs
   do not use.

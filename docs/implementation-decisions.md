@@ -663,6 +663,27 @@ lexical recall.
   admission, visibility or completeness rule, and the kernel table is
   unchanged.
 
+## Auxiliary fusion and image decisions
+
+- `add-weighted-rank-fusion` gives trigrams quarter weight only when lexical
+  contributes candidates, with an inspectable versioned rank policy. The fixed
+  policy passed the independent SciFact acceptance rule; lexical-only remains
+  the product default because it still ranks better. This is relevance policy,
+  not a new kernel admission/visibility rule.
+- `add-beir-retrieval-benchmarks` reuses the real committed-corpus recall path
+  and the TREC-style metrics. SciFact tests text-evidence transfer; MemLens,
+  M-BEIR and ViDoRe are documented candidates, not claimed image results.
+- `add-image-attachments` reuses canonical source revisions and retention, not
+  a second asset store. `image` 0.25.10 (MIT/Apache-2.0) is enabled only for PNG
+  and JPEG; Iced receives decoded pixels, not an unchecked external path.
+  Imports are bounded to 8 MiB encoded, 8,192 pixels per dimension, 16,777,216
+  pixels and a 128 MiB decoder allocation limit. Original bytes are preserved.
+- Native/HTML previews share passive pin/caption syntax. HTML has an 8 MiB
+  cumulative image-output ceiling (or the caller's lower output budget).
+  Authored captions remain text. No OCR or image embedding is substituted for
+  visual understanding; future generated descriptions require source/model
+  provenance ([primary research](references.md#retrieval-fusion-and-images-reviewed-2026-11-13)).
+
 ## Current mismatches and limits
 
 - Evidence policy is a bounded local implementation, not a universal ontology or

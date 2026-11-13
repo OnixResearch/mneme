@@ -38,6 +38,22 @@ pub(crate) fn run(command: crate::BenchmarkCmd) -> Result<std::process::ExitCode
                 });
             (common, outcome)
         }
+        crate::BenchmarkCmd::Beir {
+            data_dir,
+            split,
+            common,
+        } => {
+            let options = options(&common)?;
+            invalidate(&common.report)?;
+            let mut progress = Progress::new("beir");
+            let outcome = mneme_eval::benchmark::beir::run(
+                &data_dir,
+                &split,
+                &options,
+                &mut |done, total| progress.update(done, total),
+            );
+            (common, outcome)
+        }
     };
     let report = outcome.map_err(crate::CliError::Message)?;
     report.write_atomic(&common.report).map_err(|error| {

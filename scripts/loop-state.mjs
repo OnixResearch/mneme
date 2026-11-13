@@ -38,6 +38,9 @@ const expectedCapabilities = {
   'add-verified-decision-kernel': 'verified-decision-kernel',
   'add-external-retrieval-benchmarks': 'external-retrieval-benchmarks',
   'add-weighted-lexical-ranking': 'lexical-relevance',
+  'add-beir-retrieval-benchmarks': 'beir-retrieval-benchmarks',
+  'add-weighted-rank-fusion': 'auxiliary-rank-fusion',
+  'add-image-attachments': 'image-attachments',
 };
 
 // A plan entry marked `"kind": "tooling"` is repository assurance or lint

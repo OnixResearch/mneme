@@ -332,11 +332,14 @@ fn search_results<'a>(
     results.into()
 }
 
-pub(super) fn main_pane(state: &State) -> iced::Element<'_, Message> {
+pub(super) fn main_pane(
+    state: &State,
+    layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
     if state.context_tab == ContextTab::Engine {
         return memory_pane(state);
     }
-    note_pane(state)
+    note_pane(state, layout)
 }
 
 fn memory_pane(state: &State) -> iced::Element<'_, Message> {
@@ -373,18 +376,21 @@ fn memory_pane(state: &State) -> iced::Element<'_, Message> {
     .into()
 }
 
-fn note_pane(state: &State) -> iced::Element<'_, Message> {
+fn note_pane(
+    state: &State,
+    layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
     let mut content = iced::widget::column![].spacing(10);
     if let Some(document) = state
         .controller
         .as_ref()
         .map(|controller| controller.state())
     {
-        content = content.push(note_heading(state, document));
+        content = content.push(note_heading(state, document, layout));
         if let Some(reason) = &document.unavailable {
             content = content.push(unavailable_note(reason));
         } else {
-            content = content.push(note_editor_body(state));
+            content = content.push(note_editor_body(state, layout));
             if !document.diagnostics.is_empty() {
                 content = content.push(
                     iced::widget::text(format!("Diagnostics: {}", document.diagnostics.join("; ")))
@@ -414,6 +420,7 @@ fn note_pane(state: &State) -> iced::Element<'_, Message> {
 fn note_heading<'a>(
     state: &'a State,
     document: &'a mneme_desktop::model::DocumentState,
+    layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'a, Message> {
     let mut heading = iced::widget::column![note_path_revision(state)].spacing(10);
     heading = heading.push(
@@ -422,6 +429,9 @@ fn note_heading<'a>(
             .font(bold_font()),
     );
     heading = heading.push(active_note_actions(state));
+    if document.unavailable.is_none() {
+        heading = heading.push(image_attachment_controls(state, layout));
+    }
     if let Some(recovery) = state.recovery.as_ref() {
         heading = heading.push(
             iced::widget::text(format!("Recovery: {recovery}"))
@@ -445,6 +455,59 @@ fn note_heading<'a>(
         );
     }
     heading.into()
+}
+
+fn image_attachment_controls(
+    state: &State,
+    layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
+    let path = iced::widget::text_input("Local PNG/JPEG path", &state.attachments.path)
+        .on_input(Message::ImagePath)
+        .on_submit(Message::AttachImage)
+        .style(mneme_desktop::design::text_input_style)
+        .width(iced::Length::Fill);
+    let caption = iced::widget::text_input("Caption", &state.attachments.caption)
+        .on_input(Message::ImageCaption)
+        .on_submit(Message::AttachImage)
+        .style(mneme_desktop::design::text_input_style)
+        .width(iced::Length::Fill);
+    let attach = iced::widget::button("Attach image")
+        .padding([6, 10])
+        .style(mneme_desktop::design::secondary_button)
+        .on_press(Message::AttachImage);
+    let fields: iced::Element<'_, Message> = match layout {
+        mneme_desktop::design::ShellLayout::Wide => iced::widget::row![
+            path.width(iced::Length::FillPortion(3)),
+            caption.width(iced::Length::FillPortion(2)),
+            attach,
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .align_y(iced::Alignment::Center)
+        .into(),
+        mneme_desktop::design::ShellLayout::Compact => iced::widget::column![
+            path,
+            iced::widget::row![caption, attach]
+                .spacing(mneme_desktop::design::SPACE_SM)
+                .align_y(iced::Alignment::Center),
+        ]
+        .spacing(mneme_desktop::design::SPACE_XS)
+        .into(),
+    };
+    let mut controls = iced::widget::column![
+        iced::widget::text("Attach a local image")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        fields,
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if !state.attachments.message.is_empty() {
+        controls = controls.push(
+            iced::widget::text(state.attachments.message.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    controls.into()
 }
 
 /// The suppression notice shown instead of the editor.
@@ -532,7 +595,10 @@ fn active_note_actions(state: &State) -> iced::Element<'static, Message> {
     actions.into()
 }
 
-fn note_editor_body(state: &State) -> iced::Element<'_, Message> {
+fn note_editor_body(
+    state: &State,
+    _layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
     let editor = iced::widget::column![
         iced::widget::text("Source")
             .size(mneme_desktop::design::TEXT_SM)
@@ -540,6 +606,7 @@ fn note_editor_body(state: &State) -> iced::Element<'_, Message> {
         iced::widget::text_editor(&state.editor)
             .id(FOCUS_EDITOR)
             .placeholder("AsciiDoc source")
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .on_action(Message::Edit)
             .style(mneme_desktop::design::editor_style)
             .padding(10)
@@ -1170,7 +1237,7 @@ fn memory_section(state: &State) -> iced::Element<'_, Message> {
     .into()
 }
 
-fn preview_content(state: &State) -> iced::Element<'_, Message> {
+pub(crate) fn preview_content(state: &State) -> iced::Element<'_, Message> {
     let mut content = iced::widget::column![].spacing(10);
     if state.preview_limited {
         content = content.push(
@@ -1195,13 +1262,16 @@ fn preview_content(state: &State) -> iced::Element<'_, Message> {
             _ => state.preview.as_slice(),
         };
         for block in blocks {
-            content = content.push(preview_block(block));
+            content = content.push(preview_block(state, block));
         }
     }
     content.into()
 }
 
-fn preview_block(block: &mneme_desktop::preview::Block) -> iced::Element<'_, Message> {
+fn preview_block<'a>(
+    state: &'a State,
+    block: &'a mneme_desktop::preview::Block,
+) -> iced::Element<'a, Message> {
     match block {
         mneme_desktop::preview::Block::Heading {
             level,
@@ -1256,12 +1326,71 @@ fn preview_block(block: &mneme_desktop::preview::Block) -> iced::Element<'_, Mes
         .width(iced::Length::Fill)
         .style(mneme_desktop::design::admonition)
         .into(),
+        mneme_desktop::preview::Block::Image {
+            target,
+            pin,
+            caption,
+        } => preview_image(state, target, pin.is_some(), caption),
         mneme_desktop::preview::Block::Rule => iced::widget::container(iced::widget::space())
             .height(iced::Length::Fixed(1.0))
             .width(iced::Length::Fill)
             .style(mneme_desktop::design::rule)
             .into(),
     }
+}
+
+fn preview_image<'a>(
+    state: &'a State,
+    target: &str,
+    is_pinned: bool,
+    caption: &str,
+) -> iced::Element<'a, Message> {
+    let image = if is_pinned {
+        state.attachments.cache.get(target)
+    } else {
+        None
+    };
+    let mut content = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    match image {
+        Some(PreviewImage::Ready { handle, .. }) => {
+            content = content.push(
+                iced::widget::container(
+                    iced::widget::image(handle.clone())
+                        .width(iced::Length::Fill)
+                        .height(iced::Length::Shrink)
+                        .content_fit(iced::ContentFit::Contain),
+                )
+                .width(iced::Length::Fill)
+                .max_height(280.0),
+            );
+        }
+        Some(PreviewImage::Loading) => {
+            content = content.push(
+                iced::widget::text("Loading pinned image …")
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+            );
+        }
+        Some(PreviewImage::Unavailable) | None => {
+            content = content.push(
+                iced::widget::text("Image unavailable")
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::danger_text),
+            );
+        }
+    }
+    if !caption.is_empty() {
+        content = content.push(
+            iced::widget::text(caption.to_owned())
+                .size(mneme_desktop::design::TEXT_BODY)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    iced::widget::container(content)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
 }
 
 fn code_block<'a>(language: Option<&'a String>, lines: &'a [String]) -> iced::Element<'a, Message> {

@@ -5,11 +5,11 @@ Status: implemented, 2026-11-13. Normative behavior lives in the
 explains how the pieces fit together. Every product capability is implemented
 and archived: the typed-record contract, SQLite/blob workspace coordinator,
 attributed evidence/belief policy, scoped retention barriers and cleanup,
-source-first AsciiDoc documents with bounded preview, Datalog projections,
-hybrid recall with weighted lexical ranking, consolidation, the optional bounded Prolog adapter, the local
+source-first AsciiDoc documents with bounded image preview, Datalog projections,
+hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, visual system and launcher).
-The five tooling capabilities are archived too. The decision rules are taken
+The six tooling capabilities, including BEIR retrieval evaluation, are archived too. The decision rules are taken
 from the pure `mneme-kernel` crate, whose translation is proved in Lean and
 whose baseline is `openspec/specs/verified-decision-kernel`. Open items are
 listed in the [README](../README.md) and where the affected capability is
@@ -68,6 +68,7 @@ Prolog cannot publish live facts into a running Datalog evaluation.
 | Datum | Authority | Derived or working forms |
 | --- | --- | --- |
 | Authored prose | Exact AsciiDoc bytes captured by an accepted revision | Working file edits, rendered HTML, extracted text |
+| Attached images | Exact PNG/JPEG source revision and retained blob | Bounded decoded pixels and authorized HTML data; authored captions remain note text |
 | Entity metadata and relations | Validated typed records in the committed revision | Property panels, tables, export files |
 | Source identity | Stable source ID plus exact revision and content identity | Filename, URL, display title |
 | Assertion status and support | Explicit lifecycle and support records | Graph labels, retrieval previews, ranking scores |

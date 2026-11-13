@@ -1,0 +1,12 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "images/attachments",
+  "cases": [
+    {"id": "malformed-image-no-commit", "expect": "malformed-refusal", "value": {}},
+    {"id": "retained-image-preview", "expect": "exact-retention", "value": {"caption": "Harbor beacon at sunset"}},
+    {"id": "scoped-agent-image-read", "expect": "scope-isolation", "value": {}},
+    {"id": "forgotten-image-withheld", "expect": "forget-barrier", "value": {}},
+    {"id": "caption-recall-is-text", "expect": "caption-attribution", "value": {"caption": "Harbor beacon at sunset", "query": "harbor beacon"}}
+  ]
+}

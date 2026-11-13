@@ -7,15 +7,14 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
-**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty-two changes:
-seventeen product capabilities and five assurance-tooling capabilities. All 17
-planned capabilities are complete, and the five tooling capabilities are
+**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty-five changes:
+nineteen product capabilities and six assurance-tooling capabilities. All 19
+planned capabilities are complete, and the six tooling capabilities are
 archived with them, each with a populated baseline. There is no active change.
-The last one,
-`add-weighted-lexical-ranking` (capability `lexical-relevance`), is archived
-as `openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking`: lexical
-recall weights stems by rarity, measured on LongMemEval and LMEB with
-`add-external-retrieval-benchmarks` ([results](docs/benchmarks.md)). The pure
+The latest changes add weighted auxiliary fusion, independent BEIR retrieval
+measurements, and retained PNG/JPEG attachments across notes, preview and MCP.
+Lexical recall weights stems by rarity and remains the default
+([results](docs/benchmarks.md)). The pure
 decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
@@ -25,7 +24,7 @@ The workspace is fourteen Rust crates: `mneme-kernel` (pure, `no_std` decisions)
 `mneme-recall`, `mneme-api`, `mneme-desktop`, `mneme-eval` and `mneme-cli`. They
 implement the versioned record contract, the SQLite/blob workspace coordinator,
 attributed evidence and belief policy, scoped retention with resumable cleanup,
-source-first document authoring with bounded preview, Datalog projections,
+source-first document authoring with bounded image preview, Datalog projections,
 hybrid recall, consolidation, an optional Prolog adapter, the local agent
 API/stdio MCP, the native Rats/Iced desktop shell, and the evaluation harness.
 The `mneme` CLI records and inspects a durable workspace, explains claims,
@@ -38,8 +37,10 @@ for the verification record and the open items listed below.
 Open items are stated where the affected capability is described, and collected
 here: commit and snapshot cost per operation still grows linearly with retained
 records; a view holds at most 1,000,000 history entries; opt-in fused recall
-(lexical plus trigram vector) ranks below lexical recall alone on most
-[retrieval benchmarks](docs/benchmarks.md); the desktop refuses a
+(lexical plus trigram vector) still ranks below lexical recall alone on
+LongMemEval_S and held-out SciFact [retrieval benchmarks](docs/benchmarks.md#weighted-auxiliary-fusion);
+image support does not include OCR, automatic captions or visual retrieval;
+the desktop refuses a
 second command while one runs and cannot cancel a dispatched one; native
 screen-reader support is unavailable in the pinned Iced fork; and the kernel
 proofs cover the translation of the kernel only, as
@@ -89,7 +90,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. All twenty-two changes are archived with populated
+and an implementation task list. All twenty-five changes are archived with populated
 baselines under [`openspec/specs/`](openspec/specs/README.md); there is no
 active change.
 
@@ -117,6 +118,9 @@ active change.
 | [add-verified-decision-kernel](openspec/changes/archive/2026-11-12-add-verified-decision-kernel/proposal.md) | Pure decision functions extracted to Lean with Aeneas and proved there |
 | [add-external-retrieval-benchmarks](openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks/proposal.md) | LongMemEval and LMEB retrieval runs through production recall, with a BM25 baseline |
 | [add-weighted-lexical-ranking](openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking/proposal.md) | Lexical recall weights stems by rarity with statistics from the readable index |
+| [add-weighted-rank-fusion](openspec/changes/archive/2026-11-13-add-weighted-rank-fusion/proposal.md) | Lower trigram influence alongside lexical evidence, with zero-lexical rescue |
+| [add-beir-retrieval-benchmarks](openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks/proposal.md) | Shared-corpus BEIR evaluation with graded qrels and measured SciFact transfer |
+| [add-image-attachments](openspec/changes/archive/2026-11-13-add-image-attachments/proposal.md) | Exact retained PNG/JPEG images in notes, native/HTML preview and scoped MCP reads |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -140,8 +144,11 @@ Implemented baselines are
 [`openspec/specs/octet-all-lint-ratchet`](openspec/specs/octet-all-lint-ratchet/spec.md),
 [`openspec/specs/verified-decision-kernel`](openspec/specs/verified-decision-kernel/spec.md),
 [`openspec/specs/external-retrieval-benchmarks`](openspec/specs/external-retrieval-benchmarks/spec.md),
+[`openspec/specs/lexical-relevance`](openspec/specs/lexical-relevance/spec.md),
+[`openspec/specs/auxiliary-rank-fusion`](openspec/specs/auxiliary-rank-fusion/spec.md),
+[`openspec/specs/beir-retrieval-benchmarks`](openspec/specs/beir-retrieval-benchmarks/spec.md),
 and
-[`openspec/specs/lexical-relevance`](openspec/specs/lexical-relevance/spec.md);
+[`openspec/specs/image-attachments`](openspec/specs/image-attachments/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Run the desktop
@@ -182,15 +189,17 @@ tiling compositor is in the second range. The window asks for at least
 ## Measure retrieval
 
 `mneme eval benchmark` scores recall on public retrieval benchmarks read from a
-local copy of the data: every question's history is committed to a scratch
-workspace and ranked by production recall, next to a BM25 baseline on the same
-documents.
+local copy of the data: each history, scene or shared corpus is committed to a
+scratch workspace and ranked by production recall, next to a BM25 baseline on
+the same documents.
 
 ```bash
 mneme eval benchmark longmemeval --data longmemeval_s_cleaned.json \
   --dataset-revision <revision> --granularity session --report session.json
 mneme eval benchmark lmeb --task-dir lmeb/Dialogue/LoCoMo \
   --dataset-revision <revision> --report locomo.json
+mneme eval benchmark beir --data-dir beir/scifact --split test \
+  --dataset-revision <revision> --report scifact.json
 ```
 
 Lexical recall weights English stems by rarity. On LongMemEval_S sessions it
@@ -199,6 +208,22 @@ the weighting); on the six LMEB dialogue tasks it is within 0.042 of that BM25
 or ahead of it (ConvoMem). [Retrieval benchmarks](docs/benchmarks.md) has the
 pinned revisions, every table, the before-and-after comparison, the agreement
 checks against the reference code, and the limits.
+
+## Attach images
+
+Open a note in the desktop, enter a **Local PNG/JPEG path** and optional
+**Caption**, then choose **Attach image** and **Save**. The note stores a
+revision-pinned `image::mneme-image:SOURCE/REVISION[caption]` reference; the
+original bytes remain available after the external file moves. Imports are
+limited to 8 MiB encoded and 16,777,216 pixels. Native and HTML previews obey
+scope and current forget barriers, including for historical note revisions.
+
+`mneme image import --help` and `mneme image read --help` describe the CLI.
+Agents use the scoped MCP tool `mneme_image` to receive actual PNG/JPEG image
+content. Captions are authored searchable text, not machine interpretations:
+there is no OCR, automatic captioning or image embedding. See
+[image usage and verification](docs/ui-evaluation.md#pinned-image-attachments)
+and the [agent contract](docs/api-evaluation.md).
 
 ## Develop with Nix
 

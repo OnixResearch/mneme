@@ -17,7 +17,9 @@ are explicit:
   Source matches return exact source bytes and an inclusive byte span. A source
   whose bytes are pruned, erased, corrupt, or not UTF-8 text is not indexed;
   eligible claim envelopes remain retrievable with an unavailable-evidence
-  label.
+  label. Image media types are excluded before reading or decoding their bodies
+  as text. A scope with unsearchable image bodies has incomplete corpus coverage;
+  authored captions in note text remain searchable.
 - **Structured:** an optional caller-supplied Datalog bundle and query over the
   same revision and scope. Rows retain Datalog coverage and their conditional
   derivations. A structured relation can be exhaustive in its own result, but the
@@ -28,8 +30,13 @@ are explicit:
   from the same eligible documents as the lexical index and is discarded with
   that index.
 
-Ranking uses deterministic reciprocal-rank fusion with `k = 60` and candidate
-ID as the stable tie-breaker. Scores are ranking evidence, not probabilities of
+Ranking uses `weighted-rrf-k60-lex4-vector1-v2`: reciprocal ranks with k=60,
+lexical/structured weight 1, and character-trigram weight 0.25 when lexical
+contributes candidates (otherwise 1). Candidate ID is the stable tie-breaker.
+Raw mode scores and weighted contributions remain inspectable. The frozen
+policy improved equal-RRF ranking on LongMemEval and unseen SciFact, but did not
+beat lexical-only ([measurements](benchmarks.md#weighted-auxiliary-fusion)).
+Scores are ranking evidence, not probabilities of
 truth. Ancestry-aware packing promotes one candidate per independent source-root
 cluster before copied descendants; a candidate sharing a selected root is marked
 `independent_support = false`. A candidate without evidence roots is treated as

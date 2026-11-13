@@ -3,6 +3,28 @@
   "version": 1,
   "capabilities": [
     {
+      "capability": "image-attachments",
+      "change": "add-image-attachments",
+      "suites": ["images/attachments"],
+      "cases": {
+        "images/attachments": [
+          "malformed-image-no-commit",
+          "retained-image-preview",
+          "scoped-agent-image-read",
+          "forgotten-image-withheld",
+          "caption-recall-is-text"
+        ]
+      }
+    },
+    {
+      "capability": "auxiliary-rank-fusion",
+      "change": "add-weighted-rank-fusion",
+      "suites": ["recall/auxiliary"],
+      "cases": {
+        "recall/auxiliary": ["lexical-dominates-fuzzy", "zero-lexical-vector-rescue"]
+      }
+    },
+    {
       "capability": "typed-records",
       "change": "add-preserves-record-model",
       "suites": [

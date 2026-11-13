@@ -362,7 +362,7 @@ impl Scorer<'_> {
         tokenizer: super::bm25::Tokenizer,
     ) -> super::QueryResult {
         let documents: Vec<Vec<String>> = texts.iter().map(|text| tokenizer.tokens(text)).collect();
-        let statistics = super::bm25::Statistics::new(documents.iter().cloned());
+        let statistics = super::bm25::Statistics::new(&documents);
         let index = super::bm25::Scorer::new(&statistics, &documents);
         let (order, micros) = super::measure(|| index.ranking(&tokenizer.tokens(query)));
         self.score(super::Ranking {

@@ -16,6 +16,7 @@ mod benchmarkcmd;
 mod consolidatecmd;
 mod datalogcmd;
 mod documentcmd;
+mod imagecmd;
 mod memorycmd;
 mod prologcmd;
 mod workspacecmd;
@@ -62,6 +63,11 @@ enum Command {
     Document {
         #[command(subcommand)]
         command: DocumentCmd,
+    },
+    /// Retained local PNG/JPEG image attachments.
+    Image {
+        #[command(subcommand)]
+        command: imagecmd::Command,
     },
     /// Shared local agent memory API and stdio MCP.
     Agent {
@@ -472,6 +478,17 @@ pub(crate) enum BenchmarkCmd {
         #[command(flatten)]
         common: BenchmarkArgs,
     },
+    /// BEIR: rank every query over the shared corpus and score its qrels.
+    Beir {
+        /// Dataset directory containing corpus.jsonl, queries.jsonl and qrels/.
+        #[arg(long)]
+        data_dir: std::path::PathBuf,
+        /// Qrels split file to load.
+        #[arg(long, default_value = "test")]
+        split: String,
+        #[command(flatten)]
+        common: BenchmarkArgs,
+    },
 }
 
 #[derive(clap::Args)]
@@ -671,6 +688,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
         Command::Document { command } => documentcmd::run(command),
+        Command::Image { command } => imagecmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
     }
 }

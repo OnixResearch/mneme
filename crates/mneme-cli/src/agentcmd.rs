@@ -353,6 +353,9 @@ fn call_tool(
     let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
         return Err((INVALID_PARAMS, "missing tool name"));
     };
+    if name == "mneme_image" {
+        return image_tool(session, cache, params.get("arguments"));
+    }
     let response = match name {
         "mneme_capabilities" => {
             let request_id = "mcp-capabilities".to_owned();
@@ -601,6 +604,107 @@ fn write_frame<W: Write>(output: &mut W, frame: &serde_json::Value) -> Result<()
     }
 }
 
+fn image_tool(
+    session: &std::path::Path,
+    cache: &mneme_store::SharedRecordCache,
+    arguments: Option<&serde_json::Value>,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    let arguments = arguments
+        .and_then(serde_json::Value::as_object)
+        .ok_or((INVALID_PARAMS, "image arguments must be an object"))?;
+    if arguments
+        .keys()
+        .any(|key| !["scope", "target", "revision"].contains(&key.as_str()))
+    {
+        return Err((INVALID_PARAMS, "unknown image argument"));
+    }
+    let scope = arguments
+        .get("scope")
+        .and_then(serde_json::Value::as_str)
+        .ok_or((INVALID_PARAMS, "image scope is required"))?;
+    let target = arguments
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .ok_or((INVALID_PARAMS, "image target is required"))?;
+    let pin = mneme_doc::images::parse_target(target)
+        .map_err(|_| (INVALID_PARAMS, "invalid pinned image target"))?;
+    let revision = match arguments.get("revision") {
+        None => None,
+        Some(value) => Some(
+            mneme_core::WorkspaceRevisionId::from_hex(
+                value
+                    .as_str()
+                    .ok_or((INVALID_PARAMS, "revision must be text"))?,
+            )
+            .map_err(|_| (INVALID_PARAMS, "invalid workspace revision"))?,
+        ),
+    };
+    let command = mneme_api::ApiCommand::ImageRead {
+        request_id: "mcp-image".to_owned(),
+        scope: crate::parse_scope_id(scope).map_err(|_| (INVALID_PARAMS, "invalid image scope"))?,
+        source: pin.source,
+        source_revision: pin.revision,
+        revision,
+    };
+    image_content(service(session, cache)?.execute(&command))
+}
+
+fn image_content(
+    response: mneme_api::CallResponse,
+) -> Result<serde_json::Value, (i64, &'static str)> {
+    if !response.ok {
+        report_error_document(&response.value);
+        let text = serde_json::to_string(&mneme_core::encode_document(&response.value))
+            .map_err(|_| (INTERNAL_ERROR, "cannot encode image refusal"))?;
+        return Ok(tool_result(&text, true));
+    }
+    let fields = response
+        .value
+        .as_dictionary()
+        .ok_or((INTERNAL_ERROR, "invalid image result"))?;
+    let data = fields
+        .get(&mneme_core::Value::symbol("data"))
+        .and_then(mneme_core::Value::as_dictionary)
+        .ok_or((INTERNAL_ERROR, "missing image result"))?;
+    let bytes = data
+        .get(&mneme_core::Value::symbol("bytes"))
+        .and_then(mneme_core::Value::as_bytes)
+        .ok_or((INTERNAL_ERROR, "missing image bytes"))?;
+    let media_type = data
+        .get(&mneme_core::Value::symbol("media-type"))
+        .and_then(mneme_core::Value::as_string)
+        .ok_or((INTERNAL_ERROR, "missing image media type"))?;
+    // The generic command carries bytes in tagged JSON. This convenience tool
+    // carries them once as MCP image content, with the same metadata beside it.
+    let metadata = mneme_core::Value::dictionary(fields.iter().map(|(key, value)| {
+        let value = if key
+            .as_symbol()
+            .is_some_and(|symbol| symbol.as_str() == "data")
+        {
+            mneme_core::Value::dictionary(
+                data.iter()
+                    .filter(|(key, _)| {
+                        !key.as_symbol()
+                            .is_some_and(|symbol| symbol.as_str() == "bytes")
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            )
+        } else {
+            value.clone()
+        };
+        (key.clone(), value)
+    }));
+    let text = serde_json::to_string(&mneme_core::encode_document(&metadata))
+        .map_err(|_| (INTERNAL_ERROR, "cannot encode image metadata"))?;
+    Ok(serde_json::json!({
+        "content": [
+            { "type": "text", "text": text },
+            { "type": "image", "mimeType": media_type, "data": mneme_core::base64::encode(bytes) }
+        ],
+        "isError": false
+    }))
+}
+
 fn tool_result(text: &str, is_error: bool) -> serde_json::Value {
     serde_json::json!({
         "content": [{ "type": "text", "text": text }],
@@ -622,6 +726,20 @@ fn tools() -> Vec<serde_json::Value> {
                     }
                 },
                 "required": ["document"]
+            }
+        }),
+        serde_json::json!({
+            "name": "mneme_image",
+            "description": "Read an exact authorized retained PNG/JPEG as image content; no OCR or caption generation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "Authorized class:local scope" },
+                    "target": { "type": "string", "description": "mneme-image:SOURCE/REVISION" },
+                    "revision": { "type": "string", "description": "Optional pinned workspace revision" }
+                },
+                "required": ["scope", "target"],
+                "additionalProperties": false
             }
         }),
         serde_json::json!({
