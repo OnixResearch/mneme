@@ -288,6 +288,20 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-13-add-image-attachments"
+    },
+    {
+      "id": "extract-headless-engine",
+      "capability": "headless-engine-extraction",
+      "kind": "tooling",
+      "phase": 11,
+      "dependencies": [
+        "add-verified-decision-kernel",
+        "add-agent-memory-api",
+        "add-image-attachments",
+        "add-weighted-rank-fusion"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-13-extract-headless-engine"
     }
   ]
 }

@@ -1,17 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/mneme-kernel",
-  "crates/mneme-core",
-  "crates/mneme-store",
-  "crates/mneme-memory",
-  "crates/mneme-consolidation",
-  "crates/mneme-prolog",
-  "crates/mneme-retention",
-  "crates/mneme-doc",
-  "crates/mneme-datalog",
-  "crates/mneme-recall",
-  "crates/mneme-api",
   "crates/mneme-desktop",
   "crates/mneme-eval",
   "crates/mneme-cli",
@@ -24,17 +13,18 @@ edition = "2024"
 rust-version = "1.99"
 
 [workspace.dependencies]
-mneme-kernel = { path = "crates/mneme-kernel" }
-mneme-core = { path = "crates/mneme-core" }
-mneme-store = { path = "crates/mneme-store" }
-mneme-memory = { path = "crates/mneme-memory" }
-mneme-consolidation = { path = "crates/mneme-consolidation" }
-mneme-prolog = { path = "crates/mneme-prolog" }
-mneme-retention = { path = "crates/mneme-retention" }
-mneme-doc = { path = "crates/mneme-doc" }
-mneme-datalog = { path = "crates/mneme-datalog" }
-mneme-recall = { path = "crates/mneme-recall" }
-mneme-api = { path = "crates/mneme-api" }
+# Headless libraries are consumed from one reviewed upstream Git revision.
+mneme-kernel = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-core = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-store = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-memory = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-consolidation = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-prolog = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-retention = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-doc = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-datalog = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-recall = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
+mneme-api = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9056ed23267c132d349f54a937ffefad6b327265" }
 mneme-desktop = { path = "crates/mneme-desktop" }
 mneme-eval = { path = "crates/mneme-eval" }
 clap = { version = "4.5", features = ["derive"] }

@@ -2,11 +2,13 @@
 
 ## Current state
 
-This repository contains specifications plus an implemented Rust workspace of
-fourteen crates. [`docs/plan.json`](docs/plan.json) lists twenty-five changes:
-nineteen product capabilities and six tooling capabilities; all twenty-five are
-implemented and archived with populated baselines in `openspec/specs/`, and
-there is no active change. The baselines are typed records, workspace
+This repository contains specifications and three application crates:
+`mneme-desktop`, `mneme-eval` and `mneme-cli`. Eleven backend libraries and the
+kernel proofs belong to private `OnixResearch/mneme-core`; the application
+consumes one exact engine revision, not a sibling checkout or local source copy.
+[`docs/plan.json`](docs/plan.json) lists twenty-six changes: nineteen product
+capabilities and seven tooling capabilities. All twenty-six are archived with
+populated baselines, including the headless-engine extraction. The baselines are typed records, workspace
 transactions, evidence memory, memory retention, Datalog views,
 memory retrieval, lexical relevance and auxiliary rank fusion, document authoring
 and image attachments, the agent memory API and stdio MCP, the native
@@ -14,18 +16,20 @@ desktop workspace (notes vault, note management, visual system, launcher),
 memory consolidation, the optional Prolog adapter, memory evaluation, the three
 Octet lint gates, the verified decision kernel, and the external retrieval
 benchmarks including BEIR (`mneme eval benchmark`, results in
-[docs/benchmarks.md](docs/benchmarks.md)). `crates/mneme-kernel` holds
+[docs/benchmarks.md](docs/benchmarks.md)). The engine's `crates/mneme-kernel` holds
 the pure decision functions, the shells take their decisions from it, and
-`proofs/kernel` holds the Charon/Aeneas Lean translation with its theorems. An
+its `proofs/kernel` holds the Charon/Aeneas Lean translation with its theorems. An
 archived baseline records implemented baseline behavior; open items are listed
 in [README.md](README.md) and where the affected capability is described.
 
 **Kernel rule.** Every decision listed in the kernel table of
 [README.md](README.md#the-decision-kernel) is taken from `mneme-kernel`: a shell
 gathers the facts and calls the decision function instead of re-deriving the
-rule inline. A change to `crates/mneme-kernel` is not complete until the
-translation is regenerated with `node scripts/verify-kernel-proofs.mjs --update`
-and `just proofs` passes.
+rule inline. Change kernel source in the engine repository. A kernel change is
+not complete until its translation is regenerated there with
+`node scripts/verify-kernel-proofs.mjs --update` and `just proofs` passes.
+Mneme's completion checks must verify the same engine revision it compiles,
+including backend tests/lints and the actual kernel proofs.
 
 The repository also supplies the pinned Nix development environment and the
 [implementation loop](docs/implementation-loop.md).

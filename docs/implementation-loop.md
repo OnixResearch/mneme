@@ -3,8 +3,8 @@
 The complete recurring prompt is
 [prompts/implement-mneme.md](../prompts/implement-mneme.md). It drove the
 OpenSpec capabilities through real Rust implementation, behavior checks, and
-archival; the plan is now complete, with all twenty-five changes archived. A later
-change can reuse the same loop.
+archival. All twenty-six changes are archived. The same loop verifies the
+application and its exact pinned engine dependency.
 
 ## Start
 
@@ -74,7 +74,8 @@ node scripts/loop-state.mjs verify
 ```
 
 It checks the full plan/archival contract and runs the fixed verification gates,
-including real application acceptance and the default Nix build. Only success
+including the pinned engine's independent checks and actual kernel proofs,
+real application acceptance and the default Nix build. Only success
 records `complete`. Evidence is bound to a fingerprint of current source files;
 source edits invalidate it. Mutable progress/state and generated outputs are
 excluded from the fingerprint so recording a result does not invalidate itself.
@@ -120,8 +121,8 @@ explicit implementation lifecycle:
 | `changes[].status` | `planned`, `in_progress`, `implemented`; omitted means `planned` |
 | `changes[].archivePath` | Required only for implemented changes; exact `openspec/changes/archive/YYYY-MM-DD-<id>` |
 
-The plan moved from `proposal-only` to `active` to `complete` as the work
-proceeded, and there is no active change now. For a new change, set state to
+The plan moves from `proposal-only` to `active` to `complete` as work proceeds.
+For a new change, set state to
 `active` as implementation starts. Mark individual tasks only after their
 behavior and checks exist. After a capability is complete and verified, use the
 pinned OpenSpec CLI to archive it and sync its baseline specification. Check the

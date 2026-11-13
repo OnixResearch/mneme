@@ -2,7 +2,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 
 # Every workspace member, named explicitly. `--all` would follow the `vendor/rats`
 # symlink and format the external Rats checkout, so formatting is scoped here.
-rust_packages := "-p mneme-kernel -p mneme-core -p mneme-store -p mneme-memory -p mneme-consolidation -p mneme-prolog -p mneme-retention -p mneme-doc -p mneme-datalog -p mneme-recall -p mneme-api -p mneme-desktop -p mneme-eval -p mneme-cli"
+rust_packages := "-p mneme-desktop -p mneme-eval -p mneme-cli"
 
 default:
     @just --list
@@ -28,9 +28,9 @@ rust-test:
 fmt:
     cargo fmt {{rust_packages}}
 
-# Kernel decision proofs; the script owns the pinned Lean toolchain invocation.
+# The locked engine repository owns the verifier and its pinned Lean toolchain.
 proofs:
-    node scripts/verify-kernel-proofs.mjs
+    node scripts/verify-core-dependency.mjs proofs
 
 # Real behavioral acceptance: every required suite must pass and no required
 # capability may remain unimplemented.

@@ -140,10 +140,10 @@ test('all gates run in order, and source changes invalidate successful evidence'
   expectExit(f.run(['stop']), 0);
   const state = await f.getState();
   assert.equal(state.status, 'complete');
-  assert.equal(state.verification.gates.length, 9);
+  assert.equal(state.verification.gates.length, 10);
   assert.deepEqual(state.verification.gates.map((gate) => gate.id), [
-    'specifications', 'format', 'clippy', 'tests', 'doctests', 'kernel-proofs', 'acceptance',
-    'nix-package', 'nix-checks',
+    'specifications', 'format', 'clippy', 'tests', 'doctests', 'headless-engine-checks', 'kernel-proofs',
+    'acceptance', 'nix-package', 'nix-checks',
   ]);
   const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(calls, state.verification.gates.map((gate) => gate.argv));
@@ -177,7 +177,8 @@ test('all gates run in order, and source changes invalidate successful evidence'
 
 for (const command of [
   'cargo clippy --locked --workspace --all-targets --all-features -- -D warnings',
-  'node scripts/verify-kernel-proofs.mjs',
+  'node scripts/verify-core-dependency.mjs checks',
+  'node scripts/verify-core-dependency.mjs proofs',
   'nix build --no-link .#default',
 ]) {
   test(`failed gate is pending, preserving its original exit code: ${command}`, async (t) => {
@@ -338,19 +339,4 @@ test('vendored Rats must match the pinned revision and stay clean', async (t) =>
   expectExit(drifted, 1);
   assert.match(drifted.stdout, /differs from the pinned Rats revision/);
   expectExit(f.run(['verify']), 1);
-});
-
-test('the format gate names every workspace member instead of following vendor/rats', async (t) => {
-  const f = await fixture(t);
-  expectExit(f.run(['verify']), 0);
-  const state = await f.getState();
-  const format = state.verification.gates.find((gate) => gate.id === 'format');
-  const members = [...(await readFile(path.join(project, 'Cargo.toml'), 'utf8'))
-    .matchAll(/^\s*"(crates\/[^"]+)"\s*,?\s*$/gm)].map((match) => match[1].split('/').pop());
-  assert.ok(members.length >= 14, `workspace members: ${members.join(',')}`);
-  assert.ok(!format.argv.includes('--all'), 'the format gate must not use --all');
-  const scoped = format.argv.filter((_, index) => format.argv[index - 1] === '-p');
-  assert.deepEqual(scoped.sort(), [...members].sort());
-  const justfile = await readFile(path.join(project, 'justfile'), 'utf8');
-  for (const member of members) assert.match(justfile, new RegExp(`-p ${member}\\b`));
 });

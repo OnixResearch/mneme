@@ -1,9 +1,23 @@
 # Reuse assessment
 
-Status: candidate boundaries, not adopted dependencies. Reviewed 2026-11-10.
-Mneme is a new application/integration repository. It should reuse compatible
-OnixResearch policy and identity cores where they fit, while owning source
-documents, workspace coordination, indexes and interfaces.
+Status: headless-engine extraction reviewed 2026-11-13; external candidate
+assessments below retain their earlier review dates. Mneme is the application
+and integration repository; its own headless backend is extracted into private
+[OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core).
+
+## Adopted Mneme engine boundary
+
+The engine is extracted from Mneme at
+`b77325d65aa2904f45234d1d9029081988a9b981`, not copied from any third-party
+application. It owns the eleven backend crates, their tests and kernel proofs;
+Mneme retains desktop, CLI and application evaluation. The extraction preserves
+75 relevant commits and initially matched all 128 crate/proof files byte for
+byte. Cargo and Nix consume an exact engine revision, and the application
+completion workflow retains upstream verification and its own acceptance.
+
+This is reuse of Mneme's existing implementation, not evidence that the
+separate memory-ir or other candidate cores below became compatible or linked.
+Private publication does not add a license grant absent from the source.
 
 ## Existing OnixResearch memory cores
 

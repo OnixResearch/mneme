@@ -7,21 +7,22 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
-**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty-five changes:
-nineteen product capabilities and six assurance-tooling capabilities. All 19
-planned capabilities are complete, and the six tooling capabilities are
-archived with them, each with a populated baseline. There is no active change.
-The latest changes add weighted auxiliary fusion, independent BEIR retrieval
-measurements, and retained PNG/JPEG attachments across notes, preview and MCP.
+**Status: implemented.** [`docs/plan.json`](docs/plan.json)
+lists twenty-six changes: nineteen product capabilities and seven
+assurance-tooling capabilities. All twenty-six are archived with populated
+baselines. The backend is owned by private
+[OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core), preserving
+its history and pinning the application to one engine revision.
 Lexical recall weights stems by rarity and remains the default
 ([results](docs/benchmarks.md)). The pure
 decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
-The workspace is fourteen Rust crates: `mneme-kernel` (pure, `no_std` decisions),
-`mneme-core`, `mneme-store`, `mneme-memory`, `mneme-retention`,
-`mneme-consolidation`, `mneme-prolog`, `mneme-doc`, `mneme-datalog`,
-`mneme-recall`, `mneme-api`, `mneme-desktop`, `mneme-eval` and `mneme-cli`. They
+The application workspace owns `mneme-desktop`, `mneme-eval` and `mneme-cli`.
+The engine repository owns eleven backend crates: `mneme-kernel` (pure,
+`no_std` decisions), `mneme-core`, `mneme-store`, `mneme-memory`,
+`mneme-retention`, `mneme-consolidation`, `mneme-prolog`, `mneme-doc`,
+`mneme-datalog`, `mneme-recall` and `mneme-api`. Together they
 implement the versioned record contract, the SQLite/blob workspace coordinator,
 attributed evidence and belief policy, scoped retention with resumable cleanup,
 source-first document authoring with bounded image preview, Datalog projections,
@@ -90,9 +91,8 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. All twenty-five changes are archived with populated
-baselines under [`openspec/specs/`](openspec/specs/README.md); there is no
-active change.
+and an implementation task list. All twenty-six changes are archived with populated
+baselines under [`openspec/specs/`](openspec/specs/README.md).
 
 | Change | Capability |
 | --- | --- |
@@ -121,6 +121,7 @@ active change.
 | [add-weighted-rank-fusion](openspec/changes/archive/2026-11-13-add-weighted-rank-fusion/proposal.md) | Lower trigram influence alongside lexical evidence, with zero-lexical rescue |
 | [add-beir-retrieval-benchmarks](openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks/proposal.md) | Shared-corpus BEIR evaluation with graded qrels and measured SciFact transfer |
 | [add-image-attachments](openspec/changes/archive/2026-11-13-add-image-attachments/proposal.md) | Exact retained PNG/JPEG images in notes, native/HTML preview and scoped MCP reads |
+| [extract-headless-engine](openspec/changes/archive/2026-11-13-extract-headless-engine/proposal.md) | Private standalone headless engine with pinned application integration and preserved verification |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -147,8 +148,9 @@ Implemented baselines are
 [`openspec/specs/lexical-relevance`](openspec/specs/lexical-relevance/spec.md),
 [`openspec/specs/auxiliary-rank-fusion`](openspec/specs/auxiliary-rank-fusion/spec.md),
 [`openspec/specs/beir-retrieval-benchmarks`](openspec/specs/beir-retrieval-benchmarks/spec.md),
+[`openspec/specs/image-attachments`](openspec/specs/image-attachments/spec.md),
 and
-[`openspec/specs/image-attachments`](openspec/specs/image-attachments/spec.md);
+[`openspec/specs/headless-engine-extraction`](openspec/specs/headless-engine-extraction/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Run the desktop
@@ -178,7 +180,8 @@ nix profile upgrade mneme
 The package puts `mneme` and `mneme-desktop` on the profile's `PATH` and
 installs `share/applications/mneme.desktop`, so the desktop shell appears in
 application launchers. The window's application id is `mneme`, which matches
-the entry. Evaluating the flake needs SSH access to the private Rats source.
+the entry. Evaluating the flake needs SSH access to the private engine and Rats
+sources.
 
 The shell lays itself out for the width it is given: three panes side by side
 from 1,112 logical pixels, and below that a narrower notes list beside the
@@ -251,8 +254,10 @@ just specs
 ```
 
 `just check` keeps the planning checks and adds Rust formatting and Clippy.
-`just rust-test` runs the locked workspace tests and doctests. `just proofs`
-runs the kernel proof gate (`node scripts/verify-kernel-proofs.mjs`).
+`just rust-test` runs the locked application workspace tests and doctests.
+`just proofs` runs the kernel proof gate owned by the exact selected engine.
+The completion workflow also verifies the engine's own Rust and lint gates;
+shrinking the application workspace does not drop backend verification.
 `just acceptance` is the strict behavioral gate: it runs every registered suite
 against `acceptance/required-capabilities.json` and exits non-zero unless every
 required product capability passes, so a failed, skipped, unimplemented or
@@ -376,7 +381,7 @@ OpenSpec installation or generated assistant skill is required.
 
 ## The decision kernel
 
-`crates/mneme-kernel` is a pure, total decision core: `no_std`, no
+The engine repository's `crates/mneme-kernel` is a pure, total decision core: `no_std`, no
 dependencies, no I/O, no clock and no ambient state. Shells gather facts and
 take the decision from the kernel at these points instead of re-deriving it
 inline:
@@ -397,15 +402,16 @@ inline:
 | Digests | `hashing::digest_eq`, `optional_digest_eq` | record, source and manifest digest equality |
 | Text | `text::is_lower_hex`, `is_canonical_relative_path`, `is_safe_atom`, `path_step` | identifier and digest parsing, working paths, Prolog term rendering and request validation |
 
-A kernel change is not complete until the translation is regenerated and the
-proofs are re-checked:
+A kernel change is made in `mneme-core`, not in a duplicate local source tree.
+It is not complete until the translation is regenerated and the proofs are
+re-checked in that repository:
 
 ```bash
 node scripts/verify-kernel-proofs.mjs --update   # rewrite proofs/kernel/MnemeKernel.lean
 just proofs                                      # verify translation, inventory and axioms
 ```
 
-`proofs/kernel` holds the Charon/Aeneas Lean translation
+The engine's `proofs/kernel` holds the Charon/Aeneas Lean translation
 (`MnemeKernel.lean`, generated and never edited), thirteen proof files under
 `MnemeKernelProofs/`, `inventory.json`, `lakefile.toml`, `lake-manifest.json`
 and `lean-toolchain`. The gate re-runs the extraction from
@@ -420,11 +426,17 @@ translation identical; standard axioms only`.
 Pins: Charon and Aeneas at revision `505b6ca35217e7be5c96c3e2f8045edfbdf47291`
 (flake input `aeneas`), the Aeneas Lean library at
 `1238879f9ea550512096e9bf8bd6fe7407b3eaef`, Lean 4.35.0, and the Mathlib
-revision that library pins (`proofs/kernel/lake-manifest.json`). The dev shell
+revision that library pins (`proofs/kernel/lake-manifest.json` in the engine).
+The engine's dev shell
 provides `charon`, `aeneas`, `lean` and `lake`, and sets
-`MNEME_EXTRACTION_TOOLCHAIN_BIN` for Charon's own nightly. The first use in a
-checkout needs Lake to fetch packages (`cd proofs/kernel && lake update && lake
-exe cache get`), which needs network access.
+`MNEME_EXTRACTION_TOOLCHAIN_BIN` for Charon's own nightly. A fresh proof checkout
+needs network access for Lake to fetch the dependencies at the committed
+`lake-manifest.json` revisions; do not run `lake update` just to build them.
+Mneme's `just proofs` checks its Cargo/Nix pins and source hash, copies the locked
+source to a writable temporary tree, and runs the engine's verifier there.
+An optional `MNEME_CORE_PROOF_CHECKOUT` can reuse an existing `.lake` cache only
+when that checkout is clean and its HEAD equals the selected engine revision.
+No sibling checkout is required or used implicitly.
 
 ### Trusted base and non-claims
 

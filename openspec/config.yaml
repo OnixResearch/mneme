@@ -1,7 +1,9 @@
 schema: spec-driven
 context: |
   Mneme is a new OnixResearch project for a local knowledge workspace and durable
-  external agent memory. Implemented in Rust as fourteen crates: the versioned
+  external agent memory. Implemented in Rust as three application crates in
+  this repository and eleven backend crates in private OnixResearch/mneme-core.
+  The engine owns the versioned
   Preserves record contract, the SQLite/immutable-blob workspace coordinator
   with CAS, request-fingerprinted idempotency, publication, recovery and a
   workspace lock, attributed evidence/belief policy with decisions and bounded
@@ -9,18 +11,20 @@ context: |
   ledger export/restore, source-first AsciiDoc import/binding/preview with
   anchored evidence, Datalog projections, hybrid lexical/structured/vector
   recall, evidence-linked consolidation proposals, an optional bounded Prolog
-  adapter, the local agent API and stdio MCP, the native Rats/Iced desktop
-  shell, and the evaluation harness that executes the system under test. Strict acceptance runs every
+  adapter and the transport-neutral local agent API. Mneme owns the CLI/stdio
+  MCP transport, native Rats/Iced desktop shell and the evaluation harness that
+  executes the system under test. Strict acceptance runs every
   registered suite against acceptance/required-capabilities.json and requires
   every required product capability to pass; the evaluation suites are
   correctness fixtures and measured runs, not benchmark results.
-  docs/plan.json lists twenty-five changes: nineteen product capabilities and
-  six tooling capabilities. All twenty-five are implemented with archived
-  baselines, and there is no active change.
-  crates/mneme-kernel is the pure decision core: shells take admission,
+  docs/plan.json lists twenty-six changes: nineteen product capabilities and
+  seven tooling capabilities. All twenty-six are implemented and archived.
+  Cargo and Nix must select the same exact private engine revision.
+  The engine's crates/mneme-kernel is the pure decision core: shells take admission,
   publish, purge, cleanup, restore, isolation, claim, completeness, budget,
-  extent, digest and text decisions from it, and proofs/kernel holds its
-  Charon/Aeneas Lean translation with the theorems checked by `just proofs`.
+  extent, digest and text decisions from it, and its proofs/kernel holds the
+  Charon/Aeneas Lean translation. Mneme's just proofs verifies that same pinned
+  engine; completion also retains engine Rust/lint checks and product acceptance.
   Read README.md, docs/architecture.md, docs/roadmap.md, and AGENTS.md.
   Read docs/implementation-decisions.md and docs/implementation-coverage.md
   before changing implemented behavior.

@@ -1,7 +1,7 @@
 # Roadmap and dependency plan
 
-All nineteen product capabilities and all six tooling capabilities are
-implemented and archived; there is no active change.
+All nineteen product capabilities and seven tooling capabilities are
+implemented and archived, including `extract-headless-engine`.
 Weighted lexical ranking, weighted auxiliary fusion, BEIR benchmarks and image
 attachments were archived on 2026-11-13. Ranking measurements are in
 [Retrieval benchmarks](benchmarks.md). Phase numbers describe implementation order, not
@@ -38,6 +38,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-beir-retrieval-benchmarks](../openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks/proposal.md) | `beir-retrieval-benchmarks` (tooling) | `add-external-retrieval-benchmarks`, `add-weighted-lexical-ranking` | 10 |
 | [add-weighted-rank-fusion](../openspec/changes/archive/2026-11-13-add-weighted-rank-fusion/proposal.md) | `auxiliary-rank-fusion` | `add-hybrid-recall`, `add-weighted-lexical-ranking`, `add-external-retrieval-benchmarks` | 10 |
 | [add-image-attachments](../openspec/changes/archive/2026-11-13-add-image-attachments/proposal.md) | `image-attachments` | `add-canonical-workspace`, `add-evidence-memory`, `add-retention-and-retraction`, `add-asciidoc-documents`, `add-agent-memory-api`, `add-notes-vault` | 10 |
+| [extract-headless-engine](../openspec/changes/archive/2026-11-13-extract-headless-engine/proposal.md) | `headless-engine-extraction` (tooling) | `add-verified-decision-kernel`, `add-agent-memory-api`, `add-image-attachments`, `add-weighted-rank-fusion` | 11 |
 
 ## Phase 0: settle contracts and establish the harness
 

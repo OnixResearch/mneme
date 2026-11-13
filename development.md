@@ -1,15 +1,13 @@
 # Development with Nix
 
-Mneme's product implementation is Rust. The repository contains a fourteen-crate
-Cargo workspace (`mneme-kernel`, `mneme-core`, `mneme-store`, `mneme-memory`,
-`mneme-consolidation`, `mneme-prolog`, `mneme-retention`, `mneme-doc`,
-`mneme-datalog`, `mneme-recall`, `mneme-api`, `mneme-desktop`, `mneme-eval`,
-`mneme-cli`), a SQLite and immutable-blob workspace coordinator, a Nix
-application package for the `mneme` CLI and `mneme-desktop` shell, Rust
-format/lint/test checks, the Octet lint gates, the kernel proof gate, and the
-evaluation harness. All twenty OpenSpec changes are archived and the plan is
-complete; the [implementation prompt](prompts/implement-mneme.md) records the
-project rules that apply to any further change.
+Mneme's product implementation is Rust. This repository owns the three-crate
+application workspace (`mneme-desktop`, `mneme-eval`, `mneme-cli`) and pins
+eleven headless backend libraries from private
+[OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core). The engine
+owns storage, memory, recall, documents, the transport-neutral agent API and
+the verified kernel; this repository owns UI, CLI/MCP transport and application
+acceptance. All twenty-six planned changes are implemented and archived; the
+[implementation prompt](prompts/implement-mneme.md) records the project rules.
 
 ## Enter the shell
 
@@ -39,7 +37,15 @@ behavioral gate: it runs every registered suite against
 required case, a skipped required case, or any unmet required capability.
 `just acceptance-dev` runs the same harness with `--allow-incomplete`, which
 tolerates only unimplemented or skipped work; a failed case still fails the run.
-`just proofs` runs the kernel proof gate.
+`just proofs` runs the actual kernel proof gate for the selected engine
+revision. The completion controller also verifies the engine's independent
+Rust and lint checks; application tests alone are not backend unit-test coverage.
+
+Private Git access is required to fetch the pinned engine. No sibling checkout
+is required, and editing one does not override the dependency. Nix resolves
+private source before sandbox builds; do not copy SSH keys or tokens into build
+inputs. Make backend changes and regenerate kernel proofs in `mneme-core`, then
+deliberately advance Mneme's Cargo/Nix pins and run its acceptance workflow.
 
 The Octet gates run over the full workspace with `--all-targets
 --all-features`:
@@ -63,8 +69,9 @@ it inside the development shell so its build commands inherit the pinned tools.
 ### Keep the shell's tools rooted
 
 The flake's `devShells.<system>.default` contains the pinned Rust toolchain,
-Node, the Octet runner, the Scryer engine, and (on `x86_64-linux`) Charon,
-Aeneas, Lean and Lake. A Nix garbage collection removes those paths unless a
+Node, the Octet runner and the Scryer engine. The selected engine's separate
+development shell supplies Charon, Aeneas, Lean and Lake on `x86_64-linux`;
+`just proofs` enters it automatically. A Nix garbage collection removes paths unless a
 root points at them. Keep the shell rooted with:
 
 ```sh
@@ -72,8 +79,8 @@ nix build .#devShells.x86_64-linux.default --out-link /path/to/mneme-devshell
 ```
 
 Use the matching system attribute on another platform. Without the root, the
-tools disappear from an older shell and the proof or Prolog gates fail with a
-missing executable.
+tools disappear from an older shell and commands can fail with a missing
+executable. Root the engine shell separately when working on backend proofs.
 
 ## The pinned Rats source
 
@@ -108,15 +115,15 @@ source Nix builds.
 | Rust compiler and Cargo | Rust 1.99.1 in rust-toolchain.toml |
 | rustfmt, Clippy, rust-analyzer, Rust sources | Components from the same Rust toolchain |
 | OpenSpec | Version 1.17.0 and npm integrity records in package-lock.json |
-| Project dependencies | `Cargo.lock`; Nix checks vendor the locked crates |
-| Charon and Aeneas | flake input `aeneas` at revision `505b6ca35217e7be5c96c3e2f8045edfbdf47291` |
-| Lean and the Aeneas Lean library | Lean 4.35.0 from the flake; library revision in `proofs/kernel/lake-manifest.json` |
+| Project dependencies | `Cargo.lock`; all engine crates select one Git commit, and Nix vendors that same source |
+| Charon and Aeneas | selected engine's flake input `aeneas` at revision `505b6ca35217e7be5c96c3e2f8045edfbdf47291` |
+| Lean and the Aeneas Lean library | selected engine's Lean 4.35.0 and `proofs/kernel/lake-manifest.json` |
 | Octet | flake input at revision `2bdd581980eef7f6ec8363ffa20ab9f3c798c9ee` |
 | Scryer Prolog | `scryer-prolog` from the pinned Nixpkgs; exported as `MNEME_SCRYER_PROLOG` |
 
 The shell also supplies Node 22 for development tooling, Git, jq, ripgrep, fd,
-just, nixfmt, pkg-config, OpenSSL, and SQLite. On `x86_64-linux` it adds the
-Charon/Aeneas extractor, Lean and Lake for the proof gate. The Linux shell
+just, nixfmt, pkg-config, OpenSSL, and SQLite. The engine proof workflow selects
+its pinned Charon/Aeneas extractor, Lean and Lake on `x86_64-linux`. The Linux shell
 additionally supplies the selected Rats/Iced X11 and Wayland runtime libraries,
 Xvfb, and xvfb-run, with the dynamic loader path set on entry. The installed Nix
 package wraps `mneme-desktop` with the same runtime library path; the `mneme`
@@ -137,7 +144,7 @@ just rust-test                  # locked workspace tests and doctests
 just acceptance                 # strict behavioral/acceptance gate
 just acceptance-dev             # same report with --allow-incomplete (gaps only)
 just proofs                     # kernel proof gate
-just specs                      # list OpenSpec changes (none active now)
+just specs                      # list active OpenSpec changes
 just status                     # artifact status
 nix build .#default             # the CLI and desktop package
 nix fmt -- flake.nix            # format the Nix flake

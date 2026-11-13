@@ -9,6 +9,12 @@ or the cited instrument does not force the condition; a row may also say
 or a completion claim; the open items are listed in
 [Incomplete capabilities](#incomplete-capabilities).
 
+Backend source/test paths and `proofs/kernel` in this map refer to the exact
+selected [mneme-core](https://github.com/OnixResearch/mneme-core) revision.
+The desktop, CLI and evaluation-harness paths remain in this repository.
+Historical verification logs retain their original repository layout; the
+extraction does not alter the behavior or evidence obligations they describe.
+
 ## Typed records (`add-preserves-record-model`)
 
 Archived 2026-11-10 as
@@ -754,8 +760,20 @@ baseline is
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Pure `no_std` decision core with one module per decision family | `crates/mneme-kernel` modules `admission`, `budget`, `claim`, `cleanup`, `completeness`, `extent`, `hashing`, `isolation`, `publish`, `purge`, `restore`, `text`, `verdict`; shells convert their own enums and call it | `crates/mneme-kernel/tests/kernel.rs`; the consuming crates' tests; no kernel dependency | passed |
-| Every public kernel function is covered by a Lean theorem over a byte-identical translation | `proofs/kernel/MnemeKernel.lean` (generated), thirteen proof files under `MnemeKernelProofs/`, `proofs/kernel/inventory.json`; last gate result `KERNEL-PROOFS: 128 theorems over 47 kernel functions; translation identical; standard axioms only` | `just proofs` (`node scripts/verify-kernel-proofs.mjs`), which re-runs the extraction, compares bytes, refuses escape hatches, rebuilds the proofs and audits the axioms | passed at the last recorded gate run |
+| Every public kernel function is covered by a Lean theorem over a byte-identical translation | Engine `proofs/kernel/MnemeKernel.lean` (generated), thirteen proof files under `MnemeKernelProofs/`, `proofs/kernel/inventory.json`; last gate result `KERNEL-PROOFS: 128 theorems over 47 kernel functions; translation identical; standard axioms only` | Mneme `just proofs` (`node scripts/verify-core-dependency.mjs proofs`) selects the compiled engine revision and runs its `scripts/verify-kernel-proofs.mjs`, which re-runs extraction, compares bytes, refuses escape hatches, rebuilds proofs and audits axioms | passed at the last recorded gate run |
 | Trusted base and non-claims are documented | [README](../README.md#trusted-base-and-non-claims) names rustc, Charon/Aeneas, the Aeneas library, Lean, the Mathlib lemmas used, and the digest conversion | `proofs/kernel/inventory.json`, `proofs/kernel/lean-toolchain` | documented limit: the proofs cover the translation of the kernel only |
+
+## Headless engine extraction (`extract-headless-engine`, archived)
+
+Archived 2026-11-13 as
+`openspec/changes/archive/2026-11-13-extract-headless-engine`; the baseline is
+[`openspec/specs/headless-engine-extraction/spec.md`](../openspec/specs/headless-engine-extraction/spec.md).
+
+| Requirement and scenario | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Independently owned engine; a headless consumer builds it | Private `OnixResearch/mneme-core` owns eleven libraries and proofs at `9056ed23267c132d349f54a937ffefad6b327265`; 75 relevant source commits and 128 crate/proof file identities preserved | Engine `nix flake check`, 616 Rust tests, strict/all-lint checks and `just proofs`; no frontend dependencies | passed on x86_64-linux |
+| One immutable engine revision; application builds without a sibling | Cargo Git revisions, `flake.lock` NAR hash and Nix vendoring select the same source; old backend copies removed | `scripts/test-core-dependency.mjs` rejects divergent or local source pins; application Nix package builds in the sandbox; default consumer proof smoke used a writable locked-source copy, not a sibling | passed |
+| Verification coverage survives extraction; consumer verifies the selected engine | Completion controller retains exact engine checks/proofs plus all application gates and nineteen product capabilities | 128 theorems over 47 functions; 269 application Rust tests; 227 acceptance cases; baseline split preserves all 2,327 identities; packaged CLI/MCP replay and desktop render smoke | passed before archival; final source-bound controller result is in the progress log |
 
 ## Memory evaluation (`add-memory-evaluation`)
 
@@ -786,15 +804,14 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All twenty-five changes are archived; there is
-no active change.
+`openspec/specs/memory-evaluation/`. All twenty-six changes are archived.
 
 ## Incomplete capabilities
 
 All nineteen product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set, all twenty-five changes are implemented and
-archived, and there is no active change. The final gate result for this tree is
+have a registered required suite set. All twenty-six changes are implemented and
+archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
 
@@ -803,6 +820,7 @@ are limitations of the shipped implementation, not unfinished capabilities.
 | `add-verified-decision-kernel` | `verified-decision-kernel` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; baseline [`openspec/specs/verified-decision-kernel/spec.md`](../openspec/specs/verified-decision-kernel/spec.md) |
 | `add-external-retrieval-benchmarks` | `external-retrieval-benchmarks` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks`; baseline [`openspec/specs/external-retrieval-benchmarks/spec.md`](../openspec/specs/external-retrieval-benchmarks/spec.md) |
 | `add-beir-retrieval-benchmarks` | `beir-retrieval-benchmarks` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks`; baseline [`openspec/specs/beir-retrieval-benchmarks/spec.md`](../openspec/specs/beir-retrieval-benchmarks/spec.md) |
+| `extract-headless-engine` | `headless-engine-extraction` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-13-extract-headless-engine`; baseline [`openspec/specs/headless-engine-extraction/spec.md`](../openspec/specs/headless-engine-extraction/spec.md) |
 
 Open rows in this file, with the reason each is not a pass:
 

@@ -9,7 +9,8 @@ source-first AsciiDoc documents with bounded image preview, Datalog projections,
 hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, visual system and launcher).
-The six tooling capabilities, including BEIR retrieval evaluation, are archived too. The decision rules are taken
+All seven tooling capabilities, including headless-engine extraction, are
+archived. The decision rules are taken
 from the pure `mneme-kernel` crate, whose translation is proved in Lean and
 whose baseline is `openspec/specs/verified-decision-kernel`. Open items are
 listed in the [README](../README.md) and where the affected capability is
@@ -44,6 +45,18 @@ Datalog contract, retaining the Lion conformance cases as useful regression
 fixtures. This language decision supersedes earlier JavaScript adapter proposals.
 
 ## Components and authority
+
+### Repository ownership
+
+| Repository | Owned code | Dependency boundary |
+| --- | --- | --- |
+| `OnixResearch/mneme` | `mneme-desktop`, `mneme-cli`, `mneme-eval`, application specifications and acceptance fixtures | One immutable engine revision; no backend source copies or required sibling checkout |
+| [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core) | Eleven backend libraries, their tests, `proofs/kernel` and the proof verifier | No desktop, CLI, Rats or Iced dependencies; independent Rust, lint and proof verification |
+
+The engine is headless, not wholly pure: its store, retention, document and
+process adapters perform effects. Only `mneme-kernel` is the dependency-free
+`no_std` decision kernel. Backend `crates/...` and `proofs/kernel` paths below
+refer to the selected engine repository; application crate paths refer here.
 
 ```mermaid
 flowchart TD
@@ -95,7 +108,8 @@ decision and its proofs.
 
 `proofs/kernel` holds the Charon/Aeneas Lean translation of that crate, thirteen
 proof files under `MnemeKernelProofs/`, the theorems over it, and an inventory
-binding each theorem to the kernel function it covers. `just proofs` re-runs the
+binding each theorem to the kernel function it covers. Mneme's `just proofs`
+selects the same pinned engine as its compiled dependencies and re-runs the
 extraction, requires byte identity with the committed translation, refuses
 escape hatches such as `sorry` or `axiom`, and requires every theorem to depend
 only on Lean's three standard axioms. The proofs say nothing about whether a

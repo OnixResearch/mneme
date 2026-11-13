@@ -2639,6 +2639,131 @@ Retained reproduction artifacts:
 The implementation is committed locally after verification. No push or
 replacement of the workstation's installed application is part of this slice.
 
+## Headless engine extraction: 2026-11-13
+
+Archived tooling change `extract-headless-engine`. The user selected the entire
+headless engine and approved creating private `OnixResearch/mneme-core`.
+The private repository exists at <https://github.com/OnixResearch/mneme-core>;
+API inspection confirmed `isPrivate: true`.
+
+The source checkpoint is Mneme commit
+`b77325d65aa2904f45234d1d9029081988a9b981`. A fresh `git clone --no-local`
+passed object integrity checking, then git-filter-repo 2.47.0 selected the
+eleven backend crate trees, kernel proof tree, verifier and root build inputs.
+It processed 137 source commits and retained 75 relevant commits, with initial
+filtered HEAD `7c8fcb894a827baeee75d29cf9f49ba5e31b6ae7`. All 128 crate/proof
+files matched the source checkpoint in path, mode and Git blob identity.
+This preserves relevant history with rewritten commit IDs, not an unrelated
+snapshot or preservation of original commit identities.
+
+Engine ownership: `mneme-kernel`, `mneme-core`, `mneme-store`, `mneme-memory`,
+`mneme-consolidation`, `mneme-prolog`, `mneme-retention`, `mneme-doc`,
+`mneme-datalog`, `mneme-recall`, `mneme-api`, and `proofs/kernel`. Mneme keeps
+`mneme-desktop`, `mneme-cli`, `mneme-eval`, all product specifications and
+application acceptance fixtures. The evaluation crate depends on desktop;
+moving it would create an unwanted reverse dependency. No runtime API, data
+format or memory behavior is intentionally changed.
+
+The original all-lint debt partitions by source ownership into 1,228 engine
+and 1,099 application findings. These counts are the expected input to real
+baseline regeneration, not a replacement for running either lint gate. The
+ignored generated Lean package cache moved into the engine checkout; no tracked
+proof source was changed or deleted by that cache move.
+
+Standalone engine revision `9056ed23267c132d349f54a937ffefad6b327265` is
+committed and published to private `OnixResearch/mneme-core`; the remote main
+ref matches the local commit. Nix fetched that remote revision with source
+hash `sha256-V156FhXOP6T4jiJevsYLjaMzIwO1qr0QZyk8sWhGfsI=`.
+The independent Nix flake checks passed on x86_64-linux: 616 Rust tests, zero
+failures, doctest checks, strict Octet with zero findings and all-lint with
+1,228 accepted identities, zero new and zero stale. The original dependency
+lock reduced from 366 to 81 packages without changing any retained
+name/version/source/checksum identity. The source-bound proof gate rebuilt all
+128 theorems over 47 functions with an identical translation and standard
+axioms only. Other platforms were not checked.
+
+The verified upstream commit retains source/test/proof bytes; only root build
+and documentation ownership changed. Mneme's eleven obsolete backend trees,
+`proofs/kernel` and the local proof verifier were removed with non-forced
+`git rm` after preservation and independent verification. The first push tried
+the HTTPS origin created by `gh` and failed in the host credential helper;
+switching this new repository alone to the existing SSH transport succeeded.
+No user-wide credential configuration was changed.
+
+The application now selects that engine revision in all eleven Cargo Git
+dependencies and the hash-bound Nix input. Its workspace contains only desktop,
+evaluation and CLI. `scripts/verify-core-dependency.mjs` refuses divergent
+Cargo/Nix revisions or missing/local engine packages; the completion controller
+adds the exact engine's flake checks and delegates its kernel proof gate.
+
+Consumer checks observed so far:
+
+- `nix develop -c npm run check`: 26 specification items, 157 Markdown files,
+  353 local links and 40 tooling tests passed.
+- `cargo build --release --locked -p mneme-cli -p mneme-desktop` in the pinned
+  shell compiled the published Git dependency and both application binaries.
+- Scoped rustfmt, warnings-denied Clippy, all 269 application Rust tests and
+  the doctest command passed in the pinned shell. The real `mneme eval run`
+  passed all 227 cases across all nineteen product capabilities, with no
+  failed, skipped or unimplemented cases; report
+  `/tmp/mneme-engine-acceptance.json`.
+- A fresh compiler-produced all-lint baseline contains exactly the original
+  1,099 application finding identities, with zero added and zero missing.
+  Combined with the engine's 1,228 identities, this preserves all 2,327.
+- The rebuilt CLI reopened the pre-extraction synthetic image workspace:
+  document preview JSON and `mneme image read` output were identical to the
+  retained before observation, including revision, digest and original PNG
+  bytes. Real stdio MCP initialized, returned those exact image bytes and
+  refused the same target under an unauthorized scope without image content.
+- The actual desktop `--render-shell` path rendered both themes at 1200x800,
+  with region pixel counts header 5,063, sidebar 28,662, main 12,621 and context
+  6,967. This is offscreen production-widget evidence, not a new native
+  interaction or screen-reader claim.
+- `node scripts/verify-core-dependency.mjs checks` selected the exact published
+  engine and accepted its source-bound cached Nix checks. Mneme's
+  `nix flake check --no-write-lock-file` then passed every x86_64-linux check,
+  including both lint profiles, sandboxed Rust tests and the real application
+  package. The produced package
+  `/nix/store/48g250zpi9clpd8hi0hxq7a6zbfzi1rx-mneme-0.1.0` reproduced the same
+  preview and MCP image/refusal responses outside the development shell.
+  Its wrapped desktop also rendered both themes outside the shell: header
+  5,268, sidebar 28,579, main 12,869 and context 6,967 region pixels. The
+  sandboxed Rust log reports 269 passed tests, strict Octet reports zero
+  findings, and all-lint reports 1,099 accepted with zero new or stale.
+
+The cold proof-helper smoke initially failed because its command runner
+concatenated successful Nix stderr diagnostics into the machine-readable
+source path. It now keeps stdout separate and forwards stderr as diagnostics.
+The corrected default path passed without `MNEME_CORE_PROOF_CHECKOUT`: a fresh,
+writable copy of the hash-checked locked source fetched its manifest-pinned
+Lake dependencies, regenerated the translation and checked all 128 theorems
+over 47 functions. The translation SHA-256 was
+`b45ebc4a82a56dc0b616ff5b428966fcee250f981275bfb7c99a510779c1f14f`;
+the only axioms were `propext`, `Classical.choice` and `Quot.sound`.
+The cold run took 879 seconds. The final completion-controller run may reuse
+the explicitly supplied, clean engine checkout at exactly the selected commit;
+the tested default path needs no sibling checkout.
+
+The change is archived as `2026-11-13-extract-headless-engine`, with its new
+baseline and the updated verified-kernel baseline. All twenty-six changes and
+224 tasks are complete. Strict validation initially rejected a 579-character
+proof requirement after archival; its wording was shortened without changing
+its obligations or scenarios.
+
+The final controller run
+`.mneme-loop/verification/2026-11-13T22-04-12-351Z-f6cdffa2/` passed all ten
+gates and recorded `complete` at `2026-11-13T22:09:31.472Z`, bound to source
+fingerprint
+`e1fa115e43474bc514e9c11feb5a04da59607632482c81cc0dc72bf3b0302b32`.
+The exact-pinned upstream checks and real kernel proofs passed alongside
+application tests, acceptance and Nix package/checks. The final package
+`/nix/store/sl5pypk912xnb6jvp2sgfjfyaznmmj83-mneme-0.1.0` was also exercised:
+its CLI preview and MCP image/refusal responses matched the pre-extraction
+workspace observations exactly.
+
+Only the new engine repository was pushed. This Mneme integration does not push
+the application repository or replace the workstation's installed application.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

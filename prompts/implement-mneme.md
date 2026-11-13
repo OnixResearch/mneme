@@ -5,9 +5,10 @@ and durable external memory for agents. This file is the recurring OMP loop
 prompt. Execute the work; do not merely propose another plan. Each invocation
 must advance a coherent, testable slice or record a concrete blocker. Continue
 across iterations until the whole OpenSpec plan is implemented and verified.
-The plan is now complete: twenty-five changes, nineteen product capabilities and
-six tooling capabilities, all implemented and archived. On a complete plan, confirm
-that state and stop instead of inventing more scope. A first vertical slice is a
+The plan contains twenty-six changes: nineteen product capabilities and seven
+tooling capabilities. All twenty-six are implemented and archived.
+On a complete plan, confirm that state and stop instead of inventing
+more scope. A first vertical slice is a
 milestone, not the finish line.
 
 ## Authority, language, and scope
@@ -38,7 +39,7 @@ pass `nix flake check`. Use the same pinned Rust toolchain for the development
 shell, application derivations, and checks. Never substitute an unrelated host
 toolchain silently or leave fake dependency hashes in committed Nix expressions.
 
-Preserve the existing nineteen product capabilities, the six tooling
+Preserve the nineteen product capabilities, the seven tooling
 capabilities, and their requirements. Do not make completion easier by deleting
 tasks, weakening scenarios, excluding difficult tests, returning hard-coded
 fixtures, or relabeling required work as deferred.
@@ -98,8 +99,10 @@ task list alone is not completion. Leave the next step ready for the next loop.
 ## First implementation iterations
 
 The repository supplies specifications, planning checks, a development shell,
-loop infrastructure, the complete Rust workspace, the evaluation harness, and a
-Nix application package with Rust checks. Items 1–5 below are the setup steps
+loop infrastructure, the application Rust workspace, the evaluation harness,
+and a Nix application package with Rust checks. The eleven backend libraries
+and kernel proofs belong to the exact selected private mneme-core revision;
+do not recreate local copies or drop upstream verification. Items 1–5 below are the setup steps
 that established this infrastructure; treat them as established to verify and
 extend, not as work to recreate. The current plan is complete; a further change
 starts from docs/plan.json and docs/implementation-progress.md.
@@ -289,7 +292,8 @@ Completion requires all of the following:
   erasure limitations, configuration, and actual evaluation results.
 - The verification controller passes the current fixed gates: planning/tooling
   checks; rustfmt; Clippy with warnings denied; locked workspace tests and
-  doctests with all features; `just acceptance`; the real default Nix application
+  doctests with all features; the exact engine's independent checks and kernel
+  proofs; `just acceptance`; the real default Nix application
   build; and `nix flake check --no-write-lock-file`. Nix checks must include actual
   Rust application checks, not just the initial documentation checks. Verify the
   host on which you work and report other platform coverage truthfully.

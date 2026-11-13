@@ -41,6 +41,7 @@ const expectedCapabilities = {
   'add-beir-retrieval-benchmarks': 'beir-retrieval-benchmarks',
   'add-weighted-rank-fusion': 'auxiliary-rank-fusion',
   'add-image-attachments': 'image-attachments',
+  'extract-headless-engine': 'headless-engine-extraction',
 };
 
 // A plan entry marked `"kind": "tooling"` is repository assurance or lint
@@ -50,9 +51,7 @@ const toolingChange = (change) => change?.kind === 'tooling';
 // Every workspace member, named explicitly. `--all` would follow the `vendor/rats`
 // symlink and format the external Rats checkout, which Nix never sees.
 const workspacePackages = [
-  'mneme-kernel', 'mneme-core', 'mneme-store', 'mneme-memory', 'mneme-consolidation',
-  'mneme-prolog', 'mneme-retention', 'mneme-doc', 'mneme-datalog', 'mneme-recall',
-  'mneme-api', 'mneme-desktop', 'mneme-eval', 'mneme-cli',
+  'mneme-desktop', 'mneme-eval', 'mneme-cli',
 ];
 const formatScope = workspacePackages.flatMap((name) => ['-p', name]);
 
@@ -62,7 +61,8 @@ const gates = [
   ['clippy', ['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings']],
   ['tests', ['cargo', 'test', '--locked', '--workspace', '--all-targets', '--all-features']],
   ['doctests', ['cargo', 'test', '--locked', '--workspace', '--doc', '--all-features']],
-  ['kernel-proofs', ['node', 'scripts/verify-kernel-proofs.mjs']],
+  ['headless-engine-checks', ['node', 'scripts/verify-core-dependency.mjs', 'checks']],
+  ['kernel-proofs', ['node', 'scripts/verify-core-dependency.mjs', 'proofs']],
   ['acceptance', ['just', 'acceptance']],
   ['nix-package', ['nix', 'build', '--no-link', '.#default']],
   ['nix-checks', ['nix', 'flake', 'check', '--no-write-lock-file']],

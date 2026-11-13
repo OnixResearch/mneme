@@ -609,6 +609,10 @@ projection and is excluded from extraction.
 
 ## Decision kernel decisions
 
+Kernel source, its translation and the verifier now belong to the selected
+`OnixResearch/mneme-core` revision. Paths in this section are engine-relative;
+Mneme's `just proofs` verifies that dependency rather than a local duplicate.
+
 `crates/mneme-kernel` holds the decisions that used to be re-derived in more than
 one shell. It is `no_std`, has no dependencies, performs no I/O, reads no clock
 and allocates nothing; a shell reads the facts and calls the function.
@@ -635,7 +639,7 @@ and allocates nothing; a shell reads the facts and calls the function.
   escape hatches, builds the proofs with the pinned Lean toolchain, checks the
   inventory against the sources, and requires every theorem to depend only on
   Lean's three standard axioms. `just proofs` runs it, and the completion
-  controller runs it as the `kernel-proofs` gate. The proofs cover the
+  controller retains the exact-pinned engine proof check. The proofs cover the
   translation only; see [the README](../README.md#trusted-base-and-non-claims).
 
 ## Lexical ranking decisions
