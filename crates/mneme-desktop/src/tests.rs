@@ -1,0 +1,3087 @@
+//! Unit tests of the desktop shell: update handlers, background work and
+//! headless rendering.
+#![allow(clippy::expect_used)]
+
+use super::*;
+
+#[test]
+fn table_panel_renders_bounded_rows_and_computed_cells() {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let row_id = mneme_core::RecordId::from_bytes([7; 16]);
+    let page = mneme_desktop::model::TablePage {
+        metadata: mneme_desktop::model::ViewMetadata {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            generation: 2,
+            scope,
+            schema_version: 1,
+            rule_version: "none".to_owned(),
+            index_version: "direct-workspace".to_owned(),
+        },
+        columns: vec![
+            mneme_desktop::model::TableColumn {
+                id: "property:owner".to_owned(),
+                label: "owner".to_owned(),
+                kind: mneme_desktop::model::TableColumnKind::AuthoredProperty,
+            },
+            mneme_desktop::model::TableColumn {
+                id: "computed:bound-documents".to_owned(),
+                label: "Bound documents".to_owned(),
+                kind: mneme_desktop::model::TableColumnKind::BoundDocuments,
+            },
+        ],
+        rows: vec![mneme_desktop::model::TableRow {
+            projection: mneme_desktop::model::ProjectionId("component.7".to_owned()),
+            canonical: row_id,
+            label: "Cedar".to_owned(),
+            cells: vec![
+                mneme_desktop::model::TableCell {
+                    column: "property:owner".to_owned(),
+                    display: "alice".to_owned(),
+                    typed: Some(mneme_core::Value::string("alice")),
+                    mapping: Some(mneme_desktop::model::TableCellMapping {
+                        entity: row_id,
+                        property: "owner".to_owned(),
+                    }),
+                    explanation: None,
+                },
+                mneme_desktop::model::TableCell {
+                    column: "computed:bound-documents".to_owned(),
+                    display: "1".to_owned(),
+                    typed: Some(mneme_core::Value::integer(1)),
+                    mapping: None,
+                    explanation: Some("computed from document bindings".to_owned()),
+                },
+            ],
+        }],
+        total_matching: 1,
+        offset: 0,
+        limit: 10,
+        ordering: mneme_desktop::model::OrderingCoverage::LoadedPage,
+    };
+    let state = State {
+        table: Some(page),
+        table_filter: "alice".to_owned(),
+        table_sort: Some(mneme_desktop::model::TableSort {
+            column: "property:owner".to_owned(),
+            descending: false,
+        }),
+        table_selection: Some((row_id, "property:owner".to_owned())),
+        table_value: "alice".to_owned(),
+        table_message: "authored cell selected".to_owned(),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(
+        views::table_section(&state).map(|_| ()),
+        &iced::Theme::Light,
+    );
+    assert_eq!(capture.width(), 900);
+    assert_eq!(capture.height(), 500);
+    assert!(capture.rgba().iter().any(|byte| *byte != 255));
+    assert!(!capture.blake3().is_empty());
+}
+
+#[test]
+fn graph_panel_renders_nodes_edges_and_coverage() {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let root = mneme_core::RecordId::from_bytes([7; 16]);
+    let beta = mneme_core::RecordId::from_bytes([8; 16]);
+    let relation = mneme_core::RecordId::from_bytes([9; 16]);
+    let metadata = mneme_desktop::model::ViewMetadata {
+        revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+        generation: 2,
+        scope: scope.clone(),
+        schema_version: 1,
+        rule_version: "none".to_owned(),
+        index_version: "direct-workspace".to_owned(),
+    };
+    let graph = mneme_desktop::model::GraphPage {
+        metadata,
+        nodes: vec![
+            mneme_desktop::model::GraphNode {
+                projection: mneme_desktop::model::ProjectionId("component.7".to_owned()),
+                canonical: root,
+                label: "Cedar".to_owned(),
+                depth: 0,
+                properties: Vec::new(),
+                documents: vec![mneme_core::RecordId::from_bytes([0x30; 16])],
+                assertions: Vec::new(),
+                evidence: Vec::new(),
+            },
+            mneme_desktop::model::GraphNode {
+                projection: mneme_desktop::model::ProjectionId("component.8".to_owned()),
+                canonical: beta,
+                label: "Beta".to_owned(),
+                depth: 1,
+                properties: Vec::new(),
+                documents: Vec::new(),
+                assertions: Vec::new(),
+                evidence: Vec::new(),
+            },
+        ],
+        edges: vec![mneme_desktop::model::GraphEdge {
+            projection: mneme_desktop::model::ProjectionId("edge.9".to_owned()),
+            canonical: relation,
+            from: root,
+            to: beta,
+            provenance: mneme_desktop::model::GraphEdgeProvenance {
+                relation,
+                revision: mneme_core::RevisionId::from_bytes([9; 16]),
+                recorded: mneme_core::RecordedTime::new(mneme_core::Timestamp::from_nanos(9), 9),
+                scope,
+                relation_type: "depends-on".to_owned(),
+                properties: mneme_core::Value::symbol_dictionary([(
+                    mneme_core::Symbol::from("weight"),
+                    mneme_core::Value::integer(1),
+                )]),
+                explanation: "canonical relation provenance".to_owned(),
+            },
+        }],
+        max_nodes: 2,
+        max_edges: 4,
+        max_depth: 2,
+        coverage: mneme_desktop::model::GraphCoverage {
+            node_limit_reached: true,
+            edge_limit_reached: false,
+            depth_limit_reached: false,
+            ignored_non_entity_relations: 0,
+        },
+    };
+    let state = State {
+        graph: Some(graph),
+        graph_selection: Some(GraphSelection::Edge(relation)),
+        graph_message: "edge selected".to_owned(),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(
+        views::graph_section(&state).map(|_| ()),
+        &iced::Theme::Light,
+    );
+    assert_eq!(capture.width(), 900);
+    assert_eq!(capture.height(), 600);
+    assert!(capture.rgba().iter().any(|byte| *byte != 255));
+    assert!(!capture.blake3().is_empty());
+}
+
+#[test]
+fn inspector_panel_renders_times_status_and_corroboration() {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let metadata = mneme_desktop::model::ViewMetadata {
+        revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+        generation: 2,
+        scope: scope.clone(),
+        schema_version: 1,
+        rule_version: "none".to_owned(),
+        index_version: "direct-workspace".to_owned(),
+    };
+    let assertion = mneme_memory::AssertionView::parse(mneme_core::fixtures::proposed_assertion())
+        .expect("assertion");
+    let explanation = mneme_memory::Explanation {
+        assertion,
+        workspace_revision: metadata.revision,
+        decisions: Vec::new(),
+        evidence: Vec::new(),
+        derivations: Vec::new(),
+        corroboration: mneme_memory::Corroboration {
+            roots: std::collections::BTreeSet::new(),
+            independent_supports: 0,
+            shared_ancestry: false,
+        },
+        truncated: false,
+        visited_nodes: 1,
+        inaccessible_decisions: 0,
+    };
+    let state = State {
+        claim_inspector: Some(mneme_desktop::model::ClaimInspector::Available {
+            metadata,
+            explanation: Box::new(explanation),
+            evidence: Vec::new(),
+            ancestry_roots: Vec::new(),
+        }),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(
+        views::inspector_section(&state).map(|_| ()),
+        &iced::Theme::Light,
+    );
+    assert_eq!(capture.width(), 900);
+    assert_eq!(capture.height(), 500);
+    assert!(capture.rgba().iter().any(|byte| *byte != 255));
+    assert!(!capture.blake3().is_empty());
+}
+
+#[test]
+fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let checkpoint = mneme_core::RecordId::from_bytes([0x70; 16]);
+    let attempt = mneme_core::RecordId::from_bytes([0x71; 16]);
+    let metadata = mneme_desktop::model::ViewMetadata {
+        revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+        generation: 2,
+        scope: scope.clone(),
+        schema_version: 1,
+        rule_version: "none".to_owned(),
+        index_version: "direct-workspace".to_owned(),
+    };
+    let inspection = mneme_desktop::model::CheckpointInspection {
+        metadata,
+        checkpoint,
+        goal: "resume external task".to_owned(),
+        state: "paused".to_owned(),
+        note: Some("read-only".to_owned()),
+        checkpoint_revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+        current_revision: mneme_core::WorkspaceRevisionId::from_bytes([2; 16]),
+        revision_changed: true,
+        planned: Vec::new(),
+        attempts: vec![mneme_desktop::model::CheckpointEpisode {
+            record: attempt,
+            episode_type: "attempt".to_owned(),
+            actor: "ui-test".to_owned(),
+            occurred: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(20)),
+            recorded: mneme_core::RecordedTime::new(mneme_core::Timestamp::from_nanos(21), 21),
+            summary: "attempted external step".to_owned(),
+            source: None,
+            related: Vec::new(),
+            verified: false,
+        }],
+        observations: Vec::new(),
+        outcomes: Vec::new(),
+        other: Vec::new(),
+        verified_outcomes: Vec::new(),
+        unresolved_attempts: vec![attempt],
+    };
+    let state = State {
+        checkpoints: vec![mneme_desktop::model::CheckpointSummary {
+            checkpoint,
+            goal: "resume external task".to_owned(),
+            state: "paused".to_owned(),
+        }],
+        checkpoint: Some(inspection),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(
+        views::checkpoint_section(&state).map(|_| ()),
+        &iced::Theme::Light,
+    );
+    assert_eq!(capture.width(), 900);
+    assert_eq!(capture.height(), 600);
+    assert!(capture.rgba().iter().any(|byte| *byte != 255));
+    assert!(!capture.blake3().is_empty());
+}
+
+#[test]
+fn recall_panel_renders_timeout_and_coverage_separately() {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let revision = mneme_core::WorkspaceRevisionId::from_bytes([1; 16]);
+    let response = mneme_recall::Response {
+        context: mneme_recall::Context {
+            schema_version: 1,
+            scope,
+            requested_revision: revision,
+            served_revision: revision,
+            current_revision: revision,
+            stale: false,
+            eligibility_generation: 1,
+            temporal: mneme_recall::TemporalMode::Current,
+            at: mneme_core::Timestamp::from_nanos(0),
+            index_versions: std::collections::BTreeMap::new(),
+            fusion_policy: "synthetic".to_owned(),
+        },
+        status: mneme_recall::Execution::Timeout,
+        modes: Vec::new(),
+        candidates: Vec::new(),
+        exhaustive: false,
+        absence_established: false,
+        truncated: true,
+        // The fixture never runs the engine: nothing was returned, and the
+        // one limit it reports as spent is the time budget the timeout
+        // ended on.
+        budget: mneme_recall::BudgetUse {
+            items_used: 0,
+            items_allowed: 8,
+            text_bytes_used: 0,
+            text_bytes_allowed: 4096,
+            excerpt_bytes_used: 0,
+            excerpt_bytes_allowed: 1024,
+            elapsed_ms_used: 500,
+            elapsed_ms_allowed: 500,
+            work_used: 0,
+            work_allowed: 20_000_000,
+        },
+        omissions: Vec::new(),
+        reason: Some("synthetic timeout".to_owned()),
+        boundary: mneme_recall::DataBoundary::default(),
+    };
+    let mut session = mneme_desktop::model::RecallSession::new();
+    let (query_id, _) = session.begin("timeout query");
+    assert!(session.finish(query_id, "timeout query", Ok(response)));
+    let state = State {
+        recall: session,
+        recall_query: "timeout query".to_owned(),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
+        .expect("headless surface");
+    let capture = surface.render::<()>(
+        views::recall_section(&state).map(|_| ()),
+        &iced::Theme::Light,
+    );
+    assert_eq!(capture.width(), 900);
+    assert_eq!(capture.height(), 500);
+    assert!(capture.rgba().iter().any(|byte| *byte != 255));
+    assert!(!capture.blake3().is_empty());
+}
+
+fn key_event(
+    key: iced::keyboard::Key,
+    modifiers: iced::keyboard::Modifiers,
+) -> iced::keyboard::Event {
+    iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyS),
+        location: iced::keyboard::Location::Standard,
+        modifiers,
+        text: None,
+        repeat: false,
+    }
+}
+
+#[test]
+fn keyboard_shortcuts_cover_focus_save_recall_and_return() {
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("s".into()),
+            iced::keyboard::Modifiers::CTRL
+        )),
+        Some(Message::Save)
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("2".into()),
+            iced::keyboard::Modifiers::CTRL
+        )),
+        Some(Message::Focus(FocusTarget::PropertyName))
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
+            iced::keyboard::Modifiers::CTRL
+        )),
+        Some(Message::RunRecall)
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::ReturnToResult)
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("j".into()),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::GraphNextNode)
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::InspectSelectedResult)
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("a".into()),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::AcceptProposal)
+    ));
+    assert!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("x".into()),
+            iced::keyboard::Modifiers::NONE
+        ))
+        .is_none()
+    );
+}
+
+#[test]
+fn return_to_result_clears_evidence_and_sets_focus_target() {
+    let scope = parse_scope("project:cedar").expect("scope");
+    let metadata = mneme_desktop::model::ViewMetadata {
+        revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+        generation: 1,
+        scope,
+        schema_version: 1,
+        rule_version: "none".to_owned(),
+        index_version: "direct-workspace".to_owned(),
+    };
+    let inspector = |metadata: mneme_desktop::model::ViewMetadata| {
+        mneme_desktop::model::ClaimInspector::Unavailable {
+            metadata,
+            target: mneme_core::RecordId::from_bytes([0x71; 16]),
+            reason: "unavailable".to_owned(),
+        }
+    };
+    let closed = "inspector closed; the originating graph selection is still shown";
+
+    // The return target is rendered by the current tab, so focus moves to
+    // it and the status names it.
+    let mut present = State {
+        focus_return: Some(FocusTarget::NoteFilter),
+        claim_inspector: Some(inspector(metadata.clone())),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let _ = update(&mut present, Message::ReturnToResult);
+    assert!(present.claim_inspector.is_none());
+    assert_eq!(present.claim_message, closed);
+    assert_eq!(present.focus_status, "focus: note filter");
+
+    // The graph filter is not rendered outside the Engine tab, so the
+    // status names the retained graph selection instead of a missing input.
+    let mut absent = State {
+        focus_return: Some(FocusTarget::GraphFilter),
+        claim_inspector: Some(inspector(metadata)),
+        message: "ready".to_owned(),
+        ..State::default()
+    };
+    let _ = update(&mut absent, Message::ReturnToResult);
+    assert!(absent.claim_inspector.is_none());
+    assert_eq!(absent.claim_message, closed);
+    assert_eq!(absent.focus_status, "focus: graph node selection");
+}
+
+fn demo_state() -> (tempfile::TempDir, State) {
+    let temp = tempfile::tempdir().expect("temp");
+    mneme_store::Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let vault = mneme_desktop::notes::Vault::open(
+        temp.path(),
+        "ui-test",
+        parse_scope("project:cedar").expect("scope"),
+    );
+    vault.create_note("Alpha").expect("alpha");
+    vault.create_note("Beta").expect("beta");
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: None,
+    });
+    (temp, state)
+}
+
+#[test]
+fn shell_creates_and_opens_a_note() {
+    let (_temp, mut state) = demo_state();
+    assert_eq!(state.notes.len(), 2);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Alpha"
+    );
+    state.new_note_title = "Reading list".to_owned();
+    let _ = update(&mut state, Message::CreateNote);
+    assert_eq!(state.notes.len(), 3);
+    assert!(state.notes.iter().any(|note| note.title == "Reading list"));
+    let controller = state.controller.as_ref().expect("controller");
+    assert_eq!(controller.state().title, "Reading list");
+    assert!(state.editor.text().contains("= Reading list"));
+    assert!(!state.preview_limited);
+    assert!(!state.preview.is_empty());
+}
+
+#[test]
+fn shell_refuses_empty_and_duplicate_titles() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::CreateNote);
+    assert_eq!(state.notes.len(), 2);
+    assert!(state.message.contains("title is required"));
+    state.new_note_title = "Alpha".to_owned();
+    let _ = update(&mut state, Message::CreateNote);
+    assert_eq!(state.notes.len(), 2);
+    assert!(state.message.contains("already exists"));
+}
+
+#[test]
+fn save_conflict_keeps_the_draft_and_rendered_preview() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha note")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    let external = state.vault.clone().expect("vault");
+    let mut controller = external.open_note(alpha).expect("external controller");
+    controller
+        .set_draft("= Alpha\n\nexternal revision\n")
+        .expect("external draft");
+    controller.save_draft().expect("external save");
+
+    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nlocal words\n");
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nlocal words\n")
+        .expect("local draft");
+    state.refresh_preview();
+    let _ = update(&mut state, Message::Save);
+
+    assert!(state.message.contains("conflict"));
+    assert!(state.editor.text().contains("local words"));
+    assert!(!state.preview.is_empty());
+    let canonical = external.open_note(alpha).expect("canonical");
+    assert!(canonical.state().source.contains("external revision"));
+}
+
+#[test]
+fn preview_link_opens_the_resolved_note() {
+    let (_temp, mut state) = demo_state();
+    let beta = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Beta")
+        .expect("beta note")
+        .document;
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha note")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(beta));
+    state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nSee [[Alpha]].\n");
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Beta\n\nSee [[Alpha]].\n")
+        .expect("draft");
+    state.refresh_preview();
+    let _ = update(&mut state, Message::Save);
+    assert!(state.links.is_some());
+    let _ = update(&mut state, Message::OpenLink("Alpha".to_owned()));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .document,
+        alpha
+    );
+}
+
+#[test]
+fn unsaved_draft_link_still_opens_a_committed_note() {
+    let (_temp, mut state) = demo_state();
+    let beta = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Beta")
+        .expect("beta note")
+        .document;
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha note")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(beta));
+    state.editor = iced::widget::text_editor::Content::with_text("= Beta\n\nDraft [[Alpha]].\n");
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Beta\n\nDraft [[Alpha]].\n")
+        .expect("draft");
+    state.refresh_preview();
+    assert!(state.links.as_ref().expect("links").outgoing.is_empty());
+    let _ = update(&mut state, Message::OpenLink("Alpha".to_owned()));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .document,
+        alpha
+    );
+}
+
+#[test]
+fn notes_shell_renders_sidebar_editor_and_context() {
+    let (_temp, state) = demo_state();
+    // DesktopAudit-8: render the real shell and require content in every
+    // pane, not merely a non-empty surface.
+    let render =
+        mneme_desktop::design::render_shell(SHELL_RENDER_WIDTH, SHELL_RENDER_HEIGHT, || {
+            view(&state)
+        })
+        .expect("shell render");
+    for region in [
+        mneme_desktop::design::ShellRegion::Header,
+        mneme_desktop::design::ShellRegion::Sidebar,
+        mneme_desktop::design::ShellRegion::Main,
+        mneme_desktop::design::ShellRegion::Context,
+    ] {
+        assert!(
+            render.dark_ink.get(region) >= mneme_desktop::design::SHELL_MIN_REGION_INK,
+            "{} pane rendered no content",
+            region.label()
+        );
+        assert!(
+            render.light_ink.get(region) >= mneme_desktop::design::SHELL_MIN_REGION_INK,
+            "{} pane rendered no content in the light theme",
+            region.label()
+        );
+    }
+    assert_ne!(render.dark_digest, render.light_digest);
+}
+
+#[test]
+fn notes_shell_renders_in_both_themes() {
+    let (_temp, state) = demo_state();
+    let dark = mneme_desktop::design::render_shell(SHELL_RENDER_WIDTH, SHELL_RENDER_HEIGHT, || {
+        view(&state)
+    })
+    .expect("shell render");
+    let mut light_state_theme = state;
+    light_state_theme.dark = false;
+    let light =
+        mneme_desktop::design::render_shell(SHELL_RENDER_WIDTH, SHELL_RENDER_HEIGHT, || {
+            view(&light_state_theme)
+        })
+        .expect("light shell render");
+    assert_ne!(dark.dark_digest, light.dark_digest);
+    assert_ne!(dark.light_digest, light.light_digest);
+    const {
+        assert!(
+            mneme_desktop::design::SHELL_MIN_REGION_INK > 0,
+            "the ink floor must be a real bound"
+        );
+    }
+}
+
+#[test]
+fn theme_toggle_preserves_note_draft_and_projection() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nunsaved theme draft\n")
+        .expect("draft");
+    state.editor =
+        iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved theme draft\n");
+    state.refresh_preview();
+    let before = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .clone();
+    let _ = update(&mut state, Message::ToggleTheme);
+    assert!(!state.dark);
+    let after = state.controller.as_ref().expect("controller").state();
+    assert_eq!(after.document, before.document);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.draft, before.draft);
+    assert_eq!(state.editor.text(), "= Alpha\n\nunsaved theme draft\n");
+    let _ = update(&mut state, Message::ToggleTheme);
+    assert!(state.dark);
+}
+
+#[test]
+fn shell_rename_updates_title_path_and_identity() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state.rename_title = "Renamed Alpha".to_owned();
+    state.rename_path = "notes/renamed-alpha.adoc".to_owned();
+    let _ = update(&mut state, Message::RenameNote);
+    let controller = state.controller.as_ref().expect("controller");
+    assert_eq!(controller.state().document, alpha);
+    assert_eq!(controller.state().title, "Renamed Alpha");
+    assert_eq!(controller.state().path, "notes/renamed-alpha.adoc");
+    let note = state
+        .notes
+        .iter()
+        .find(|note| note.document == alpha)
+        .expect("renamed note");
+    assert_eq!(note.path, "notes/renamed-alpha.adoc");
+    assert!(state.message.contains("renamed"));
+}
+
+#[test]
+fn shell_refuses_rename_or_archive_with_a_draft() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nunsaved\n")
+        .expect("draft");
+    state.refresh_preview();
+    state.rename_title = "Renamed".to_owned();
+    let _ = update(&mut state, Message::RenameNote);
+    assert!(state.settings_message.contains("Save or discard"));
+    let _ = update(&mut state, Message::ArchiveNote);
+    assert!(state.settings_message.contains("Save or discard"));
+    let note = state
+        .notes
+        .iter()
+        .find(|note| note.document == alpha)
+        .expect("alpha note");
+    assert_eq!(note.path, "alpha.adoc");
+}
+
+#[test]
+fn shell_archive_and_restore_move_the_note_path() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    let _ = update(&mut state, Message::ArchiveNote);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().path,
+        "archive/alpha.adoc"
+    );
+    assert_eq!(state.archived_count, 1);
+    assert!(!state.show_archived);
+    let _ = update(&mut state, Message::ToggleArchived);
+    assert!(state.show_archived);
+    let _ = update(&mut state, Message::RestoreNote);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().path,
+        "alpha.adoc"
+    );
+    assert_eq!(state.archived_count, 0);
+}
+
+#[test]
+fn shell_content_search_opens_a_hit() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let beta = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Beta")
+        .expect("beta")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nthe quick brown fox\n")
+        .expect("draft");
+    state.refresh_preview();
+    let _ = update(&mut state, Message::Save);
+    let _ = update(&mut state, Message::OpenNote(beta));
+    state.note_filter = "quick brown".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    let hit = {
+        let search = state.search.as_ref().expect("search");
+        assert_eq!(search.hits.len(), 1);
+        assert_eq!(search.hits[0].note.document, alpha);
+        assert!(search.hits[0].snippet.is_some());
+        search.hits[0].note.document
+    };
+    let _ = update(&mut state, Message::OpenNote(hit));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .document,
+        alpha
+    );
+}
+
+fn parse(items: &[&str]) -> Result<Startup, String> {
+    parse_arguments(items.iter().map(|item| (*item).to_owned()))
+}
+
+#[test]
+fn arguments_refuse_a_flag_with_a_missing_value() {
+    // DesktopAudit-12: `--workspace --help` used to start the GUI and
+    // create a workspace named after the flag.
+    let error = parse(&["--workspace", "--help"]).expect_err("missing value");
+    assert!(error.contains("--workspace requires a value"), "{error}");
+    let error = parse(&["--workspace", "--scope=user:default"]).expect_err("missing value");
+    assert!(error.contains("requires a value"), "{error}");
+    let error = parse(&["--workspace", ""]).expect_err("empty value");
+    assert!(error.contains("requires a value"), "{error}");
+    let error = parse(&["--workspace="]).expect_err("empty inline value");
+    assert!(error.contains("requires a value"), "{error}");
+    let error = parse(&["--workspace=--help"]).expect_err("flag as value");
+    assert!(error.contains("requires a value"), "{error}");
+    let error = parse(&["--render-shell"]).expect_err("missing render root");
+    assert!(error.contains("--render-shell requires a value"), "{error}");
+    let error = parse(&["--scope", "--document", "x"]).expect_err("missing scope");
+    assert!(error.contains("--scope requires a value"), "{error}");
+    let error = parse(&["--document"]).expect_err("missing document");
+    assert!(error.contains("--document requires a value"), "{error}");
+}
+
+#[test]
+fn arguments_accept_real_values_in_either_form() {
+    let startup = parse(&["--workspace", "/tmp/ws", "--scope=project:cedar"]).expect("run");
+    assert!(matches!(startup, Startup::Run(_)), "{startup:?}");
+    if let Startup::Run(config) = startup {
+        assert_eq!(config.workspace, std::path::PathBuf::from("/tmp/ws"));
+        assert_eq!(config.scope.to_string(), "project:cedar");
+        assert!(config.document.is_none());
+    }
+    assert!(matches!(
+        parse(&["--workspace=/tmp/ws"]).expect("run"),
+        Startup::Run(_)
+    ));
+    assert!(matches!(parse(&["--help"]).expect("help"), Startup::Help));
+    assert!(matches!(
+        parse(&["--render-shell=/tmp/ws"]).expect("render"),
+        Startup::RenderShell(_)
+    ));
+    assert!(matches!(parse(&[]).expect("defaults"), Startup::Run(_)));
+}
+
+#[test]
+fn workspace_default_order_skips_empty_and_relative_values() {
+    // DesktopAudit-13 / EvalSuitesAudit-16: the launcher's documented
+    // order must ignore empty and relative environment values.
+    let home = std::path::PathBuf::from("/home/u");
+    let fallback = home.join(".local/share/mneme");
+    assert_eq!(
+        mneme_desktop::notes::workspace_path_for(
+            None,
+            Some(std::path::PathBuf::from("")),
+            Some(home.clone())
+        ),
+        fallback
+    );
+    assert_eq!(
+        mneme_desktop::notes::workspace_path_for(
+            Some(std::path::PathBuf::from("")),
+            Some(std::path::PathBuf::from("/var/data")),
+            Some(home.clone())
+        ),
+        std::path::PathBuf::from("/var/data/mneme")
+    );
+    assert_eq!(
+        mneme_desktop::notes::workspace_path_for(
+            None,
+            Some(std::path::PathBuf::from("relative/data")),
+            Some(home.clone())
+        ),
+        fallback
+    );
+    assert_eq!(
+        mneme_desktop::notes::workspace_path_for(None, None, Some(std::path::PathBuf::from(""))),
+        std::path::PathBuf::from("./mneme")
+    );
+    assert_eq!(
+        mneme_desktop::notes::workspace_path_for(
+            Some(std::path::PathBuf::from("/explicit")),
+            Some(std::path::PathBuf::from("/var/data")),
+            Some(home)
+        ),
+        std::path::PathBuf::from("/explicit")
+    );
+}
+
+#[test]
+fn keyboard_shortcuts_cover_tabs_notes_commit_and_cancel() {
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("2".into()),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::SetContextTab(ContextTab::Properties))
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Character("3".into()),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::SetContextTab(ContextTab::Engine))
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::NextNote(true))
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp),
+            iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::NextNote(false))
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
+            iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT
+        )),
+        Some(Message::CommitForm)
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            iced::keyboard::Modifiers::NONE
+        )),
+        Some(Message::Escape)
+    ));
+}
+
+#[test]
+fn escape_without_an_inspector_reports_nothing_to_return_from() {
+    let mut state = State::default();
+    let _ = update(&mut state, Message::Escape);
+    assert_eq!(state.message, "nothing to return from");
+    assert!(state.focus_status.is_empty());
+    let _ = update(&mut state, Message::ReturnToResult);
+    assert_eq!(state.message, "nothing to return from");
+}
+
+#[test]
+fn focus_targets_only_name_controls_the_current_tab_renders() {
+    let (_temp, mut state) = demo_state();
+    // The default tab is Links: the Engine inputs are not rendered.
+    let _ = update(&mut state, Message::Focus(FocusTarget::TableFilter));
+    assert!(state.message.contains("not visible in this tab"));
+    assert!(state.focus_status.is_empty());
+    state.context_tab = ContextTab::Engine;
+    let _ = update(&mut state, Message::Focus(FocusTarget::TableFilter));
+    assert_eq!(state.focus_status, "focus: table filter");
+    // The graph filter only exists once a graph page is loaded.
+    state.graph = None;
+    let _ = update(&mut state, Message::Focus(FocusTarget::GraphFilter));
+    assert!(state.message.contains("not visible in this tab"));
+    let _ = update(&mut state, Message::Focus(FocusTarget::Editor));
+    assert!(state.message.contains("not visible in this tab"));
+    // Ctrl+Tab names the control it actually focuses.
+    state.context_tab = ContextTab::Links;
+    let _ = update(&mut state, Message::FocusNext(true));
+    assert_eq!(state.focus_status, "focus: source editor");
+}
+
+#[test]
+fn proposal_shortcuts_need_a_visible_inspector() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(
+        &mut state,
+        Message::Keyboard(key_event(
+            iced::keyboard::Key::Character("a".into()),
+            iced::keyboard::Modifiers::ALT,
+        )),
+    );
+    assert!(state.proposal_message.contains("open a proposal"));
+    assert!(!state.proposal_message.contains("decided"));
+}
+
+#[test]
+fn cursor_moves_do_not_persist_a_draft() {
+    // DesktopAudit-9: only editing actions may write a draft.
+    let (_temp, mut state) = demo_state();
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Move(
+            iced::widget::text_editor::Motion::Right,
+        )),
+    );
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .draft
+            .is_none()
+    );
+    let _ = update(&mut state, Message::ArchiveNote);
+    assert!(!state.settings_message.contains("Save or discard"));
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Select(
+            iced::widget::text_editor::Motion::DocumentEnd,
+        )),
+    );
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .draft
+            .is_none()
+    );
+}
+
+#[test]
+fn an_editing_action_persists_a_draft_and_reparses_once() {
+    let (_temp, mut state) = demo_state();
+    let parses = state.preview_parses;
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('x'),
+        )),
+    );
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .draft
+            .is_some()
+    );
+    assert_eq!(state.preview_parses, parses + 1);
+    // A second non-edit action must not re-parse the preview.
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Move(
+            iced::widget::text_editor::Motion::Left,
+        )),
+    );
+    assert_eq!(state.preview_parses, parses + 1);
+    // A refresh that finds the same draft text reuses the cached blocks.
+    state.refresh_preview();
+    assert_eq!(state.preview_parses, parses + 1);
+}
+
+#[test]
+fn background_refresh_preserves_editor_text_and_cursor() {
+    // DesktopAudit-11: an external commit must not reset the editor.
+    let (_temp, mut state) = demo_state();
+    let _ = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Move(
+            iced::widget::text_editor::Motion::DocumentEnd,
+        )),
+    );
+    let before = state.editor.cursor();
+    let text_before = state.editor.text().to_owned();
+    state
+        .vault
+        .clone()
+        .expect("vault")
+        .create_note("Gamma")
+        .expect("external note");
+    let _ = update(&mut state, Message::Revalidate);
+    assert_eq!(state.editor.cursor(), before);
+    assert_eq!(state.editor.text(), text_before);
+}
+
+#[test]
+fn generation_change_invalidates_cached_content() {
+    // DesktopAudit-1 / SnapshotCompleteness-12: a new erasure generation
+    // must clear cached snippets and responses.
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsecret phrase\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    state.note_filter = "secret phrase".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    assert!(
+        state
+            .search
+            .as_ref()
+            .is_some_and(|search| !search.hits.is_empty()),
+        "the search control case must find the snippet first"
+    );
+    let mut workspace = mneme_store::Workspace::open(
+        state.vault.as_ref().expect("vault").root(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    workspace.advance_eligibility_barrier().expect("barrier");
+    let _ = update(&mut state, Message::Revalidate);
+    assert!(
+        state.search.is_none(),
+        "search snippets survived an erasure generation change"
+    );
+    assert!(state.search_message.contains("cleared"));
+    assert!(state.recall_message.contains("cleared"));
+    let generation = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .generation;
+    assert!(
+        state
+            .links
+            .as_ref()
+            .is_some_and(|links| links.metadata.generation == generation),
+        "links must be rebuilt at the current generation"
+    );
+}
+
+#[test]
+fn table_filter_edits_do_not_reread_the_workspace() {
+    // DesktopAudit-10: a keystroke in the table filter must not run a
+    // whole-workspace query; applying the filter does.
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Alpha")
+        .expect("alpha")
+        .document;
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state.context_tab = ContextTab::Engine;
+    reload_table(&mut state);
+    assert!(state.table.is_some());
+    state.table = None;
+    let _ = update(&mut state, Message::TableFilter("al".to_owned()));
+    assert!(
+        state.table.is_none(),
+        "editing the filter reloaded the table"
+    );
+    assert!(state.table_message.contains("press Enter"));
+    let _ = update(&mut state, Message::ApplyTableFilter);
+    assert!(state.table.is_some());
+}
+
+/// Run the note load a background dispatch would run and deliver its message.
+///
+/// The message is cloned and processed twice: iced may hand a cloned message
+/// to the runtime more than once, and the second delivery must be a no-op
+/// because the first copy took the result out of the shared cell.
+fn deliver_note_load(state: &mut State, document: mneme_core::RecordId, generation: u64) {
+    let input = note_load_input(state, document, generation).expect("note load inputs");
+    let result = load_note(input);
+    let message = Message::NoteLoaded {
+        result: Delivery::new(result),
+        announcement: open_announcement(),
+    };
+    let clone = message.clone();
+    let _ = update(state, clone);
+    let _ = update(state, message);
+}
+
+#[test]
+fn a_cloned_background_message_delivers_its_value_once() {
+    let delivery = Delivery::new("once");
+    let copy = delivery.clone();
+    assert_eq!(copy.take(), Some("once"));
+    assert!(delivery.take().is_none());
+    assert_eq!(format!("{delivery:?}"), "Delivery { is_pending: false }");
+}
+
+fn note_document(state: &State, title: &str) -> mneme_core::RecordId {
+    state
+        .notes
+        .iter()
+        .find(|note| note.title == title)
+        .expect("note")
+        .document
+}
+
+#[test]
+fn background_note_load_stages_the_screen_until_its_result_arrives() {
+    // DesktopAudit-10: a note load runs as a task, so the handler must not
+    // touch the screen before the result message arrives.
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let beta = note_document(&state, "Beta");
+    let title_before = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .title
+        .clone();
+    let editor_before = state.editor.text();
+    let _task = update(&mut state, Message::OpenNote(beta));
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        title_before
+    );
+    assert_eq!(state.editor.text(), editor_before);
+    assert!(
+        state.work.load_status.contains("loading"),
+        "{}",
+        state.work.load_status
+    );
+    assert!(
+        state.work.load_status.contains("Esc cancels"),
+        "{}",
+        state.work.load_status
+    );
+    assert_eq!(state.work.load_wait, LoadWait::Note(beta));
+    let generation = state.work.load_generation;
+    deliver_note_load(&mut state, beta, generation);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Beta"
+    );
+    assert!(state.editor.text().starts_with("= Beta"));
+    assert!(
+        state.message.contains("opened \"Beta\""),
+        "{}",
+        state.message
+    );
+    assert_eq!(state.work.load_wait, LoadWait::Idle);
+}
+
+#[test]
+fn stale_background_result_keeps_the_newer_note_and_its_draft() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    let draft = "= Alpha\n\nunsaved alpha draft\n";
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft(draft)
+        .expect("draft");
+    // A load for Beta is started, then superseded by one for Alpha.
+    let _beta_task = update(&mut state, Message::OpenNote(beta));
+    let beta_generation = state.work.load_generation;
+    let _alpha_task = update(&mut state, Message::OpenNote(alpha));
+    let alpha_generation = state.work.load_generation;
+    // The older result arrives while the newer load is still running.
+    deliver_note_load(&mut state, beta, beta_generation);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Alpha"
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source(),
+        draft
+    );
+    // The newer load is still running, so its loading status stays on
+    // screen and the dropped result only leaves the note untouched.
+    assert_eq!(state.work.load_wait, LoadWait::Note(alpha));
+    deliver_note_load(&mut state, alpha, alpha_generation);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Alpha"
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source(),
+        draft
+    );
+    assert_eq!(state.work.load_wait, LoadWait::Idle);
+}
+
+#[test]
+fn failed_background_load_reports_the_error_and_keeps_the_draft() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let draft = "= Alpha\n\nkept draft\n";
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft(draft)
+        .expect("draft");
+    let missing = mneme_core::RecordId::from_bytes([0xEE; 16]);
+    let _task = update(&mut state, Message::OpenNote(missing));
+    let generation = state.work.load_generation;
+    deliver_note_load(&mut state, missing, generation);
+    assert!(state.message.contains("is missing"), "{}", state.message);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Alpha"
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source(),
+        draft
+    );
+    assert_eq!(state.work.load_wait, LoadWait::Idle);
+}
+
+#[test]
+fn escape_cancels_a_running_background_load() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let beta = note_document(&state, "Beta");
+    let _task = update(&mut state, Message::OpenNote(beta));
+    let generation = state.work.load_generation;
+    assert_eq!(state.work.load_wait, LoadWait::Note(beta));
+    let _ = update(&mut state, Message::Escape);
+    assert_eq!(state.work.load_wait, LoadWait::Idle);
+    assert!(
+        state.work.load_status.contains("cancelled"),
+        "{}",
+        state.work.load_status
+    );
+    deliver_note_load(&mut state, beta, generation);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Alpha"
+    );
+    assert!(
+        state.work.load_status.contains("superseded"),
+        "{}",
+        state.work.load_status
+    );
+}
+
+#[test]
+fn recall_panel_labels_cover_cut_text_and_candidate_counts() {
+    // The panel cuts text at RECALL_TEXT_CHARS, so the fixture is longer.
+    const CANDIDATE_CHARS: usize = RECALL_TEXT_CHARS + 10;
+    const CANDIDATE_BYTES: u64 = 250;
+    let revision = mneme_core::WorkspaceRevisionId::from_bytes([1; 16]);
+    let candidate = mneme_recall::Candidate {
+        id: "candidate".to_owned(),
+        content_kind: mneme_recall::ContentKind::SourceExcerpt,
+        text: "x".repeat(CANDIDATE_CHARS),
+        text_truncated: false,
+        source: None,
+        source_revision: None,
+        span: None,
+        field_path: "body".to_owned(),
+        assertion: None,
+        episode: None,
+        entity: None,
+        claim_status: None,
+        quote: false,
+        evidence: Vec::new(),
+        derivations: Vec::new(),
+        ancestry_roots: std::collections::BTreeSet::new(),
+        independent_support: true,
+        support_limited: false,
+        origins: std::collections::BTreeSet::new(),
+        score: 0.5,
+        score_components: std::collections::BTreeMap::new(),
+    };
+    let response = mneme_recall::Response {
+        context: mneme_recall::Context {
+            schema_version: 1,
+            scope: parse_scope("project:cedar").expect("scope"),
+            requested_revision: revision,
+            served_revision: revision,
+            current_revision: revision,
+            stale: false,
+            eligibility_generation: 3,
+            temporal: mneme_recall::TemporalMode::Current,
+            at: mneme_core::Timestamp::from_nanos(0),
+            index_versions: std::collections::BTreeMap::new(),
+            fusion_policy: "synthetic".to_owned(),
+        },
+        status: mneme_recall::Execution::Complete,
+        modes: Vec::new(),
+        candidates: vec![candidate],
+        exhaustive: false,
+        absence_established: false,
+        truncated: false,
+        // One candidate of 250 bytes was returned, so the used amounts are
+        // the counted ones against the lexical request's limits.
+        budget: mneme_recall::BudgetUse {
+            items_used: 1,
+            items_allowed: 8,
+            text_bytes_used: CANDIDATE_BYTES,
+            text_bytes_allowed: 4096,
+            excerpt_bytes_used: CANDIDATE_BYTES,
+            excerpt_bytes_allowed: 1024,
+            elapsed_ms_used: 1,
+            elapsed_ms_allowed: 500,
+            work_used: 1_000,
+            work_allowed: 20_000_000,
+        },
+        omissions: Vec::new(),
+        reason: None,
+        boundary: mneme_recall::DataBoundary::default(),
+    };
+    let line = views::recall_candidate_line(&response.candidates[0]);
+    assert!(line.contains("text cut by the panel"), "{line}");
+    let label = views::recall_candidates_label(&response);
+    assert!(label.contains("Showing 1 of 1"), "{label}");
+    assert!(label.contains("truncated false"), "{label}");
+    let budget = views::recall_budget_label(&response.budget);
+    assert!(budget.contains("items 1/8"), "{budget}");
+    assert!(budget.contains("text bytes 250/4096"), "{budget}");
+    assert!(budget.contains("time 1ms/500ms"), "{budget}");
+}
+
+/// A workspace whose document is bound to an entity with two properties:
+/// `nested` (a sequence, read-only) and `owner` (a string, editable).
+fn model_state() -> (tempfile::TempDir, State) {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().to_path_buf();
+    let scope = parse_scope("project:cedar").expect("scope");
+    let mut workspace = entity_workspace(&root, &scope);
+    let source = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    mneme_store::payload::publish_working_file(&root, "docs/notes.adoc", source.as_bytes())
+        .expect("working file");
+    import_notes_document(&mut workspace, &scope);
+    let state = State::new(Config {
+        workspace: root,
+        scope,
+        document: None,
+    });
+    (temp, state)
+}
+
+/// A workspace holding one entity fixture with an editable and a typed
+/// property.
+fn entity_workspace(root: &std::path::Path, scope: &mneme_core::ScopeId) -> mneme_store::Workspace {
+    let mut workspace = mneme_store::Workspace::create(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let base = workspace.current_revision().expect("base");
+    let mut payload = mneme_core::fixtures::entity().payload;
+    payload.insert(
+        mneme_core::Symbol::from("properties"),
+        mneme_core::Value::symbol_dictionary([
+            (
+                mneme_core::Symbol::from("owner"),
+                mneme_core::Value::string("alice"),
+            ),
+            (
+                mneme_core::Symbol::from("nested"),
+                mneme_core::Value::sequence(vec![mneme_core::Value::integer(1)]),
+            ),
+        ]),
+    );
+    workspace
+        .commit(mneme_store::CommitCommand {
+            base,
+            actor: "ui-test".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: "entity".to_owned(),
+            records: vec![mneme_store::RecordDraft {
+                schema_version: 1,
+                kind: mneme_core::RecordKind::Entity,
+                record_id: mneme_core::fixtures::entity_id(),
+                revision_id: mneme_core::RevisionId::from_bytes([0x0b; 16]),
+                predecessor: None,
+                scope: scope.clone(),
+                payload,
+            }],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("entity");
+    workspace
+}
+
+/// Import `docs/notes.adoc` as the scope's one bound document.
+fn import_notes_document(workspace: &mut mneme_store::Workspace, scope: &mneme_core::ScopeId) {
+    let base = workspace.current_revision().expect("base");
+    mneme_doc::Documents::new(workspace)
+        .import_working_file(mneme_doc::ImportRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope.clone(),
+            base_revision: base,
+            idempotency_key: "document".to_owned(),
+            document_id: None,
+            path: "docs/notes.adoc".to_owned(),
+            title: Some("Cedar Notes".to_owned()),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+        })
+        .expect("document");
+}
+
+fn entity_property(state: &State, name: &str) -> mneme_core::Value {
+    let controller = state.controller.as_ref().expect("controller");
+    let entity = bound_entity(controller.state()).expect("bound entity");
+    entity
+        .editable_properties
+        .iter()
+        .find(|property| property.name == name)
+        .expect("property")
+        .value
+        .clone()
+}
+
+#[test]
+fn property_form_loads_the_editable_control_without_preserves_quoting() {
+    let (_temp, state) = model_state();
+    assert_eq!(state.property_name, "owner");
+    // DesktopAudit-2: a string control is shown as its text, not `"alice"`.
+    assert_eq!(state.property_value, "alice");
+    assert!(!state.property_read_only);
+    assert!(state.property_selection.is_some());
+}
+
+#[test]
+fn property_commit_preserves_the_control_type() {
+    let (_temp, mut state) = model_state();
+    state.property_name = "owner".to_owned();
+    state.property_value = "carol".to_owned();
+    state.property_dirty = true;
+    let _ = update(&mut state, Message::CommitProperty);
+    assert!(state.message.contains("committed"), "{}", state.message);
+    assert_eq!(
+        entity_property(&state, "owner"),
+        mneme_core::Value::string("carol")
+    );
+}
+
+#[test]
+fn read_only_typed_property_is_never_coerced_to_a_string() {
+    let (_temp, mut state) = model_state();
+    // The list marks `nested` = [1] read-only; the form must refuse it.
+    assert!(
+        bound_entity(state.controller.as_ref().expect("controller").state())
+            .expect("entity")
+            .editable_properties
+            .iter()
+            .any(|property| property.name == "nested" && !property.editable)
+    );
+    state.property_name = "nested".to_owned();
+    state.property_value = "[1]".to_owned();
+    state.property_dirty = true;
+    let _ = update(&mut state, Message::CommitProperty);
+    assert_eq!(state.message, "property value type is not editable");
+    assert!(matches!(
+        entity_property(&state, "nested"),
+        mneme_core::Value::Sequence(_)
+    ));
+}
+
+#[test]
+fn stale_property_form_is_refused_after_a_concurrent_commit() {
+    let (_temp, mut state) = model_state();
+    let document = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .document;
+    let root = state.vault.as_ref().expect("vault").root().to_path_buf();
+    let mut other = mneme_desktop::model::WorkspaceController::open(
+        &root,
+        "agent",
+        parse_scope("project:cedar").expect("scope"),
+        document,
+    )
+    .expect("other controller");
+    // The concurrent commit changes the entity property, not the document
+    // source: a source rewrite would drop the `:entity-id:` binding and
+    // leave nothing to compare against.
+    let projection = other.projection().expect("projection");
+    let entity = projection
+        .entities
+        .iter()
+        .find(|entity| Some(entity.canonical) == other.state().entity)
+        .expect("bound entity");
+    let selection = mneme_desktop::model::Selection {
+        projection: entity.projection.clone(),
+        canonical: entity.canonical,
+        revision: projection.revision,
+        generation: projection.generation,
+    };
+    let outcome = other
+        .apply(mneme_desktop::model::UiIntent::EditProperty {
+            selection,
+            name: "owner".to_owned(),
+            value: mneme_core::Value::string("agent"),
+        })
+        .expect("agent property edit");
+    assert!(outcome.is_some(), "the agent edit produced no outcome");
+    // The user typed into the form before the refresh arrived.
+    state.property_dirty = true;
+    state.property_value = "ui".to_owned();
+    let _ = update(&mut state, Message::Revalidate);
+    assert!(state.property_stale);
+    let _ = update(&mut state, Message::CommitProperty);
+    assert!(state.message.contains("stale"), "{}", state.message);
+    assert_eq!(
+        entity_property(&state, "owner"),
+        mneme_core::Value::string("agent")
+    );
+    assert_eq!(state.property_value, "ui");
+}
+
+#[test]
+fn draft_actions_discard_rebase_and_save_as_copy() {
+    let (_temp, mut state) = model_state();
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Cedar Notes\n\ndraft body\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::DiscardDraft);
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .draft
+            .is_none()
+    );
+    assert_eq!(
+        state.editor.text(),
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .source
+    );
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Cedar Notes\n\ncopy body\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::RebaseDraft);
+    assert!(
+        state.settings_message.contains("rebased"),
+        "{}",
+        state.settings_message
+    );
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Cedar Notes\n\ncopy body\n")
+        .expect("draft");
+    let before = state.notes.len();
+    let _ = update(&mut state, Message::SaveAsCopy);
+    assert!(
+        state.settings_message.contains("new note"),
+        "{}",
+        state.settings_message
+    );
+    assert!(state.notes.len() > before);
+}
+
+#[test]
+fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
+    // DesktopAudit-8: each required panel must change the rendered shell;
+    // a shell that drops the panel leaves the digest equal.
+    fn changes(name: &str, mutate: impl FnOnce(&mut State)) {
+        let (_temp, mut state) = demo_state();
+        let before = shell_digest(&state).expect("before render");
+        mutate(&mut state);
+        let after = shell_digest(&state).expect("after render");
+        assert_ne!(before, after, "the shell did not render {name}");
+    }
+    changes("the status message", |state| {
+        state.message = "status: saved".to_owned()
+    });
+    changes("the focus status", |state| {
+        state.focus_status = "focus: source editor".to_owned()
+    });
+    changes("a sidebar note row", |state| {
+        state.notes.push(mneme_desktop::notes::NoteSummary {
+            document: mneme_core::RecordId::from_bytes([0x44; 16]),
+            title: "Gamma".to_owned(),
+            path: "gamma.adoc".to_owned(),
+            pending_draft: false,
+        })
+    });
+    changes("the draft badge", |state| {
+        state
+            .controller
+            .as_mut()
+            .expect("controller")
+            .set_draft("= Alpha\n\ndraft words\n")
+            .expect("draft");
+    });
+    changes("the preview blocks", |state| {
+        state.preview.push(mneme_desktop::preview::Block::Heading {
+            level: 2,
+            text: "Rendered heading".to_owned(),
+        });
+        state.preview_source.clear();
+    });
+    // A host without an italic, bold or monospaced face must still draw
+    // these spans, and must not stop in the text shaper.
+    changes("an emphasised preview span", |state| {
+        state
+            .preview
+            .push(mneme_desktop::preview::Block::Paragraph(vec![
+                mneme_desktop::preview::Span::Emphasis("slanted words".to_owned()),
+            ]));
+        state.preview_source.clear();
+    });
+    changes("a strong preview span", |state| {
+        state
+            .preview
+            .push(mneme_desktop::preview::Block::Paragraph(vec![
+                mneme_desktop::preview::Span::Strong("heavy words".to_owned()),
+            ]));
+        state.preview_source.clear();
+    });
+    changes("a preview code span", |state| {
+        state
+            .preview
+            .push(mneme_desktop::preview::Block::Paragraph(vec![
+                mneme_desktop::preview::Span::Code("inline code".to_owned()),
+            ]));
+        state.preview_source.clear();
+    });
+    changes("the search panel", |state| {
+        state.search = Some(mneme_desktop::notes::NoteSearch {
+            metadata: state
+                .controller
+                .as_ref()
+                .expect("controller")
+                .view_metadata()
+                .expect("metadata"),
+            query: "alpha".to_owned(),
+            hits: vec![mneme_desktop::notes::NoteSearchHit {
+                note: mneme_desktop::notes::NoteSummary {
+                    document: mneme_core::RecordId::from_bytes([0x45; 16]),
+                    title: "Alpha".to_owned(),
+                    path: "alpha.adoc".to_owned(),
+                    pending_draft: false,
+                },
+                kind: mneme_desktop::notes::MatchKind::Source,
+                matches: 1,
+                snippet: Some("a snippet".to_owned()),
+            }],
+            scanned: 1,
+            skipped: Vec::new(),
+            truncated: false,
+            exhaustive: true,
+        });
+    });
+    changes("the links panel", |state| {
+        state.context_tab = ContextTab::Links;
+        state.links = Some(mneme_desktop::notes::NoteLinks {
+            metadata: state
+                .controller
+                .as_ref()
+                .expect("controller")
+                .view_metadata()
+                .expect("metadata"),
+            outgoing: vec![mneme_desktop::notes::NoteLink {
+                label: "Alpha".to_owned(),
+                target: "Alpha".to_owned(),
+                resolved: None,
+                problem: Some(mneme_desktop::notes::LinkProblem::Unresolved),
+            }],
+            backlinks: Vec::new(),
+            outgoing_unavailable: None,
+            scanned: 1,
+            total_in_scope: 2,
+            skipped: Vec::new(),
+            truncated: false,
+            exhaustive: true,
+        });
+    });
+    changes("the properties tab", |state| {
+        state.context_tab = ContextTab::Properties;
+        state.settings_message = "note settings are available".to_owned();
+    });
+}
+
+#[test]
+fn shell_views_identify_the_erasure_generation() {
+    let (_temp, state) = demo_state();
+    let before = shell_digest(&state).expect("before render");
+    let mut bumped = state;
+    // The note header renders `revision … erasure generation …`, so a
+    // changed generation must change the rendered shell (DesktopAudit-15).
+    let mut workspace = mneme_store::Workspace::open(
+        bumped.vault.as_ref().expect("vault").root(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let generation = workspace.advance_eligibility_barrier().expect("barrier");
+    let _ = update(&mut bumped, Message::Refresh);
+    assert_eq!(
+        bumped
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .generation,
+        generation
+    );
+    let after = shell_digest(&bumped).expect("after render");
+    assert_ne!(before, after);
+}
+
+/// Run the read a background dispatch would run and deliver its message.
+fn deliver_read(
+    state: &mut State,
+    kind: reads::ReadKind,
+    generation: u64,
+    text: &str,
+    target: Option<mneme_core::RecordId>,
+) {
+    let vault = state.vault.clone().expect("vault");
+    let request = reads::ReadRequest {
+        kind,
+        generation,
+        vault,
+        controller: state.controller.clone(),
+        text: text.to_owned(),
+        target,
+    };
+    let result = reads::run_read(request);
+    let message = Message::ReadFinished {
+        result: Delivery::new(result),
+    };
+    let clone = message.clone();
+    let _ = update(state, clone);
+    let _ = update(state, message);
+}
+
+/// Run the command in flight and deliver its message for `subject`.
+///
+/// The command runs on the controller as it is now. A test that changes
+/// the shell between dispatch and delivery uses [`deliver_command_from`]
+/// with the controller it captured at dispatch.
+fn deliver_command(state: &mut State, subject: Option<mneme_core::RecordId>) {
+    let controller = state.controller.clone();
+    deliver_command_from(state, subject, controller);
+}
+
+/// Run the command in flight on the controller captured at dispatch, as the
+/// background task does, and deliver its message for `subject`.
+fn deliver_command_from(
+    state: &mut State,
+    subject: Option<mneme_core::RecordId>,
+    controller: Option<mneme_desktop::model::WorkspaceController>,
+) {
+    let instruction = state
+        .work
+        .command
+        .instruction
+        .clone()
+        .expect("command in flight");
+    let vault = state.vault.clone().expect("vault");
+    let request = commands::CommandRequest {
+        generation: state.work.command.generation,
+        document: subject,
+        vault,
+        controller,
+        instruction,
+    };
+    let result = commands::run_command(request);
+    let message = Message::CommandFinished {
+        result: Delivery::new(result),
+    };
+    let clone = message.clone();
+    let _ = update(state, clone);
+    let _ = update(state, message);
+}
+
+#[test]
+fn background_save_stages_the_pending_state_then_applies_the_new_revision() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsaved body\n")
+        .expect("draft");
+    let before = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .revision;
+    let _task = update(&mut state, Message::Save);
+    assert!(state.work.command.instruction.is_some());
+    assert!(
+        state.work.command.status.contains("saving"),
+        "{}",
+        state.work.command.status
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .revision,
+        before
+    );
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command(&mut state, subject);
+    assert!(state.work.command.instruction.is_none());
+    assert!(
+        state.work.command.status.is_empty(),
+        "{}",
+        state.work.command.status
+    );
+    assert!(state.message.contains("committed"), "{}", state.message);
+    assert_ne!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .revision,
+        before
+    );
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .source,
+        "= Alpha\n\nsaved body\n"
+    );
+}
+
+#[test]
+fn text_typed_during_a_background_save_stays_a_draft() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsaved body\n")
+        .expect("draft");
+    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nsaved body\n");
+    let _task = update(&mut state, Message::Save);
+    // The background task owns the controller as it was at dispatch.
+    let dispatched = state.controller.clone();
+    let marks = state.work.command.edit_mark;
+    // The real edit path: an inserted character moves the edit counter, so
+    // the decision cannot be a text comparison.
+    let _edit = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('Z'),
+        )),
+    );
+    assert!(
+        state.edit_sequence > marks,
+        "the edit did not move the counter"
+    );
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command_from(&mut state, subject, dispatched);
+    assert!(state.editor.text().contains('Z'), "{}", state.editor.text());
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source()
+            .contains('Z')
+    );
+}
+
+#[test]
+fn a_second_command_is_refused_while_one_is_in_flight() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\none commit\n")
+        .expect("draft");
+    let _first = update(&mut state, Message::Save);
+    let generation = state.work.command.generation;
+    let _second = update(&mut state, Message::Save);
+    assert!(
+        state.message.contains("already running"),
+        "{}",
+        state.message
+    );
+    assert_eq!(state.work.command.generation, generation);
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command(&mut state, subject);
+    assert!(state.work.command.instruction.is_none());
+    assert!(state.message.contains("committed"), "{}", state.message);
+}
+
+#[test]
+fn failed_background_save_reports_the_error_and_keeps_the_draft() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n:entity-id!:\n")
+        .expect("draft");
+    let _task = update(&mut state, Message::Save);
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command(&mut state, subject);
+    assert!(state.work.command.instruction.is_none());
+    assert!(!state.message.contains("committed"), "{}", state.message);
+    assert!(!state.message.is_empty());
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .draft
+            .is_some()
+    );
+}
+
+#[test]
+fn a_failed_refresh_clears_the_cached_panels_and_keeps_the_note() {
+    // When the current state cannot be established, panels derived from the
+    // earlier state may not stay on screen; a transient failure is not an
+    // erasure, so the open note and its text stay.
+    let (temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsecret phrase\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    state.note_filter = "secret phrase".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    assert!(
+        state
+            .search
+            .as_ref()
+            .is_some_and(|search| !search.hits.is_empty()),
+        "the search control case must find the snippet first"
+    );
+    let ledger = temp.path().join(mneme_store::LEDGER_FILE);
+    let moved = temp.path().join("ledger.moved");
+    std::fs::rename(&ledger, &moved).expect("hide the ledger");
+    let _ = update(&mut state, Message::Refresh);
+    std::fs::rename(&moved, &ledger).expect("restore the ledger");
+    assert!(
+        state.search.is_none(),
+        "search results survived a failed refresh"
+    );
+    assert!(
+        state.search_message.contains("refresh failed"),
+        "{}",
+        state.search_message
+    );
+    let controller = state.controller.as_ref().expect("controller");
+    assert!(controller.state().unavailable.is_none());
+    assert!(state.editor.text().contains("secret phrase"));
+}
+
+#[test]
+fn a_failed_create_keeps_the_typed_title_and_a_created_title_is_cleared() {
+    let (_temp, mut state) = demo_state();
+    state.new_note_title = "Alpha".to_owned();
+    let _ = update(&mut state, Message::CreateNote);
+    assert!(
+        state.message.contains("already exists"),
+        "{}",
+        state.message
+    );
+    assert_eq!(
+        state.new_note_title, "Alpha",
+        "a refused title must stay in the field so it can be corrected"
+    );
+    state.new_note_title = "Reading list".to_owned();
+    let _ = update(&mut state, Message::CreateNote);
+    assert!(state.new_note_title.is_empty(), "{}", state.new_note_title);
+}
+
+#[test]
+fn a_title_typed_during_a_background_create_is_not_cleared() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state.new_note_title = "Reading list".to_owned();
+    let _create = update(&mut state, Message::CreateNote);
+    // The command was refused or is still running: the field is untouched.
+    assert_eq!(state.new_note_title, "Reading list");
+    state.new_note_title = "Second idea".to_owned();
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command(&mut state, subject);
+    assert_eq!(state.new_note_title, "Second idea");
+}
+
+#[test]
+fn a_failed_draft_action_is_reported_beside_the_draft_controls() {
+    let (_temp, mut state) = demo_state();
+    let header = state.message.clone();
+    // There is no draft, so a rebase is refused.
+    let _ = update(&mut state, Message::RebaseDraft);
+    assert!(
+        state.settings_message.contains("no unsaved draft"),
+        "{}",
+        state.settings_message
+    );
+    assert_eq!(state.message, header, "the header message was overwritten");
+}
+
+#[test]
+fn a_failed_rename_is_reported_in_the_note_settings() {
+    let (_temp, mut state) = demo_state();
+    let header = state.message.clone();
+    state.rename_title = String::new();
+    state.rename_path = "alpha.adoc".to_owned();
+    let _ = update(&mut state, Message::RenameNote);
+    assert!(
+        state.settings_message.contains("title is required"),
+        "{}",
+        state.settings_message
+    );
+    assert_eq!(state.message, header, "the header message was overwritten");
+}
+
+/// Select the first authored cell of the loaded table page.
+fn select_authored_cell(state: &mut State) -> (mneme_core::RecordId, String) {
+    let page = state.table.clone().expect("table page");
+    let (row, column) = page
+        .rows
+        .iter()
+        .find_map(|row| {
+            row.cells
+                .iter()
+                .find(|cell| cell.mapping.is_some())
+                .map(|cell| (row.canonical, cell.column.clone()))
+        })
+        .expect("an authored cell");
+    let _ = update(
+        state,
+        Message::TableCell {
+            row,
+            column: column.clone(),
+        },
+    );
+    (row, column)
+}
+
+#[test]
+fn a_table_cell_commit_is_reported_in_the_table_panel() {
+    let (_temp, mut state) = model_state();
+    state.context_tab = ContextTab::Engine;
+    reload_table(&mut state);
+    let (row, column) = select_authored_cell(&mut state);
+    let header = state.message.clone();
+    let _ = update(&mut state, Message::TableValue("carol".to_owned()));
+    let _ = update(&mut state, Message::CommitTableCell);
+    assert!(
+        state.table_message.contains("at revision"),
+        "{}",
+        state.table_message
+    );
+    assert_eq!(state.message, header, "the header message was overwritten");
+    let page = state.table.as_ref().expect("reloaded table page");
+    assert_eq!(page.cell(row, &column).expect("cell").display, "carol");
+}
+
+#[test]
+fn a_failed_table_cell_commit_is_reported_in_the_table_panel() {
+    let (_temp, mut state) = model_state();
+    state.context_tab = ContextTab::Engine;
+    reload_table(&mut state);
+    let _selected = select_authored_cell(&mut state);
+    let header = state.message.clone();
+    // The page the edit names is from an older revision: another commit landed.
+    let vault = state.vault.clone().expect("vault");
+    vault.create_note("Gamma").expect("external commit");
+    let _ = update(&mut state, Message::TableValue("carol".to_owned()));
+    let _ = update(&mut state, Message::CommitTableCell);
+    assert!(
+        !state.table_message.contains("at revision"),
+        "{}",
+        state.table_message
+    );
+    assert!(!state.table_message.is_empty());
+    assert_eq!(state.message, header, "the header message was overwritten");
+}
+
+/// Advance the erasure generation of the shell's workspace from outside it.
+fn advance_generation(state: &State) {
+    let mut workspace = mneme_store::Workspace::open(
+        state.vault.as_ref().expect("vault").root(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    workspace.advance_eligibility_barrier().expect("barrier");
+}
+
+/// Open Alpha, commit a phrase and leave a search and a recall response for it
+/// on screen.
+fn state_with_cached_phrase() -> (tempfile::TempDir, State) {
+    let (temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsecret phrase\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    state.note_filter = "secret phrase".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    assert!(
+        state
+            .search
+            .as_ref()
+            .is_some_and(|search| !search.hits.is_empty()),
+        "the search control case must find the snippet first"
+    );
+    (temp, state)
+}
+
+#[test]
+fn a_command_that_crosses_an_erasure_generation_clears_cached_content() {
+    // DesktopAudit-1: the periodic poll is not the only way the shell learns
+    // of a new generation. A command that runs after the change returns a
+    // controller at the new generation, and the poll then sees no difference.
+    let (_temp, mut state) = state_with_cached_phrase();
+    let before = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .generation;
+    advance_generation(&state);
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsecret phrase\n\nmore\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    // The model refuses the save, reloads the document at the new generation
+    // and keeps the draft.
+    assert!(
+        state.message.contains("generation changed"),
+        "{}",
+        state.message
+    );
+    let generation = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .generation;
+    assert_ne!(
+        generation, before,
+        "the control case must cross a generation"
+    );
+    assert!(
+        state.search.is_none(),
+        "search snippets survived a command across an erasure generation"
+    );
+    assert!(
+        state.search_message.contains("cleared"),
+        "{}",
+        state.search_message
+    );
+    assert!(
+        state
+            .links
+            .as_ref()
+            .is_some_and(|links| links.metadata.generation == generation),
+        "links must be rebuilt at the current generation"
+    );
+    assert!(
+        state.editor.text().contains("more"),
+        "the retained draft left the editor"
+    );
+}
+
+#[test]
+fn opening_a_note_across_an_erasure_generation_clears_recall_responses() {
+    // A note load replaces every pane except the recall responses, which are
+    // not tied to the open note.
+    let (_temp, mut state) = state_with_cached_phrase();
+    state.recall_message = "1 response".to_owned();
+    let beta = note_document(&state, "Beta");
+    let _ = update(&mut state, Message::OpenNote(beta));
+    assert_eq!(
+        state.recall_message, "1 response",
+        "a note load within one generation must keep recall responses"
+    );
+    advance_generation(&state);
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    assert!(
+        state.recall_message.contains("cleared"),
+        "{}",
+        state.recall_message
+    );
+    assert!(state.search.is_none());
+}
+
+/// A window state over an existing workspace that holds no notes.
+fn empty_workspace_config() -> (tempfile::TempDir, Config) {
+    let temp = tempfile::tempdir().expect("temp");
+    mneme_store::Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let config = Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: None,
+    };
+    (temp, config)
+}
+
+#[test]
+fn the_periodic_poll_is_silent_without_an_open_note() {
+    // The poll runs every two seconds: with no note open it has nothing to
+    // compare and must not write a status.
+    let (_temp, config) = empty_workspace_config();
+    let mut state = State::new(config);
+    assert!(state.controller.is_none());
+    let message = state.message.clone();
+    let _ = update(&mut state, Message::Revalidate);
+    assert_eq!(state.message, message);
+    assert!(
+        state.work.load_status.is_empty(),
+        "{}",
+        state.work.load_status
+    );
+}
+
+#[test]
+fn the_window_starts_before_the_workspace_is_opened() {
+    // Opening a workspace can run recovery over all of it, so the running
+    // window dispatches it instead of blocking before the first frame.
+    let (_temp, state_config) = {
+        let (temp, state) = demo_state();
+        let config = Config {
+            workspace: temp.path().to_path_buf(),
+            scope: parse_scope("project:cedar").expect("scope"),
+            document: None,
+        };
+        drop(state);
+        (temp, config)
+    };
+    let (mut state, _task) = State::with_dispatch(state_config.clone(), LoadDispatch::Background);
+    assert!(
+        state.vault.is_none(),
+        "the workspace was opened before the window started"
+    );
+    assert!(state.message.contains("opening"), "{}", state.message);
+    // Nothing else can run until the workspace is open, and the poll is silent.
+    let _ = update(&mut state, Message::Revalidate);
+    assert!(state.message.contains("opening"), "{}", state.message);
+    deliver_boot(&mut state, state_config);
+    assert!(state.vault.is_some());
+    assert_eq!(state.notes.len(), 2);
+    let document = match state.work.load_wait {
+        LoadWait::Note(document) => Some(document),
+        LoadWait::Idle | LoadWait::Panels => None,
+    }
+    .expect("the first note was requested");
+    let generation = state.work.load_generation;
+    deliver_note_load(&mut state, document, generation);
+    assert!(state.controller.is_some());
+    assert!(state.message.contains("opened"), "{}", state.message);
+}
+
+#[test]
+fn a_workspace_that_cannot_be_opened_is_reported_after_a_background_start() {
+    let temp = tempfile::tempdir().expect("temp");
+    let blocked = temp.path().join("not-a-directory");
+    std::fs::write(&blocked, b"file").expect("file");
+    let config = Config {
+        workspace: blocked,
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: None,
+    };
+    let (mut state, _task) = State::with_dispatch(config.clone(), LoadDispatch::Background);
+    deliver_boot(&mut state, config);
+    assert!(state.vault.is_none());
+    assert!(state.message.contains("workspace"), "{}", state.message);
+    assert!(!state.message.contains("opening"), "{}", state.message);
+}
+
+/// Run the startup read a background dispatch would run and deliver its message.
+fn deliver_boot(state: &mut State, config: Config) {
+    let message = Message::Booted {
+        result: Delivery::new(boot(config)),
+    };
+    let clone = message.clone();
+    let _ = update(state, clone);
+    let _ = update(state, message);
+}
+
+/// Width of the surface the real-widget key tests dispatch on.
+const KEY_SURFACE_WIDTH: u32 = 1360;
+/// Height of the surface the real-widget key tests dispatch on.
+const KEY_SURFACE_HEIGHT: u32 = 860;
+
+/// One character key press as the window delivers it.
+fn key_press(
+    character: &str,
+    modifiers: iced::keyboard::Modifiers,
+    text: Option<&str>,
+) -> iced::Event {
+    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: iced::keyboard::Key::Character(character.into()),
+        modified_key: iced::keyboard::Key::Character(character.into()),
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers,
+        text: text.map(Into::into),
+        repeat: false,
+    })
+}
+
+/// Click `point` and then deliver `key` to the real widget tree of the shell.
+fn click_then_press(state: &State, point: iced::Point, key: iced::Event) -> Vec<Message> {
+    let mut surface = iced_widgets::headless::HeadlessSurface::new(
+        KEY_SURFACE_WIDTH,
+        KEY_SURFACE_HEIGHT,
+        iced::Color::WHITE,
+    )
+    .expect("headless surface");
+    let events = [
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )),
+        key,
+    ];
+    surface.dispatch(view(state), &events, iced::mouse::Cursor::Available(point))
+}
+
+/// Find a point in column `x` where a click focuses a field that takes a plain
+/// character, so the tests do not depend on exact layout positions.
+fn field_point(state: &State, x: f32, is_typed: impl Fn(&Message) -> bool) -> iced::Point {
+    let plain = || key_press("z", iced::keyboard::Modifiers::empty(), Some("z"));
+    (8..80)
+        .map(|step| iced::Point::new(x, step as f32 * 10.0))
+        .find(|point| {
+            click_then_press(state, *point, plain())
+                .iter()
+                .any(&is_typed)
+        })
+        .expect("a field that accepts typed text in this column")
+}
+
+fn is_filter_input(message: &Message) -> bool {
+    matches!(message, Message::NoteFilter(_))
+}
+
+fn is_editor_insert(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert(_)
+        ))
+    )
+}
+
+fn is_shortcut(message: &Message) -> bool {
+    matches!(message, Message::Keyboard(_))
+}
+
+#[test]
+fn an_alt_chord_is_a_shortcut_and_is_not_typed_into_a_focused_field() {
+    // The window delivers Alt+1 with the text "1". The focused filter field
+    // must not receive it, and the shortcut must fire.
+    let (_temp, state) = demo_state();
+    let filter = field_point(&state, 140.0, is_filter_input);
+    let messages = click_then_press(
+        &state,
+        filter,
+        key_press("1", iced::keyboard::Modifiers::ALT, Some("1")),
+    );
+    assert!(
+        !messages.iter().any(is_filter_input),
+        "Alt+1 was typed into the filter field: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(is_shortcut),
+        "Alt+1 did not reach the shortcut handler: {messages:?}"
+    );
+}
+
+#[test]
+fn a_control_digit_chord_is_a_shortcut_and_is_not_typed_into_the_editor() {
+    // The window delivers Ctrl+2 with the text "2" on X11. The focused source
+    // editor must not insert it into the note.
+    let (_temp, state) = demo_state();
+    let editor = field_point(&state, 450.0, is_editor_insert);
+    let messages = click_then_press(
+        &state,
+        editor,
+        key_press("2", iced::keyboard::Modifiers::CTRL, Some("2")),
+    );
+    assert!(
+        !messages.iter().any(is_editor_insert),
+        "Ctrl+2 was inserted into the note: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(is_shortcut),
+        "Ctrl+2 did not reach the shortcut handler: {messages:?}"
+    );
+}
+
+#[test]
+fn a_plain_character_is_still_typed_and_is_not_a_shortcut() {
+    let (_temp, state) = demo_state();
+    let editor = field_point(&state, 450.0, is_editor_insert);
+    let messages = click_then_press(
+        &state,
+        editor,
+        key_press("1", iced::keyboard::Modifiers::empty(), Some("1")),
+    );
+    assert!(messages.iter().any(is_editor_insert), "{messages:?}");
+    assert!(!messages.iter().any(is_shortcut), "{messages:?}");
+}
+
+#[test]
+fn refresh_reports_why_it_ran() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::Refresh);
+    assert_eq!(state.message, "refreshed canonical state");
+    let vault = state.vault.clone().expect("vault");
+    vault.create_note("Gamma").expect("external commit");
+    let _ = update(&mut state, Message::Revalidate);
+    assert_eq!(
+        state.message,
+        "refreshed after revision/erasure policy change"
+    );
+}
+
+#[test]
+fn save_result_for_another_note_does_not_replace_the_open_note() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nslow commit\n")
+        .expect("draft");
+    let alpha = note_document(&state, "Alpha");
+    let _save = update(&mut state, Message::Save);
+    // The background task owns the Alpha controller as it was at dispatch.
+    let dispatched = state.controller.clone();
+    let beta = note_document(&state, "Beta");
+    let _open = update(&mut state, Message::OpenNote(beta));
+    let beta_generation = state.work.load_generation;
+    deliver_note_load(&mut state, beta, beta_generation);
+    deliver_command_from(&mut state, Some(alpha), dispatched);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Beta"
+    );
+    assert!(
+        state.message.contains("no longer open"),
+        "{}",
+        state.message
+    );
+}
+
+#[test]
+fn background_search_supersedes_an_older_query_and_escape_drops_a_pending_one() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state.note_filter = "Alpha".to_owned();
+    let _older = update(&mut state, Message::SearchNotes);
+    let older = state.work.reads.generation(reads::ReadKind::Search);
+    assert!(
+        state.search_message.contains("searching"),
+        "{}",
+        state.search_message
+    );
+    let _newer = update(&mut state, Message::SearchNotes);
+    deliver_read(&mut state, reads::ReadKind::Search, older, "Alpha", None);
+    let generation = state.work.reads.generation(reads::ReadKind::Search);
+    deliver_read(
+        &mut state,
+        reads::ReadKind::Search,
+        generation,
+        "Beta",
+        None,
+    );
+    let is_alpha_only = state.search.as_ref().is_some_and(|search| {
+        search
+            .hits
+            .iter()
+            .all(|hit| hit.note.title.trim() == "Beta")
+    });
+    assert!(is_alpha_only, "the newer query did not win");
+    let _pending = update(&mut state, Message::SearchNotes);
+    let pending = state.work.reads.generation(reads::ReadKind::Search);
+    let _ = update(&mut state, Message::Escape);
+    // Escape superseded the pending query, so its result is stale: it is
+    // dropped and cannot repopulate the list.
+    deliver_read(&mut state, reads::ReadKind::Search, pending, "Beta", None);
+    assert!(state.search_message.is_empty(), "{}", state.search_message);
+    let is_still_beta = state.search.as_ref().is_some_and(|search| {
+        search
+            .hits
+            .iter()
+            .all(|hit| hit.note.title.trim() == "Beta")
+    });
+    assert!(is_still_beta, "the cancelled search changed the list");
+}
+
+#[test]
+fn a_read_in_flight_does_not_repopulate_a_pane_after_an_erasure_generation_change() {
+    // DesktopAudit-1: a search that started before the generation changed
+    // must not put its result back on screen after the caches were cleared.
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\nsecret phrase\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    state.work.dispatch = LoadDispatch::Background;
+    state.note_filter = "secret phrase".to_owned();
+    let _search = update(&mut state, Message::SearchNotes);
+    let search_generation = state.work.reads.generation(reads::ReadKind::Search);
+    let mut workspace = mneme_store::Workspace::open(
+        state.vault.as_ref().expect("vault").root(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    workspace.advance_eligibility_barrier().expect("barrier");
+    let _revalidate = update(&mut state, Message::Revalidate);
+    let metadata_generation = state.work.reads.generation(reads::ReadKind::Metadata);
+    deliver_read(
+        &mut state,
+        reads::ReadKind::Metadata,
+        metadata_generation,
+        "",
+        None,
+    );
+    assert!(
+        state.search_message.contains("cleared"),
+        "the generation change did not clear the search: {}",
+        state.search_message
+    );
+    deliver_read(
+        &mut state,
+        reads::ReadKind::Search,
+        search_generation,
+        "secret phrase",
+        None,
+    );
+    assert!(
+        state.search.is_none(),
+        "a search that started before the generation change repopulated the pane"
+    );
+    assert!(
+        state.search_message.contains("cleared"),
+        "{}",
+        state.search_message
+    );
+}
+
+#[test]
+fn an_evidence_read_supersedes_a_pending_claim_read() {
+    // Both reads fill the one inspector panel: the older request must not
+    // replace the newer one just because it is of the other kind.
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let claim = mneme_core::RecordId::from_bytes([0x11; 16]);
+    let evidence = mneme_core::RecordId::from_bytes([0x22; 16]);
+    let _claim = update(&mut state, Message::InspectClaim(claim));
+    let claim_generation = state.work.reads.generation(reads::ReadKind::Claim);
+    let _evidence = update(&mut state, Message::InspectEvidence(evidence));
+    assert!(
+        state.claim_message.contains("evidence inspector"),
+        "{}",
+        state.claim_message
+    );
+    deliver_read(
+        &mut state,
+        reads::ReadKind::Claim,
+        claim_generation,
+        "",
+        Some(claim),
+    );
+    assert!(
+        state
+            .claim_message
+            .contains("loading the evidence inspector"),
+        "the older claim read replaced the pending evidence read: {}",
+        state.claim_message
+    );
+}
+
+#[test]
+fn a_superseded_inspector_read_is_ignored() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let first = mneme_core::RecordId::from_bytes([0x11; 16]);
+    let second = mneme_core::RecordId::from_bytes([0x22; 16]);
+    let _first = update(&mut state, Message::InspectClaim(first));
+    let first_generation = state.work.reads.generation(reads::ReadKind::Claim);
+    assert!(
+        state.claim_message.contains("loading"),
+        "{}",
+        state.claim_message
+    );
+    let _second = update(&mut state, Message::InspectClaim(second));
+    deliver_read(
+        &mut state,
+        reads::ReadKind::Claim,
+        first_generation,
+        "",
+        Some(first),
+    );
+    assert!(
+        state.claim_message.contains("loading"),
+        "{}",
+        state.claim_message
+    );
+    let generation = state.work.reads.generation(reads::ReadKind::Claim);
+    deliver_read(
+        &mut state,
+        reads::ReadKind::Claim,
+        generation,
+        "",
+        Some(second),
+    );
+    assert!(
+        !state.claim_message.contains("loading"),
+        "{}",
+        state.claim_message
+    );
+    assert!(state.claim_inspector.is_none());
+}
+
+#[test]
+fn a_cancelled_note_list_read_is_dropped() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let notes = state.notes.len();
+    let _read = update(&mut state, Message::Revalidate);
+    let _ = update(&mut state, Message::Escape);
+    let generation = state.work.reads.generation(reads::ReadKind::Notes);
+    deliver_read(&mut state, reads::ReadKind::Notes, generation, "", None);
+    assert_eq!(state.notes.len(), notes);
+    assert!(state.notes_message.is_empty(), "{}", state.notes_message);
+}
+
+#[test]
+fn revalidation_without_changes_dispatches_nothing() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let message = state.message.clone();
+    let _read = update(&mut state, Message::Revalidate);
+    let generation = state.work.reads.generation(reads::ReadKind::Metadata);
+    deliver_read(&mut state, reads::ReadKind::Metadata, generation, "", None);
+    assert!(state.work.command.instruction.is_none());
+    assert_eq!(state.message, message);
+}
+
+/// Forget one note's retained source through the retention engine.
+fn forget_document(root: &std::path::Path, document: mneme_core::RecordId) {
+    let mut workspace = mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let source = mneme_doc::Documents::new(&mut workspace)
+        .document(document)
+        .expect("document")
+        .source
+        .source;
+    let base = workspace.current_revision().expect("base");
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-test".to_owned(),
+            scope: parse_scope("project:cedar").expect("scope"),
+            base_revision: base,
+            idempotency_key: "forget-alpha".to_owned(),
+            operation: mneme_retention::OperationKind::Forget,
+            selector: mneme_retention::Selector::Source(source),
+            effective: None,
+            policy: mneme_retention::Policy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
+        })
+        .expect("forget");
+}
+
+/// Prepare a note whose committed source holds a unique phrase.
+fn erased_phrase_state(is_background: bool) -> (tempfile::TempDir, State, String) {
+    let (temp, mut state) = demo_state();
+    let phrase = "zz-erased-phrase-zz".to_owned();
+    let body = format!("= Alpha\n\n{phrase}\n");
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft(body.as_str())
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    let root = state.vault.as_ref().expect("vault").root().to_path_buf();
+    forget_document(&root, note_document(&state, "Alpha"));
+    state.work.dispatch = if is_background {
+        LoadDispatch::Background
+    } else {
+        LoadDispatch::Inline
+    };
+    (temp, state, phrase)
+}
+
+#[test]
+fn erased_open_note_leaves_the_screen_inline() {
+    let (_temp, mut state, phrase) = erased_phrase_state(false);
+    let _ = update(&mut state, Message::Revalidate);
+    let controller = state.controller.as_ref().expect("controller");
+    assert!(controller.state().unavailable.is_some());
+    assert!(
+        !state.editor.text().contains(&phrase),
+        "{}",
+        state.editor.text()
+    );
+    assert!(!controller.state().source.contains(&phrase));
+    assert!(
+        !controller
+            .state()
+            .cached_snippets
+            .iter()
+            .any(|snippet| snippet.contains(&phrase))
+    );
+    assert!(!format!("{:?}", state.preview).contains(&phrase));
+    assert!(!format!("{:?}", state.links).contains(&phrase));
+    assert!(!format!("{:?}", state.search).contains(&phrase));
+}
+
+#[test]
+fn erased_open_note_leaves_the_screen_in_the_background() {
+    let (_temp, mut state, phrase) = erased_phrase_state(true);
+    let _read = update(&mut state, Message::Revalidate);
+    let generation = state.work.reads.generation(reads::ReadKind::Metadata);
+    deliver_read(&mut state, reads::ReadKind::Metadata, generation, "", None);
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command(&mut state, subject);
+    let controller = state.controller.as_ref().expect("controller");
+    assert!(controller.state().unavailable.is_some());
+    assert!(
+        !state.editor.text().contains(&phrase),
+        "{}",
+        state.editor.text()
+    );
+    assert!(!controller.state().source.contains(&phrase));
+}
+
+#[test]
+fn typing_during_a_background_revalidation_refresh_stays() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let vault = state.vault.clone().expect("vault");
+    vault.create_note("Gamma").expect("external commit");
+    let _read = update(&mut state, Message::Revalidate);
+    let generation = state.work.reads.generation(reads::ReadKind::Metadata);
+    deliver_read(&mut state, reads::ReadKind::Metadata, generation, "", None);
+    assert!(
+        state.work.command.instruction.is_some(),
+        "the revision change did not refresh"
+    );
+    // The background task owns the controller as it was at dispatch.
+    let dispatched = state.controller.clone();
+    let _edit = update(
+        &mut state,
+        Message::Edit(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Insert('Q'),
+        )),
+    );
+    let subject = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    deliver_command_from(&mut state, subject, dispatched);
+    assert!(state.editor.text().contains('Q'), "{}", state.editor.text());
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source()
+            .contains('Q')
+    );
+}
+
+#[test]
+fn failed_command_for_another_note_reports_the_failure() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n:entity-id!:\n")
+        .expect("draft");
+    let alpha = note_document(&state, "Alpha");
+    let _save = update(&mut state, Message::Save);
+    // The background task owns the Alpha controller as it was at dispatch.
+    let dispatched = state.controller.clone();
+    let beta = note_document(&state, "Beta");
+    let _open = update(&mut state, Message::OpenNote(beta));
+    let generation = state.work.load_generation;
+    deliver_note_load(&mut state, beta, generation);
+    deliver_command_from(&mut state, Some(alpha), dispatched);
+    assert_eq!(
+        state.controller.as_ref().expect("controller").state().title,
+        "Beta"
+    );
+    assert!(state.message.contains("failed"), "{}", state.message);
+    assert!(!state.message.contains("finished"), "{}", state.message);
+}
+
+#[test]
+fn revalidation_while_a_command_runs_dispatches_nothing() {
+    let (_temp, mut state) = demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Alpha\n\ncommitted after a while\n")
+        .expect("draft");
+    let _save = update(&mut state, Message::Save);
+    let generation = state.work.command.generation;
+    let message = state.message.clone();
+    let mark = state.work.command.edit_mark;
+    let _poll = update(&mut state, Message::Revalidate);
+    assert_eq!(state.work.command.generation, generation);
+    assert_eq!(state.message, message);
+    assert_eq!(state.work.command.edit_mark, mark);
+}

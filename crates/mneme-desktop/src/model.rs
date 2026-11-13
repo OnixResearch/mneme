@@ -1069,6 +1069,10 @@ impl ControllerOpen {
 }
 
 /// A local application controller over one workspace and one document.
+///
+/// The clone is a detached copy of the same data: it shares no live connection
+/// and no mutable state, so a command or a read can run on it off the UI thread.
+#[derive(Clone)]
 pub struct WorkspaceController {
     workspace_root: std::path::PathBuf,
     actor: String,

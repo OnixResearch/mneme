@@ -4,6 +4,7 @@
 #![allow(unknown_lints)]
 
 pub mod design;
+pub mod keys;
 pub mod model;
 pub mod notes;
 pub mod preview;

@@ -1,0 +1,893 @@
+//! Background workspace commands for the desktop shell.
+//!
+//! A command commits, or changes the workspace, so it never runs on the UI
+//! thread while the shell dispatches in `Background` mode. At most one command
+//! is in flight: a commit is atomic and cannot be cancelled, so a second command
+//! is refused instead of queued (DesktopAudit-10).
+
+use super::*;
+
+/// One workspace command the shell runs off the UI thread.
+#[derive(Clone)]
+pub(super) enum CommandInstruction {
+    /// Acts on the note the window has open, through its controller.
+    Document(DocumentInstruction),
+    /// Changes the note list through the vault.
+    Note(NoteInstruction),
+}
+
+impl CommandInstruction {
+    /// The label the shell shows while this command runs.
+    fn label(&self) -> &'static str {
+        match self {
+            CommandInstruction::Document(instruction) => instruction.label(),
+            CommandInstruction::Note(instruction) => instruction.label(),
+        }
+    }
+
+    /// The panel that reports this command's outcome.
+    fn panel(&self) -> Panel {
+        match self {
+            CommandInstruction::Document(instruction) => instruction.panel(),
+            CommandInstruction::Note(instruction) => instruction.panel(),
+        }
+    }
+}
+
+/// The panel that reports a command's outcome, success or failure.
+///
+/// An outcome is shown beside the control that started the command, so a
+/// failed table edit is read in the table panel and not in the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    /// The header message.
+    Header,
+    /// The note settings and draft controls.
+    Settings,
+    /// The table panel.
+    Table,
+    /// The proposal controls of the claim inspector.
+    Proposal,
+}
+
+/// Write one outcome message to the panel that reports it.
+fn report(state: &mut State, panel: Panel, message: String) {
+    match panel {
+        Panel::Header => state.message = message,
+        Panel::Settings => state.settings_message = message,
+        Panel::Table => state.table_message = message,
+        Panel::Proposal => state.proposal_message = message,
+    }
+}
+
+/// One command over the open document's controller.
+#[derive(Clone)]
+pub(super) enum DocumentInstruction {
+    SaveDraft,
+    /// Reload the open document from the committed state.
+    Refresh(RefreshCause),
+    DiscardDraft,
+    RebaseDraft,
+    SaveAsCopy,
+    EditProperty {
+        selection: mneme_desktop::model::Selection,
+        name: String,
+        value: mneme_core::Value,
+    },
+    ChangeBinding {
+        selection: mneme_desktop::model::Selection,
+        entity: Option<mneme_core::RecordId>,
+    },
+    EditTableCell {
+        page: Box<mneme_desktop::model::TablePage>,
+        row: mneme_core::RecordId,
+        column: String,
+        value: mneme_core::Value,
+    },
+    DecideProposal {
+        inspector: Box<mneme_desktop::model::ClaimInspector>,
+        rationale: String,
+        decision: ProposalDecision,
+    },
+}
+
+impl DocumentInstruction {
+    /// The label the shell shows while this command runs.
+    fn label(&self) -> &'static str {
+        match self {
+            DocumentInstruction::SaveDraft => "saving the draft",
+            DocumentInstruction::Refresh(_) => "refreshing",
+            DocumentInstruction::DiscardDraft => "discarding the draft",
+            DocumentInstruction::RebaseDraft => "rebasing the draft",
+            DocumentInstruction::SaveAsCopy => "saving the draft as a copy",
+            DocumentInstruction::EditProperty { .. } => "committing the property",
+            DocumentInstruction::ChangeBinding { .. } => "changing the binding",
+            DocumentInstruction::EditTableCell { .. } => "committing the table cell",
+            DocumentInstruction::DecideProposal { .. } => "deciding the proposal",
+        }
+    }
+
+    /// The panel that reports this command's outcome.
+    fn panel(&self) -> Panel {
+        match self {
+            DocumentInstruction::SaveDraft
+            | DocumentInstruction::Refresh(_)
+            | DocumentInstruction::EditProperty { .. }
+            | DocumentInstruction::ChangeBinding { .. } => Panel::Header,
+            DocumentInstruction::DiscardDraft
+            | DocumentInstruction::RebaseDraft
+            | DocumentInstruction::SaveAsCopy => Panel::Settings,
+            DocumentInstruction::EditTableCell { .. } => Panel::Table,
+            DocumentInstruction::DecideProposal { .. } => Panel::Proposal,
+        }
+    }
+}
+
+/// Which way a proposal decision goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProposalDecision {
+    Accept,
+    Reject,
+}
+
+/// One command that changes the note list through the vault.
+#[derive(Clone)]
+pub(super) enum NoteInstruction {
+    Create { title: String },
+    Rename { title: String, path: String },
+    Archive,
+    Restore,
+}
+
+impl NoteInstruction {
+    /// The label the shell shows while this command runs.
+    fn label(&self) -> &'static str {
+        match self {
+            NoteInstruction::Create { .. } => "creating the note",
+            NoteInstruction::Rename { .. } => "renaming the note",
+            NoteInstruction::Archive => "archiving the note",
+            NoteInstruction::Restore => "restoring the note",
+        }
+    }
+
+    /// The panel that reports a failure of this command.
+    ///
+    /// A success is announced with the note it opens.
+    fn panel(&self) -> Panel {
+        match self {
+            NoteInstruction::Create { .. } => Panel::Header,
+            NoteInstruction::Rename { .. }
+            | NoteInstruction::Archive
+            | NoteInstruction::Restore => Panel::Settings,
+        }
+    }
+}
+
+/// The command in flight and what applying its result needs.
+#[derive(Default)]
+pub(super) struct InFlight {
+    /// The command that is running. At most one runs at a time.
+    pub(super) instruction: Option<CommandInstruction>,
+    /// The newest command generation; an older result is discarded.
+    pub(super) generation: u64,
+    /// Progress of the running command, shown beside the outcome message.
+    pub(super) status: String,
+    /// The editor edit count when the running command started.
+    pub(super) edit_mark: u64,
+}
+
+/// Owned inputs for one command that runs off the UI thread.
+pub(super) struct CommandRequest {
+    pub(super) generation: u64,
+    pub(super) document: Option<mneme_core::RecordId>,
+    /// A detached copy of the open note's controller, for a document command.
+    pub(super) controller: Option<mneme_desktop::model::WorkspaceController>,
+    pub(super) vault: mneme_desktop::notes::Vault,
+    pub(super) instruction: CommandInstruction,
+}
+
+/// What a successful command leaves the shell to adopt.
+pub(super) enum CommandOutcome {
+    /// The open document changed: the shell adopts this controller.
+    Document(Box<DocumentCommand>),
+    /// The note list changed: the shell loads this document.
+    Opened {
+        document: mneme_core::RecordId,
+        announcement: NoteAnnouncement,
+    },
+}
+
+/// The controller and report a completed document command returns.
+pub(super) struct DocumentCommand {
+    pub(super) controller: mneme_desktop::model::WorkspaceController,
+    pub(super) selection: Result<mneme_desktop::model::Selection, String>,
+    pub(super) message: String,
+    pub(super) effect: CommitEffect,
+}
+
+/// What a successful command changed in the shell's form state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CommitEffect {
+    /// The property form is left as it is.
+    Keep,
+    /// A draft reconciliation: the form shows the reconciled document.
+    Draft,
+    /// The document was reloaded: a dirty form is kept and marked stale.
+    Reload,
+    /// A property commit: the form is no longer dirty or stale.
+    Property,
+}
+
+/// A failed command: the message to report, whether the note vanished, and the
+/// controller the command mutated (so the shell can adopt its new state).
+pub(super) struct CommandFailure {
+    pub(super) message: String,
+    pub(super) is_unavailable: bool,
+    pub(super) controller: Option<Box<mneme_desktop::model::WorkspaceController>>,
+}
+
+/// One completed command and the generation it belongs to.
+pub(super) struct CommandResult {
+    pub(super) generation: u64,
+    /// The open document the command was dispatched for, when it had one.
+    pub(super) subject: Option<mneme_core::RecordId>,
+    pub(super) label: &'static str,
+    pub(super) outcome: Result<CommandOutcome, CommandFailure>,
+}
+
+/// Build the failure a command report carries before it touched a controller.
+fn failure(message: String, is_unavailable: bool) -> CommandFailure {
+    CommandFailure {
+        message,
+        is_unavailable,
+        controller: None,
+    }
+}
+
+/// The failure a command reports when it needs an open note and has none.
+fn no_note() -> CommandFailure {
+    failure("no note is open".to_owned(), false)
+}
+
+/// The open document a note command acts on.
+fn open_document(
+    document: Option<mneme_core::RecordId>,
+) -> Result<mneme_core::RecordId, CommandFailure> {
+    document.ok_or_else(no_note)
+}
+
+/// Report a failed save with its reconciliation hint and the controller state
+/// the failure left behind.
+fn save_failure(
+    controller: mneme_desktop::model::WorkspaceController,
+    error: &mneme_desktop::model::UiError,
+) -> CommandFailure {
+    CommandFailure {
+        message: save_failure_message(controller.state(), error),
+        is_unavailable: controller.state().unavailable.is_some(),
+        controller: Some(Box::new(controller)),
+    }
+}
+
+/// Report a failed document command and the controller state it left behind.
+fn command_failure(
+    controller: mneme_desktop::model::WorkspaceController,
+    error: &mneme_desktop::model::UiError,
+) -> CommandFailure {
+    CommandFailure {
+        message: error.to_string(),
+        is_unavailable: controller.state().unavailable.is_some(),
+        controller: Some(Box::new(controller)),
+    }
+}
+
+/// Describe a changed controller as the outcome of a commit.
+fn changed(
+    controller: mneme_desktop::model::WorkspaceController,
+    message: String,
+    effect: CommitEffect,
+) -> CommandOutcome {
+    let selection = capture_selection_from(&controller);
+    CommandOutcome::Document(Box::new(DocumentCommand {
+        controller,
+        selection,
+        message,
+        effect,
+    }))
+}
+
+/// Describe one applied commit outcome.
+fn commit_outcome(
+    controller: mneme_desktop::model::WorkspaceController,
+    outcome: mneme_desktop::model::UiOutcome,
+    effect: CommitEffect,
+) -> CommandOutcome {
+    changed(
+        controller,
+        format!(
+            "{} at revision {} generation {}",
+            outcome.status, outcome.revision, outcome.generation
+        ),
+        effect,
+    )
+}
+
+/// Commit the recoverable draft.
+fn save_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+) -> Result<CommandOutcome, CommandFailure> {
+    match controller.apply(mneme_desktop::model::UiIntent::SaveDraft) {
+        Ok(Some(outcome)) => Ok(changed(
+            controller,
+            format!(
+                "committed revision {} generation {}; publication {}",
+                outcome.revision, outcome.generation, outcome.publication
+            ),
+            CommitEffect::Keep,
+        )),
+        Ok(None) => Err(failure("save returned no outcome".to_owned(), false)),
+        Err(error) => Err(save_failure(controller, &error)),
+    }
+}
+
+/// Why the open document is reloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RefreshCause {
+    /// The user asked for it.
+    Requested,
+    /// Revalidation found a newer revision or erasure generation.
+    Changed,
+}
+
+impl RefreshCause {
+    /// The outcome message a completed refresh reports.
+    fn report(self) -> &'static str {
+        match self {
+            RefreshCause::Requested => "refreshed canonical state",
+            RefreshCause::Changed => "refreshed after revision/erasure policy change",
+        }
+    }
+}
+
+/// Reload the open document from the committed state.
+fn refresh_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+    cause: RefreshCause,
+) -> Result<CommandOutcome, CommandFailure> {
+    match controller.apply(mneme_desktop::model::UiIntent::Refresh) {
+        Ok(_) => Ok(changed(
+            controller,
+            cause.report().to_owned(),
+            CommitEffect::Reload,
+        )),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Drop the recoverable draft.
+fn discard_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+) -> Result<CommandOutcome, CommandFailure> {
+    match controller.apply(mneme_desktop::model::UiIntent::DiscardDraft) {
+        Ok(_) => Ok(changed(
+            controller,
+            "draft discarded".to_owned(),
+            CommitEffect::Draft,
+        )),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Move the draft's base onto the current committed revision.
+fn rebase_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+) -> Result<CommandOutcome, CommandFailure> {
+    match controller.apply(mneme_desktop::model::UiIntent::RebaseDraft) {
+        Ok(_) => Ok(changed(
+            controller,
+            "draft rebased on the current committed revision".to_owned(),
+            CommitEffect::Draft,
+        )),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Commit the draft as a new note.
+fn copy_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+) -> Result<CommandOutcome, CommandFailure> {
+    match controller.save_draft_as_copy() {
+        Ok(document) => Ok(changed(
+            controller,
+            format!("draft committed as a new note {document}"),
+            CommitEffect::Draft,
+        )),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Commit one property through its typed control.
+fn property_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+    selection: mneme_desktop::model::Selection,
+    name: String,
+    value: mneme_core::Value,
+) -> Result<CommandOutcome, CommandFailure> {
+    let intent = mneme_desktop::model::UiIntent::EditProperty {
+        selection,
+        name,
+        value,
+    };
+    match controller.apply(intent) {
+        Ok(Some(outcome)) => Ok(commit_outcome(controller, outcome, CommitEffect::Property)),
+        Ok(None) => Err(failure(
+            "property edit returned no outcome".to_owned(),
+            false,
+        )),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Change or clear the document's bound entity.
+fn binding_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+    selection: mneme_desktop::model::Selection,
+    entity: Option<mneme_core::RecordId>,
+) -> Result<CommandOutcome, CommandFailure> {
+    let intent = mneme_desktop::model::UiIntent::ChangeBinding { selection, entity };
+    match controller.apply(intent) {
+        Ok(Some(outcome)) => Ok(changed(
+            controller,
+            format!("binding cleared at revision {}", outcome.revision),
+            CommitEffect::Keep,
+        )),
+        Ok(None) => Err(failure("binding returned no outcome".to_owned(), false)),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Commit one authored table cell.
+fn cell_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+    page: Box<mneme_desktop::model::TablePage>,
+    row: mneme_core::RecordId,
+    column: String,
+    value: mneme_core::Value,
+) -> Result<CommandOutcome, CommandFailure> {
+    match controller.edit_table_cell(&page, row, &column, value) {
+        Ok(outcome) => Ok(commit_outcome(controller, outcome, CommitEffect::Keep)),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Decide one proposal through its inspector.
+fn proposal_command(
+    mut controller: mneme_desktop::model::WorkspaceController,
+    inspector: Box<mneme_desktop::model::ClaimInspector>,
+    rationale: String,
+    decision: ProposalDecision,
+) -> Result<CommandOutcome, CommandFailure> {
+    let result = match decision {
+        ProposalDecision::Accept => controller.accept_proposal(&inspector, &rationale),
+        ProposalDecision::Reject => controller.reject_proposal(&inspector, &rationale),
+    };
+    match result {
+        Ok(outcome) => Ok(commit_outcome(controller, outcome, CommitEffect::Keep)),
+        Err(error) => Err(command_failure(controller, &error)),
+    }
+}
+
+/// Run one command over the open document's controller.
+fn run_document_command(
+    controller: mneme_desktop::model::WorkspaceController,
+    instruction: DocumentInstruction,
+) -> Result<CommandOutcome, CommandFailure> {
+    match instruction {
+        DocumentInstruction::SaveDraft => save_command(controller),
+        DocumentInstruction::Refresh(cause) => refresh_command(controller, cause),
+        DocumentInstruction::DiscardDraft => discard_command(controller),
+        DocumentInstruction::RebaseDraft => rebase_command(controller),
+        DocumentInstruction::SaveAsCopy => copy_command(controller),
+        DocumentInstruction::EditProperty {
+            selection,
+            name,
+            value,
+        } => property_command(controller, selection, name, value),
+        DocumentInstruction::ChangeBinding { selection, entity } => {
+            binding_command(controller, selection, entity)
+        }
+        DocumentInstruction::EditTableCell {
+            page,
+            row,
+            column,
+            value,
+        } => cell_command(controller, page, row, column, value),
+        DocumentInstruction::DecideProposal {
+            inspector,
+            rationale,
+            decision,
+        } => proposal_command(controller, inspector, rationale, decision),
+    }
+}
+
+/// Create one note and announce it.
+fn create_command(
+    vault: &mneme_desktop::notes::Vault,
+    title: &str,
+) -> Result<CommandOutcome, CommandFailure> {
+    match vault.create_note(title) {
+        Ok(document) => Ok(CommandOutcome::Opened {
+            document,
+            announcement: NoteAnnouncement {
+                message: Some(format!("created note \"{title}\"")),
+                settings: None,
+                suffix: None,
+                is_focus_requested: true,
+            },
+        }),
+        Err(error) => Err(failure(error.to_string(), false)),
+    }
+}
+
+/// Announce one renamed, archived or restored note.
+fn move_command(
+    document: mneme_core::RecordId,
+    label: &'static str,
+    result: Result<mneme_desktop::notes::NoteChange, mneme_desktop::model::UiError>,
+) -> Result<CommandOutcome, CommandFailure> {
+    match result {
+        Ok(change) => Ok(CommandOutcome::Opened {
+            document,
+            announcement: NoteAnnouncement {
+                message: Some(format!(
+                    "note {label} · {} · revision {}",
+                    change.path, change.revision
+                )),
+                settings: Some(format!("{} · {}", change.title, change.path)),
+                suffix: None,
+                is_focus_requested: true,
+            },
+        }),
+        Err(error) => Err(failure(error.to_string(), false)),
+    }
+}
+
+/// Run one note-list command through the vault.
+fn run_note_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: Option<mneme_core::RecordId>,
+    instruction: NoteInstruction,
+) -> Result<CommandOutcome, CommandFailure> {
+    match instruction {
+        NoteInstruction::Create { title } => create_command(vault, &title),
+        NoteInstruction::Rename { title, path } => {
+            let document = open_document(document)?;
+            move_command(
+                document,
+                "renamed",
+                vault.rename_note(document, &title, &path),
+            )
+        }
+        NoteInstruction::Archive => {
+            let document = open_document(document)?;
+            move_command(document, "archived", vault.archive_note(document))
+        }
+        NoteInstruction::Restore => {
+            let document = open_document(document)?;
+            move_command(document, "restored", vault.restore_note(document))
+        }
+    }
+}
+
+/// Run one command. This opens workspace handles and commits, so it never runs
+/// on the UI thread.
+pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
+    let label = request.instruction.label();
+    let subject = request.document;
+    let generation = request.generation;
+    let instruction = request.instruction;
+    let outcome = match instruction {
+        CommandInstruction::Document(instruction) => match request.controller.take() {
+            Some(controller) => run_document_command(controller, instruction),
+            None => Err(no_note()),
+        },
+        CommandInstruction::Note(instruction) => {
+            run_note_command(&request.vault, subject, instruction)
+        }
+    };
+    CommandResult {
+        generation,
+        subject,
+        label,
+        outcome,
+    }
+}
+
+/// Dispatch one command, in the background or inline.
+pub(super) fn begin_command(
+    state: &mut State,
+    instruction: CommandInstruction,
+) -> iced::Task<Message> {
+    if let Some(running) = state.work.command.instruction.as_ref() {
+        state.message = format!(
+            "a command is already running ({}); it must finish before another starts",
+            running.label()
+        );
+        return iced::Task::none();
+    }
+    let Some(vault) = state.vault.clone() else {
+        state.message = "no workspace is open".to_owned();
+        return iced::Task::none();
+    };
+    let document = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let is_document = matches!(instruction, CommandInstruction::Document(_));
+    let controller = if is_document {
+        state.controller.clone()
+    } else {
+        None
+    };
+    if is_document && controller.is_none() {
+        state.message = "no note is open".to_owned();
+        return iced::Task::none();
+    }
+    let label = instruction.label();
+    state.work.command.instruction = Some(instruction.clone());
+    state.work.command.generation = state.work.command.generation.saturating_add(1);
+    let generation = state.work.command.generation;
+    state.work.command.edit_mark = state.edit_sequence;
+    state.work.command.status = format!("{label} …");
+    let request = CommandRequest {
+        generation,
+        document,
+        controller,
+        vault,
+        instruction,
+    };
+    match state.work.dispatch {
+        LoadDispatch::Inline => {
+            let result = run_command(request);
+            apply_command(state, result)
+        }
+        LoadDispatch::Background => {
+            iced::Task::perform(async move { run_command(request) }, |result| {
+                Message::CommandFinished {
+                    result: Delivery::new(result),
+                }
+            })
+        }
+    }
+}
+
+/// Whether another note was opened since the command was dispatched.
+fn has_moved_note(state: &State, subject: Option<mneme_core::RecordId>) -> bool {
+    let Some(subject) = subject else {
+        return false;
+    };
+    !state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == subject)
+}
+
+/// Keep text typed while a command ran as a draft over the new revision.
+///
+/// The decision is the edit counter, not a text comparison: text typed and
+/// typed back to the same bytes is still the user's edit (DesktopAudit-11).
+fn keep_typed_edit(state: &mut State, edit_mark: u64) {
+    if state.edit_sequence == edit_mark {
+        let Some(controller) = state.controller.as_ref() else {
+            return;
+        };
+        let draft = controller.draft_source().to_owned();
+        replace_editor_text(&mut state.editor, &draft);
+        return;
+    }
+    // Persisting the edited note's own draft is the one storage write the UI
+    // thread keeps: it is bounded by that note, not by workspace size.
+    let text = state.editor.text();
+    let outcome = state
+        .controller
+        .as_mut()
+        .map(|controller| controller.set_draft(text.as_str()));
+    match outcome {
+        Some(Ok(())) => {}
+        Some(Err(error)) => {
+            state.message = format!("the text typed during the command was not kept: {error}");
+        }
+        None => {}
+    }
+}
+
+/// Apply the form changes a completed document command leaves in the shell.
+fn apply_effect(
+    state: &mut State,
+    effect: CommitEffect,
+    selection: &Result<mneme_desktop::model::Selection, String>,
+) {
+    match effect {
+        CommitEffect::Keep => {}
+        CommitEffect::Property => {
+            state.property_dirty = false;
+            state.property_stale = false;
+            if let Ok(selection) = selection {
+                state.property_selection = Some(selection.clone());
+            }
+        }
+        CommitEffect::Draft => state.load_property_form_from(selection.clone()),
+        CommitEffect::Reload => apply_reloaded_form(state, selection.clone()),
+    }
+}
+
+/// Report a command result that belongs to a note the window left.
+fn report_other_note(
+    state: &mut State,
+    label: &str,
+    subject: Option<mneme_core::RecordId>,
+    failure: Option<&str>,
+) {
+    let subject = subject
+        .map(|document| document.to_hex())
+        .unwrap_or_else(|| "another note".to_owned());
+    state.message = match failure {
+        Some(error) => format!(
+            "{label} failed for {subject}, which is no longer open: {error}; the open note was not changed"
+        ),
+        None => format!(
+            "{label} finished for {subject}, which is no longer open; the open note was not changed"
+        ),
+    };
+}
+
+/// The form and report a reloaded document leaves in the shell.
+fn apply_reloaded_form(
+    state: &mut State,
+    selection: Result<mneme_desktop::model::Selection, String>,
+) {
+    if state.property_dirty {
+        // The form holds text the user typed; reloading it would silently
+        // replace that input, so keep it and mark the form stale instead
+        // (DesktopAudit-2, DesktopAudit-4).
+        state.property_stale = true;
+        state.settings_message =
+            "the document changed while the property form was edited; review it and reopen the note before committing"
+                .to_owned();
+        return;
+    }
+    state.property_stale = false;
+    state.load_property_form_from(selection);
+}
+
+/// Apply the controller a successful document command returned and report its
+/// outcome in `panel`.
+fn apply_document_command(
+    state: &mut State,
+    command: DocumentCommand,
+    panel: Panel,
+) -> iced::Task<Message> {
+    let DocumentCommand {
+        controller,
+        selection,
+        message,
+        effect,
+    } = command;
+    let edit_mark = state.work.command.edit_mark;
+    adopt_controller(state, controller);
+    apply_effect(state, effect, &selection);
+    report(state, panel, message);
+    keep_typed_edit(state, edit_mark);
+    refresh_after_mutation(state)
+}
+
+/// Clear the new-note field when it still holds the title that was created.
+///
+/// Text typed into the field while the command ran is the next title and
+/// stays.
+fn clear_created_title(state: &mut State, finished: Option<&CommandInstruction>) {
+    let Some(CommandInstruction::Note(NoteInstruction::Create { title })) = finished else {
+        return;
+    };
+    if state.new_note_title.trim() == title.as_str() {
+        state.new_note_title.clear();
+    }
+}
+
+/// Apply the state a failed document command left behind.
+///
+/// `finished` is the command that failed. A failed refresh means the current
+/// state could not be established, so nothing derived from the earlier state
+/// may stay on screen; the note itself stays unless it became unavailable.
+///
+/// Returns whether the panels must be read again: the command failed, but its
+/// controller reached another erasure generation and the cleared panes can be
+/// rebuilt from it.
+fn apply_failure_state(
+    state: &mut State,
+    failure: &mut CommandFailure,
+    finished: Option<&CommandInstruction>,
+) -> bool {
+    let is_generation_changed = match failure.controller.take() {
+        Some(controller) => adopt_controller(state, *controller),
+        None => false,
+    };
+    let is_refresh = matches!(
+        finished,
+        Some(CommandInstruction::Document(DocumentInstruction::Refresh(
+            _
+        )))
+    );
+    if failure.is_unavailable {
+        // The open note became suppressed: its source, and every panel derived
+        // from it, may not stay on screen.
+        state.editor = iced::widget::text_editor::Content::new();
+    } else {
+        // The failure kept the recoverable draft; the user's own typing since
+        // the command started still wins over it.
+        let edit_mark = state.work.command.edit_mark;
+        keep_typed_edit(state, edit_mark);
+    }
+    if is_refresh {
+        invalidate_content_caches(state, "refresh failed");
+        return false;
+    }
+    if failure.is_unavailable {
+        invalidate_content_caches(state, "the open note became unavailable");
+        return false;
+    }
+    is_generation_changed
+}
+
+/// Apply one completed command, unless a newer command superseded it.
+pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::Task<Message> {
+    let finished = state.work.command.instruction.take();
+    state.work.command.status.clear();
+    if result.generation != state.work.command.generation {
+        state.message = format!(
+            "{} finished after a newer command; its result was discarded",
+            result.label
+        );
+        return iced::Task::none();
+    }
+    let has_moved_note = has_moved_note(state, result.subject);
+    let label = result.label;
+    let subject = result.subject;
+    let panel = finished
+        .as_ref()
+        .map_or(Panel::Header, CommandInstruction::panel);
+    match result.outcome {
+        Ok(CommandOutcome::Document(command)) => {
+            if has_moved_note {
+                report_other_note(state, label, subject, None);
+                return iced::Task::none();
+            }
+            apply_document_command(state, *command, panel)
+        }
+        Ok(CommandOutcome::Opened {
+            document,
+            announcement,
+        }) => {
+            if has_moved_note {
+                report_other_note(state, label, subject, None);
+                return iced::Task::none();
+            }
+            clear_created_title(state, finished.as_ref());
+            let load = begin_note_load(state, document, announcement);
+            let notes = reads::begin_read(state, reads::ReadKind::Notes, "", None);
+            iced::Task::batch([load, notes])
+        }
+        Err(mut error) => {
+            if has_moved_note {
+                report_other_note(state, label, subject, Some(error.message.as_str()));
+                return iced::Task::none();
+            }
+            let is_reload = apply_failure_state(state, &mut error, finished.as_ref());
+            report(state, panel, error.message);
+            if is_reload {
+                return refresh_after_mutation(state);
+            }
+            iced::Task::none()
+        }
+    }
+}

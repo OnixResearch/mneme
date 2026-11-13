@@ -609,21 +609,25 @@ fn empty_note_content(state: &State) -> iced::Element<'_, Message> {
 
 fn footer(state: &State) -> String {
     // The outcome-and-focus status is exactly the text this footer rendered
-    // before a load could be in progress; the progress status is only a prefix
-    // while a read is running.
+    // before work could be in progress; the progress statuses are only prefixes
+    // while a command or a read runs.
     let status = match (state.message.is_empty(), state.focus_status.is_empty()) {
         (true, true) => String::new(),
         (true, false) => state.focus_status.clone(),
         (false, true) => state.message.clone(),
         (false, false) => format!("{} · {}", state.message, state.focus_status),
     };
-    if state.load_status.is_empty() {
-        return status;
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if !state.work.command.status.is_empty() {
+        parts.push(state.work.command.status.clone());
     }
-    if status.is_empty() {
-        return state.load_status.clone();
+    if !state.work.load_status.is_empty() {
+        parts.push(state.work.load_status.clone());
     }
-    format!("{} · {status}", state.load_status)
+    if !status.is_empty() {
+        parts.push(status);
+    }
+    parts.join(" · ")
 }
 
 fn tab_button(
