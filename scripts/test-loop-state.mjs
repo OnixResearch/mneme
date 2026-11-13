@@ -47,6 +47,20 @@ async function fixture(t, { implemented = true } = {}) {
     if (implemented) await put(`openspec/specs/${change.capability}/spec.md`, spec);
   }
   await put('docs/plan.json', JSON.stringify(plan));
+  // The acceptance manifest the controller pins: every product capability with
+  // at least one required suite and the cases that suite must hold. Entries
+  // marked `kind: "tooling"` carry none.
+  const productChanges = plan.changes.filter((change) => change.kind !== 'tooling');
+  await put('acceptance/required-capabilities.json', JSON.stringify({
+    format: 'mneme.required-capabilities',
+    version: 1,
+    capabilities: productChanges.map((change) => {
+      const suite = `${change.capability}-suite`;
+      return {
+        capability: change.capability, change: change.id, suites: [suite], cases: { [suite]: ['fixture-case'] },
+      };
+    }),
+  }));
   await put('.gitignore', 'ignored-source.rs\n');
   await put('src/lib.rs', 'pub fn answer() -> u32 { 42 }\n');
   await put('Cargo.toml', '[package]\nname = "loop-fixture"\nversion = "0.1.0"\nedition = "2024"\n');
@@ -70,7 +84,7 @@ console.log('Synthetic gate: ' + command);
 if (command === process.env.MNEME_TEST_MUTATE) fs.writeFileSync(path.join(process.cwd(), 'source-added-during-verification.rs'), '// new source\\n');
 if (command === process.env.MNEME_TEST_FAIL) process.exit(Number(process.env.MNEME_TEST_EXIT || 101));
 `;
-  for (const name of ['npm', 'cargo', 'just', 'nix']) {
+  for (const name of ['npm', 'cargo', 'just', 'nix', 'node']) {
     await writeFile(path.join(bin, name), fakeTool, { mode: 0o755 });
   }
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, MNEME_TEST_LOG: calls };
@@ -126,14 +140,16 @@ test('all gates run in order, and source changes invalidate successful evidence'
   expectExit(f.run(['stop']), 0);
   const state = await f.getState();
   assert.equal(state.status, 'complete');
-  assert.equal(state.verification.gates.length, 8);
+  assert.equal(state.verification.gates.length, 9);
   assert.deepEqual(state.verification.gates.map((gate) => gate.id), [
-    'specifications', 'format', 'clippy', 'tests', 'doctests', 'acceptance', 'nix-package', 'nix-checks',
+    'specifications', 'format', 'clippy', 'tests', 'doctests', 'kernel-proofs', 'acceptance',
+    'nix-package', 'nix-checks',
   ]);
   const calls = (await readFile(f.calls, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
   assert.deepEqual(calls, state.verification.gates.map((gate) => gate.argv));
   await f.put('target/debug/build-output', 'generated\n');
   await f.put('node_modules/package/generated', 'generated\n');
+  await f.put('proofs/kernel/.lake/build/lib/generated.olean', 'generated\n');
   await f.put('.runtime/acceptance/report.json', '{"generated":true}\n');
   await f.put('.local/acceptance/screenshot.png', 'generated image bytes\n');
   await f.put('docs/implementation-progress.md', 'New handoff notes\n');
@@ -161,6 +177,7 @@ test('all gates run in order, and source changes invalidate successful evidence'
 
 for (const command of [
   'cargo clippy --locked --workspace --all-targets --all-features -- -D warnings',
+  'node scripts/verify-kernel-proofs.mjs',
   'nix build --no-link .#default',
 ]) {
   test(`failed gate is pending, preserving its original exit code: ${command}`, async (t) => {
@@ -216,4 +233,124 @@ test('dropping planned scope or leaving unchecked archived tasks cannot complete
   const unchecked = f.run(['verify']);
   expectExit(unchecked, 1);
   assert.match(unchecked.stderr, /no unchecked tasks/);
+});
+
+test('the acceptance manifest must require every product capability with suites', async (t) => {
+  const f = await fixture(t);
+  const manifestPath = 'acceptance/required-capabilities.json';
+  const original = JSON.parse(await readFile(path.join(f.root, manifestPath), 'utf8'));
+  const save = (value) => f.put(manifestPath, JSON.stringify(value));
+  const removed = structuredClone(original);
+  const dropped = removed.capabilities.pop();
+  await save(removed);
+  const missing = f.run(['verify']);
+  expectExit(missing, 1);
+  assert.match(missing.stderr, new RegExp(`Acceptance manifest is missing required capability: ${dropped.capability}`));
+  const empty = structuredClone(original);
+  empty.capabilities[0].suites = [];
+  await save(empty);
+  const vacuous = f.run(['verify']);
+  expectExit(vacuous, 1);
+  assert.match(vacuous.stderr, /must require at least one suite/);
+  const unowned = structuredClone(original);
+  unowned.capabilities.push({
+    capability: 'not-planned', change: 'add-not-planned', suites: ['synthetic'], cases: { synthetic: ['synthetic-case'] },
+  });
+  await save(unowned);
+  const extra = f.run(['verify']);
+  expectExit(extra, 1);
+  assert.match(extra.stderr, /Acceptance manifest lists a capability outside the plan: not-planned/);
+  await rm(path.join(f.root, manifestPath));
+  const absent = f.run(['verify']);
+  expectExit(absent, 1);
+  assert.match(absent.stderr, /Cannot read acceptance\/required-capabilities\.json/);
+  await save(original);
+  expectExit(f.run(['verify']), 0);
+});
+
+test('the acceptance manifest must declare the cases of every required suite', async (t) => {
+  const f = await fixture(t);
+  const manifestPath = 'acceptance/required-capabilities.json';
+  const original = JSON.parse(await readFile(path.join(f.root, manifestPath), 'utf8'));
+  const save = (value) => f.put(manifestPath, JSON.stringify(value));
+  const capability = original.capabilities[0].capability;
+  const suite = original.capabilities[0].suites[0];
+  const withoutMember = structuredClone(original);
+  delete withoutMember.capabilities[0].cases;
+  await save(withoutMember);
+  const undeclared = f.run(['verify']);
+  expectExit(undeclared, 1);
+  assert.match(undeclared.stderr, new RegExp(`${capability} must declare the cases of every required suite`));
+  const missingSuite = structuredClone(original);
+  delete missingSuite.capabilities[0].cases[suite];
+  await save(missingSuite);
+  const incomplete = f.run(['verify']);
+  expectExit(incomplete, 1);
+  assert.match(incomplete.stderr, new RegExp(`${capability} must declare the cases of suite ${suite}`));
+  const extraSuite = structuredClone(original);
+  extraSuite.capabilities[0].cases['unlisted-suite'] = ['some-case'];
+  await save(extraSuite);
+  const unlisted = f.run(['verify']);
+  expectExit(unlisted, 1);
+  assert.match(unlisted.stderr, new RegExp(`${capability} declares cases for unlisted suite unlisted-suite`));
+  const emptyList = structuredClone(original);
+  emptyList.capabilities[0].cases[suite] = [];
+  await save(emptyList);
+  const vacuous = f.run(['verify']);
+  expectExit(vacuous, 1);
+  assert.match(vacuous.stderr, new RegExp(`${capability} suite ${suite} must declare at least one non-empty case identifier`));
+  const repeated = structuredClone(original);
+  repeated.capabilities[0].cases[suite] = ['case-identifier', 'case-identifier'];
+  await save(repeated);
+  const duplicated = f.run(['verify']);
+  expectExit(duplicated, 1);
+  assert.match(duplicated.stderr, new RegExp(`${capability} suite ${suite} repeats a case identifier`));
+  await save(original);
+  expectExit(f.run(['verify']), 0);
+});
+
+test('vendored Rats must match the pinned revision and stay clean', async (t) => {
+  const f = await fixture(t);
+  const rats = path.join(f.root, 'vendor/rats');
+  await mkdir(path.join(rats, 'ratcore/src'), { recursive: true });
+  await writeFile(path.join(rats, 'ratcore/Cargo.toml'), '[package]\nname = "ratcore"\nversion = "0.1.0"\nedition = "2024"\n');
+  await writeFile(path.join(rats, 'ratcore/src/lib.rs'), 'pub fn answer() -> u32 { 1 }\n');
+  const git = (...args) => {
+    const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
+      cwd: rats, encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '--quiet');
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'pinned');
+  const revision = git('rev-parse', 'HEAD');
+  await f.put('crates/mneme-desktop/Cargo.toml', '[package]\nname = "mneme-desktop"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\nratcore = { path = "../../vendor/rats/ratcore" }\n');
+  await f.put('flake.nix', `{ outputs = _: { ratsSrc = builtins.fetchTree { type = "git"; rev = "${revision}"; }; }; }\n`);
+  expectExit(f.run(['verify']), 0);
+  await writeFile(path.join(rats, 'ratcore/src/lib.rs'), 'pub fn answer() -> u32 { 2 }\n');
+  const dirty = f.run(['stop']);
+  expectExit(dirty, 1);
+  assert.match(dirty.stdout, /uncommitted changes in the crates Mneme consumes/);
+  git('commit', '--quiet', '-a', '-m', 'unpinned');
+  const drifted = f.run(['stop']);
+  expectExit(drifted, 1);
+  assert.match(drifted.stdout, /differs from the pinned Rats revision/);
+  expectExit(f.run(['verify']), 1);
+});
+
+test('the format gate names every workspace member instead of following vendor/rats', async (t) => {
+  const f = await fixture(t);
+  expectExit(f.run(['verify']), 0);
+  const state = await f.getState();
+  const format = state.verification.gates.find((gate) => gate.id === 'format');
+  const members = [...(await readFile(path.join(project, 'Cargo.toml'), 'utf8'))
+    .matchAll(/^\s*"(crates\/[^"]+)"\s*,?\s*$/gm)].map((match) => match[1].split('/').pop());
+  assert.ok(members.length >= 14, `workspace members: ${members.join(',')}`);
+  assert.ok(!format.argv.includes('--all'), 'the format gate must not use --all');
+  const scoped = format.argv.filter((_, index) => format.argv[index - 1] === '-p');
+  assert.deepEqual(scoped.sort(), [...members].sort());
+  const justfile = await readFile(path.join(project, 'justfile'), 'utf8');
+  for (const member of members) assert.match(justfile, new RegExp(`-p ${member}\\b`));
 });

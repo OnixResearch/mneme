@@ -187,3 +187,116 @@ test('generated build directories are excluded without ignoring source links', a
   await f.write('docs/source.md', '[Source link](missing-file.md)\n');
   fails(f.run(), /docs\/source\.md: missing local link missing-file\.md/);
 });
+
+test('a change may archive deltas for several capabilities', async (t) => {
+  const f = await fixture(t);
+  const second = 'second';
+  const secondSpec = '# Second\n\n### Requirement: Second behavior\n\nThe system SHALL behave.\n\n#### Scenario: Behavior holds\n\n- **WHEN** checked\n- **THEN** it holds\n';
+  await f.write(`${activePath}/specs/${second}/spec.md`, secondSpec);
+  await f.archive();
+  await f.write(`openspec/specs/${second}/spec.md`, secondSpec);
+  succeeds(f.run());
+  await f.write(`openspec/specs/${second}/spec.md`, '# Second\n\n### Requirement: Different behavior\n\n#### Scenario: Different\n');
+  fails(f.run(), /openspec\/specs\/second\/spec\.md: missing archived requirement Second behavior/);
+  await f.write(`openspec/specs/${second}/spec.md`, secondSpec);
+  await rm(path.join(f.root, `${archivePath}/specs/${capability}/spec.md`));
+  fails(f.run(), new RegExp(`missing specs/${capability}/spec\\.md`));
+});
+
+test('an archived REMOVED section retires an earlier archived requirement', async (t) => {
+  const f = await fixture(t);
+  const second = 'second';
+  const secondSpec = '# Second\n\n### Requirement: Second behavior\n\nThe system SHALL behave.\n\n#### Scenario: Behavior holds\n\n- **WHEN** checked\n- **THEN** it holds\n';
+  const successor = '# Second\n\n### Requirement: Later behavior\n\nThe system SHALL behave later.\n\n#### Scenario: Later holds\n\n- **WHEN** checked\n- **THEN** it holds\n';
+  await f.write(`${activePath}/specs/${second}/spec.md`, secondSpec);
+  await f.archive();
+  // The baseline dropped the requirement without any archived delta retiring it.
+  await f.write(`openspec/specs/${second}/spec.md`, successor);
+  fails(f.run(), /openspec\/specs\/second\/spec\.md: missing archived requirement Second behavior/);
+  // An archived delta that removes it makes the baseline consistent again.
+  await f.write(
+    `openspec/changes/archive/2026-01-02-retire-second/specs/${second}/spec.md`,
+    '# Second\n\n## REMOVED Requirements\n\n### Requirement: Second behavior\n\n**Reason**: superseded.\n\n**Migration**: use Later behavior.\n',
+  );
+  succeeds(f.run());
+});
+
+test('status prose must agree with the plan state', async (t) => {
+  const f = await fixture(t);
+  await f.archive();
+  await f.write('README.md', 'Status: the other capabilities remain open.\n');
+  fails(f.run(), /README\.md: status prose contradicts docs\/plan\.json \(state complete\)/);
+  await f.write('README.md', 'Status: all 1 planned capabilities are complete.\n');
+  succeeds(f.run());
+  await f.write('README.md', 'Status: all one planned capabilities are complete.\n');
+  succeeds(f.run());
+  await f.write('README.md', 'Status: all two planned capabilities are complete.\n');
+  fails(f.run(), /claims two planned capabilities but docs\/plan\.json has 1 product capability/);
+  await f.write('README.md', 'Status: implemented.\n');
+  await f.write('openspec/specs/README.md', 'The other seven capabilities are active proposals.\n');
+  fails(f.run(), /openspec\/specs\/README\.md: status prose contradicts docs\/plan\.json/);
+  await f.write('openspec/specs/README.md', 'Every implemented capability has a baseline.\n');
+  await f.write('openspec/config.yaml', 'context: |\n  UI capabilities remain active and unimplemented.\n');
+  fails(f.run(), /openspec\/config\.yaml: status prose contradicts docs\/plan\.json/);
+  await f.write('openspec/config.yaml', 'context: |\n  All behavior is specified.\n');
+  succeeds(f.run());
+});
+
+test('pending plans reject status prose that claims completion', async (t) => {
+  const f = await fixture(t);
+  await f.write('AGENTS.md', 'All 1 planned capabilities are complete.\n');
+  fails(f.run(), /AGENTS\.md: status prose claims every capability is implemented while docs\/plan\.json is proposal-only/);
+  await f.write('AGENTS.md', 'The remaining capabilities remain open.\n');
+  succeeds(f.run());
+});
+
+test('in-progress changes with an active directory and no archive are valid', async (t) => {
+  const f = await fixture(t);
+  f.plan.state = 'active';
+  f.plan.changes[0].status = 'in_progress';
+  await f.savePlan();
+  await f.write(`${activePath}/tasks.md`, '# Tasks\n\n- [x] 1.1 Preserve source\n- [ ] 1.2 Second step\n');
+  succeeds(f.run());
+  await f.write(`${archivePath}/leftover.txt`, 'premature archive');
+  fails(f.run(), /active change already has an archive directory/);
+  await rm(path.join(f.root, archivePath), { recursive: true, force: true });
+  f.plan.changes[0].archivePath = archivePath;
+  await f.savePlan();
+  fails(f.run(), /only implemented changes may have archivePath/);
+});
+
+test('tooling capabilities do not count as planned product capabilities', async (t) => {
+  const f = await fixture(t);
+  const toolingId = 'add-tooling';
+  const toolingCapability = 'tooling-gate';
+  const toolingArchive = `openspec/changes/archive/2026-11-10-${toolingId}`;
+  const toolingSpec = '# Tooling\n\n### Requirement: Tooling gate\n\nThe gate SHALL run.\n\n#### Scenario: Gate runs\n\n- **WHEN** checked\n- **THEN** it runs\n';
+  await f.write(`${toolingArchive}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-10\n');
+  await f.write(`${toolingArchive}/proposal.md`, '# Proposal\n\nCapability: `tooling-gate`.\n');
+  await f.write(`${toolingArchive}/design.md`, '# Design\n\nAssurance tooling.\n');
+  await f.write(`${toolingArchive}/tasks.md`, '# Tasks\n\n- [x] 1.1 Add the gate\n');
+  await f.write(`${toolingArchive}/specs/${toolingCapability}/spec.md`, toolingSpec);
+  await f.write(`openspec/specs/${toolingCapability}/spec.md`, toolingSpec);
+  f.plan.changes.push({
+    id: toolingId, capability: toolingCapability, kind: 'tooling', phase: 1, dependencies: [],
+    status: 'implemented', archivePath: toolingArchive,
+  });
+  await f.archive();
+  await f.write('README.md', 'Status: all 1 planned capabilities are complete.\n');
+  succeeds(f.run());
+  await f.write('README.md', 'Status: all two planned capabilities are complete.\n');
+  fails(f.run(), /claims two planned capabilities but docs\/plan\.json has 1 product capabilit/);
+  await f.write('README.md', 'Status: implemented.\n');
+  f.plan.changes[0].kind = 'product';
+  await f.savePlan();
+  fails(f.run(), /add-example: unsupported kind "product"/);
+});
+
+test('fetched Lake packages and vendored sources are not scanned for links', async (t) => {
+  const f = await fixture(t);
+  await f.write('proofs/kernel/.lake/packages/aeneas/README.md', '[Docs](./doc.html)\n');
+  await f.write('vendor/rats/README.md', '[Docs](./doc.html)\n');
+  succeeds(f.run());
+  await f.write('proofs/kernel/README.md', '[Docs](./doc.html)\n');
+  fails(f.run(), /proofs\/kernel\/README\.md: missing local link \.\/doc\.html/);
+});

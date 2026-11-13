@@ -5,13 +5,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const statePath = 'docs/implementation-state.json';
 const progressPath = 'docs/implementation-progress.md';
+const acceptancePath = 'acceptance/required-capabilities.json';
+const ratsVendorPath = 'vendor/rats';
 const fingerprintAlgorithm = 'sha256-source-v1';
 const expectedCapabilities = {
   'add-preserves-record-model': 'typed-records',
@@ -33,14 +35,29 @@ const expectedCapabilities = {
   'add-octet-lint-gate': 'octet-lint-gate',
   'expand-octet-full-workspace': 'octet-workspace-gate',
   'add-octet-all-lint-ratchet': 'octet-all-lint-ratchet',
+  'add-verified-decision-kernel': 'verified-decision-kernel',
 };
+
+// A plan entry marked `"kind": "tooling"` is repository assurance or lint
+// tooling, not a product capability, so it carries no acceptance suites.
+const toolingChange = (change) => change?.kind === 'tooling';
+
+// Every workspace member, named explicitly. `--all` would follow the `vendor/rats`
+// symlink and format the external Rats checkout, which Nix never sees.
+const workspacePackages = [
+  'mneme-kernel', 'mneme-core', 'mneme-store', 'mneme-memory', 'mneme-consolidation',
+  'mneme-prolog', 'mneme-retention', 'mneme-doc', 'mneme-datalog', 'mneme-recall',
+  'mneme-api', 'mneme-desktop', 'mneme-eval', 'mneme-cli',
+];
+const formatScope = workspacePackages.flatMap((name) => ['-p', name]);
 
 const gates = [
   ['specifications', ['npm', 'run', 'check']],
-  ['format', ['cargo', 'fmt', '--all', '--', '--check']],
+  ['format', ['cargo', 'fmt', ...formatScope, '--', '--check']],
   ['clippy', ['cargo', 'clippy', '--locked', '--workspace', '--all-targets', '--all-features', '--', '-D', 'warnings']],
   ['tests', ['cargo', 'test', '--locked', '--workspace', '--all-targets', '--all-features']],
   ['doctests', ['cargo', 'test', '--locked', '--workspace', '--doc', '--all-features']],
+  ['kernel-proofs', ['node', 'scripts/verify-kernel-proofs.mjs']],
   ['acceptance', ['just', 'acceptance']],
   ['nix-package', ['nix', 'build', '--no-link', '.#default']],
   ['nix-checks', ['nix', 'flake', 'check', '--no-write-lock-file']],
@@ -118,7 +135,8 @@ async function writeState(state) {
 // records are excluded. Git metadata is not application source.
 function excluded(relative, entry) {
   const parts = relative.split('/');
-  if (parts.some((part) => ['.git', 'node_modules', 'target', '.direnv'].includes(part))) return true;
+  // `.lake` holds fetched Lake packages and Lean build output, like `target`.
+  if (parts.some((part) => ['.git', 'node_modules', 'target', '.direnv', '.lake'].includes(part))) return true;
   // Nix supplies the pinned Rats source; the local vendor link is environment.
   if (parts[0] === 'vendor' && parts[1] === 'rats') return true;
   if (['.mneme-loop', '.runtime', '.local', 'coverage', 'playwright-report', 'test-results', 'dist'].includes(parts[0])) return true;
@@ -159,6 +177,67 @@ async function sourceFingerprint() {
   return hash.digest('hex');
 }
 
+function git(cwd, args) {
+  return spawnSync('git', ['-C', cwd, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+}
+
+// The Rats revision the Nix gates build. A `rats` flake input wins when present;
+// this repository currently pins it with `builtins.fetchTree` in flake.nix.
+async function pinnedRatsRevision() {
+  if (await exists('flake.lock')) {
+    let lock;
+    try { lock = JSON.parse(await read('flake.lock')); }
+    catch (error) { return { error: `Cannot read flake.lock: ${error.message}` }; }
+    const inputs = lock.nodes?.[lock.root ?? 'root']?.inputs ?? {};
+    for (const [name, node] of Object.entries(inputs)) {
+      if (!/rats/i.test(name)) continue;
+      const revision = lock.nodes?.[node]?.locked?.rev;
+      if (typeof revision === 'string' && /^[0-9a-f]{40}$/.test(revision)) return { revision };
+    }
+  }
+  if (!await exists('flake.nix')) return { error: 'flake.nix is missing' };
+  const match = (await read('flake.nix')).match(/ratsSrc\s*=\s*builtins\.fetchTree\s*\{[^}]*?\brev\s*=\s*"([0-9a-f]{40})"/s);
+  if (match) return { revision: match[1] };
+  return { error: 'no Rats revision is pinned in flake.lock or flake.nix' };
+}
+
+// The top-level Rats directories Mneme compiles through path dependencies.
+async function ratsConsumedPaths() {
+  const names = new Set();
+  if (!await exists('crates')) return [];
+  for (const entry of await readdir(path.join(root, 'crates'), { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const manifest = `crates/${entry.name}/Cargo.toml`;
+    if (!await exists(manifest)) continue;
+    for (const match of (await read(manifest)).matchAll(/path\s*=\s*"[^"]*vendor\/rats\/([^/"]+)/g)) names.add(match[1]);
+  }
+  return [...names].sort();
+}
+
+// A local vendor/rats checkout is what the local gates compile and format, so
+// completion evidence is only bound to the pinned source when that checkout is
+// the pinned revision and has no local edits in the consumed crates.
+async function vendoredRatsProblem() {
+  if (!await exists(ratsVendorPath)) return null;
+  const pin = await pinnedRatsRevision();
+  if (pin.error) return `${ratsVendorPath} exists but ${pin.error}`;
+  const head = git(ratsVendorPath, ['rev-parse', 'HEAD']);
+  if (head.error || head.status !== 0) return `${ratsVendorPath} is not a readable Git checkout`;
+  const revision = head.stdout.trim();
+  if (revision !== pin.revision) {
+    return `${ratsVendorPath} HEAD ${revision} differs from the pinned Rats revision ${pin.revision}`;
+  }
+  const consumed = await ratsConsumedPaths();
+  if (!consumed.length) return null;
+  const status = git(ratsVendorPath, ['status', '--porcelain', '--untracked-files=all', '--', ...consumed]);
+  if (status.error || status.status !== 0) return `Cannot inspect ${ratsVendorPath} for local changes`;
+  const changes = status.stdout.trim();
+  if (changes) {
+    return `${ratsVendorPath} has uncommitted changes in the crates Mneme consumes: ${changes.split('\n').length} path(s)`;
+  }
+  return null;
+}
+
 async function completionAudit() {
   const errors = [];
   let plan;
@@ -191,6 +270,9 @@ async function completionAudit() {
       errors.push('Plan contains an invalid change ID or capability');
       continue;
     }
+    if (change.kind !== undefined && change.kind !== 'tooling') {
+      errors.push(`${id}: unsupported kind ${JSON.stringify(change.kind)}`);
+    }
     const validArchive = typeof archivePath === 'string'
       && new RegExp(`^openspec/changes/archive/\\d{4}-\\d{2}-\\d{2}-${id}$`).test(archivePath);
     if (change.status !== 'implemented' || !validArchive) {
@@ -220,6 +302,76 @@ async function completionAudit() {
     }
     capabilities.push({ id, capability, archivePath });
   }
+  // `just acceptance` decides completion from this manifest, so the controller
+  // pins it to the plan's product capabilities: dropping a capability or
+  // emptying its suites must not look complete.
+  const productCapabilities = changes
+    .filter((change) => nonempty(change?.id) && nonempty(change?.capability)
+      && !toolingChange(change))
+    .map((change) => [change.id, change.capability]);
+  let required = null;
+  try { required = JSON.parse(await read(acceptancePath)); }
+  catch (error) { errors.push(`Cannot read ${acceptancePath}: ${error.message}`); }
+  if (required != null) {
+    if (required.format !== 'mneme.required-capabilities' || required.version !== 1
+      || !Array.isArray(required.capabilities)) {
+      errors.push(`${acceptancePath} must have format mneme.required-capabilities, version 1 and a capabilities array`);
+    } else {
+      const declared = new Map();
+      for (const entry of required.capabilities) {
+        const capability = entry?.capability;
+        if (typeof capability !== 'string' || !/^[a-z][a-z0-9-]*$/.test(capability)) {
+          errors.push(`${acceptancePath}: invalid capability name`);
+          continue;
+        }
+        if (declared.has(capability)) errors.push(`${acceptancePath}: duplicate capability ${capability}`);
+        declared.set(capability, entry);
+        if (!nonempty(entry.change)) errors.push(`${acceptancePath}: ${capability} must name its change`);
+        const suites = entry.suites;
+        if (!Array.isArray(suites) || suites.length === 0
+          || !suites.every((suite) => typeof suite === 'string' && suite.trim().length > 0)) {
+          errors.push(`${acceptancePath}: ${capability} must require at least one suite`);
+        }
+        // A required suite whose fixture loses a case must fail, so the manifest
+        // has to say which cases each listed suite holds.
+        const declaredCases = entry.cases;
+        if (declaredCases === null || typeof declaredCases !== 'object' || Array.isArray(declaredCases)) {
+          errors.push(`${acceptancePath}: ${capability} must declare the cases of every required suite`);
+        } else {
+          for (const [suite, ids] of Object.entries(declaredCases)) {
+            if (Array.isArray(suites) && !suites.includes(suite)) {
+              errors.push(`${acceptancePath}: ${capability} declares cases for unlisted suite ${suite}`);
+            }
+            if (!Array.isArray(ids) || ids.length === 0
+              || !ids.every((id) => typeof id === 'string' && id.trim().length > 0)) {
+              errors.push(`${acceptancePath}: ${capability} suite ${suite} must declare at least one non-empty case identifier`);
+            } else if (new Set(ids).size !== ids.length) {
+              errors.push(`${acceptancePath}: ${capability} suite ${suite} repeats a case identifier`);
+            }
+          }
+          if (Array.isArray(suites)) {
+            for (const suite of suites) {
+              if (!Object.hasOwn(declaredCases, suite)) {
+                errors.push(`${acceptancePath}: ${capability} must declare the cases of suite ${suite}`);
+              }
+            }
+          }
+        }
+      }
+      for (const [id, capability] of productCapabilities) {
+        const entry = declared.get(capability);
+        if (!entry) errors.push(`Acceptance manifest is missing required capability: ${capability} (${id})`);
+        else if (entry.change !== id) errors.push(`${acceptancePath}: ${capability} must name change ${id}`);
+      }
+      for (const capability of declared.keys()) {
+        if (!productCapabilities.some(([, name]) => name === capability)) {
+          errors.push(`Acceptance manifest lists a capability outside the plan: ${capability}`);
+        }
+      }
+    }
+  }
+  const ratsProblem = await vendoredRatsProblem();
+  if (ratsProblem) errors.push(ratsProblem);
   if (await exists('openspec/changes')) {
     const entries = await readdir(path.join(root, 'openspec/changes'), { withFileTypes: true });
     for (const entry of entries) {

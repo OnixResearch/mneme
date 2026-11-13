@@ -18,7 +18,10 @@ const exists = async (file) => {
 async function walk(dir) {
   const result = [];
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (['.git', 'node_modules', '.runtime', '.local', '.mneme-loop', 'target', '.direnv', 'coverage', 'result'].includes(entry.name)
+    // `.lake` holds Lake-fetched packages and `vendor` the pinned Rats source;
+    // both are external, generated or git-ignored trees, not this repository's
+    // documentation.
+    if (['.git', 'node_modules', '.runtime', '.local', '.mneme-loop', 'target', '.direnv', 'coverage', 'result', '.lake', 'vendor'].includes(entry.name)
       || entry.name.startsWith('result-')) continue;
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) result.push(...await walk(file));
@@ -52,6 +55,35 @@ function headingIds(markdown) {
     ids.add(count ? `${base}-${count}` : base);
   }
   return ids;
+}
+
+// Requirements an archived delta promises must appear in the baseline, except
+// the ones a REMOVED section retires.
+function archivedRequirements(spec) {
+  const requirements = [];
+  let removed = false;
+  for (const line of spec.split(/\r?\n/)) {
+    const section = line.match(/^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$/i);
+    if (section) { removed = section[1].toUpperCase() === 'REMOVED'; continue; }
+    if (/^##\s+/.test(line)) { removed = false; continue; }
+    const heading = line.match(/^### Requirement:\s*(.+)$/);
+    if (heading && !removed) requirements.push(heading[1]);
+  }
+  return requirements;
+}
+
+// Requirements a delta retires in its REMOVED section.
+function retiredRequirements(spec) {
+  const requirements = [];
+  let removed = false;
+  for (const line of spec.split(/\r?\n/)) {
+    const section = line.match(/^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$/i);
+    if (section) { removed = section[1].toUpperCase() === 'REMOVED'; continue; }
+    if (/^##\s+/.test(line)) { removed = false; continue; }
+    const heading = line.match(/^### Requirement:\s*(.+)$/);
+    if (heading && removed) requirements.push(heading[1]);
+  }
+  return requirements;
 }
 
 const files = await walk(root);
@@ -100,6 +132,7 @@ if (plan.formatVersion !== 1) fail('docs/plan.json: unsupported formatVersion');
 if (!['proposal-only', 'active', 'complete'].includes(plan.state)) fail('docs/plan.json: unsupported state');
 const changes = new Map();
 const capabilities = new Set();
+const productCapabilities = new Set();
 for (const change of plan.changes) {
   if (changes.has(change.id)) fail(`Duplicate change ID: ${change.id}`);
   if (capabilities.has(change.capability)) fail(`Duplicate capability owner: ${change.capability}`);
@@ -107,6 +140,9 @@ for (const change of plan.changes) {
     fail(`Invalid change or capability name: ${change.id}`);
   }
   if (!Array.isArray(change.dependencies)) fail(`${change.id}: dependencies must be an array`);
+  if (change.kind !== undefined && change.kind !== 'tooling') {
+    fail(`${change.id}: unsupported kind ${JSON.stringify(change.kind)}`);
+  }
   const status = change.status === undefined ? 'planned' : change.status;
   if (!['planned', 'in_progress', 'implemented'].includes(status)) fail(`${change.id}: unsupported status ${status}`);
   if (plan.state === 'proposal-only' && status !== 'planned') {
@@ -117,6 +153,61 @@ for (const change of plan.changes) {
   }
   changes.set(change.id, change);
   capabilities.add(change.capability);
+  // A `"kind": "tooling"` entry is assurance or lint tooling, not a product
+  // capability, so it never counts as planned product scope.
+  if (change.kind !== 'tooling') productCapabilities.add(change.capability);
+}
+
+// Status prose must agree with docs/plan.json: a complete plan cannot be
+// described as work that remains open, a plan with pending changes cannot be
+// described as fully implemented, and a stated count of planned capabilities
+// must be the plan's product capability count.
+const statusFiles = ['README.md', 'AGENTS.md', 'openspec/config.yaml', 'openspec/specs/README.md'];
+const numberWords = new Map([
+  ['zero', 0], ['one', 1], ['two', 2], ['three', 3], ['four', 4], ['five', 5], ['six', 6],
+  ['seven', 7], ['eight', 8], ['nine', 9], ['ten', 10], ['eleven', 11], ['twelve', 12],
+  ['thirteen', 13], ['fourteen', 14], ['fifteen', 15], ['sixteen', 16], ['seventeen', 17],
+  ['eighteen', 18], ['nineteen', 19], ['twenty', 20],
+]);
+const openClaims = [
+  /\b(?:remain|remains|remaining)\s+(?:active|open|unimplemented|incomplete|intended|planned)\b/i,
+  /\bstill\s+(?:active|open|unimplemented|incomplete|intended|planned)\b/i,
+  /\bcapabilit(?:y|ies)\s+(?:are|is|remain|remains)\s+active\b/i,
+  /\bnot\s+yet\s+implemented\b/i,
+  /\b(?:is|are)\s+not\s+implemented\b/i,
+  /\b(?:required\s+)?suites\s+(?:are|remain)\s+(?:absent|missing)\b/i,
+];
+// A stated total of planned capabilities must be the plan's product count, and
+// only a complete plan may call that scope complete.
+const allCompleteClaim = /\ball\s+([a-z]+|\d+)\s+(?:planned\s+|product\s+)?capabilities\s+(?:are|is)\s+(?:complete|implemented)\b/i;
+const excerpt = (text, match) => text
+  .slice(Math.max(0, match.index - 40), match.index + match[0].length + 40)
+  .replace(/\s+/g, ' ').trim();
+for (const file of statusFiles) {
+  if (!await exists(path.join(root, file))) continue;
+  const text = await read(file);
+  const prose = file.endsWith('.md') ? withoutFences(text) : text;
+  if (plan.state === 'complete') {
+    const reported = [];
+    for (const claim of openClaims) {
+      for (const match of prose.matchAll(new RegExp(claim.source, `${claim.flags}g`))) {
+        // Overlapping patterns describe one sentence; report it once.
+        if (reported.some((index) => Math.abs(index - match.index) <= 40)) continue;
+        reported.push(match.index);
+        fail(`${file}: status prose contradicts docs/plan.json (state complete): "${excerpt(prose, match)}"`);
+      }
+    }
+  }
+  const claim = prose.match(allCompleteClaim);
+  if (claim) {
+    const stated = numberWords.get(claim[1].toLowerCase()) ?? (/^\d+$/.test(claim[1]) ? Number(claim[1]) : null);
+    if (plan.state !== 'complete') {
+      fail(`${file}: status prose claims every capability is implemented while docs/plan.json is ${plan.state}`);
+    } else if (stated !== null && stated !== productCapabilities.size) {
+      const productCount = productCapabilities.size === 1 ? '1 product capability' : `${productCapabilities.size} product capabilities`;
+      fail(`${file}: status prose claims ${claim[1]} planned capabilities but docs/plan.json has ${productCount}`);
+    }
+  }
 }
 
 const visiting = new Set();
@@ -141,6 +232,18 @@ for (const entry of await readdir(changeRoot, { withFileTypes: true })) {
 const archiveRoot = path.join(changeRoot, 'archive');
 const archiveEntries = (await exists(archiveRoot))?.isDirectory()
   ? await readdir(archiveRoot, { withFileTypes: true }) : [];
+
+// A later archived change may retire a requirement an earlier one added. The
+// baseline then no longer carries it, so the earlier archive's promise is
+// exempt for exactly the requirements an archived REMOVED section names.
+const retiredByCapability = new Map();
+for (const file of files) {
+  const match = relative(file).match(/^openspec\/changes\/archive\/[^/]+\/specs\/([a-z][a-z0-9-]*)\/spec\.md$/);
+  if (!match) continue;
+  const retired = retiredByCapability.get(match[1]) ?? new Set();
+  for (const requirement of retiredRequirements(await read(relative(file)))) retired.add(requirement);
+  retiredByCapability.set(match[1], retired);
+}
 
 let requirements = 0;
 let scenarios = 0;
@@ -179,9 +282,9 @@ for (const change of changes.values()) {
     }
   }
   if (!complete) continue;
-  const [metadata, proposal, taskText, spec] = await Promise.all([
+  const [metadata, proposal, taskText] = await Promise.all([
     read(`${base}/.openspec.yaml`), read(`${base}/proposal.md`),
-    read(`${base}/tasks.md`), read(`${base}/specs/${change.capability}/spec.md`),
+    read(`${base}/tasks.md`),
   ]);
   if (!/^schema:\s*spec-driven\s*$/m.test(metadata)) fail(`${base}: expected spec-driven schema`);
   if (!/^created:\s*\d{4}-\d{2}-\d{2}\s*$/m.test(metadata)) fail(`${base}: missing creation date`);
@@ -189,8 +292,17 @@ for (const change of changes.values()) {
   for (const dependency of change.dependencies) {
     if (!proposal.includes(dependency)) fail(`${base}: proposal omits prerequisite ${dependency}`);
   }
-  const ownedSpecs = files.filter((file) => relative(file).startsWith(`${base}/specs/`) && file.endsWith('/spec.md'));
-  if (ownedSpecs.length !== 1) fail(`${base}: expected exactly one declared capability spec`);
+  // A change may carry deltas for several capabilities, each in its own
+  // `specs/<capability>/spec.md`; the declared capability stays mandatory.
+  const deltaCapabilities = files
+    .filter((file) => relative(file).startsWith(`${base}/specs/`) && file.endsWith('/spec.md'))
+    .map((file) => relative(file).slice(`${base}/specs/`.length, -'/spec.md'.length));
+  for (const name of deltaCapabilities) {
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) fail(`${base}: unexpected capability spec path specs/${name}/spec.md`);
+  }
+  const deltaSpecs = new Map(await Promise.all(deltaCapabilities.map(async (name) => [
+    name, await read(`${base}/specs/${name}/spec.md`),
+  ])));
   const taskMatches = [...taskText.matchAll(/^- \[([ xX])\]\s+(\d+\.\d+)\s+(.+)$/gm)];
   if (taskMatches.length === 0) fail(`${base}: no numbered implementation tasks`);
   const taskIds = new Set();
@@ -202,24 +314,29 @@ for (const change of changes.values()) {
     else if (status === 'implemented') fail(`${base}: implemented change has unfinished task ${match[2]}`);
   }
   if (status === 'implemented') {
-    const baselinePath = `openspec/specs/${change.capability}/spec.md`;
-    if (!(await exists(path.join(root, baselinePath)))?.isFile()) {
-      fail(`${change.id}: implemented change has no baseline ${baselinePath}`);
-    } else {
+    for (const [capability, deltaSpec] of deltaSpecs) {
+      const baselinePath = `openspec/specs/${capability}/spec.md`;
+      if (!(await exists(path.join(root, baselinePath)))?.isFile()) {
+        fail(`${change.id}: implemented change has no baseline ${baselinePath}`);
+        continue;
+      }
       const baseline = await read(baselinePath);
       if (!/^### Requirement:/m.test(baseline) || !/^#### Scenario:/m.test(baseline)) {
         fail(`${baselinePath}: implemented baseline must contain requirements and scenarios`);
       }
       const baselineRequirements = new Set([...baseline.matchAll(/^### Requirement:\s*(.+)$/gm)].map((match) => match[1]));
-      for (const match of spec.matchAll(/^### Requirement:\s*(.+)$/gm)) {
-        if (!baselineRequirements.has(match[1])) {
-          fail(`${baselinePath}: missing archived requirement ${match[1]}`);
+      const retired = retiredByCapability.get(capability) ?? new Set();
+      for (const requirement of archivedRequirements(deltaSpec)) {
+        if (!baselineRequirements.has(requirement) && !retired.has(requirement)) {
+          fail(`${baselinePath}: missing archived requirement ${requirement}`);
         }
       }
     }
   }
-  requirements += [...spec.matchAll(/^### Requirement:/gm)].length;
-  scenarios += [...spec.matchAll(/^#### Scenario:/gm)].length;
+  for (const deltaSpec of deltaSpecs.values()) {
+    requirements += [...deltaSpec.matchAll(/^### Requirement:/gm)].length;
+    scenarios += [...deltaSpec.matchAll(/^#### Scenario:/gm)].length;
+  }
 }
 
 if (plan.state === 'proposal-only') {
