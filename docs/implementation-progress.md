@@ -2482,6 +2482,21 @@ Evidence: `every_supported_window_width_leaves_a_usable_main_pane` and
 Octet profile (0 findings) and the all-lint ratchet (2,287 findings, 2,165
 accepted identities, none outside the 18 baseline lints).
 
+An idle window also wrote the ledger every two seconds. The revalidation poll
+opens a workspace handle, and every desktop handle registers the draft store as
+a retention participant with an unconditional upsert that rewrote
+`registered_at_ns`. `Workspace::register_retention_participant` now only reads
+when the stored registration is identical
+(`registering_an_unchanged_participant_does_not_write_the_ledger`). Watching a
+copy of the vault with inotify for eight idle seconds after start: 6 ledger and
+10 WAL modifications before, none after.
+
+When the window stopped updating in the user's session, a separate foot
+terminal and the previous build stopped the same way, and the shell bars on
+both monitors showed a clock 14 minutes old: niri was not presenting frames
+(monitors powered off while the user was away). The same binaries rendered
+normally in a headless sway at scale 1 and 1.75 and under Xvfb.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
