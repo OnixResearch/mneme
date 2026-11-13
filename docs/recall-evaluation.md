@@ -75,7 +75,11 @@ retrieval contract, and its licensing boundary is unchanged.
   and `recall_reports_budget_use_and_the_evaluation_instant` (API) pin the
   accounting.
 - Cancellation and time exhaustion produce `cancelled` or `timeout` status and
-  never an exhaustive empty or absence result. A failed or unavailable requested
+  never an exhaustive empty or absence result. A stopped response returns no
+  candidates and still names every requested mode: `omitted` after a
+  cancellation, `timed_out` after a time or work limit, each with the stop as
+  its reason (`cancellation_never_looks_successful`,
+  `a_spent_time_budget_is_an_explicit_timeout`). A failed or unavailable requested
   mode is reported; `allow_fallback` and `allow_partial` determine whether other
   requested results are qualified and returned.
 - The index cache key includes revision, scope, generation, temporal mode,
