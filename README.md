@@ -153,6 +153,24 @@ workspace directory is initialized, while a non-empty directory without a
 ledger is refused rather than overwritten. `nix run .#cli` exposes the command
 line, MCP server, and evaluation harness from the same package.
 
+## Install
+
+```bash
+nix profile add 'git+ssh://git@github.com/OnixResearch/mneme?ref=main#default'
+nix profile upgrade mneme
+```
+
+The package puts `mneme` and `mneme-desktop` on the profile's `PATH` and
+installs `share/applications/mneme.desktop`, so the desktop shell appears in
+application launchers. The window's application id is `mneme`, which matches
+the entry. Evaluating the flake needs SSH access to the private Rats source.
+
+The shell lays itself out for the width it is given: three panes side by side
+from 1,112 logical pixels, and below that a narrower notes list beside the
+main pane with the context pane under it. Half of a laptop screen under a
+tiling compositor is in the second range. The window asks for at least
+676 × 560.
+
 ## Develop with Nix
 
 The [Nix flake](flake.nix) and [lockfile](flake.lock) pin Nixpkgs and the Rust

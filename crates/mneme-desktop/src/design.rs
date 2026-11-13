@@ -742,6 +742,68 @@ fn check_editor_states(theme: &iced::Theme) -> Result<(), String> {
 pub const SIDEBAR_WIDTH: f32 = 264.0;
 /// Width of the context pane, in logical pixels.
 pub const CONTEXT_WIDTH: f32 = 380.0;
+/// Narrowest main pane the shell lays out, in logical pixels.
+pub const MAIN_MIN_WIDTH: f32 = 420.0;
+/// Width of the notes sidebar in the compact layout, in logical pixels.
+pub const COMPACT_SIDEBAR_WIDTH: f32 = 220.0;
+/// Narrowest window the shell supports: the compact layout at its minimum.
+pub const MIN_WINDOW_WIDTH: f32 = COMPACT_SIDEBAR_WIDTH + MAIN_MIN_WIDTH + 3.0 * SPACE_MD;
+/// Lowest window the shell supports, in logical pixels.
+pub const MIN_WINDOW_HEIGHT: f32 = 560.0;
+/// Narrowest window that fits the sidebar, a usable main pane and the context
+/// pane side by side.
+pub const WIDE_MIN_WIDTH: f32 = SIDEBAR_WIDTH + CONTEXT_WIDTH + MAIN_MIN_WIDTH + 4.0 * SPACE_MD;
+
+/// How the shell arranges its panes for one window width.
+///
+/// Tiling compositors give a window a share of the screen rather than its
+/// requested size: half of a laptop screen is about 720 logical pixels, where
+/// three fixed panes leave the main pane no width at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellLayout {
+    /// Sidebar, main pane and context pane side by side.
+    Wide,
+    /// A narrower sidebar beside the main pane, with the context pane below
+    /// the main pane.
+    Compact,
+}
+
+impl ShellLayout {
+    /// The layout for a window `width` logical pixels wide.
+    pub fn for_width(width: f32) -> Self {
+        if width >= WIDE_MIN_WIDTH {
+            ShellLayout::Wide
+        } else {
+            ShellLayout::Compact
+        }
+    }
+
+    /// Width of the notes sidebar.
+    pub const fn sidebar_width(self) -> f32 {
+        match self {
+            ShellLayout::Wide => SIDEBAR_WIDTH,
+            ShellLayout::Compact => COMPACT_SIDEBAR_WIDTH,
+        }
+    }
+
+    /// Width of the context pane.
+    pub const fn context_width(self) -> iced::Length {
+        match self {
+            ShellLayout::Wide => iced::Length::Fixed(CONTEXT_WIDTH),
+            ShellLayout::Compact => iced::Length::Fill,
+        }
+    }
+
+    /// Width left for the main pane in a window `width` logical pixels wide.
+    pub fn main_width(self, width: f32) -> f32 {
+        let beside = match self {
+            ShellLayout::Wide => CONTEXT_WIDTH + SPACE_MD,
+            ShellLayout::Compact => 0.0,
+        };
+        width - 2.0 * SPACE_MD - self.sidebar_width() - SPACE_MD - beside
+    }
+}
+
 /// Header bar height, in logical pixels, used to place the pane row.
 pub const HEADER_HEIGHT: f32 = 44.0;
 /// Smallest ink count a rendered shell region must show.
@@ -808,20 +870,35 @@ impl ShellInk {
 /// acceptance render and the running window share one layout, and so
 /// [`shell_ink`] can name the regions it measures.
 pub fn shell_frame<'a, Message: 'a>(
+    layout: ShellLayout,
     header: iced::Element<'a, Message>,
     sidebar: iced::Element<'a, Message>,
     main: iced::Element<'a, Message>,
     context: iced::Element<'a, Message>,
 ) -> iced::Element<'a, Message> {
-    iced::widget::container(
-        iced::widget::column![
-            header,
-            iced::widget::row![sidebar, main, context]
-                .spacing(SPACE_MD)
-                .height(iced::Length::Fill),
+    let body: iced::Element<'a, Message> = match layout {
+        ShellLayout::Wide => iced::widget::row![sidebar, main, context]
+            .spacing(SPACE_MD)
+            .height(iced::Length::Fill)
+            .into(),
+        ShellLayout::Compact => iced::widget::row![
+            sidebar,
+            iced::widget::column![
+                iced::widget::container(main).height(iced::Length::FillPortion(3)),
+                iced::widget::container(context).height(iced::Length::FillPortion(2)),
+            ]
+            .spacing(SPACE_MD)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill),
         ]
         .spacing(SPACE_MD)
-        .padding(SPACE_MD),
+        .height(iced::Length::Fill)
+        .into(),
+    };
+    iced::widget::container(
+        iced::widget::column![header, body]
+            .spacing(SPACE_MD)
+            .padding(SPACE_MD),
     )
     .width(iced::Length::Fill)
     .height(iced::Length::Fill)
@@ -1017,6 +1094,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_supported_window_width_leaves_a_usable_main_pane() {
+        // Half of a 1462-pixel laptop screen and a third of a 3072-pixel
+        // monitor are both in this range.
+        let mut width = MIN_WINDOW_WIDTH;
+        while width <= 4_000.0 {
+            let layout = ShellLayout::for_width(width);
+            assert!(
+                layout.main_width(width) >= MAIN_MIN_WIDTH,
+                "{layout:?} at {width} leaves {} for the main pane",
+                layout.main_width(width)
+            );
+            width += 1.0;
+        }
+    }
+
+    #[test]
+    fn the_three_pane_layout_starts_where_it_fits() {
+        assert_eq!(
+            ShellLayout::for_width(WIDE_MIN_WIDTH - 1.0),
+            ShellLayout::Compact
+        );
+        assert_eq!(ShellLayout::for_width(WIDE_MIN_WIDTH), ShellLayout::Wide);
+        // The acceptance render keeps its three-region geometry.
+        assert_eq!(ShellLayout::for_width(1_200.0), ShellLayout::Wide);
+        assert_eq!(ShellLayout::for_width(720.0), ShellLayout::Compact);
+    }
+
+    #[test]
     fn both_themes_keep_primary_text_readable() {
         for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
             let theme = theme(mode);
@@ -1179,6 +1284,7 @@ mod tests {
                 .into()
         };
         shell_frame(
+            ShellLayout::Wide,
             iced::widget::container(iced::widget::text("Mneme · project:cedar · committed"))
                 .height(HEADER_HEIGHT)
                 .width(iced::Length::Fill)

@@ -414,6 +414,19 @@ inspection page:
   property editing, binding), and Memory (the existing bounded table, graph,
   claim/evidence inspector, checkpoint/resume, and recall panels).
 
+The panes follow the width the window is given (`design::ShellLayout`). From
+1,112 logical pixels the three panes stand side by side. Below that, a 220-pixel
+notes list sits beside the main pane, the context panel moves under the main
+pane, and the shortcut legend takes its own header line. The window asks for at
+least 676 × 560, where the main pane keeps 420 pixels. Under a tiling
+compositor a window gets a share of the screen instead of its requested
+1360 × 860: on the 1462-pixel laptop screen of the first installation, half a
+screen was 720 pixels, and the fixed three-pane row left the main pane about
+30 pixels. `every_supported_window_width_leaves_a_usable_main_pane` checks the
+widths; the real window was rendered at 720 × 867 and 1440 × 880 under Xvfb.
+The window's application id and X11 class are `mneme`, matching the
+`mneme.desktop` entry the package installs.
+
 `--document` is optional; without it the first scoped note opens. Note creation
 writes an exact working file and commits through `import_working_file`; the UI
 still performs no direct database or blob write. Backlinks are derived from

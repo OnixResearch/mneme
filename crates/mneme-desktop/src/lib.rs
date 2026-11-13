@@ -10,6 +10,10 @@ pub mod notes;
 pub mod preview;
 pub mod typeface;
 
+/// The application identity: the window's Wayland application id and X11
+/// class, and the basename of the installed `mneme.desktop` entry.
+pub const APP_ID: &str = "mneme";
+
 /// Render a small real Iced/Rats widget tree without a display server.
 ///
 /// This is the repeatable native-rendering check used by the acceptance
@@ -88,6 +92,7 @@ pub fn themed_render_smoke() -> Result<String, String> {
 pub fn shell_render_smoke() -> Result<design::ShellRender, String> {
     design::render_shell(1_280, 800, || {
         design::shell_frame(
+            design::ShellLayout::Wide,
             shell_header(),
             shell_sidebar(),
             shell_main(),

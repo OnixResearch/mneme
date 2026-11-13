@@ -120,12 +120,58 @@ fn main() -> iced::Result {
                 mneme_desktop::design::ThemeMode::Light
             })
         })
-        .window_size((1360.0, 860.0))
+        .window(window_settings())
         // The generic sans-serif family may resolve to no registered face; the
         // embedded face then keeps every label readable.
         .default_font(mneme_desktop::typeface::support().body())
         .subscription(subscription)
         .run()
+}
+
+/// The window the shell asks for.
+///
+/// The requested size is a preference: a tiling compositor assigns its own,
+/// which is why the shell lays itself out per width (see [`view`]).
+fn window_settings() -> iced::window::Settings {
+    // Every field other than size, minimum size and identity keeps the value
+    // iced's own default gives it.
+    iced::window::Settings {
+        size: iced::Size::new(1360.0, 860.0),
+        maximized: false,
+        fullscreen: false,
+        position: iced::window::Position::Default,
+        min_size: Some(iced::Size::new(
+            mneme_desktop::design::MIN_WINDOW_WIDTH,
+            mneme_desktop::design::MIN_WINDOW_HEIGHT,
+        )),
+        max_size: None,
+        visible: true,
+        resizable: true,
+        minimizable: true,
+        closeable: true,
+        decorations: true,
+        transparent: false,
+        blur: false,
+        level: iced::window::Level::Normal,
+        icon: None,
+        exit_on_close_request: true,
+        platform_specific: platform_window(),
+    }
+}
+
+/// Name the window after the installed desktop entry, so launchers, task
+/// switchers and compositor rules can match it.
+#[cfg(target_os = "linux")]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific {
+        application_id: mneme_desktop::APP_ID.to_owned(),
+        override_redirect: false,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_window() -> iced::window::settings::PlatformSpecific {
+    iced::window::settings::PlatformSpecific::default()
 }
 
 #[allow(unknown_lints, ambient_env)] // process argument boundary for the launcher
@@ -2613,12 +2659,18 @@ fn handle_recall_finished(
 }
 
 fn view(state: &State) -> iced::Element<'_, Message> {
-    let shell = mneme_desktop::design::shell_frame(
-        views::header_bar(state),
-        views::sidebar(state),
-        views::main_pane(state),
-        views::context_pane(state),
-    );
+    // The pane arrangement follows the width the compositor actually gives the
+    // window, not the width it asked for.
+    let shell = iced::widget::responsive(move |size| {
+        let layout = mneme_desktop::design::ShellLayout::for_width(size.width);
+        mneme_desktop::design::shell_frame(
+            layout,
+            views::header_bar(state, layout),
+            views::sidebar(state, layout),
+            views::main_pane(state),
+            views::context_pane(state, layout),
+        )
+    });
     mneme_desktop::keys::KeyLayer::new(shell, claim_key).into()
 }
 

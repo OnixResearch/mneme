@@ -2447,6 +2447,41 @@ Archived:
 `verified-decision-kernel` baseline; the same change brought the
 `octet-lint-gate` baseline in line with the workspace-wide gate.
 
+## Workstation deployment: 2026-11-13
+
+Mneme was installed on aspen3 (NixOS, niri Wayland session) into the user
+profile from the pushed `main`:
+`nix profile add 'git+ssh://git@github.com/OnixResearch/mneme?ref=main#default'`,
+locked at `e280c36`. The desktop opened its window and created the default
+workspace `~/.local/share/mneme` (scope `user:default`) on first start.
+
+Running it in the real session showed two defects the Xvfb checks at
+1360 × 860 could not:
+
+- niri gave the window half the laptop screen, 720 logical pixels wide. The
+  sidebar (264) and context pane (380) are fixed widths, so the main pane got
+  about 30 pixels and the editor was unusable, and the header's status text,
+  squeezed by the shortcut legend, took a third of the window height.
+- The window had an empty application id and the package installed no
+  desktop entry, so the application was not in any launcher and compositor
+  rules and task switchers could not identify it.
+
+Changes: the shell picks its arrangement from the width it is actually given
+(`design::ShellLayout`): three panes from 1,112 logical pixels, and below that
+a 220-pixel notes list beside the main pane with the context pane under it and
+the shortcut legend on its own header line. The window asks for at least
+676 × 560, keeps 420 pixels for the main pane at every supported width, and
+sets its application id to `mneme`. The package installs
+`share/applications/mneme.desktop`, checked with `desktop-file-validate` at
+build time.
+
+Evidence: `every_supported_window_width_leaves_a_usable_main_pane` and
+`the_three_pane_layout_starts_where_it_fits`; the release binary under Xvfb at
+720 × 867 (compact: editor, preview and links all visible) and 1440 × 880
+(three panes), with X11 class `mneme`; Rust tests, Clippy, format, the strict
+Octet profile (0 findings) and the all-lint ratchet (2,287 findings, 2,165
+accepted identities, none outside the 18 baseline lints).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

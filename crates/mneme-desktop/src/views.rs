@@ -5,7 +5,10 @@
 
 use super::*;
 
-pub(super) fn header_bar(state: &State) -> iced::Element<'_, Message> {
+pub(super) fn header_bar(
+    state: &State,
+    layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
     let scope = state
         .vault
         .as_ref()
@@ -16,38 +19,46 @@ pub(super) fn header_bar(state: &State) -> iced::Element<'_, Message> {
     } else {
         "Dark mode"
     };
-    iced::widget::container(
-        iced::widget::row![
-            iced::widget::container(iced::widget::space())
-                .width(10)
-                .height(10)
-                .style(mneme_desktop::design::brand_dot),
-            iced::widget::text("Mneme")
-                .size(mneme_desktop::design::TEXT_LG)
-                .font(bold_font()),
-            iced::widget::text(scope)
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::muted_text),
-            iced::widget::text(footer(state))
-                .size(mneme_desktop::design::TEXT_SM)
-                .width(iced::Length::Fill)
-                .style(mneme_desktop::design::muted_text),
-            iced::widget::text(SHORTCUT_LEGEND)
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
-            iced::widget::button(
-                iced::widget::text(theme_label).size(mneme_desktop::design::TEXT_SM)
-            )
+    let row = iced::widget::row![
+        iced::widget::container(iced::widget::space())
+            .width(10)
+            .height(10)
+            .style(mneme_desktop::design::brand_dot),
+        iced::widget::text("Mneme")
+            .size(mneme_desktop::design::TEXT_LG)
+            .font(bold_font()),
+        iced::widget::text(scope)
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text(footer(state))
+            .size(mneme_desktop::design::TEXT_SM)
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_MD)
+    .align_y(iced::Alignment::Center);
+    let legend = iced::widget::text(SHORTCUT_LEGEND)
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text);
+    let theme_button =
+        iced::widget::button(iced::widget::text(theme_label).size(mneme_desktop::design::TEXT_SM))
             .padding([5, 10])
             .style(mneme_desktop::design::secondary_button)
-            .on_press(Message::ToggleTheme),
-        ]
-        .spacing(mneme_desktop::design::SPACE_MD)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([10, 14])
-    .style(mneme_desktop::design::header)
-    .into()
+            .on_press(Message::ToggleTheme);
+    let content: iced::Element<'_, Message> = match layout {
+        mneme_desktop::design::ShellLayout::Wide => row.push(legend).push(theme_button).into(),
+        // The legend takes its own line: beside the status text it would take
+        // all the width and leave the status none.
+        mneme_desktop::design::ShellLayout::Compact => {
+            iced::widget::column![row.push(theme_button), legend.width(iced::Length::Fill),]
+                .spacing(mneme_desktop::design::SPACE_XS)
+                .into()
+        }
+    };
+    iced::widget::container(content)
+        .padding([10, 14])
+        .style(mneme_desktop::design::header)
+        .into()
 }
 
 fn bold_font() -> iced::Font {
@@ -85,7 +96,10 @@ fn monospace_font() -> iced::Font {
     mneme_desktop::typeface::support().monospace()
 }
 
-pub(super) fn sidebar(state: &State) -> iced::Element<'_, Message> {
+pub(super) fn sidebar(
+    state: &State,
+    layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
     let archived_label = if state.show_archived {
         format!("Hide archived {}", state.archived_count)
     } else {
@@ -131,7 +145,7 @@ pub(super) fn sidebar(state: &State) -> iced::Element<'_, Message> {
         .spacing(mneme_desktop::design::SPACE_SM)
         .padding(mneme_desktop::design::SPACE_MD),
     )
-    .width(264)
+    .width(layout.sidebar_width())
     .height(iced::Length::Fill)
     .style(mneme_desktop::design::card)
     .into()
@@ -649,7 +663,10 @@ fn tab_button(
     .into()
 }
 
-pub(super) fn context_pane(state: &State) -> iced::Element<'_, Message> {
+pub(super) fn context_pane(
+    state: &State,
+    layout: mneme_desktop::design::ShellLayout,
+) -> iced::Element<'_, Message> {
     let content = match state.context_tab {
         ContextTab::Links => links_section(state),
         ContextTab::Properties => properties_section(state),
@@ -670,7 +687,7 @@ pub(super) fn context_pane(state: &State) -> iced::Element<'_, Message> {
         .spacing(mneme_desktop::design::SPACE_SM)
         .padding(mneme_desktop::design::SPACE_MD),
     )
-    .width(380)
+    .width(layout.context_width())
     .height(iced::Length::Fill)
     .style(mneme_desktop::design::card)
     .into()
