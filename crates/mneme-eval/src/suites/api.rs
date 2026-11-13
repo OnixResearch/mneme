@@ -1,18 +1,31 @@
 //! Shared core/CLI/MCP conformance suites.
-#![allow(unknown_lints, module_file_count, no_unwrap)]
-// documented boundary allowance
-// The suite uses real workspaces and the installed CLI; failures are defects.
-// test/fixture code fails by panic, not a production path
-#![allow(clippy::expect_used)]
+//!
+//! The CLI and MCP adapters are driven as real processes, so framing, exit
+//! statuses, and protocol stdout are observed rather than assumed. Every case
+//! declares its expectation in the fixture and compares it with what ran.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 
-fn scope() -> mneme_core::ScopeId {
-    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
+fn scope_label(label: &str) -> Result<mneme_core::ScopeId, String> {
+    let (class, local) = label
+        .split_once(':')
+        .ok_or_else(|| format!("scope label {label:?} must be <class>:<local>"))?;
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| format!("scope label {label:?} names an unknown scope class"))?;
+    mneme_core::ScopeId::new(class, local)
+        .map_err(|_| format!("scope label {label:?} has an invalid local name"))
 }
 
-fn other_scope() -> mneme_core::ScopeId {
-    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
+fn scope() -> Result<mneme_core::ScopeId, String> {
+    scope_label("project:cedar")
+}
+
+fn other_scope() -> Result<mneme_core::ScopeId, String> {
+    scope_label("project:birch")
+}
+
+fn rid(byte: u8) -> mneme_core::RecordId {
+    mneme_core::RecordId::from_bytes([byte; 16])
 }
 
 fn store_text(error: mneme_store::Failure) -> String {
@@ -31,12 +44,12 @@ impl Harness {
         let root = temp.path().join("workspace");
         mneme_store::Workspace::create(
             &root,
-            mneme_store::WorkspaceConfig {
-                clock: Box::new(mneme_store::FixedClock::new(
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::FixedClock::new(
                     mneme_core::Timestamp::from_nanos(1_000),
                 )),
-                faults: Box::new(mneme_store::NoFaults),
-            },
+                Box::new(mneme_store::NoFaults),
+            ),
         )
         .map_err(store_text)?;
         let session = temp.path().join("session.json");
@@ -57,7 +70,7 @@ impl Harness {
         })
     }
 
-    fn revision(&self) -> mneme_core::WorkspaceRevisionId {
+    fn revision(&self) -> Result<mneme_core::WorkspaceRevisionId, String> {
         mneme_store::Workspace::open(
             &self.root,
             mneme_store::WorkspaceConfig::new(
@@ -65,90 +78,81 @@ impl Harness {
                 Box::new(mneme_store::NoFaults),
             ),
         )
-        .expect("workspace")
+        .map_err(store_text)?
         .current_revision()
-        .expect("revision")
+        .map_err(store_text)
     }
 
-    fn service(&self) -> mneme_api::ApiService {
-        mneme_api::ApiService::new(mneme_api::LocalSession::load(&self.session).expect("session"))
+    fn service(&self) -> Result<mneme_api::ApiService, String> {
+        mneme_api::LocalSession::load(&self.session)
+            .map(mneme_api::ApiService::new)
+            .map_err(|error| error.to_string())
     }
 
     fn setup(&self) -> Result<mneme_core::WorkspaceRevisionId, String> {
-        let service = self.service();
-        let base = self.revision();
+        let service = self.service()?;
+        let base = self.revision()?;
         let recorded = service.execute(&decode_direct(&record_command(base, "setup-record"))?);
         if !recorded.ok {
-            return Err(format!("record failed: {:?}", recorded.value));
+            return Err(format!(
+                "the fixture record command failed: {}",
+                response_error_text(&recorded.value)
+            ));
         }
-        let base = response_revision(&recorded.value);
+        let base = response_revision(&recorded.value)?;
         let accepted = service.execute(&decode_direct(&accept_command(base))?);
         if !accepted.ok {
-            return Err(format!("accept failed: {:?}", accepted.value));
+            return Err(format!(
+                "the fixture accept command failed: {}",
+                response_error_text(&accepted.value)
+            ));
         }
-        Ok(response_revision(&accepted.value))
+        response_revision(&accepted.value)
     }
 
-    fn cli(&self, document: &serde_json::Value) -> Result<(bool, mneme_core::Value), String> {
+    fn binary(&self) -> Result<std::path::PathBuf, String> {
+        std::env::current_exe().map_err(|error| error.to_string())
+    }
+
+    fn agent_execute(
+        &self,
+        document: &serde_json::Value,
+    ) -> Result<(std::process::ExitStatus, String, String), String> {
         let path = self.session.with_extension("command.json");
         std::fs::write(
             &path,
             serde_json::to_vec(document).map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        let output =
-            std::process::Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
-                .args([
-                    "agent",
-                    "execute",
-                    "--session",
-                    self.session.to_str().expect("session"),
-                    path.to_str().expect("command"),
-                ])
-                .output()
-                .map_err(|error| error.to_string())?;
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let value = mneme_core::decode_document(&stdout).map_err(|error| error.to_string())?;
-        Ok((output.status.success(), value))
-    }
-
-    fn cli_raw(
-        &self,
-        document: &serde_json::Value,
-    ) -> Result<(std::process::ExitStatus, String, String), String> {
-        let path = self.session.with_extension("raw-command.json");
-        std::fs::write(
-            &path,
-            serde_json::to_vec(document).map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let output =
-            std::process::Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
-                .args([
-                    "agent",
-                    "execute",
-                    "--session",
-                    self.session.to_str().expect("session"),
-                    path.to_str().expect("command"),
-                ])
-                .output()
-                .map_err(|error| error.to_string())?;
+        let output = std::process::Command::new(self.binary()?)
+            .arg("agent")
+            .arg("execute")
+            .arg("--session")
+            .arg(&self.session)
+            .arg(&path)
+            .output()
+            .map_err(|error| error.to_string())?;
         Ok((
             output.status,
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ))
+    }
+
+    fn cli(&self, document: &serde_json::Value) -> Result<(bool, mneme_core::Value), String> {
+        let (status, stdout, _stderr) = self.agent_execute(document)?;
+        let value = mneme_core::decode_document(&stdout).map_err(|error| error.to_string())?;
+        Ok((status.success(), value))
     }
 
     fn cli_args(
         &self,
-        args: &[&str],
+        args: &[&std::ffi::OsStr],
     ) -> Result<(std::process::ExitStatus, String, String), String> {
-        let output =
-            std::process::Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
-                .args(args)
-                .output()
-                .map_err(|error| error.to_string())?;
+        let output = std::process::Command::new(self.binary()?)
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
         Ok((
             output.status,
             String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -156,60 +160,100 @@ impl Harness {
         ))
     }
 
-    fn mcp(&self, document: &serde_json::Value) -> Result<mneme_core::Value, String> {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
-                .args([
-                    "agent",
-                    "mcp",
-                    "--session",
-                    self.session.to_str().expect("session"),
-                ])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::inherit())
-                .spawn()
-                .map_err(|error| error.to_string())?;
-        {
-            let stdin = child.stdin.as_mut().expect("stdin");
-            writeln!(
-                stdin,
-                "{}",
-                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
-            )
+    /// Speak newline-framed JSON-RPC to one `agent mcp` server and return every
+    /// stdout line it wrote.
+    fn mcp_lines(&self, document: &serde_json::Value) -> Result<Vec<String>, String> {
+        let mut child = std::process::Command::new(self.binary()?)
+            .arg("agent")
+            .arg("mcp")
+            .arg("--session")
+            .arg(&self.session)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .map_err(|error| error.to_string())?;
-            writeln!(
-                stdin,
-                "{}",
+        {
+            let stdin = child
+                .stdin
+                .as_mut()
+                .ok_or_else(|| "the MCP server has no stdin".to_owned())?;
+            for message in [
+                serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
                 serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
                     "name":"mneme_command",
                     "arguments":{"document": document}
-                }})
-            )
-            .map_err(|error| error.to_string())?;
+                }}),
+            ] {
+                writeln!(stdin, "{message}").map_err(|error| error.to_string())?;
+            }
             stdin.flush().map_err(|error| error.to_string())?;
         }
-        let stdout = child.stdout.take().expect("stdout");
-        let mut lines = std::io::BufReader::new(stdout).lines();
-        let _init: serde_json::Value = serde_json::from_str(
-            &lines
-                .next()
-                .ok_or_else(|| "missing MCP initialize".to_owned())?
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        let call: serde_json::Value = serde_json::from_str(
-            &lines
-                .next()
-                .ok_or_else(|| "missing MCP call".to_owned())?
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
-        child.wait().map_err(|error| error.to_string())?;
-        let text = call["result"]["content"][0]["text"]
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "the MCP server exited with {:?}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        Ok(stdout.lines().map(str::to_owned).collect())
+    }
+
+    /// The decoded call reply plus every frame, so a caller can check framing
+    /// and the reply together.
+    fn mcp(&self, document: &serde_json::Value) -> Result<McpReply, String> {
+        let lines = self.mcp_lines(document)?;
+        let mut frames = Vec::with_capacity(lines.len());
+        for line in &lines {
+            let frame: serde_json::Value = serde_json::from_str(line)
+                .map_err(|error| format!("MCP stdout line is not JSON: {error}"))?;
+            frames.push(frame);
+        }
+        let call = frames
+            .iter()
+            .find(|frame| frame.get("id").and_then(serde_json::Value::as_i64) == Some(2))
+            .ok_or_else(|| "the MCP server wrote no reply for id 2".to_owned())?
+            .clone();
+        let initialize = frames
+            .iter()
+            .find(|frame| frame.get("id").and_then(serde_json::Value::as_i64) == Some(1))
+            .ok_or_else(|| "the MCP server wrote no reply for id 1".to_owned())?
+            .clone();
+        Ok(McpReply {
+            initialize,
+            call,
+            frames,
+        })
+    }
+}
+
+struct McpReply {
+    initialize: serde_json::Value,
+    call: serde_json::Value,
+    frames: Vec<serde_json::Value>,
+}
+
+impl McpReply {
+    fn tool_value(&self) -> Result<mneme_core::Value, String> {
+        let text = self.text()?;
+        mneme_core::decode_document(&text).map_err(|error| error.to_string())
+    }
+
+    fn text(&self) -> Result<String, String> {
+        self.call["result"]["content"][0]["text"]
             .as_str()
-            .ok_or_else(|| "missing MCP tool text".to_owned())?;
-        mneme_core::decode_document(text).map_err(|error| error.to_string())
+            .map(str::to_owned)
+            .ok_or_else(|| "the MCP tool reply carries no text".to_owned())
+    }
+
+    fn is_error(&self) -> Result<bool, String> {
+        self.call["result"]["isError"]
+            .as_bool()
+            .ok_or_else(|| "the MCP tool reply carries no isError flag".to_owned())
     }
 }
 
@@ -217,6 +261,12 @@ fn command(operation: &str, payload: mneme_core::Value) -> serde_json::Value {
     command_with_version(operation, payload, 1)
 }
 
+/// One agent command encoded as a transport document.
+///
+/// The command envelope is a tagged value inside the document wrapper, so the
+/// decoder sees the same `format`/`version`/`request-id`/`operation`/`payload`
+/// members a real client sends. Wrapping the payload in a second document made
+/// every command a field-addressed invalid-input instead of exercising the API.
 fn command_with_version(
     operation: &str,
     payload: mneme_core::Value,
@@ -243,17 +293,91 @@ fn command_with_version(
     ]))
 }
 
+/// One tagged command envelope wrapped in a transport document.
+///
+/// This is the only builder that can carry a member the tagged codec cannot
+/// represent, such as an unsupported value tag the compatibility path must
+/// refuse.
+fn tagged_command_with_version(
+    operation: &str,
+    version: i64,
+    payload: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "format": "mneme.preserves-tagged-json",
+        "version": 1,
+        "value": {
+            "t": "dictionary",
+            "entries": [
+                {
+                    "t": "entry",
+                    "key": {"t": "symbol", "v": "format"},
+                    "value": {"t": "string", "v": "mneme.agent-command"}
+                },
+                {
+                    "t": "entry",
+                    "key": {"t": "symbol", "v": "version"},
+                    "value": {"t": "int", "v": version.to_string()}
+                },
+                {
+                    "t": "entry",
+                    "key": {"t": "symbol", "v": "request-id"},
+                    "value": {"t": "string", "v": format!("eval-{operation}")}
+                },
+                {
+                    "t": "entry",
+                    "key": {"t": "symbol", "v": "operation"},
+                    "value": {"t": "symbol", "v": operation}
+                },
+                {
+                    "t": "entry",
+                    "key": {"t": "symbol", "v": "payload"},
+                    "value": payload
+                }
+            ]
+        }
+    })
+}
+
 fn record_command(base: mneme_core::WorkspaceRevisionId, key: &str) -> serde_json::Value {
     command("record", record_payload(base, key))
 }
 
+/// The shared fixture batch with its evidence pinned to the exact source.
+///
+/// Evidence must name the revision it cites. The shared fixture cites its
+/// source with a local reference, which the memory batch validator refuses
+/// because it would resolve to whatever revision is current and silently move
+/// the quotation; `crates/mneme-cli/tests/agent.rs::record_command` re-pins the
+/// same member for the same reason.
+fn pinned_fixture_batch() -> Vec<mneme_core::RecordEnvelope> {
+    let source = mneme_core::fixtures::source_revision();
+    let pinned = mneme_core::Reference::Pinned {
+        target: source.record_id,
+        revision: source.revision_id,
+        kind: mneme_core::RecordKind::SourceRevision,
+    }
+    .to_value();
+    mneme_core::fixtures::fixture_batch()
+        .into_iter()
+        .map(|mut record| {
+            if record.kind == mneme_core::RecordKind::Evidence {
+                let _ = record
+                    .payload
+                    .insert(mneme_core::Symbol::from("source"), pinned.clone());
+            }
+            record
+        })
+        .collect()
+}
+
 fn record_payload(base: mneme_core::WorkspaceRevisionId, key: &str) -> mneme_core::Value {
-    let records = mneme_core::fixtures::fixture_batch()
+    let records = pinned_fixture_batch()
         .iter()
         .map(mneme_core::RecordEnvelope::to_value)
         .collect::<Vec<_>>();
     mneme_core::Value::symbol_dictionary([
-        (mneme_core::Symbol::from("scope"), scope().to_value()),
+        (mneme_core::Symbol::from("scope"), scope_value()),
         (mneme_core::Symbol::from("base-revision"), base.to_value()),
         (
             mneme_core::Symbol::from("idempotency-key"),
@@ -279,11 +403,21 @@ fn record_payload(base: mneme_core::WorkspaceRevisionId, key: &str) -> mneme_cor
     ])
 }
 
+fn scope_value() -> mneme_core::Value {
+    mneme_core::Value::record_named(
+        "scope",
+        vec![
+            mneme_core::Value::symbol("project"),
+            mneme_core::Value::string("cedar"),
+        ],
+    )
+}
+
 fn accept_command(base: mneme_core::WorkspaceRevisionId) -> serde_json::Value {
     command(
         "accept",
         mneme_core::Value::symbol_dictionary([
-            (mneme_core::Symbol::from("scope"), scope().to_value()),
+            (mneme_core::Symbol::from("scope"), scope_value()),
             (mneme_core::Symbol::from("base-revision"), base.to_value()),
             (
                 mneme_core::Symbol::from("idempotency-key"),
@@ -295,10 +429,7 @@ fn accept_command(base: mneme_core::WorkspaceRevisionId) -> serde_json::Value {
                     .record_id
                     .to_value(),
             ),
-            (
-                mneme_core::Symbol::from("decision"),
-                mneme_core::RecordId::from_bytes([0xa1; 16]).to_value(),
-            ),
+            (mneme_core::Symbol::from("decision"), rid(0xa1).to_value()),
             (
                 mneme_core::Symbol::from("decision-revision"),
                 mneme_core::RevisionId::from_bytes([0xa2; 16]).to_value(),
@@ -325,7 +456,7 @@ fn recall_command(base: mneme_core::WorkspaceRevisionId) -> serde_json::Value {
 
 fn recall_payload(base: mneme_core::WorkspaceRevisionId) -> mneme_core::Value {
     mneme_core::Value::symbol_dictionary([
-        (mneme_core::Symbol::from("scope"), scope().to_value()),
+        (mneme_core::Symbol::from("scope"), scope_value()),
         (mneme_core::Symbol::from("revision"), base.to_value()),
         (
             mneme_core::Symbol::from("query"),
@@ -335,9 +466,10 @@ fn recall_payload(base: mneme_core::WorkspaceRevisionId) -> mneme_core::Value {
             mneme_core::Symbol::from("at"),
             mneme_core::Value::string("1970-01-01T00:00:00.000002Z"),
         ),
+        // The enum members are symbols, like every other enum in the command.
         (
             mneme_core::Symbol::from("temporal"),
-            mneme_core::Value::string("current"),
+            mneme_core::Value::symbol("current"),
         ),
         (
             mneme_core::Symbol::from("modes"),
@@ -346,206 +478,654 @@ fn recall_payload(base: mneme_core::WorkspaceRevisionId) -> mneme_core::Value {
     ])
 }
 
-fn response_revision(value: &mneme_core::Value) -> mneme_core::WorkspaceRevisionId {
-    let data = value
-        .as_dictionary()
-        .and_then(|entries| entries.get(&mneme_core::Value::symbol("data")))
-        .expect("data");
-    let revision = data
-        .as_dictionary()
-        .and_then(|entries| entries.get(&mneme_core::Value::symbol("revision")))
-        .expect("revision");
-    mneme_core::WorkspaceRevisionId::from_value(revision, &mneme_core::Path::root())
-        .expect("revision id")
-}
-
-fn response_status(value: &mneme_core::Value) -> &str {
+fn response_member<'a>(value: &'a mneme_core::Value, name: &str) -> Option<&'a mneme_core::Value> {
     value
         .as_dictionary()
-        .and_then(|entries| entries.get(&mneme_core::Value::symbol("status")))
+        .and_then(|entries| entries.get(&mneme_core::Value::symbol(name)))
+}
+
+fn response_status(value: &mneme_core::Value) -> String {
+    response_member(value, "status")
         .and_then(mneme_core::Value::as_symbol)
-        .map(|symbol| symbol.as_str())
-        .unwrap_or("missing")
+        .map(|symbol| symbol.as_str().to_owned())
+        .unwrap_or_else(|| "missing".to_owned())
+}
+
+fn response_error_code(value: &mneme_core::Value) -> Option<String> {
+    response_member(value, "error")
+        .and_then(|error| response_member(error, "code"))
+        .and_then(mneme_core::Value::as_symbol)
+        .map(|symbol| symbol.as_str().to_owned())
+}
+
+/// A response failure with its class and field-addressed diagnostics.
+///
+/// `status` alone cannot distinguish a compatibility refusal from a malformed
+/// member, and the diagnostics are the only part that names the offending path.
+fn response_error_text(value: &mneme_core::Value) -> String {
+    let status = response_status(value);
+    let code = response_error_code(value).unwrap_or_else(|| "none".to_owned());
+    let error = response_member(value, "error");
+    // A refusal with no field diagnostics explains itself only in its message
+    // (for example the memory batch rule that evidence must pin its source), so
+    // the message is part of the description, not just the class.
+    let message = error
+        .and_then(|error| response_member(error, "message"))
+        .and_then(mneme_core::Value::as_string)
+        .unwrap_or_default();
+    let diagnostics = error
+        .and_then(|error| response_member(error, "diagnostics"))
+        .and_then(mneme_core::Value::as_sequence)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(mneme_core::Value::as_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .unwrap_or_default();
+    format!("status {status:?}, code {code:?}, message {message:?}, diagnostics [{diagnostics}]")
+}
+
+fn response_data(value: &mneme_core::Value) -> Option<&mneme_core::Value> {
+    response_member(value, "data")
+}
+
+fn response_revision(value: &mneme_core::Value) -> Result<mneme_core::WorkspaceRevisionId, String> {
+    let data = response_data(value).ok_or_else(|| "the response has no data".to_owned())?;
+    let revision = response_member(data, "revision")
+        .ok_or_else(|| "the response data has no revision".to_owned())?;
+    mneme_core::WorkspaceRevisionId::from_value(revision, &mneme_core::Path::root())
+        .map_err(|error| error.to_string())
 }
 
 fn decode_direct(document: &serde_json::Value) -> Result<mneme_api::ApiCommand, String> {
     let text = serde_json::to_string(document).map_err(|error| error.to_string())?;
-    mneme_api::decode(&text).map_err(|error| error.to_string())
+    mneme_api::decode(&text).map_err(|error| api_error_text(&error))
 }
 
-fn run_cli(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
-    match case.expect.as_str() {
-        "direct-and-cli-recall-match" => {
-            let harness = Harness::new()?;
-            let revision = harness.setup()?;
-            let document = recall_command(revision);
-            let direct = harness.service().execute(&decode_direct(&document)?);
-            let (success, cli) = harness.cli(&document)?;
-            if !success || direct.value != cli {
-                return Err("CLI and direct recall results differ".to_owned());
-            }
-            Ok(())
+/// A compatibility failure with its field-addressed diagnostics.
+///
+/// The error's own display names only the class; without the diagnostics a
+/// failing case cannot say which member the decoder refused.
+fn api_error_text(error: &mneme_api::ApiError) -> String {
+    let mut text = format!("{}: {}", error.code.as_str(), error.message);
+    if !error.diagnostics.is_empty() {
+        text.push_str(" [");
+        text.push_str(
+            &error
+                .diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+        );
+        text.push(']');
+    }
+    text
+}
+
+fn fixture_file(
+    root: &std::path::Path,
+    case: &crate::cases::Case,
+    name: &str,
+) -> Result<std::path::PathBuf, String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let file = crate::suites::datalog::expected_text(expectation, name, case)?;
+    let path = crate::suites::checked_path(root, &file)?;
+    if !path.is_file() {
+        // A case that cannot find its own input must fail: a missing fixture is
+        // never a passing rejection.
+        return Err(format!(
+            "fixture case {} names {file:?}, which does not exist",
+            case.id
+        ));
+    }
+    Ok(path)
+}
+
+fn transport_roundtrip(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let path = fixture_file(root, case, "value-file")?;
+    let harness = Harness::new()?;
+    let (status, stdout, stderr) = harness.cli_args(&[
+        std::ffi::OsStr::new("transport"),
+        std::ffi::OsStr::new("check"),
+        path.as_os_str(),
+    ])?;
+    let expected = crate::suites::datalog::expected_text(expectation, "stdout-contains", case)?;
+    if !status.success() || !stdout.contains(&expected) {
+        return Err(format!(
+            "the transport check failed: status {status:?}, stdout {stdout:?}, stderr {stderr:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn transport_malformed(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let path = fixture_file(root, case, "value-file")?;
+    let harness = Harness::new()?;
+    let (status, stdout, stderr) = harness.cli_args(&[
+        std::ffi::OsStr::new("transport"),
+        std::ffi::OsStr::new("check"),
+        path.as_os_str(),
+    ])?;
+    let exit = crate::suites::datalog::expected_count(expectation, "exit-code", case)?;
+    if status.code() != i32::try_from(exit).ok() {
+        return Err(format!(
+            "the malformed transport check exited with {status:?}, expected {exit}"
+        ));
+    }
+    let diagnostic = crate::suites::datalog::expected_text(expectation, "stderr-contains", case)?;
+    if !stderr.contains(&diagnostic) {
+        return Err(format!(
+            "the malformed transport diagnostic {diagnostic:?} is missing from stderr {stderr:?}"
+        ));
+    }
+    if crate::suites::datalog::expected_flag(expectation, "stdout-empty", case)?
+        && !stdout.is_empty()
+    {
+        return Err(format!(
+            "the malformed transport check wrote stdout: {stdout:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn direct_cli_parity(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let harness = Harness::new()?;
+    let revision = harness.setup()?;
+    let document = recall_command(revision);
+    let direct = harness.service()?.execute(&decode_direct(&document)?);
+    if !direct.ok {
+        return Err(format!(
+            "the direct {} response failed: {}",
+            crate::suites::datalog::expected_text(expectation, "operation", case)?,
+            response_error_text(&direct.value)
+        ));
+    }
+    let (success, cli) = harness.cli(&document)?;
+    if !success {
+        return Err("the CLI adapter exited non-zero for a valid command".to_owned());
+    }
+    if direct.value != cli {
+        return Err("the CLI and direct responses differ".to_owned());
+    }
+    Ok(())
+}
+
+fn invalid_command(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let harness = Harness::new()?;
+    let base = harness.revision()?;
+    let version = i64::try_from(crate::suites::datalog::expected_count(
+        expectation,
+        "version",
+        case,
+    )?)
+    .map_err(|_| "the fixture version does not fit i64".to_owned())?;
+    let document = command_with_version("recall", recall_payload(base), version);
+    let (status, stdout, _stderr) = harness.agent_execute(&document)?;
+    let exit = crate::suites::datalog::expected_count(expectation, "exit-code", case)?;
+    if status.code() != i32::try_from(exit).ok() {
+        return Err(format!(
+            "an unsupported {version} command exited with {status:?}"
+        ));
+    }
+    let value = mneme_core::decode_document(&stdout).map_err(|error| error.to_string())?;
+    let expected = crate::suites::datalog::expected_text(expectation, "status", case)?;
+    if response_status(&value) != expected
+        || response_error_code(&value).as_deref() != Some(expected.as_str())
+    {
+        return Err(format!(
+            "an unsupported version produced {}",
+            response_error_text(&value)
+        ));
+    }
+    if harness.revision()? != base {
+        return Err("an unsupported version mutated the workspace".to_owned());
+    }
+    Ok(())
+}
+
+fn check_frames(reply: &McpReply, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let expected = crate::suites::datalog::expected_count(expectation, "stdout-frames", case)?;
+    if reply.frames.len() != expected {
+        return Err(format!(
+            "the MCP server wrote {} stdout frames, expected {expected}",
+            reply.frames.len()
+        ));
+    }
+    for frame in &reply.frames {
+        if frame.get("jsonrpc").and_then(serde_json::Value::as_str) != Some("2.0") {
+            return Err(format!("an MCP stdout frame is not JSON-RPC: {frame}"));
         }
-        "invalid-command-is-structured" => {
-            let harness = Harness::new()?;
-            let base = harness.revision();
-            let document = command_with_version("recall", recall_payload(base), 99);
-            let (status, stdout, _stderr) = harness.cli_raw(&document)?;
-            if status.code() != Some(2) {
-                return Err("invalid command did not fail with exit 2".to_owned());
-            }
-            let value = mneme_core::decode_document(&stdout).map_err(|error| error.to_string())?;
-            if response_status(&value) != "unsupported-version" {
-                return Err("invalid command lacked structured compatibility error".to_owned());
-            }
-            if harness.revision() != base {
-                return Err("invalid command mutated the workspace".to_owned());
-            }
-            Ok(())
+        if frame.get("id").is_none() {
+            return Err(format!("an MCP stdout frame carries no id: {frame}"));
         }
-        "transport-check-roundtrip" => {
-            let harness = Harness::new()?;
-            let file = case
-                .value_file
-                .as_deref()
-                .ok_or_else(|| "transport case missing valueFile".to_owned())?;
-            let path = root.join(file);
-            let (status, stdout, stderr) =
-                harness.cli_args(&["transport", "check", path.to_str().expect("fixture path")])?;
-            if !status.success() || !stdout.contains("canonical") {
+    }
+    if reply.initialize["result"]["protocolVersion"]
+        .as_str()
+        .is_none()
+    {
+        return Err("the MCP initialize reply names no protocol version".to_owned());
+    }
+    Ok(())
+}
+
+fn mcp_parity(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let harness = Harness::new()?;
+    let revision = harness.setup()?;
+    let document = recall_command(revision);
+    let direct = harness.service()?.execute(&decode_direct(&document)?);
+    let reply = harness.mcp(&document)?;
+    check_frames(&reply, case)?;
+    if reply.is_error()? != !direct.ok {
+        return Err(format!(
+            "the MCP isError flag is {}, but the direct call {}",
+            reply.is_error()?,
+            if direct.ok { "succeeded" } else { "failed" }
+        ));
+    }
+    if !direct.ok {
+        return Err(format!(
+            "the parity case needs a successful direct call: {}",
+            response_error_text(&direct.value)
+        ));
+    }
+    let mcp = reply.tool_value()?;
+    if direct.value != mcp {
+        return Err("the MCP and direct result documents differ".to_owned());
+    }
+    Ok(())
+}
+
+fn mcp_unsupported(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let harness = Harness::new()?;
+    let base = harness.revision()?;
+    let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
+    // A record carrying an unregistered schema version is a compatibility
+    // failure, not a malformed request, and it must not be committed.
+    let record_file = fixture_file(root, case, "record-file")?;
+    let record_text = std::fs::read_to_string(&record_file).map_err(|error| error.to_string())?;
+    let record = mneme_core::decode_document(&record_text).map_err(|error| error.to_string())?;
+    let schema_document = command(
+        "record",
+        mneme_core::Value::symbol_dictionary([
+            (mneme_core::Symbol::from("scope"), scope_value()),
+            (mneme_core::Symbol::from("base-revision"), base.to_value()),
+            (
+                mneme_core::Symbol::from("idempotency-key"),
+                mneme_core::Value::string("mcp-schema-version"),
+            ),
+            (
+                mneme_core::Symbol::from("records"),
+                mneme_core::Value::sequence(vec![record]),
+            ),
+        ]),
+    );
+    let reply = harness.mcp(&schema_document)?;
+    check_frames(&reply, case)?;
+    let schema_value = reply.tool_value()?;
+    if !reply.is_error()? || response_status(&schema_value) != status {
+        return Err(format!(
+            "an unregistered record schema version was not a structured error: isError {}, {}",
+            reply.is_error()?,
+            response_error_text(&schema_value)
+        ));
+    }
+    // The same envelope with an unsupported value tag, on a mutating operation.
+    let tag = crate::suites::datalog::expected_text(expectation, "tag", case)?;
+    let tagged = tagged_command_with_version("record", 1, serde_json::json!({"t": tag}));
+    let reply = harness.mcp(&tagged)?;
+    check_frames(&reply, case)?;
+    let tag_value = reply.tool_value()?;
+    if !reply.is_error()? || response_status(&tag_value) != status {
+        return Err(format!(
+            "an unsupported value tag was not a structured error: isError {}, {}",
+            reply.is_error()?,
+            response_error_text(&tag_value)
+        ));
+    }
+    if harness.revision()? != base {
+        return Err("a rejected MCP command mutated the workspace".to_owned());
+    }
+    Ok(())
+}
+
+fn at() -> mneme_core::Timestamp {
+    mneme_core::Timestamp::from_nanos(2_000)
+}
+
+fn read_commands(scope: mneme_core::ScopeId) -> Vec<(&'static str, mneme_api::ApiCommand)> {
+    vec![
+        (
+            "recall",
+            mneme_api::ApiCommand::Recall {
+                request_id: "cross-scope-recall".to_owned(),
+                scope: scope.clone(),
+                revision: None,
+                query: "SQLite".to_owned(),
+                at: at(),
+                temporal: mneme_recall::TemporalMode::Current,
+                modes: std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
+                structured: None,
+                allow_stale: false,
+                allow_fallback: true,
+                allow_partial: true,
+                include_disputed: false,
+                include_hypothetical: false,
+                max_items: 8,
+                max_context_bytes: 4096,
+                max_quote_bytes: 1024,
+                max_time_ms: 500,
+            },
+        ),
+        (
+            "explain",
+            mneme_api::ApiCommand::Explain {
+                request_id: "cross-scope-explain".to_owned(),
+                scope: scope.clone(),
+                assertion: rid(0x40),
+                max_nodes: 64,
+                max_excerpt_bytes: 4096,
+            },
+        ),
+        (
+            "resume",
+            mneme_api::ApiCommand::Resume {
+                request_id: "cross-scope-resume".to_owned(),
+                scope: scope.clone(),
+                checkpoint: rid(0x60),
+            },
+        ),
+        (
+            "proposal.inspect",
+            mneme_api::ApiCommand::ProposalInspect {
+                request_id: "cross-scope-inspect".to_owned(),
+                scope,
+                assertion: rid(0x40),
+            },
+        ),
+    ]
+}
+
+fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
+    let operations = crate::suites::datalog::member(expectation, "operations", case)?
+        .as_array()
+        .ok_or_else(|| format!("fixture case {} value.operations must be an array", case.id))?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "value.operations must hold strings".to_owned())
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let harness = Harness::new()?;
+    let service = harness.service()?;
+    let base = harness.revision()?;
+    let other = other_scope()?;
+    let mut exercised = vec!["record".to_owned()];
+    let write = mneme_api::ApiCommand::Record {
+        request_id: "cross-scope-record".to_owned(),
+        scope: other.clone(),
+        base,
+        key: "cross-scope".to_owned(),
+        records: pinned_fixture_batch(),
+        sources: vec![mneme_store::SourceBlobDraft {
+            bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
+            media_type: "text/asciidoc".into(),
+        }],
+    };
+    check_denied(&service, &write, &status, "record")?;
+    for (name, command) in read_commands(other.clone()) {
+        check_denied(&service, &command, &status, name)?;
+        exercised.push(name.to_owned());
+    }
+    if exercised != operations {
+        return Err(format!(
+            "the case exercised {exercised:?}, but the fixture declares {operations:?}"
+        ));
+    }
+    if harness.revision()? != base {
+        return Err("a denied command mutated the workspace".to_owned());
+    }
+    // Positive control: the same operation shape succeeds inside the session's
+    // authorized scope, so the denial is about the scope, not a broken command.
+    if crate::suites::datalog::expected_flag(expectation, "authorized-control", case)? {
+        let authorized = service.execute(&mneme_api::ApiCommand::Recall {
+            request_id: "authorized-recall".to_owned(),
+            scope: scope()?,
+            revision: None,
+            query: "SQLite".to_owned(),
+            at: at(),
+            temporal: mneme_recall::TemporalMode::Current,
+            modes: std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
+            structured: None,
+            allow_stale: false,
+            allow_fallback: true,
+            allow_partial: true,
+            include_disputed: false,
+            include_hypothetical: false,
+            max_items: 8,
+            max_context_bytes: 4096,
+            max_quote_bytes: 1024,
+            max_time_ms: 500,
+        });
+        if !authorized.ok || response_status(&authorized.value) != "ok" {
+            return Err("an authorized recall was not served".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn check_denied(
+    service: &mneme_api::ApiService,
+    command: &mneme_api::ApiCommand,
+    status: &str,
+    name: &str,
+) -> Result<(), String> {
+    let response = service.execute(command);
+    if response.ok {
+        return Err(format!("the cross-scope {name} command was served"));
+    }
+    if response_status(&response.value) != status
+        || response_error_code(&response.value).as_deref() != Some(status)
+    {
+        return Err(format!(
+            "the cross-scope {name} command reported {}",
+            response_error_text(&response.value)
+        ));
+    }
+    if response_data(&response.value) != Some(&mneme_core::Value::symbol("none")) {
+        return Err(format!(
+            "the denied {name} command disclosed a data payload"
+        ));
+    }
+    Ok(())
+}
+
+fn idempotency(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let harness = Harness::new()?;
+    let service = harness.service()?;
+    let base = harness.revision()?;
+    let command_scope = scope()?;
+    let sources = vec![mneme_store::SourceBlobDraft {
+        bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
+        media_type: "text/asciidoc".into(),
+    }];
+    let command = |records: Vec<mneme_core::RecordEnvelope>| mneme_api::ApiCommand::Record {
+        request_id: "retry-key".to_owned(),
+        scope: command_scope.clone(),
+        base,
+        key: "retry-key".to_owned(),
+        records,
+        sources: sources.clone(),
+    };
+    let first = service.execute(&command(pinned_fixture_batch()));
+    let retry = service.execute(&command(pinned_fixture_batch()));
+    if !first.ok || !retry.ok {
+        return Err(format!(
+            "the fixture record command failed: first {}, retry {}",
+            response_error_text(&first.value),
+            response_error_text(&retry.value)
+        ));
+    }
+    if crate::suites::datalog::expected_flag(expectation, "retry-equal", case)?
+        && first.value != retry.value
+    {
+        return Err("an idempotent retry changed its result".to_owned());
+    }
+    // Reusing the key with different content is a conflict only when that
+    // content is itself a valid command: dropping a record whose reference the
+    // batch still makes would be an invalid command, a different refusal that
+    // says nothing about idempotency.
+    let mut changed_entity = mneme_core::fixtures::entity();
+    changed_entity.record_id = rid(0xfe);
+    changed_entity.revision_id = mneme_core::RevisionId::from_bytes([0xef; 16]);
+    let conflict = service.execute(&command(vec![changed_entity]));
+    if conflict.ok
+        || response_status(&conflict.value)
+            != crate::suites::datalog::expected_text(expectation, "changed-status", case)?
+    {
+        return Err(format!(
+            "a changed retry reported {}",
+            response_error_text(&conflict.value)
+        ));
+    }
+    Ok(())
+}
+
+fn unsupported_no_mutation(
+    root: &std::path::Path,
+    case: &crate::cases::Case,
+) -> Result<(), String> {
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let status = crate::suites::datalog::expected_text(expectation, "status", case)?;
+    let harness = Harness::new()?;
+    let base = harness.revision()?;
+    let version = i64::try_from(crate::suites::datalog::expected_count(
+        expectation,
+        "version",
+        case,
+    )?)
+    .map_err(|_| "the fixture version does not fit i64".to_owned())?;
+    let document = command_with_version("record", record_payload(base, "unsupported"), version);
+    let text = serde_json::to_string(&document).map_err(|error| error.to_string())?;
+    match mneme_api::decode(&text) {
+        Ok(_) => return Err("an unsupported command version was accepted".to_owned()),
+        Err(error) => {
+            if error.code.as_str() != status {
                 return Err(format!(
-                    "CLI transport check failed: status={status:?} stdout={stdout:?} stderr={stderr:?}"
+                    "an unsupported version reported {}",
+                    api_error_text(&error)
                 ));
             }
-            Ok(())
         }
-        "transport-check-malformed-is-rejected" => {
-            let harness = Harness::new()?;
-            let file = case
-                .value_file
-                .as_deref()
-                .ok_or_else(|| "transport case missing valueFile".to_owned())?;
-            let path = root.join(file);
-            let (status, stdout, stderr) =
-                harness.cli_args(&["transport", "check", path.to_str().expect("fixture path")])?;
-            if status.success() || (!stderr.is_empty() && stdout.contains("canonical")) {
-                return Err("CLI transport accepted malformed input".to_owned());
-            }
-            Ok(())
-        }
-        other => Err(format!("unknown api/cli expectation {other:?}")),
     }
+    // A record carrying an unregistered schema version must be refused by the
+    // decoder, before any commit is attempted.
+    let record_file = fixture_file(root, case, "record-file")?;
+    let record_text = std::fs::read_to_string(&record_file).map_err(|error| error.to_string())?;
+    let record = mneme_core::decode_document(&record_text).map_err(|error| error.to_string())?;
+    let record_document = command(
+        "record",
+        mneme_core::Value::symbol_dictionary([
+            (mneme_core::Symbol::from("scope"), scope_value()),
+            (mneme_core::Symbol::from("base-revision"), base.to_value()),
+            (
+                mneme_core::Symbol::from("idempotency-key"),
+                mneme_core::Value::string("schema-version"),
+            ),
+            (
+                mneme_core::Symbol::from("records"),
+                mneme_core::Value::sequence(vec![record]),
+            ),
+        ]),
+    );
+    let record_text = serde_json::to_string(&record_document).map_err(|error| error.to_string())?;
+    match mneme_api::decode(&record_text) {
+        Ok(_) => return Err("an unregistered record schema version was accepted".to_owned()),
+        Err(error) => {
+            if error.code.as_str() != status {
+                return Err(format!(
+                    "an unregistered record schema version reported {}",
+                    api_error_text(&error)
+                ));
+            }
+        }
+    }
+    if harness.revision()? != base {
+        return Err("a version check mutated the workspace".to_owned());
+    }
+    Ok(())
 }
 
-fn run_mcp(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
-    match case.expect.as_str() {
-        "mcp-command-matches-direct" => {
-            let harness = Harness::new()?;
-            let revision = harness.setup()?;
-            let document = recall_command(revision);
-            let direct = harness.service().execute(&decode_direct(&document)?);
-            let mcp = harness.mcp(&document)?;
-            if direct.value != mcp {
-                return Err("MCP and direct recall results differ".to_owned());
-            }
-            Ok(())
-        }
-        "mcp-unsupported-tag-is-structured" => {
-            let harness = Harness::new()?;
-            let document = command_with_version("recall", recall_payload(harness.revision()), 99);
-            let value = harness.mcp(&document)?;
-            if response_status(&value) != "unsupported-version" {
-                return Err("MCP unsupported version was not structured".to_owned());
-            }
-            Ok(())
-        }
-        other => Err(format!("unknown api/mcp expectation {other:?}")),
-    }
+/// One declared case for the root-aware API checks.
+struct ApiScenario {
+    id: &'static str,
+    expect: &'static str,
+    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
 }
 
-fn run_errors(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
-    match case.expect.as_str() {
-        "cross-scope-denied-before-content" => {
-            let harness = Harness::new()?;
-            let service = harness.service();
-            let command = mneme_api::ApiCommand::Record {
-                request_id: "cross-scope".to_owned(),
-                scope: other_scope(),
-                base: harness.revision(),
-                key: "cross-scope".to_owned(),
-                records: mneme_core::fixtures::fixture_batch(),
-                sources: vec![mneme_store::SourceBlobDraft {
-                    bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
-                    media_type: "text/asciidoc".into(),
-                }],
-            };
-            let response = service.execute(&command);
-            if response.ok || response_status(&response.value) != "denied" {
-                return Err("cross-scope command was not denied".to_owned());
-            }
-            Ok(())
-        }
-        "idempotent-retry-and-changed-key-conflict" => {
-            let harness = Harness::new()?;
-            let service = harness.service();
-            let base = harness.revision();
-            let sources = vec![mneme_store::SourceBlobDraft {
-                bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
-                media_type: "text/asciidoc".into(),
-            }];
-            let command =
-                |records: Vec<mneme_core::RecordEnvelope>| mneme_api::ApiCommand::Record {
-                    request_id: "retry-key".to_owned(),
-                    scope: scope(),
-                    base,
-                    key: "retry-key".to_owned(),
-                    records,
-                    sources: sources.clone(),
-                };
-            let first = service.execute(&command(mneme_core::fixtures::fixture_batch()));
-            let retry = service.execute(&command(mneme_core::fixtures::fixture_batch()));
-            if first.value != retry.value {
-                return Err("idempotent retry changed its result".to_owned());
-            }
-            let mut changed_records = mneme_core::fixtures::fixture_batch();
-            changed_records.pop();
-            let conflict = service.execute(&command(changed_records));
-            if conflict.ok || response_status(&conflict.value) != "conflict" {
-                return Err("changed retry did not conflict".to_owned());
-            }
-            Ok(())
-        }
-        "unsupported-version-no-mutation" => {
-            let harness = Harness::new()?;
-            let base = harness.revision();
-            let document = command_with_version("record", record_payload(base, "unsupported"), 99);
-            let text = serde_json::to_string(&document).map_err(|error| error.to_string())?;
-            if mneme_api::decode(&text).is_ok() {
-                return Err("unsupported command version was accepted".to_owned());
-            }
-            if harness.revision() != base {
-                return Err("version check mutated workspace".to_owned());
-            }
-            Ok(())
-        }
-        other => Err(format!("unknown api/errors expectation {other:?}")),
-    }
-}
-
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn load_and_run(
     root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    run: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
+    scenarios: &[ApiScenario],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    let mut seen = std::collections::BTreeSet::new();
     let mut outcomes = Vec::new();
     for fixture in fixtures {
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
         outcomes.reserve(cases.len());
         for case in cases {
-            outcomes.push(crate::suites::finish(&case, run(root, &case)));
+            let Some(scenario) = scenarios.iter().find(|scenario| scenario.id == case.id) else {
+                outcomes.push(crate::summary::CaseOutcome::failed(
+                    &case.id,
+                    format!("no scenario is declared for case id {:?}", case.id),
+                ));
+                continue;
+            };
+            if case.expect != scenario.expect {
+                outcomes.push(crate::summary::CaseOutcome::failed(
+                    &case.id,
+                    format!(
+                        "fixture declares expectation {:?} but this case implements {:?}",
+                        case.expect, scenario.expect
+                    ),
+                ));
+                continue;
+            }
+            if !seen.insert(scenario.id) {
+                outcomes.push(crate::summary::CaseOutcome::failed(
+                    &case.id,
+                    format!("suite {suite} declares scenario {:?} twice", scenario.id),
+                ));
+                continue;
+            }
+            outcomes.push(crate::summary::CaseOutcome::resolved(
+                &case.id,
+                case.declared_skip(),
+                (scenario.run)(root, &case),
+            ));
+        }
+    }
+    outcomes.reserve(scenarios.len());
+    for scenario in scenarios {
+        if !seen.contains(scenario.id) {
+            outcomes.push(crate::summary::CaseOutcome::failed(
+                scenario.id,
+                "no fixture case implements this declared scenario".to_owned(),
+            ));
         }
     }
     Ok(crate::summary::SuiteOutcome::from_cases(
@@ -553,23 +1133,86 @@ fn load_and_run(
     ))
 }
 
+/// The api/cli scenarios this runner implements.
+const CLI_SCENARIOS: &[ApiScenario] = &[
+    ApiScenario {
+        id: "transport-check-roundtrip",
+        expect: "transport-roundtrip",
+        run: transport_roundtrip,
+    },
+    ApiScenario {
+        id: "transport-check-malformed-is-rejected",
+        expect: "transport-reject",
+        run: transport_malformed,
+    },
+    ApiScenario {
+        id: "direct-and-cli-recall-match",
+        expect: "cli-parity",
+        run: direct_cli_parity,
+    },
+    ApiScenario {
+        id: "invalid-command-is-structured",
+        expect: "unsupported-version",
+        run: invalid_command,
+    },
+];
+
+/// The api/mcp scenarios this runner implements.
+const MCP_SCENARIOS: &[ApiScenario] = &[
+    ApiScenario {
+        id: "mcp-command-matches-direct",
+        expect: "mcp-parity",
+        run: mcp_parity,
+    },
+    ApiScenario {
+        id: "mcp-unsupported-tag-is-structured",
+        expect: "mcp-refusal",
+        run: mcp_unsupported,
+    },
+];
+
+/// The api/errors scenarios this runner implements.
+const ERROR_SCENARIOS: &[ApiScenario] = &[
+    ApiScenario {
+        id: "cross-scope-denied-before-content",
+        expect: "cross-scope",
+        run: cross_scope,
+    },
+    ApiScenario {
+        id: "idempotent-retry-and-changed-key-conflict",
+        expect: "idempotency",
+        run: idempotency,
+    },
+    ApiScenario {
+        id: "unsupported-version-no-mutation",
+        expect: "version-refusal",
+        run: unsupported_no_mutation,
+    },
+];
+
 pub fn cli(
     root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "api/cli", "agent-memory-api", run_cli)
+    load_and_run(root, fixtures, "api/cli", "agent-memory-api", CLI_SCENARIOS)
 }
 
 pub fn mcp(
     root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "api/mcp", "agent-memory-api", run_mcp)
+    load_and_run(root, fixtures, "api/mcp", "agent-memory-api", MCP_SCENARIOS)
 }
 
 pub fn errors(
     root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "api/errors", "agent-memory-api", run_errors)
+    load_and_run(
+        root,
+        fixtures,
+        "api/errors",
+        "agent-memory-api",
+        ERROR_SCENARIOS,
+    )
 }

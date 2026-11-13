@@ -5,11 +5,41 @@
   "cases": [
     {
       "id": "forget-hides-source-evidence-and-assertion",
-      "expect": "forget-hides-source-evidence-and-assertion"
+      "expect": "forget-hides-source-evidence-and-assertion",
+      "value": {
+        "logicalWithdrawal": true,
+        "forgottenPayloadsAbsent": 2,
+        "hiddenRecords": 3,
+        "beliefCount": 0
+      }
     },
     {
       "id": "shared-blob-retained",
-      "expect": "shared-blob-retained"
+      "expect": "shared-blob-retained",
+      "value": {
+        "physicalCleanupComplete": false,
+        "retainedShared": 1,
+        "sharedPayloadReadable": true,
+        "foreignOwnerHidden": 1
+      }
+    },
+    {
+      "id": "declared-store-is-not-reported-cleaned",
+      "expect": "declared-store-not-cleaned",
+      "value": {
+        "participantState": "unavailable",
+        "physicalCleanupComplete": false,
+        "requiredLimitation": "external-or-editable-copy-not-removed"
+      }
+    },
+    {
+      "id": "forget-removes-document-copies",
+      "expect": "forget-removes-document-copies",
+      "value": {
+        "source": "= Spec\n\nForgotten document body.\n",
+        "documentCopiesHidden": 2,
+        "workingFileAbsent": true
+      }
     }
   ]
 }

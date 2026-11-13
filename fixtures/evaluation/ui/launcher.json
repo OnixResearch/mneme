@@ -3,8 +3,77 @@
   "version": 1,
   "suite": "ui/launcher",
   "cases": [
-    { "id": "workspace-path-order", "expect": "workspace-path-order" },
-    { "id": "ensure-creates-workspace", "expect": "ensure-creates-workspace" },
-    { "id": "ensure-refuses-non-empty", "expect": "ensure-refuses-non-empty" }
+    {
+      "id": "workspace-path-order",
+      "expect": "workspace-path-order",
+      "value": {
+        "cases": [
+          {
+            "explicit": "/explicit",
+            "xdgDataHome": "/xdg",
+            "home": "/home/user",
+            "expected": "/explicit"
+          },
+          {
+            "xdgDataHome": "/xdg",
+            "home": "/home/user",
+            "expected": "/xdg/mneme"
+          },
+          {
+            "home": "/home/user",
+            "expected": "/home/user/.local/share/mneme"
+          },
+          {
+            "expected": "./mneme"
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty-and-relative-environment-are-unset",
+      "expect": "empty-and-relative-environment-are-unset",
+      "value": {
+        "cases": [
+          {
+            "explicit": "",
+            "xdgDataHome": "",
+            "home": "/home/user",
+            "expected": "/home/user/.local/share/mneme"
+          },
+          {
+            "explicit": "",
+            "xdgDataHome": "data",
+            "home": "/home/user",
+            "expected": "/home/user/.local/share/mneme"
+          },
+          {
+            "xdgDataHome": "",
+            "home": "/home/user",
+            "expected": "/home/user/.local/share/mneme"
+          },
+          {
+            "explicit": "",
+            "expected": "./mneme"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ensure-creates-workspace",
+      "expect": "ensure-creates-workspace",
+      "value": {
+        "root": "vault",
+        "title": "First note"
+      }
+    },
+    {
+      "id": "ensure-refuses-non-empty",
+      "expect": "ensure-refuses-non-empty",
+      "value": {
+        "root": "occupied",
+        "existingFile": "unrelated.txt",
+        "existingBytes": "keep"
+      }
+    }
   ]
 }

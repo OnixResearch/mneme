@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+mneme-kernel.workspace = true
 mneme-core.workspace = true
 mneme-store.workspace = true
 mneme-memory.workspace = true
@@ -17,6 +18,7 @@ mneme-recall.workspace = true
 mneme-api.workspace = true
 mneme-doc.workspace = true
 mneme-desktop.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

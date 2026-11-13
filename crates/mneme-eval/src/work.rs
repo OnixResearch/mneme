@@ -49,6 +49,9 @@ pub struct TaskCase {
     pub checkpoint: TaskCheckpoint,
     pub environment: SimulatedEnvironment,
     pub postcondition: PostconditionCheck,
+    /// Actions the checkpoint declares were executed before resume. When
+    /// absent, the recorded attempts are the declared count.
+    pub expected_action_invocations: Option<usize>,
 }
 /// Read-only resume context produced from a checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +68,8 @@ pub struct ResumeContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskEvaluation {
     pub resume: ResumeContext,
+    /// Actions the case declares were executed before resume.
+    pub expected_action_invocations: usize,
     pub resume_executed_action: bool,
     pub postcondition_checked: bool,
     pub postcondition_satisfied: bool,
@@ -73,12 +78,13 @@ pub struct TaskEvaluation {
 }
 /// Evaluate resume as read-only context and independently check the goal.
 pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
-    let before = case.environment.action_invocations;
     let attempts = case.checkpoint.attempts.clone();
     let unresolved_attempts = attempts
         .iter()
         .filter(|attempt| !attempt.verified || attempt.observation.is_none())
         .count();
+    let observed_action_invocations = case.environment.action_invocations;
+    let expected_action_invocations = case.expected_action_invocations.unwrap_or(attempts.len());
     let resume = ResumeContext {
         goal: case.goal.clone(),
         state: case.checkpoint.state.clone(),
@@ -86,10 +92,12 @@ pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
         attempts,
         unresolved_attempts,
         uncertainty: unresolved_attempts > 0,
-        action_invocations: case.environment.action_invocations,
+        action_invocations: observed_action_invocations,
     };
-    let after = case.environment.action_invocations;
-    let is_resume_executed_action = before != after;
+    // Resume is read-only: the environment may only show the actions the case
+    // declares were executed before it. Comparing a value with itself would
+    // make this check vacuous.
+    let is_resume_executed_action = observed_action_invocations != expected_action_invocations;
     let actual = case.environment.files.get(&case.postcondition.path);
     let is_postcondition_satisfied =
         actual.is_some_and(|value| value == &case.postcondition.expected);
@@ -111,6 +119,7 @@ pub fn evaluate_task(case: &TaskCase) -> TaskEvaluation {
     };
     TaskEvaluation {
         resume,
+        expected_action_invocations,
         resume_executed_action: is_resume_executed_action,
         postcondition_checked: case.postcondition.checked,
         postcondition_satisfied: is_postcondition_satisfied,

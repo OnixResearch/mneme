@@ -3,8 +3,36 @@
   "version": 1,
   "suite": "recall/lexical",
   "cases": [
-    {"id": "lexical-highlighted-source-and-claim", "expect": "lexical-highlighted-source-and-claim"},
-    {"id": "empty-task-is-not-factual-absence", "expect": "empty-task-is-not-factual-absence"},
-    {"id": "vector-mode-without-embeddings", "expect": "vector-mode-without-embeddings"}
+    {
+      "id": "lexical-highlighted-source-and-claim",
+      "expect": "lexical-provenance",
+      "value": {
+        "source-text-contains": "SQLite",
+        "claim-text-contains": "SQLite",
+        "minimum-candidates": 2,
+        "minimum-evidence": 1,
+        "availability": "retained"
+      }
+    },
+    {
+      "id": "empty-task-is-not-factual-absence",
+      "expect": "empty-not-absence",
+      "value": {
+        "candidates": 0,
+        "absence-established": false,
+        "exhaustive": false,
+        "status": "complete"
+      }
+    },
+    {
+      "id": "vector-mode-without-embeddings",
+      "expect": "local-vector",
+      "value": {
+        "query": "SQlitee",
+        "mode": "vector",
+        "mode-status": "used",
+        "minimum-candidates": 1
+      }
+    }
   ]
 }

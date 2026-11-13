@@ -6,6 +6,14 @@
     {
       "id": "external-edit-during-publication-diverges",
       "expect": "external-edit-diverges",
+      "value": {
+        "firstPublicationState": "published",
+        "publicationStates": ["diverged"],
+        "externalEdit": "external edit",
+        "secondDraft": "version two",
+        "workingText": "external edit",
+        "committedText": "version two"
+      },
       "recordFiles": ["typed-records/records/entity.json"],
       "publications": [
         { "path": "notes.adoc", "text": "version one" }
@@ -19,6 +27,18 @@
         { "path": "../escape.adoc", "text": "nope" }
       ],
       "errorCode": "path-escapes"
+    },
+    {
+      "id": "symlinked-working-directory-creates-nothing-outside",
+      "expect": "symlink-escapes",
+      "value": {
+        "publicationStates": ["failed"],
+        "outsideEntries": 0
+      },
+      "recordFiles": ["typed-records/records/entity.json"],
+      "publications": [
+        { "path": "link/newdir/sub/file.adoc", "text": "must not escape" }
+      ]
     }
   ]
 }

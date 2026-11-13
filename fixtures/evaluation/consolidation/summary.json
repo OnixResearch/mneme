@@ -3,8 +3,35 @@
   "version": 1,
   "suite": "consolidation/summary",
   "cases": [
-    {"id": "supported-extraction-preserves-evidence", "expect": "supported-extraction-preserves-evidence"},
-    {"id": "unsupported-detail-cannot-be-certified", "expect": "unsupported-detail-cannot-be-certified"},
-    {"id": "partial-run-retains-validated-evidence", "expect": "partial-run-retains-validated-evidence"}
+    {
+      "id": "supported-extraction-preserves-evidence",
+      "expect": "committed-proposal",
+      "value": {
+        "status": "partial",
+        "committed": 1,
+        "lifecycle": "proposed",
+        "predicate": "summary",
+        "value-contains": "Cedar"
+      }
+    },
+    {
+      "id": "unsupported-detail-cannot-be-certified",
+      "expect": "unsupported-acceptance",
+      "value": {
+        "conflict": "unsupported-acceptance",
+        "disposition": "pending",
+        "support": "rejected"
+      }
+    },
+    {
+      "id": "partial-run-retains-validated-evidence",
+      "expect": "partial-resume",
+      "value": {
+        "first-status": "partial",
+        "resumed-status": "complete",
+        "completed": 2,
+        "proposals": 2
+      }
+    }
   ]
 }

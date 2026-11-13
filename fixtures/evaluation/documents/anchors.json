@@ -3,7 +3,27 @@
   "version": 1,
   "suite": "documents/anchors",
   "cases": [
-    {"id": "explicit-anchor-exact-span", "expect": "explicit-anchor-exact-span"},
-    {"id": "repeated-include-single-provenance", "expect": "repeated-include-single-provenance"}
+    {
+      "id": "explicit-anchor-exact-span",
+      "expect": "explicit-anchor-exact-span",
+      "value": {
+        "source": "= Anchors\n\n[[intro,Introduction]]\nOpening.\n",
+        "path": "docs/anchors.adoc",
+        "anchor": "intro",
+        "anchorLabel": "Introduction",
+        "anchorSpanBytes": "[[intro,Introduction]]"
+      }
+    },
+    {
+      "id": "repeated-include-single-provenance",
+      "expect": "repeated-include-single-provenance",
+      "value": {
+        "includeSource": "= Part\n\nShared sentence.\n",
+        "source": "= Root\n\ninclude::part.adoc[]\n\ninclude::part.adoc[]\n",
+        "path": "docs/part.adoc",
+        "occurrences": 2,
+        "includedIdentity": true
+      }
+    }
   ]
 }

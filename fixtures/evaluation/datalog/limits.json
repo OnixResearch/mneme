@@ -3,8 +3,37 @@
   "version": 1,
   "suite": "datalog/limits",
   "cases": [
-    {"id": "timeout-and-row-cap-no-absence", "expect": "timeout-and-row-cap-no-absence"},
-    {"id": "cancellation-is-not-completion", "expect": "cancellation-is-not-completion"},
-    {"id": "recursion-depth-exhaustion-no-absence", "expect": "recursion-depth-exhaustion-no-absence"}
+    {
+      "id": "timeout-and-row-cap-no-absence",
+      "expect": "work-and-row-limits",
+      "value": {
+        "work-limit": 0,
+        "build-status": "timeout",
+        "row-limit": 1,
+        "capped-rows": 1,
+        "capped-truncated": true,
+        "capped-exhaustive": false,
+        "capped-absence-established": false
+      }
+    },
+    {
+      "id": "cancellation-is-not-completion",
+      "expect": "cancellation",
+      "value": {
+        "build-status": "cancelled",
+        "query-status": "cancelled",
+        "reason": "query cancelled"
+      }
+    },
+    {
+      "id": "recursion-depth-exhaustion-no-absence",
+      "expect": "depth-bound",
+      "value": {
+        "max-recursion-depth": 0,
+        "build-status": "partial",
+        "coverage-predicate": "path",
+        "coverage-status": "incomplete"
+      }
+    }
   ]
 }

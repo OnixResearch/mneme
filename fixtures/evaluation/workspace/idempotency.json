@@ -6,6 +6,12 @@
     {
       "id": "identical-retry-returns-the-original-revision",
       "expect": "retry-returns-original",
+      "value": {
+        "replayReturnsOutcome": true,
+        "staleBaseRetryReplays": true,
+        "sequenceAfterRetry": 2,
+        "differentFingerprintConflicts": true
+      },
       "recordFiles": ["typed-records/records/entity.json"]
     },
     {

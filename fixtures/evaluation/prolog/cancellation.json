@@ -3,8 +3,37 @@
   "version": 1,
   "suite": "prolog/cancellation",
   "cases": [
-    {"id": "worker-timeout-is-qualified", "expect": "worker-timeout-is-qualified"},
-    {"id": "worker-cancellation-is-qualified", "expect": "worker-cancellation-is-qualified"},
-    {"id": "timeout-leaves-baseline-workspace-usable", "expect": "timeout-leaves-baseline-workspace-usable"}
+    {
+      "id": "worker-timeout-is-qualified",
+      "expect": "timeout",
+      "value": {
+        "status": "timeout",
+        "worker-max-wall-ms": 100,
+        "request-max-time-ms": 5000,
+        "max-solutions": 4,
+        "reason-contains": "wall-clock"
+      }
+    },
+    {
+      "id": "worker-cancellation-is-qualified",
+      "expect": "cancellation",
+      "value": {
+        "status": "cancelled",
+        "worker-max-wall-ms": 5000,
+        "request-max-time-ms": 5000,
+        "max-solutions": 4
+      }
+    },
+    {
+      "id": "timeout-leaves-baseline-workspace-usable",
+      "expect": "baseline-usable",
+      "value": {
+        "status": "timeout",
+        "worker-max-wall-ms": 2000,
+        "request-max-time-ms": 5000,
+        "max-solutions": 4,
+        "minimum-candidates": 1
+      }
+    }
   ]
 }

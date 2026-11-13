@@ -1,22 +1,94 @@
 //! Behavioral acceptance suites for the native desktop application model.
 //!
-//! Cases create real workspaces, documents, claims, and source evidence. The
-//! native render case uses the real pinned Iced/Rats headless surface.
+//! Every case builds a real workspace, document, claim or shell render and
+//! compares the observed result with an expectation authored in its fixture. The
+//! render and visual cases render the real three-pane shell headlessly and price
+//! each pane's measured ink against the fixture's declared floor, so a pane that
+//! silently renders nothing fails instead of producing a blank pass.
 
-#![allow(unknown_lints, clippy::expect_used, no_unwrap)]
+use serde::Deserialize;
 
-fn scope() -> mneme_core::ScopeId {
-    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope")
+fn scope_with(class: &str, local: &str) -> Result<mneme_core::ScopeId, String> {
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| format!("fixture scope class {class:?} is unknown"))?;
+    mneme_core::ScopeId::new(class, local)
+        .map_err(|error| format!("fixture scope {local:?} is invalid: {error}"))
 }
 
-fn other_scope() -> mneme_core::ScopeId {
-    mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "birch").expect("scope")
+fn scope() -> Result<mneme_core::ScopeId, String> {
+    scope_with("project", "cedar")
+}
+
+fn other_scope() -> Result<mneme_core::ScopeId, String> {
+    scope_with("project", "birch")
 }
 
 fn rev(byte: u8) -> mneme_core::RevisionId {
     mneme_core::RevisionId::from_bytes([byte; 16])
 }
 
+/// The exact document source the acceptance workspace imports.
+const IMPORTED_SOURCE: &str =
+    "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nExact source bytes.\n";
+
+fn decode<T: serde::de::DeserializeOwned>(case: &crate::cases::Case) -> Result<T, String> {
+    let value = case
+        .value
+        .as_ref()
+        .ok_or_else(|| format!("fixture case {} is missing value", case.id))?;
+    serde_json::from_value(value.clone()).map_err(|error| {
+        format!(
+            "fixture case {} has an invalid expectation: {error}",
+            case.id
+        )
+    })
+}
+
+fn workspace_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+/// The document policy this suite imports under, stated field by field rather
+/// than inherited from another crate's default.
+fn document_policy() -> mneme_doc::DocumentPolicy {
+    mneme_doc::DocumentPolicy {
+        allowed_roots: vec![String::new()],
+        max_depth: 8,
+        max_inputs: 64,
+        max_total_source_bytes: 4 * 1024 * 1024,
+        max_expanded_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+/// The preview render configuration this suite imports under.
+fn render_config() -> mneme_doc::RenderConfig {
+    mneme_doc::RenderConfig {
+        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+        include_entity_metadata: true,
+        max_output_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+/// The retention policy this suite forgets under.
+fn retention_policy() -> mneme_retention::Policy {
+    mneme_retention::Policy {
+        version: mneme_retention::POLICY_VERSION.to_owned(),
+        retain_assertion_after_prune: true,
+        block_content_replay: true,
+        retain_withdrawn_evidence_metadata: true,
+    }
+}
+
+fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
+    mneme_store::Workspace::open(root, workspace_config()).map_err(|error| error.to_string())
+}
+
+/// A private workspace with one bound entity and one imported document.
 struct Harness {
     _temp: tempfile::TempDir,
     root: std::path::PathBuf,
@@ -26,28 +98,20 @@ struct Harness {
 }
 
 impl Harness {
-    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let root = temp.path().to_path_buf();
         let mut workspace = create_workspace(&root)?;
         let document = import_document(&root, &mut workspace)?;
-        let source = mneme_doc::Documents::new(&mut workspace)
+        let view = mneme_doc::Documents::new(&mut workspace)
             .document(document)
-            .map_err(|error| error.to_string())?
-            .source
-            .source;
-        let source_revision = mneme_doc::Documents::new(&mut workspace)
-            .document(document)
-            .map_err(|error| error.to_string())?
-            .source
-            .revision;
+            .map_err(|error| error.to_string())?;
         Ok(Harness {
             _temp: temp,
             root,
             document,
-            source,
-            source_revision,
+            source: view.source.source,
+            source_revision: view.source.revision,
         })
     }
 
@@ -55,32 +119,36 @@ impl Harness {
         mneme_desktop::model::WorkspaceController::open(
             &self.root,
             "ui-eval",
-            scope(),
+            scope()?,
             self.document,
         )
         .map_err(|error| error.to_string())
     }
 
+    fn snapshot(&self) -> Result<mneme_store::Snapshot, String> {
+        open_workspace(&self.root)?
+            .snapshot()
+            .map_err(|error| error.to_string())
+    }
+
+    /// The committed source bytes of the document, read from the store.
+    fn committed_source(&self) -> Result<Vec<u8>, String> {
+        let mut workspace = open_workspace(&self.root)?;
+        mneme_doc::Documents::new(&mut workspace)
+            .source_bytes(self.document)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Commit one proposed claim with its exact evidence span.
     fn add_claim(&self) -> Result<mneme_core::RecordId, String> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )
-        .map_err(|error| error.to_string())?;
-        let source = mneme_doc::Documents::new(&mut workspace)
-            .document(self.document)
-            .map_err(|error| error.to_string())?
-            .source;
+        let mut workspace = open_workspace(&self.root)?;
         let assertion = mneme_core::RecordId::from_bytes([0x41; 16]);
         let evidence = mneme_core::RecordId::from_bytes([0x42; 16]);
         let span = mneme_core::SourceSpan::new(0, 6).map_err(|error| error.to_string())?;
         let assertion_draft = mneme_memory::build_proposed_assertion(
             assertion,
             rev(0x41),
-            &scope(),
+            &scope()?,
             mneme_memory::ProposedAssertionOptions {
                 subject: mneme_core::fixtures::entity_id(),
                 predicate: "storage-engine",
@@ -100,11 +168,11 @@ impl Harness {
         let evidence_draft = mneme_memory::build_evidence(
             evidence,
             rev(0x42),
-            &scope(),
+            &scope()?,
             mneme_memory::EvidenceOptions {
                 assertion,
-                source: source.source,
-                source_revision: source.revision,
+                source: self.source,
+                source_revision: self.source_revision,
                 span: Some(span),
                 anchor: None,
                 relation: mneme_memory::SupportRelation::Supports,
@@ -112,10 +180,10 @@ impl Harness {
                 ancestry: &[],
             },
         );
-        mneme_memory::Engine::new(&mut workspace)
+        mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
             .commit(mneme_memory::Batch {
                 actor: "ui-eval".to_owned(),
-                scope: scope(),
+                scope: scope()?,
                 idempotency_key: "claim".to_owned(),
                 records: vec![assertion_draft, evidence_draft],
                 source_blobs: Vec::new(),
@@ -123,42 +191,6 @@ impl Harness {
             })
             .map_err(|error| error.to_string())?;
         Ok(assertion)
-    }
-
-    fn add_entity(&self) -> Result<(), String> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )
-        .map_err(|error| error.to_string())?;
-        let base = workspace
-            .current_revision()
-            .map_err(|error| error.to_string())?;
-        workspace
-            .commit(mneme_store::CommitCommand {
-                base,
-                actor: "ui-eval".to_owned(),
-                scope: scope(),
-                idempotency_key: "external-entity".to_owned(),
-                records: vec![mneme_store::RecordDraft {
-                    schema_version: 1,
-                    kind: mneme_core::RecordKind::Entity,
-                    record_id: mneme_core::RecordId::from_bytes([0x51; 16]),
-                    revision_id: rev(0x51),
-                    predecessor: None,
-                    scope: scope(),
-                    payload: mneme_core::fixtures::entity().payload,
-                }],
-                source_blobs: Vec::new(),
-                publications: Vec::new(),
-                import_candidates: Vec::new(),
-                retention: None,
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(())
     }
 }
 
@@ -188,7 +220,7 @@ fn create_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, St
         .commit(mneme_store::CommitCommand {
             base,
             actor: "ui-eval".to_owned(),
-            scope: scope(),
+            scope: scope()?,
             idempotency_key: "entity".to_owned(),
             records: vec![mneme_store::RecordDraft {
                 schema_version: 1,
@@ -196,7 +228,7 @@ fn create_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, St
                 record_id: mneme_core::fixtures::entity_id(),
                 revision_id: rev(0x0b),
                 predecessor: None,
-                scope: scope(),
+                scope: scope()?,
                 payload,
             }],
             source_blobs: Vec::new(),
@@ -212,11 +244,7 @@ fn import_document(
     root: &std::path::Path,
     workspace: &mut mneme_store::Workspace,
 ) -> Result<mneme_core::RecordId, String> {
-    let source = format!(
-        "= Cedar Notes\n:entity-id: {}\n\nExact source bytes.\n",
-        mneme_core::fixtures::entity_id().to_hex()
-    );
-    mneme_store::payload::publish_working_file(root, "docs/notes.adoc", source.as_bytes())
+    mneme_store::payload::publish_working_file(root, "docs/notes.adoc", IMPORTED_SOURCE.as_bytes())
         .map_err(|error| error.to_string())?;
     let base = workspace
         .current_revision()
@@ -224,145 +252,384 @@ fn import_document(
     mneme_doc::Documents::new(workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-eval".to_owned(),
-            scope: scope(),
+            scope: scope()?,
             base_revision: base,
             idempotency_key: "document".to_owned(),
             document_id: None,
             path: "docs/notes.adoc".to_owned(),
             title: Some("Cedar Notes".to_owned()),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
+            policy: document_policy(),
+            render_config: render_config(),
         })
         .map(|revision| revision.document_id)
         .map_err(|error| error.to_string())
 }
 
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
-    let _ = root;
-    match case.expect.as_str() {
-        "snapshot-metadata-and-projection" => run_snapshot_case(),
-        "cross-scope-read-denied" => run_cross_scope_case(),
-        "draft-save-and-reopen" => run_draft_save_case(),
-        "stale-draft-conflict" => run_stale_draft_case(),
-        "property-edit-preserves-source" => run_property_edit_case(),
-        "claim-inspector-evidence-spans" => run_claim_inspector_case(),
-        "pruned-source-keeps-claim" => run_pruned_claim_case(),
-        "forget-is-explicit" => run_forget_claim_case(),
-        "headless-render-smoke" => run_headless_render_case(),
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SnapshotExpectation {
+    scope_class: String,
+    scope_local: String,
+    schema_version: u32,
+    entity_count: usize,
+    entity_label: String,
+    properties: std::collections::BTreeMap<String, String>,
+    expect_draft_absent: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CrossScopeExpectation {
+    scope_class: String,
+    scope_local: String,
+    error: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftSaveExpectation {
+    draft_source: String,
+    expected_source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StaleDraftExpectation {
+    draft_source: String,
+    competing_source: String,
+    expected_source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PropertyEditExpectation {
+    property: String,
+    new_value: String,
+    expected_original: String,
+    expected_source_digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClaimInspectorExpectation {
+    evidence_count: usize,
+    span_start: u64,
+    span_end: u64,
+    lifecycle: String,
+    availability: String,
+    expect_ancestry: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PrunedExpectation {
+    evidence_count: usize,
+    availability: String,
+    expect_excerpt: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ForgetExpectation {
+    expect_inspectable: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ShellExpectation {
+    regions: Vec<String>,
+    min_region_ink: usize,
+    expect_distinct_themes: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenExpectation {
+    themes: Vec<String>,
+    min_text_contrast: f32,
+    min_muted_contrast: f32,
+    expect_disabled_styles: bool,
+}
+
+fn run_case(case: &crate::cases::Case) -> Result<(), String> {
+    match case.id.as_str() {
+        "snapshot-metadata-and-projection" => snapshot_case(case),
+        "cross-scope-read-denied" => cross_scope_case(case),
+        "draft-save-and-reopen" => draft_save_case(case),
+        "stale-draft-conflict" => stale_draft_case(case),
+        "property-edit-preserves-source" => property_edit_case(case),
+        "claim-inspector-evidence-spans" => claim_inspector_case(case),
+        "pruned-source-keeps-claim" => pruned_claim_case(case),
+        "forget-is-explicit" => forget_claim_case(case),
+        "shell-render-three-panes" => shell_render_case(case),
         other => Err(format!("unknown UI acceptance case {other}")),
     }
 }
 
-fn run_snapshot_case() -> Result<(), String> {
+fn snapshot_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SnapshotExpectation = decode(case)?;
+    let expected_scope = scope_with(&expectation.scope_class, &expectation.scope_local)?;
     let harness = Harness::new()?;
     let controller = harness.controller()?;
     let state = controller.state();
-    if state.scope != scope() {
-        return Err("controller scope differs from the requested scope".to_owned());
+    if state.scope != expected_scope {
+        return Err(format!(
+            "the controller opened scope {} instead of {expected_scope}",
+            state.scope
+        ));
     }
-    if state.schema_version != mneme_core::wire::PRODUCTION_SCHEMA_VERSION {
-        return Err("schema version is not the production version".to_owned());
+    if state.schema_version != expectation.schema_version {
+        return Err(format!(
+            "the snapshot schema version is {} instead of {}",
+            state.schema_version, expectation.schema_version
+        ));
+    }
+    if expectation.expect_draft_absent && state.draft.is_some() {
+        return Err("a freshly opened document reported an unsaved draft".to_owned());
+    }
+    let snapshot = harness.snapshot()?;
+    if state.revision != snapshot.revision || state.generation != snapshot.eligibility_generation {
+        return Err("the document state is not the committed workspace revision".to_owned());
     }
     let metadata = controller
         .view_metadata()
         .map_err(|error| error.to_string())?;
-    if metadata.revision != state.revision || metadata.generation != state.generation {
-        return Err("shared view metadata differs from document state".to_owned());
+    if metadata.revision != snapshot.revision
+        || metadata.generation != snapshot.eligibility_generation
+    {
+        return Err("the shared view metadata is not the committed workspace revision".to_owned());
     }
+    let committed: Vec<mneme_core::RecordId> = snapshot
+        .records
+        .iter()
+        .filter(|record| {
+            record.scope == expected_scope && record.kind == mneme_core::RecordKind::Entity
+        })
+        .map(|record| record.record_id)
+        .collect();
+    check_projection(&controller, &snapshot, &committed, &expectation)
+}
+
+/// The projection must be labelled with the committed revision and carry the
+/// committed entity, its label and every property value the fixture declares.
+fn check_projection(
+    controller: &mneme_desktop::model::WorkspaceController,
+    snapshot: &mneme_store::Snapshot,
+    committed: &[mneme_core::RecordId],
+    expectation: &SnapshotExpectation,
+) -> Result<(), String> {
     let projection = controller.projection().map_err(|error| error.to_string())?;
-    if projection.entities.is_empty() {
-        return Err("snapshot projection has no entity rows".to_owned());
+    if projection.revision != snapshot.revision
+        || projection.generation != snapshot.eligibility_generation
+    {
+        return Err("the projection is not labelled with the committed revision".to_owned());
+    }
+    if committed.len() != expectation.entity_count
+        || projection.entities.len() != expectation.entity_count
+    {
+        return Err(format!(
+            "the workspace holds {} entities and the projection {} rows, but the fixture declares {}",
+            committed.len(),
+            projection.entities.len(),
+            expectation.entity_count
+        ));
+    }
+    let entity = projection
+        .entities
+        .first()
+        .ok_or_else(|| "the projection has no entity row".to_owned())?;
+    if !committed.contains(&entity.canonical) {
+        return Err("the projected row is not a committed entity".to_owned());
+    }
+    if entity.label != expectation.entity_label {
+        return Err(format!(
+            "the entity label is {:?} instead of {:?}",
+            entity.label, expectation.entity_label
+        ));
+    }
+    for (name, value) in &expectation.properties {
+        let control = entity
+            .editable_properties
+            .iter()
+            .find(|control| &control.name == name)
+            .ok_or_else(|| format!("the projection does not expose property {name}"))?;
+        if control.value != mneme_core::Value::string(value.clone()) {
+            return Err(format!(
+                "property {name} is {:?} instead of {:?}",
+                control.value, value
+            ));
+        }
     }
     Ok(())
 }
 
-fn run_cross_scope_case() -> Result<(), String> {
+fn cross_scope_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: CrossScopeExpectation = decode(case)?;
+    let expected_scope = scope_with(&expectation.scope_class, &expectation.scope_local)?;
     let harness = Harness::new()?;
     let Err(error) = mneme_desktop::model::WorkspaceController::open(
         &harness.root,
         "ui-eval",
-        other_scope(),
+        expected_scope,
         harness.document,
     ) else {
-        return Err("cross-scope controller open unexpectedly succeeded".to_owned());
+        return Err("a controller opened a document outside its scope".to_owned());
     };
-    if !matches!(error, mneme_desktop::model::UiError::Denied) {
-        return Err("cross-scope read returned a non-denial error".to_owned());
+    if expectation.error == "denied" && matches!(error, mneme_desktop::model::UiError::Denied) {
+        return Ok(());
     }
-    Ok(())
+    Err(format!(
+        "the cross-scope read failed with {error} instead of {:?}",
+        expectation.error
+    ))
 }
 
-fn run_draft_save_case() -> Result<(), String> {
+fn draft_save_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: DraftSaveExpectation = decode(case)?;
     let harness = Harness::new()?;
     let mut controller = harness.controller()?;
+    let before = controller.state().revision;
     controller
-        .set_draft("= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nChanged.\n")
+        .set_draft(expectation.draft_source.clone())
         .map_err(|error| error.to_string())?;
-    controller.save_draft().map_err(|error| error.to_string())?;
+    let outcome = controller.save_draft().map_err(|error| error.to_string())?;
+    if outcome.revision == before {
+        return Err("the draft save produced no committed revision".to_owned());
+    }
     let reopened = harness.controller()?;
-    if !reopened.state().source.contains("Changed.") {
-        return Err("saved draft was not visible after reopen".to_owned());
+    if reopened.state().source != expectation.expected_source {
+        return Err(format!(
+            "the reopened document shows {:?} instead of {:?}",
+            reopened.state().source,
+            expectation.expected_source
+        ));
     }
     if reopened.state().draft.is_some() {
-        return Err("saved draft remained marked unsaved".to_owned());
+        return Err("the saved draft remained marked unsaved".to_owned());
+    }
+    if harness.committed_source()? != expectation.expected_source.as_bytes() {
+        return Err("the committed source is not the saved draft".to_owned());
     }
     Ok(())
 }
 
-fn run_stale_draft_case() -> Result<(), String> {
+fn stale_draft_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: StaleDraftExpectation = decode(case)?;
     let harness = Harness::new()?;
-    let mut controller = harness.controller()?;
-    controller
-        .set_draft("= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nStale.\n")
+    let mut stale = harness.controller()?;
+    stale
+        .set_draft(expectation.draft_source.clone())
         .map_err(|error| error.to_string())?;
-    harness.add_entity()?;
-    if controller.save_draft().is_ok() {
-        return Err("stale draft unexpectedly committed".to_owned());
+    // A competing save of the same document moves the source this draft pinned.
+    let mut competing = harness.controller()?;
+    competing
+        .set_draft(expectation.competing_source.clone())
+        .map_err(|error| error.to_string())?;
+    competing
+        .save_draft()
+        .map_err(|error| format!("the competing save failed: {error}"))?;
+    match stale.save_draft() {
+        Ok(_) => return Err("a draft behind a changed source was committed".to_owned()),
+        Err(mneme_desktop::model::UiError::Conflict(_)) => {}
+        Err(error) => {
+            return Err(format!(
+                "the stale draft failed with {error} instead of a conflict"
+            ));
+        }
     }
-    if controller.state().draft.is_none() {
-        return Err("stale-conflict draft was discarded".to_owned());
+    if stale.state().draft.is_none() {
+        return Err("the conflicting draft was discarded".to_owned());
+    }
+    if harness.committed_source()? != expectation.expected_source.as_bytes() {
+        return Err("the rejected save changed the committed source".to_owned());
     }
     Ok(())
 }
 
-fn run_property_edit_case() -> Result<(), String> {
+fn property_edit_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: PropertyEditExpectation = decode(case)?;
     let harness = Harness::new()?;
+    let before = harness.committed_source()?;
     let mut controller = harness.controller()?;
     let projection = controller.projection().map_err(|error| error.to_string())?;
     let entity = projection
         .entities
         .first()
-        .ok_or_else(|| "no entity row".to_owned())?;
+        .ok_or_else(|| "the projection has no entity row".to_owned())?;
+    let control = entity
+        .editable_properties
+        .iter()
+        .find(|control| control.name == expectation.property)
+        .ok_or_else(|| format!("the projection does not expose {}", expectation.property))?;
+    if control.value != mneme_core::Value::string(expectation.expected_original.clone()) {
+        return Err(format!(
+            "the property starts as {:?} instead of {:?}",
+            control.value, expectation.expected_original
+        ));
+    }
     let selection = mneme_desktop::model::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
         revision: projection.revision,
         generation: projection.generation,
     };
-    let before = controller.state().source.clone();
-    controller
-        .edit_property(&selection, "owner", mneme_core::Value::string("bob"))
+    let outcome = controller
+        .edit_property(
+            &selection,
+            &expectation.property,
+            mneme_core::Value::string(expectation.new_value.clone()),
+        )
         .map_err(|error| error.to_string())?;
-    if controller.state().source != before {
-        return Err("property edit changed document source".to_owned());
+    if outcome.revision == projection.revision {
+        return Err("the property edit produced no committed revision".to_owned());
+    }
+    let read_back = read_property(&harness, entity.canonical, &expectation.property)?;
+    if read_back != mneme_core::Value::string(expectation.new_value.clone()) {
+        return Err(format!(
+            "the committed property is {read_back:?} instead of {:?}",
+            expectation.new_value
+        ));
+    }
+    let after = harness.committed_source()?;
+    if after != before {
+        return Err("the property edit changed the document source bytes".to_owned());
+    }
+    let digest = format!(
+        "sha256:{}",
+        mneme_core::ContentDigest::of_source_bytes(&after).to_hex()
+    );
+    if digest != expectation.expected_source_digest {
+        return Err(format!(
+            "the committed source digest is {digest} instead of {}",
+            expectation.expected_source_digest
+        ));
     }
     Ok(())
 }
 
-fn run_claim_inspector_case() -> Result<(), String> {
+/// Read one committed property from the entity record, not from a cached row.
+fn read_property(
+    harness: &Harness,
+    entity: mneme_core::RecordId,
+    property: &str,
+) -> Result<mneme_core::Value, String> {
+    let snapshot = harness.snapshot()?;
+    let record = snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == entity && record.kind == mneme_core::RecordKind::Entity)
+        .ok_or_else(|| "the committed entity record is missing".to_owned())?;
+    record
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .and_then(|properties| properties.get(&mneme_core::Value::symbol(property)))
+        .cloned()
+        .ok_or_else(|| format!("the committed entity has no property {property}"))
+}
+
+fn claim_inspector_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ClaimInspectorExpectation = decode(case)?;
     let harness = Harness::new()?;
     let assertion = harness.add_claim()?;
     let controller = harness.controller()?;
@@ -376,64 +643,63 @@ fn run_claim_inspector_case() -> Result<(), String> {
         ..
     } = inspector
     else {
-        return Err("claim inspector was unavailable".to_owned());
+        return Err("the claim inspector did not expose the claim".to_owned());
     };
-    if explanation.assertion.lifecycle != mneme_core::Lifecycle::Proposed {
-        return Err("claim lifecycle was not proposed".to_owned());
+    if explanation.assertion.record.record_id != assertion {
+        return Err("the claim inspector reported a different claim".to_owned());
     }
-    if evidence.is_empty() || evidence[0].explanation.span_start != Some(0) {
-        return Err("exact evidence span was not exposed".to_owned());
+    let lifecycle = mneme_core::Lifecycle::parse(&expectation.lifecycle)
+        .ok_or_else(|| format!("fixture lifecycle {:?} is unknown", expectation.lifecycle))?;
+    if explanation.assertion.lifecycle != lifecycle {
+        return Err(format!(
+            "the claim lifecycle is {} instead of {}",
+            explanation.assertion.lifecycle.symbol(),
+            lifecycle.symbol()
+        ));
     }
-    if evidence[0].explanation.source_revision != harness.source_revision {
-        return Err("evidence source revision was substituted".to_owned());
+    if evidence.len() != expectation.evidence_count {
+        return Err(format!(
+            "the claim inspector reported {} evidence items instead of {}",
+            evidence.len(),
+            expectation.evidence_count
+        ));
     }
-    if ancestry_roots.is_empty() {
-        return Err("evidence ancestry was not exposed".to_owned());
+    let first = evidence
+        .first()
+        .ok_or_else(|| "the claim inspector reported no evidence".to_owned())?;
+    if first.explanation.span_start != Some(expectation.span_start)
+        || first.explanation.span_end != Some(expectation.span_end)
+    {
+        return Err(format!(
+            "the evidence span is {:?}..{:?} instead of {}..={}",
+            first.explanation.span_start,
+            first.explanation.span_end,
+            expectation.span_start,
+            expectation.span_end
+        ));
+    }
+    if first.explanation.source_revision != harness.source_revision {
+        return Err("the evidence pins a different source revision".to_owned());
+    }
+    if first.explanation.availability.name() != expectation.availability {
+        return Err(format!(
+            "the evidence source is {} instead of {}",
+            first.explanation.availability.name(),
+            expectation.availability
+        ));
+    }
+    if expectation.expect_ancestry && ancestry_roots.is_empty() {
+        return Err("the evidence ancestry was not exposed".to_owned());
     }
     Ok(())
 }
 
-fn retain_claim_source(
-    harness: &Harness,
-    operation: mneme_retention::OperationKind,
-    idempotency_key: &str,
-) -> Result<(), String> {
-    let mut workspace = mneme_store::Workspace::open(
-        &harness.root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
-    let base = workspace
-        .current_revision()
-        .map_err(|error| error.to_string())?;
-    mneme_retention::Engine::new(&mut workspace)
-        .execute(mneme_retention::Request {
-            actor: "ui-eval".to_owned(),
-            scope: scope(),
-            base_revision: base,
-            idempotency_key: idempotency_key.to_owned(),
-            operation,
-            selector: mneme_retention::Selector::Source(harness.source),
-            effective: None,
-            policy: mneme_retention::Policy {
-                version: mneme_retention::POLICY_VERSION.to_owned(),
-                retain_assertion_after_prune: true,
-                block_content_replay: true,
-                retain_withdrawn_evidence_metadata: true,
-            },
-        })
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-fn run_pruned_claim_case() -> Result<(), String> {
+fn pruned_claim_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: PrunedExpectation = decode(case)?;
     let harness = Harness::new()?;
     let assertion = harness.add_claim()?;
     let controller = harness.controller()?;
-    retain_claim_source(
+    retain_source(
         &harness,
         mneme_retention::OperationKind::SourcePruning,
         "prune",
@@ -442,170 +708,419 @@ fn run_pruned_claim_case() -> Result<(), String> {
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?
     else {
-        return Err("pruned source unexpectedly removed the claim".to_owned());
+        return Err("pruning the source removed the claim".to_owned());
     };
-    if evidence[0].explanation.availability.name() != "pruned" {
-        return Err("pruned source state was not reported".to_owned());
+    if evidence.len() != expectation.evidence_count {
+        return Err(format!(
+            "the pruned claim reports {} evidence items instead of {}",
+            evidence.len(),
+            expectation.evidence_count
+        ));
     }
-    if evidence[0].explanation.excerpt.is_some() {
-        return Err("pruned source exposed an excerpt".to_owned());
+    let first = evidence
+        .first()
+        .ok_or_else(|| "the pruned claim reports no evidence".to_owned())?;
+    if first.explanation.availability.name() != expectation.availability {
+        return Err(format!(
+            "the pruned source reports {} instead of {}",
+            first.explanation.availability.name(),
+            expectation.availability
+        ));
+    }
+    if expectation.expect_excerpt != first.explanation.excerpt.is_some() {
+        return Err("the pruned source excerpt state differs from the fixture".to_owned());
     }
     Ok(())
 }
 
-fn run_forget_claim_case() -> Result<(), String> {
+fn forget_claim_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ForgetExpectation = decode(case)?;
     let harness = Harness::new()?;
     let assertion = harness.add_claim()?;
     let controller = harness.controller()?;
-    retain_claim_source(&harness, mneme_retention::OperationKind::Forget, "forget")?;
+    retain_source(&harness, mneme_retention::OperationKind::Forget, "forget")?;
     let inspector = controller
         .claim_inspector(assertion)
         .map_err(|error| error.to_string())?;
-    if !matches!(
+    let is_inspectable = matches!(
         inspector,
-        mneme_desktop::model::ClaimInspector::Unavailable { .. }
-    ) {
-        return Err("forgotten claim was displayed as available".to_owned());
+        mneme_desktop::model::ClaimInspector::Available { .. }
+    );
+    if is_inspectable != expectation.expect_inspectable {
+        return Err(format!(
+            "the forgotten claim is inspectable={is_inspectable} but the fixture declares {}",
+            expectation.expect_inspectable
+        ));
     }
     Ok(())
 }
 
-fn run_headless_render_case() -> Result<(), String> {
-    let digest = mneme_desktop::headless_render_smoke()?;
-    if digest.is_empty() {
-        return Err("headless render produced an empty digest".to_owned());
+fn retain_source(
+    harness: &Harness,
+    operation: mneme_retention::OperationKind,
+    idempotency_key: &str,
+) -> Result<(), String> {
+    let mut workspace = open_workspace(&harness.root)?;
+    let base = workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-eval".to_owned(),
+            scope: scope()?,
+            base_revision: base,
+            idempotency_key: idempotency_key.to_owned(),
+            operation,
+            selector: mneme_retention::Selector::Source(harness.source),
+            effective: None,
+            policy: retention_policy(),
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The four panes the shell frame places, in render order.
+const SHELL_REGION_COUNT: usize = 4;
+
+fn shell_region(name: &str) -> Result<mneme_desktop::design::ShellRegion, String> {
+    match name {
+        "header" => Ok(mneme_desktop::design::ShellRegion::Header),
+        "sidebar" => Ok(mneme_desktop::design::ShellRegion::Sidebar),
+        "main" => Ok(mneme_desktop::design::ShellRegion::Main),
+        "context" => Ok(mneme_desktop::design::ShellRegion::Context),
+        other => Err(format!("fixture names the unknown shell region {other:?}")),
+    }
+}
+
+fn check_shell(
+    shell: &mneme_desktop::design::ShellRender,
+    expectation: &ShellExpectation,
+) -> Result<(), String> {
+    let mut declared = Vec::with_capacity(expectation.regions.len());
+    for name in &expectation.regions {
+        let region = shell_region(name)?;
+        if declared.contains(&region) {
+            return Err(format!("the fixture declares the {name} pane twice"));
+        }
+        for (mode, ink) in [("dark", shell.dark_ink), ("light", shell.light_ink)] {
+            let count = ink.get(region);
+            if count < expectation.min_region_ink {
+                return Err(format!(
+                    "the {mode} {} pane holds {count} ink pixels, below the declared floor of {}",
+                    region.label(),
+                    expectation.min_region_ink
+                ));
+            }
+        }
+        declared.push(region);
+    }
+    if declared.len() != SHELL_REGION_COUNT {
+        return Err(format!(
+            "the fixture verifies {} panes but the shell places {SHELL_REGION_COUNT}",
+            declared.len()
+        ));
+    }
+    if shell.dark_digest.is_empty() || shell.light_digest.is_empty() {
+        return Err("the shell rendered an empty content digest".to_owned());
+    }
+    if expectation.expect_distinct_themes && shell.dark_digest == shell.light_digest {
+        return Err("the dark and light shell captures are identical".to_owned());
     }
     Ok(())
 }
 
-fn load_and_run(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-    suite: &str,
-    runner: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run_as(root, fixtures, suite, "workspace-interface", runner)
+fn shell_render_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ShellExpectation = decode(case)?;
+    let shell = mneme_desktop::shell_render_smoke()?;
+    check_shell(&shell, &expectation)
 }
 
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn load_and_run_as(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-    suite: &str,
-    capability: &str,
-    runner: fn(&std::path::Path, &crate::cases::Case) -> Result<(), String>,
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    let mut outcomes = Vec::new();
-    for fixture in fixtures {
-        let cases = crate::suites::load_cases(&fixture.path, suite)?;
-        outcomes.reserve(cases.len());
-        for case in cases {
-            outcomes.push(crate::suites::finish(&case, runner(root, &case)));
+fn theme_mode(name: &str) -> Result<mneme_desktop::design::ThemeMode, String> {
+    match name {
+        "dark" => Ok(mneme_desktop::design::ThemeMode::Dark),
+        "light" => Ok(mneme_desktop::design::ThemeMode::Light),
+        other => Err(format!("fixture names the unknown theme {other:?}")),
+    }
+}
+
+fn token_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: TokenExpectation = decode(case)?;
+    if expectation.themes.len() != 2 {
+        return Err(format!(
+            "the fixture declares {} themes but the desktop has dark and light",
+            expectation.themes.len()
+        ));
+    }
+    for name in &expectation.themes {
+        let mode = theme_mode(name)?;
+        let theme = mneme_desktop::design::theme(mode);
+        let palette = theme.palette();
+        let text = palette.text.relative_contrast(palette.background);
+        if text < expectation.min_text_contrast {
+            return Err(format!(
+                "the {name} primary text contrast is {text}, below the declared floor of {}",
+                expectation.min_text_contrast
+            ));
+        }
+        let muted = mneme_desktop::design::muted(&theme).relative_contrast(palette.background);
+        if muted < expectation.min_muted_contrast {
+            return Err(format!(
+                "the {name} muted text contrast is {muted}, below the declared floor of {}",
+                expectation.min_muted_contrast
+            ));
         }
     }
-    Ok(crate::summary::SuiteOutcome::from_cases(
-        suite, capability, outcomes,
-    ))
+    if expectation.expect_disabled_styles {
+        mneme_desktop::design::token_self_check()?;
+    }
+    Ok(())
 }
 
-pub fn snapshot(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "ui/snapshot", run)
+fn themed_shell_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ShellExpectation = decode(case)?;
+    let shell = mneme_desktop::shell_render_smoke()?;
+    check_shell(&shell, &expectation)
 }
 
-pub fn edit(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "ui/edit", run)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LauncherPath {
+    explicit: Option<String>,
+    xdg_data_home: Option<String>,
+    home: Option<String>,
+    expected: String,
 }
 
-pub fn evidence(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "ui/evidence", run)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LauncherPathExpectation {
+    cases: Vec<LauncherPath>,
 }
 
-pub fn render(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run(root, fixtures, "ui/render", run)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnsureExpectation {
+    root: String,
+    title: String,
 }
 
-/// The notes-vault shell model over real workspaces and committed sources.
-pub fn notes(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run_as(root, fixtures, "ui/notes", "notes-vault", |_, case| {
-        run_notes(case)
-    })
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnsureRefusalExpectation {
+    root: String,
+    existing_file: String,
+    existing_bytes: String,
 }
 
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run_notes(case: &crate::cases::Case) -> Result<(), String> {
-    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    mneme_store::Workspace::create(
-        temp.path(),
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", scope());
-    let other = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", other_scope());
+fn launcher_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
-        "vault-lists-created-notes" => run_vault_lists_notes(&vault),
-        "note-creation-refuses-collision" => run_note_creation_collision(&vault),
-        "wiki-links-resolve" => run_wiki_links(&vault),
-        "backlinks-are-committed-only" => run_committed_backlinks(&vault),
-        "preview-parses-subset" => run_preview_blocks(),
-        "preview-inline-spans" => run_preview_inline(),
-        "out-of-scope-note-denied" => run_out_of_scope_note(&vault, &other),
+        "workspace-path-order" | "empty-and-relative-environment-are-unset" => {
+            launcher_path_case(case)
+        }
+        "ensure-creates-workspace" => launcher_ensure_case(case),
+        "ensure-refuses-non-empty" => launcher_refusal_case(case),
+        other => Err(format!("unknown launcher acceptance case {other}")),
+    }
+}
+
+fn launcher_path_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: LauncherPathExpectation = decode(case)?;
+    if expectation.cases.is_empty() {
+        return Err("the fixture declares no workspace path cases".to_owned());
+    }
+    for declared in &expectation.cases {
+        let resolved = mneme_desktop::notes::workspace_path_for(
+            declared.explicit.clone().map(std::path::PathBuf::from),
+            declared.xdg_data_home.clone().map(std::path::PathBuf::from),
+            declared.home.clone().map(std::path::PathBuf::from),
+        );
+        if resolved.as_path() != std::path::Path::new(&declared.expected) {
+            return Err(format!(
+                "the workspace resolved to {} instead of {:?}",
+                resolved.display(),
+                declared.expected
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn launcher_ensure_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: EnsureExpectation = decode(case)?;
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = temp.path().join(&expectation.root);
+    let vault = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?)
+        .map_err(|error| error.to_string())?;
+    vault
+        .create_note(&expectation.title)
+        .map_err(|error| error.to_string())?;
+    if !root.join(mneme_store::LEDGER_FILE).exists() {
+        return Err("the ensured workspace has no ledger".to_owned());
+    }
+    let listing = vault.notes().map_err(|error| error.to_string())?;
+    let listed = listing.notes.first().map(|note| note.title.as_str());
+    if listing.total != 1 || listed != Some(expectation.title.as_str()) {
+        return Err(format!(
+            "the ensured workspace lists {listing:?} instead of one note"
+        ));
+    }
+    Ok(())
+}
+
+fn launcher_refusal_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: EnsureRefusalExpectation = decode(case)?;
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = temp.path().join(&expectation.root);
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let existing = root.join(&expectation.existing_file);
+    std::fs::write(&existing, expectation.existing_bytes.as_bytes())
+        .map_err(|error| error.to_string())?;
+    if mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?).is_ok() {
+        return Err("a non-empty directory without a ledger was initialized".to_owned());
+    }
+    let kept = std::fs::read(&existing).map_err(|error| error.to_string())?;
+    if kept != expectation.existing_bytes.as_bytes() {
+        return Err("the refused directory lost its existing content".to_owned());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VaultListingExpectation {
+    titles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreationExpectation {
+    title: String,
+    rejected_titles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LinksExpectation {
+    alpha_title: String,
+    beta_title: String,
+    beta_source: String,
+    resolved_target: String,
+    unresolved_target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BacklinksExpectation {
+    alpha_title: String,
+    beta_title: String,
+    gamma_title: String,
+    beta_source: String,
+    gamma_draft: String,
+    expected_backlinks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewBlocksExpectation {
+    source: String,
+    blocks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PreviewInlineExpectation {
+    source: String,
+    strong: String,
+    emphasis: String,
+    code: String,
+    link_target: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NoteScopeExpectation {
+    in_scope_title: String,
+    out_of_scope_title: String,
+}
+
+fn fresh_vault() -> Result<
+    (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        mneme_desktop::notes::Vault,
+    ),
+    String,
+> {
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = temp.path().to_path_buf();
+    mneme_store::Workspace::create(&root, workspace_config()).map_err(|error| error.to_string())?;
+    let vault = mneme_desktop::notes::Vault::open(&root, "ui-eval", scope()?);
+    Ok((temp, root, vault))
+}
+
+fn notes_case(case: &crate::cases::Case) -> Result<(), String> {
+    match case.id.as_str() {
+        "vault-lists-created-notes" => vault_listing(case),
+        "note-creation-refuses-collision" => note_creation(case),
+        "wiki-links-resolve" => wiki_links(case),
+        "backlinks-are-committed-only" => committed_backlinks(case),
+        "preview-parses-subset" => preview_blocks(case),
+        "preview-inline-spans" => preview_inline(case),
+        "out-of-scope-note-denied" => out_of_scope_note(case),
         other => Err(format!("unknown notes acceptance case {other}")),
     }
 }
 
-fn run_vault_lists_notes(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
-    vault
-        .create_note("Alpha")
-        .map_err(|error| error.to_string())?;
-    vault
-        .create_note("Beta")
-        .map_err(|error| error.to_string())?;
+fn vault_listing(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: VaultListingExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    for title in &expectation.titles {
+        vault
+            .create_note(title)
+            .map_err(|error| format!("cannot create {title}: {error}"))?;
+    }
     let listing = vault.notes().map_err(|error| error.to_string())?;
-    if listing.total != 2 || listing.notes.len() != 2 {
-        return Err(format!("unexpected vault listing {listing:?}"));
+    if listing.total != expectation.titles.len() {
+        return Err(format!(
+            "the vault reports {} notes instead of {}",
+            listing.total,
+            expectation.titles.len()
+        ));
     }
     let titles: Vec<&str> = listing
         .notes
         .iter()
         .map(|note| note.title.as_str())
         .collect();
-    if titles != ["Alpha", "Beta"] {
-        return Err(format!("unexpected order {titles:?}"));
+    if titles
+        != expectation
+            .titles
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<&str>>()
+    {
+        return Err(format!(
+            "the vault lists {titles:?} instead of {:?}",
+            expectation.titles
+        ));
     }
     Ok(())
 }
 
-fn run_note_creation_collision(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn note_creation(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: CreationExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     vault
-        .create_note("Alpha")
-        .map_err(|error| error.to_string())?;
-    if vault.create_note("Alpha").is_ok() {
-        return Err("duplicate note creation was accepted".to_owned());
-    }
-    if vault.create_note("").is_ok() {
-        return Err("empty title was accepted".to_owned());
+        .create_note(&expectation.title)
+        .map_err(|error| format!("cannot create {}: {error}", expectation.title))?;
+    for title in &expectation.rejected_titles {
+        if vault.create_note(title).is_ok() {
+            return Err(format!("creating {title:?} a second time was accepted"));
+        }
     }
     let listing = vault.notes().map_err(|error| error.to_string())?;
     if listing.total != 1 {
-        return Err("refused creation left a committed note".to_owned());
+        return Err("a refused creation left a committed note".to_owned());
     }
     Ok(())
 }
@@ -625,54 +1140,54 @@ fn save_note(
     Ok(())
 }
 
-fn run_wiki_links(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn wiki_links(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: LinksExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.alpha_title)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note("Beta")
+        .create_note(&expectation.beta_title)
         .map_err(|error| error.to_string())?;
-    save_note(
-        vault,
-        beta,
-        "= Beta\n\nSee [[Alpha]] and [[Unknown note]].\n",
-    )?;
+    save_note(&vault, beta, &expectation.beta_source)?;
     let links = vault.links_for(beta).map_err(|error| error.to_string())?;
     let resolved = links
         .outgoing
         .iter()
-        .find(|link| link.target == "Alpha")
-        .ok_or_else(|| "missing Alpha link".to_owned())?;
+        .find(|link| link.target == expectation.resolved_target)
+        .ok_or_else(|| format!("the note has no {} link", expectation.resolved_target))?;
     if resolved.resolved != Some(alpha) {
-        return Err("Alpha link did not resolve".to_owned());
+        return Err("the resolvable link did not resolve to the note".to_owned());
     }
     let unresolved = links
         .outgoing
         .iter()
-        .find(|link| link.target == "Unknown note")
-        .ok_or_else(|| "missing unknown link".to_owned())?;
+        .find(|link| link.target == expectation.unresolved_target)
+        .ok_or_else(|| format!("the note has no {} link", expectation.unresolved_target))?;
     if unresolved.resolved.is_some()
         || unresolved.problem != Some(mneme_desktop::notes::LinkProblem::Unresolved)
     {
-        return Err("unresolved link was claimed".to_owned());
+        return Err("an unknown link target was reported as resolved".to_owned());
     }
     Ok(())
 }
 
-fn run_committed_backlinks(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn committed_backlinks(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: BacklinksExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.alpha_title)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note("Beta")
+        .create_note(&expectation.beta_title)
         .map_err(|error| error.to_string())?;
     let gamma = vault
-        .create_note("Gamma")
+        .create_note(&expectation.gamma_title)
         .map_err(|error| error.to_string())?;
-    save_note(vault, beta, "= Beta\n\n[[Alpha]]\n")?;
+    save_note(&vault, beta, &expectation.beta_source)?;
     let mut gamma_controller = vault.open_note(gamma).map_err(|error| error.to_string())?;
     gamma_controller
-        .set_draft("= Gamma\n\n[[Alpha]] unsaved\n")
+        .set_draft(expectation.gamma_draft.clone())
         .map_err(|error| error.to_string())?;
     let links = vault.links_for(alpha).map_err(|error| error.to_string())?;
     let titles: Vec<&str> = links
@@ -680,148 +1195,254 @@ fn run_committed_backlinks(vault: &mneme_desktop::notes::Vault) -> Result<(), St
         .iter()
         .map(|note| note.title.as_str())
         .collect();
-    if titles != ["Beta"] {
-        return Err(format!("unexpected backlinks {titles:?}"));
+    if titles
+        != expectation
+            .expected_backlinks
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<&str>>()
+    {
+        return Err(format!(
+            "the backlinks are {titles:?} instead of {:?}",
+            expectation.expected_backlinks
+        ));
+    }
+    if !links.exhaustive && links.skipped.is_empty() {
+        return Err("the backlink scan claimed neither a complete cover nor a skip".to_owned());
     }
     Ok(())
 }
 
-fn run_preview_blocks() -> Result<(), String> {
-    let blocks = mneme_desktop::preview::parse(
-        "= Title\n\nIntro\n\n== Section\n\n* one\n. two\n\n----\ncode\n----\n\nNOTE: read\n",
-    );
-    if !matches!(
-        &blocks[0],
-        mneme_desktop::preview::Block::Heading { level: 1, .. }
-    ) {
-        return Err("missing document heading".to_owned());
+fn preview_blocks(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: PreviewBlocksExpectation = decode(case)?;
+    let blocks = mneme_desktop::preview::parse(&expectation.source);
+    if blocks.len() != expectation.blocks.len() {
+        return Err(format!(
+            "the preview produced {} blocks instead of {}",
+            blocks.len(),
+            expectation.blocks.len()
+        ));
     }
-    if !matches!(&blocks[1], mneme_desktop::preview::Block::Paragraph(_)) {
-        return Err("missing paragraph".to_owned());
-    }
-    if !matches!(
-        &blocks[2],
-        mneme_desktop::preview::Block::Heading { level: 2, .. }
-    ) {
-        return Err("missing section heading".to_owned());
-    }
-    if !matches!(
-        &blocks[3],
-        mneme_desktop::preview::Block::List {
-            kind: mneme_desktop::preview::ListKind::Bullets,
-            ..
+    for (index, declared) in expectation.blocks.iter().enumerate() {
+        let block = blocks
+            .get(index)
+            .ok_or_else(|| format!("the preview has no block {index}"))?;
+        if !block_matches(declared, block) {
+            return Err(format!(
+                "block {index} is {block:?} instead of the declared {declared:?}"
+            ));
         }
-    ) {
-        return Err("missing bullet list".to_owned());
     }
-    if !matches!(
-        &blocks[4],
-        mneme_desktop::preview::Block::List {
-            kind: mneme_desktop::preview::ListKind::Ordered,
-            ..
+    Ok(())
+}
+
+fn block_matches(declared: &str, block: &mneme_desktop::preview::Block) -> bool {
+    match (declared, block) {
+        ("paragraph", mneme_desktop::preview::Block::Paragraph(_)) => true,
+        (
+            "bullets",
+            mneme_desktop::preview::Block::List {
+                kind: mneme_desktop::preview::ListKind::Bullets,
+                ..
+            },
+        ) => true,
+        (
+            "ordered",
+            mneme_desktop::preview::Block::List {
+                kind: mneme_desktop::preview::ListKind::Ordered,
+                ..
+            },
+        ) => true,
+        ("quote", mneme_desktop::preview::Block::Quote(_)) => true,
+        ("rule", mneme_desktop::preview::Block::Rule) => true,
+        ("admonition", mneme_desktop::preview::Block::Admonition { .. }) => true,
+        (declared, mneme_desktop::preview::Block::Heading { level, .. }) => {
+            declared == format!("heading:{level}")
         }
-    ) {
-        return Err("missing ordered list".to_owned());
+        (declared, mneme_desktop::preview::Block::Code { lines, .. }) => {
+            declared == format!("code:{}", lines.join("\n"))
+        }
+        _ => false,
     }
-    if !matches!(&blocks[5], mneme_desktop::preview::Block::Code { lines, .. } if lines == &["code".to_owned()])
-    {
-        return Err("missing code block".to_owned());
+}
+
+fn preview_inline(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: PreviewInlineExpectation = decode(case)?;
+    let spans = mneme_desktop::preview::parse_inline(&expectation.source);
+    if !spans.iter().any(|span| {
+        matches!(span, mneme_desktop::preview::Span::Strong(text) if text == &expectation.strong)
+    }) {
+        return Err(format!("the preview has no strong span {:?}", expectation.strong));
     }
-    if !matches!(&blocks[6], mneme_desktop::preview::Block::Admonition { .. }) {
-        return Err("missing admonition".to_owned());
+    if !spans.iter().any(|span| {
+        matches!(
+            span,
+            mneme_desktop::preview::Span::Emphasis(text) if text == &expectation.emphasis
+        )
+    }) {
+        return Err(format!(
+            "the preview has no emphasis span {:?}",
+            expectation.emphasis
+        ));
+    }
+    if !spans.iter().any(|span| {
+        matches!(span, mneme_desktop::preview::Span::Code(text) if text == &expectation.code)
+    }) {
+        return Err(format!("the preview has no code span {:?}", expectation.code));
+    }
+    if !spans.iter().any(|span| {
+        matches!(
+            span,
+            mneme_desktop::preview::Span::Link { target, wiki: true, .. }
+                if target == &expectation.link_target
+        )
+    }) {
+        return Err(format!(
+            "the preview has no wiki link to {:?}",
+            expectation.link_target
+        ));
     }
     Ok(())
 }
 
-fn run_preview_inline() -> Result<(), String> {
-    let spans = mneme_desktop::preview::parse_inline("a *bold* _soft_ `code` [[Note]]");
-    if !spans
-        .iter()
-        .any(|span| matches!(span, mneme_desktop::preview::Span::Strong(text) if text == "bold"))
-    {
-        return Err("missing strong span".to_owned());
-    }
-    if !spans
-        .iter()
-        .any(|span| matches!(span, mneme_desktop::preview::Span::Emphasis(text) if text == "soft"))
-    {
-        return Err("missing emphasis span".to_owned());
-    }
-    if !spans
-        .iter()
-        .any(|span| matches!(span, mneme_desktop::preview::Span::Code(text) if text == "code"))
-    {
-        return Err("missing code span".to_owned());
-    }
-    if !spans.iter().any(|span| matches!(span, mneme_desktop::preview::Span::Link { target, wiki: true, .. } if target == "Note")) {
-        return Err("missing wiki link span".to_owned());
-    }
-    Ok(())
-}
-
-fn run_out_of_scope_note(
-    vault: &mneme_desktop::notes::Vault,
-    other: &mneme_desktop::notes::Vault,
-) -> Result<(), String> {
+fn out_of_scope_note(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: NoteScopeExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
     vault
-        .create_note("Alpha")
+        .create_note(&expectation.in_scope_title)
         .map_err(|error| error.to_string())?;
+    let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let beta = other
-        .create_note("Beta")
+        .create_note(&expectation.out_of_scope_title)
         .map_err(|error| error.to_string())?;
     if vault.links_for(beta).is_ok() {
-        return Err("out-of-scope links were served".to_owned());
+        return Err("links for an out-of-scope note were served".to_owned());
     }
     if vault.open_note(beta).is_ok() {
-        return Err("out-of-scope document was opened".to_owned());
+        return Err("an out-of-scope document was opened".to_owned());
     }
     Ok(())
 }
 
-/// The note-management vault model over real workspaces and commits.
-pub fn note_management(
-    root: &std::path::Path,
-    fixtures: &[crate::cases::ResolvedFixture],
-) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run_as(
-        root,
-        fixtures,
-        "ui/note-management",
-        "note-management",
-        |_, case| run_note_management(case),
-    )
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameExpectation {
+    title: String,
+    source: String,
+    new_title: String,
+    new_path: String,
 }
 
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
-fn run_note_management(case: &crate::cases::Case) -> Result<(), String> {
-    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    mneme_store::Workspace::create(
-        temp.path(),
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
-    let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", scope());
-    let other = mneme_desktop::notes::Vault::open(temp.path(), "ui-eval", other_scope());
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RenameCollisionExpectation {
+    alpha_title: String,
+    beta_title: String,
+    occupied_path: String,
+    alpha_path: String,
+    beta_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveExpectation {
+    title: String,
+    archived_path: String,
+    restored_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArchiveCollisionExpectation {
+    alpha_title: String,
+    beta_title: String,
+    occupied_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchFieldsExpectation {
+    title: String,
+    source: String,
+    title_query: String,
+    path_query: String,
+    source_query: String,
+    snippet: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchBoundsExpectation {
+    titles: Vec<String>,
+    query: String,
+    limit: usize,
+    huge_title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchScopeExpectation {
+    in_scope_title: String,
+    out_of_scope_title: String,
+    phrase: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RepeatedSaveExpectation {
+    title: String,
+    first_source: String,
+    second_source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SecondArchiveExpectation {
+    title: String,
+    archived_path: String,
+    restored_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StaleRebaseExpectation {
+    title: String,
+    rebase_source: String,
+    discard_source: String,
+    unrelated_titles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ErasedNoteExpectation {
+    title: String,
+    unrelated_title: String,
+}
+
+fn note_management_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
-        "rename-preserves-identity-source" => run_rename_preserves(&vault),
-        "rename-collision-refused" => run_rename_collision(&vault),
-        "archive-restore-reversible" => run_archive_restore(&vault),
-        "archive-collision-refused" => run_archive_collision(&vault),
-        "search-title-path-source" => run_search_fields(&vault),
-        "search-bounds-labeled" => run_search_bounds(&vault, temp.path()),
-        "search-scope-isolated" => run_search_scope_isolated(&vault, &other),
+        "rename-preserves-identity-source" => rename_preserves(case),
+        "rename-collision-refused" => rename_collision(case),
+        "archive-restore-reversible" => archive_restore(case),
+        "archive-collision-refused" => archive_collision(case),
+        "search-title-path-source" => search_fields(case),
+        "search-bounds-labeled" => search_bounds(case),
+        "search-scope-isolated" => search_scope_isolated(case),
+        "save-x-y-x-commits-x" => repeated_save(case),
+        "second-archive-moves-the-path" => second_archive(case),
+        "stale-draft-rebases-or-discards" => stale_rebase(case),
+        "erased-note-stays-erased" => erased_note(case),
         other => Err(format!("unknown note-management acceptance case {other}")),
     }
 }
 
-fn run_rename_preserves(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: RenameExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.title)
         .map_err(|error| error.to_string())?;
-    save_note(vault, alpha, "= Alpha\n\nkept bytes\n")?;
+    save_note(&vault, alpha, &expectation.source)?;
     let original = vault
         .open_note(alpha)
         .map_err(|error| error.to_string())?
@@ -829,42 +1450,63 @@ fn run_rename_preserves(vault: &mneme_desktop::notes::Vault) -> Result<(), Strin
         .source
         .clone();
     let change = vault
-        .rename_note(alpha, "Renamed", "notes/renamed.adoc")
+        .rename_note(alpha, &expectation.new_title, &expectation.new_path)
         .map_err(|error| error.to_string())?;
-    if change.document != alpha || change.path != "notes/renamed.adoc" {
-        return Err("rename changed identity or path incorrectly".to_owned());
+    if change.document != alpha
+        || change.title != expectation.new_title
+        || change.path != expectation.new_path
+    {
+        return Err("the rename changed identity, title or path incorrectly".to_owned());
     }
     let controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
-    if controller.state().title != "Renamed"
-        || controller.state().path != "notes/renamed.adoc"
+    if controller.state().title != expectation.new_title
+        || controller.state().path != expectation.new_path
         || controller.state().source != original
     {
-        return Err("rename did not preserve title/path/source invariants".to_owned());
+        return Err("the rename did not preserve title, path and source".to_owned());
     }
     Ok(())
 }
 
-fn run_rename_collision(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: RenameCollisionExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.alpha_title)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note("Beta")
+        .create_note(&expectation.beta_title)
         .map_err(|error| error.to_string())?;
-    if vault.rename_note(beta, "Beta", "alpha.adoc").is_ok() {
-        return Err("rename accepted an occupied path".to_owned());
+    if vault
+        .rename_note(beta, &expectation.beta_title, &expectation.occupied_path)
+        .is_ok()
+    {
+        return Err("the rename accepted an occupied path".to_owned());
     }
     let alpha_view = vault.open_note(alpha).map_err(|error| error.to_string())?;
     let beta_view = vault.open_note(beta).map_err(|error| error.to_string())?;
-    if alpha_view.state().path != "alpha.adoc" || beta_view.state().path != "beta.adoc" {
-        return Err("collision refusal changed a note path".to_owned());
+    if alpha_view.state().path != expectation.alpha_path {
+        return Err(format!(
+            "the refused rename moved the occupied note to {:?} instead of {:?}",
+            alpha_view.state().path,
+            expectation.alpha_path
+        ));
+    }
+    if beta_view.state().path != expectation.beta_path {
+        return Err(format!(
+            "the refused rename moved the renamed note to {:?} instead of {:?}",
+            beta_view.state().path,
+            expectation.beta_path
+        ));
     }
     Ok(())
 }
 
-fn run_archive_restore(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn archive_restore(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ArchiveExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.title)
         .map_err(|error| error.to_string())?;
     let source = vault
         .open_note(alpha)
@@ -875,284 +1517,481 @@ fn run_archive_restore(vault: &mneme_desktop::notes::Vault) -> Result<(), String
     let archived = vault
         .archive_note(alpha)
         .map_err(|error| error.to_string())?;
-    if archived.path != "archive/alpha.adoc"
+    if archived.path != expectation.archived_path
         || !mneme_desktop::notes::is_archived_path(&archived.path)
     {
-        return Err("archive path is not under the archive prefix".to_owned());
+        return Err(format!(
+            "the archive path is {:?} instead of {:?}",
+            archived.path, expectation.archived_path
+        ));
     }
     let restored = vault
         .restore_note(alpha)
         .map_err(|error| error.to_string())?;
-    if restored.path != "alpha.adoc"
-        || vault
-            .open_note(alpha)
-            .map_err(|error| error.to_string())?
-            .state()
-            .source
-            != source
-    {
-        return Err("restore did not return the note to its path/source".to_owned());
+    if restored.path != expectation.restored_path {
+        return Err(format!(
+            "the restore path is {:?} instead of {:?}",
+            restored.path, expectation.restored_path
+        ));
+    }
+    let reopened = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    if reopened.state().source != source {
+        return Err("the restore changed the note source".to_owned());
     }
     Ok(())
 }
 
-fn run_archive_collision(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ArchiveCollisionExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.alpha_title)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note("Beta")
+        .create_note(&expectation.beta_title)
         .map_err(|error| error.to_string())?;
     vault
-        .rename_note(beta, "Beta", "archive/alpha.adoc")
+        .rename_note(beta, &expectation.beta_title, &expectation.occupied_path)
         .map_err(|error| error.to_string())?;
     if vault.archive_note(alpha).is_ok() {
-        return Err("archive overwrote an occupied destination".to_owned());
+        return Err("the archive overwrote an occupied destination".to_owned());
     }
     let beta_view = vault.open_note(beta).map_err(|error| error.to_string())?;
-    if beta_view.state().path != "archive/alpha.adoc" {
-        return Err("archive collision changed the existing note".to_owned());
+    if beta_view.state().path != expectation.occupied_path {
+        return Err("the refused archive changed the existing note".to_owned());
     }
     Ok(())
 }
 
-fn run_search_fields(vault: &mneme_desktop::notes::Vault) -> Result<(), String> {
+fn search_fields(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchFieldsExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note("Alpha")
+        .create_note(&expectation.title)
         .map_err(|error| error.to_string())?;
-    save_note(vault, alpha, "= Alpha\n\nthe quick brown fox\n")?;
+    save_note(&vault, alpha, &expectation.source)?;
     let title = vault
-        .search_notes("alpha", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
+        .search_notes(
+            &expectation.title_query,
+            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+        )
         .map_err(|error| error.to_string())?;
     if title.hits.first().map(|hit| hit.kind) != Some(mneme_desktop::notes::MatchKind::Title) {
-        return Err("title search did not rank a title hit".to_owned());
+        return Err("the title search did not rank a title hit".to_owned());
     }
     let path = vault
-        .search_notes("alpha.adoc", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
+        .search_notes(
+            &expectation.path_query,
+            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+        )
         .map_err(|error| error.to_string())?;
     if path.hits.first().map(|hit| hit.kind) != Some(mneme_desktop::notes::MatchKind::Path) {
-        return Err("path search did not report a path hit".to_owned());
+        return Err("the path search did not report a path hit".to_owned());
     }
     let source = vault
-        .search_notes("quick brown", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
+        .search_notes(
+            &expectation.source_query,
+            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+        )
         .map_err(|error| error.to_string())?;
     let hit = source
         .hits
         .first()
-        .ok_or_else(|| "source search returned no hit".to_owned())?;
+        .ok_or_else(|| "the source search returned no hit".to_owned())?;
     if hit.kind != mneme_desktop::notes::MatchKind::Source
         || !hit
             .snippet
             .as_deref()
-            .is_some_and(|snippet| snippet.contains("quick brown"))
+            .is_some_and(|snippet| snippet.contains(&expectation.snippet))
     {
-        return Err("source search did not return a matching snippet".to_owned());
+        return Err("the source search did not return a matching snippet".to_owned());
     }
     Ok(())
 }
 
-fn run_search_bounds(
-    vault: &mneme_desktop::notes::Vault,
-    root: &std::path::Path,
-) -> Result<(), String> {
-    for title in ["Alpha", "Beta"] {
+fn search_bounds(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchBoundsExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    for title in &expectation.titles {
         let document = vault
             .create_note(title)
-            .map_err(|error| error.to_string())?;
-        save_note(vault, document, &format!("= {title}\n\nquick match\n"))?;
+            .map_err(|error| format!("cannot create {title}: {error}"))?;
+        save_note(&vault, document, &format!("= {title}\n\nquick match\n"))?;
     }
     let limited = vault
-        .search_notes("quick", 1)
+        .search_notes(&expectation.query, expectation.limit)
         .map_err(|error| error.to_string())?;
-    if limited.hits.len() != 1 || !limited.truncated || limited.exhaustive {
-        return Err("search result bound was not labeled".to_owned());
+    if limited.hits.len() != expectation.limit || !limited.truncated || limited.exhaustive {
+        return Err("the search result bound was not labelled".to_owned());
     }
-    import_large_search_note(root)?;
+    import_large_search_note(&root, &expectation.huge_title)?;
     let bounded = vault
-        .search_notes("quick", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
+        .search_notes(
+            &expectation.query,
+            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+        )
         .map_err(|error| error.to_string())?;
     if bounded.skipped.is_empty() || bounded.exhaustive {
-        return Err("oversized source was not reported as skipped".to_owned());
+        return Err("an oversized source was not reported as skipped".to_owned());
     }
     Ok(())
 }
 
-fn import_large_search_note(root: &std::path::Path) -> Result<(), String> {
-    let mut huge = format!("= Huge\n\n{}\nquick\n", "x".repeat(600 * 1024));
+fn import_large_search_note(root: &std::path::Path, title: &str) -> Result<(), String> {
+    let mut huge = format!("= {title}\n\n{}\nquick\n", "x".repeat(600 * 1024));
     huge.truncate(600 * 1024);
-    mneme_store::payload::publish_working_file(root, "huge.adoc", huge.as_bytes())
+    let path = format!("{title}.adoc");
+    mneme_store::payload::publish_working_file(root, &path, huge.as_bytes())
         .map_err(|error| error.to_string())?;
-    let base = mneme_store::Workspace::open(
-        root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?
-    .current_revision()
-    .map_err(|error| error.to_string())?;
-    let mut workspace = mneme_store::Workspace::open(
-        root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(|error| error.to_string())?;
+    let mut workspace = open_workspace(root)?;
+    let base = workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
     mneme_doc::Documents::new(&mut workspace)
         .import_working_file(mneme_doc::ImportRequest {
             actor: "ui-eval".to_owned(),
-            scope: scope(),
+            scope: scope()?,
             base_revision: base,
             idempotency_key: "huge".to_owned(),
             document_id: None,
-            path: "huge.adoc".to_owned(),
-            title: Some("Huge".to_owned()),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
+            path,
+            title: Some(title.to_owned()),
+            policy: document_policy(),
+            render_config: render_config(),
         })
         .map_err(|error| error.to_string())?;
     Ok(())
 }
 
-fn run_search_scope_isolated(
-    vault: &mneme_desktop::notes::Vault,
-    other: &mneme_desktop::notes::Vault,
-) -> Result<(), String> {
+fn search_scope_isolated(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchScopeExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
     let cedar = vault
-        .create_note("Cedar note")
+        .create_note(&expectation.in_scope_title)
         .map_err(|error| error.to_string())?;
-    save_note(vault, cedar, "= Cedar note\n\nshared phrase\n")?;
+    save_note(
+        &vault,
+        cedar,
+        &format!(
+            "= {}\n\n{}\n",
+            expectation.in_scope_title, expectation.phrase
+        ),
+    )?;
+    let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let birch = other
-        .create_note("Birch note")
+        .create_note(&expectation.out_of_scope_title)
         .map_err(|error| error.to_string())?;
-    save_note(other, birch, "= Birch note\n\nshared phrase\n")?;
+    save_note(
+        &other,
+        birch,
+        &format!(
+            "= {}\n\n{}\n",
+            expectation.out_of_scope_title, expectation.phrase
+        ),
+    )?;
     let search = vault
-        .search_notes("shared phrase", mneme_desktop::notes::SEARCH_RESULT_LIMIT)
+        .search_notes(
+            &expectation.phrase,
+            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+        )
         .map_err(|error| error.to_string())?;
     if search.hits.len() != 1 || search.hits[0].note.document != cedar {
-        return Err("search returned an out-of-scope note".to_owned());
+        return Err("the search returned an out-of-scope note".to_owned());
     }
     Ok(())
 }
 
-/// The desktop visual system tokens and themed rendering.
-pub fn visual(
+fn repeated_save(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: RepeatedSaveExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    let alpha = vault
+        .create_note(&expectation.title)
+        .map_err(|error| error.to_string())?;
+    let mut controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    let sources = [
+        expectation.first_source.as_str(),
+        expectation.second_source.as_str(),
+        expectation.first_source.as_str(),
+    ];
+    let mut revisions = Vec::with_capacity(sources.len());
+    for source in sources {
+        controller
+            .set_draft(source)
+            .map_err(|error| error.to_string())?;
+        let outcome = controller.save_draft().map_err(|error| error.to_string())?;
+        if revisions.contains(&outcome.revision) {
+            return Err(format!(
+                "saving {source:?} replayed an earlier command instead of committing"
+            ));
+        }
+        revisions.push(outcome.revision);
+    }
+    let reopened = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    if reopened.state().source != expectation.first_source {
+        return Err(format!(
+            "the committed source is {:?} instead of the last saved {:?}",
+            reopened.state().source,
+            expectation.first_source
+        ));
+    }
+    Ok(())
+}
+
+fn second_archive(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SecondArchiveExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    let alpha = vault
+        .create_note(&expectation.title)
+        .map_err(|error| error.to_string())?;
+    let first = vault
+        .archive_note(alpha)
+        .map_err(|error| error.to_string())?;
+    if first.path != expectation.archived_path {
+        return Err("the first archive did not move the note".to_owned());
+    }
+    let restored = vault
+        .restore_note(alpha)
+        .map_err(|error| error.to_string())?;
+    if restored.path != expectation.restored_path {
+        return Err("the restore did not return the note".to_owned());
+    }
+    let second = vault
+        .archive_note(alpha)
+        .map_err(|error| error.to_string())?;
+    if second.path != expectation.archived_path {
+        return Err(format!(
+            "the second archive left the note at {:?} instead of {:?}",
+            second.path, expectation.archived_path
+        ));
+    }
+    if second.revision == first.revision {
+        return Err("the second archive replayed the first archive command".to_owned());
+    }
+    let reopened = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    if reopened.state().path != expectation.archived_path {
+        return Err("the committed path is not the second archive destination".to_owned());
+    }
+    Ok(())
+}
+
+fn stale_rebase(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: StaleRebaseExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    let alpha = vault
+        .create_note(&expectation.title)
+        .map_err(|error| error.to_string())?;
+    let mut controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    controller
+        .set_draft(expectation.rebase_source.clone())
+        .map_err(|error| error.to_string())?;
+    for title in &expectation.unrelated_titles {
+        vault
+            .create_note(title)
+            .map_err(|error| format!("cannot create {title}: {error}"))?;
+    }
+    if controller
+        .draft_behind()
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        return Err("the draft did not notice the unrelated commit".to_owned());
+    }
+    controller
+        .rebase_draft()
+        .map_err(|error| error.to_string())?;
+    if controller
+        .draft_behind()
+        .map_err(|error| error.to_string())?
+        .is_some()
+    {
+        return Err("the rebase did not move the draft onto the current revision".to_owned());
+    }
+    controller.save_draft().map_err(|error| error.to_string())?;
+    let reopened = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    if reopened.state().source != expectation.rebase_source {
+        return Err("the rebased draft was not committed".to_owned());
+    }
+    let mut discard = vault.open_note(alpha).map_err(|error| error.to_string())?;
+    discard
+        .set_draft(expectation.discard_source.clone())
+        .map_err(|error| error.to_string())?;
+    for title in &expectation.unrelated_titles {
+        vault
+            .create_note(&format!("{title} two"))
+            .map_err(|error| format!("cannot create {title} two: {error}"))?;
+    }
+    if discard
+        .draft_behind()
+        .map_err(|error| error.to_string())?
+        .is_none()
+    {
+        return Err("the second draft did not notice the unrelated commit".to_owned());
+    }
+    discard.discard_draft().map_err(|error| error.to_string())?;
+    if discard.state().draft.is_some() {
+        return Err("the discarded draft remained".to_owned());
+    }
+    if discard.state().source != expectation.rebase_source {
+        return Err("discarding the draft changed the committed source".to_owned());
+    }
+    Ok(())
+}
+
+fn erased_note(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ErasedNoteExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let alpha = vault
+        .create_note(&expectation.title)
+        .map_err(|error| error.to_string())?;
+    let source = {
+        let mut workspace = open_workspace(&root)?;
+        mneme_doc::Documents::new(&mut workspace)
+            .document(alpha)
+            .map_err(|error| error.to_string())?
+            .source
+            .source
+    };
+    forget_source(&root, source, "ui-forget-note")?;
+    if vault.notes().map_err(|error| error.to_string())?.total != 0 {
+        return Err("an erased note remained in the vault listing".to_owned());
+    }
+    if vault.open_note(alpha).is_ok() {
+        return Err("an erased note was opened".to_owned());
+    }
+    vault
+        .create_note(&expectation.unrelated_title)
+        .map_err(|error| error.to_string())?;
+    let listing = vault.notes().map_err(|error| error.to_string())?;
+    if listing.total != 1
+        || listing.notes.first().map(|note| note.title.as_str())
+            != Some(expectation.unrelated_title.as_str())
+    {
+        return Err("the unrelated commit revived the erased note".to_owned());
+    }
+    if vault.open_note(alpha).is_ok() {
+        return Err("an unrelated commit made the erased note readable".to_owned());
+    }
+    Ok(())
+}
+
+fn forget_source(
     root: &std::path::Path,
+    source: mneme_core::RecordId,
+    idempotency_key: &str,
+) -> Result<(), String> {
+    let mut workspace = open_workspace(root)?;
+    let base = workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-eval".to_owned(),
+            scope: scope()?,
+            base_revision: base,
+            idempotency_key: idempotency_key.to_owned(),
+            operation: mneme_retention::OperationKind::Forget,
+            selector: mneme_retention::Selector::Source(source),
+            effective: None,
+            policy: retention_policy(),
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn load_and_run(
+    fixtures: &[crate::cases::ResolvedFixture],
+    suite: &str,
+    capability: &str,
+    runner: fn(&crate::cases::Case) -> Result<(), String>,
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    let mut outcomes = Vec::new();
+    for fixture in fixtures {
+        let cases = crate::suites::load_cases(&fixture.path, suite)?;
+        outcomes.reserve(cases.len());
+        for case in cases {
+            let result =
+                crate::suites::declared_expectation(&case, &case.id).and_then(|()| runner(&case));
+            outcomes.push(crate::suites::finish(&case, result));
+        }
+    }
+    Ok(crate::summary::SuiteOutcome::from_cases(
+        suite, capability, outcomes,
+    ))
+}
+
+/// The workspace snapshot and projection over a real workspace.
+pub fn snapshot(
+    _root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run_as(
-        root,
+    load_and_run(fixtures, "ui/snapshot", "workspace-interface", run_case)
+}
+
+/// Draft recovery, stale-draft conflicts, and property editing authority.
+pub fn edit(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/edit", "workspace-interface", run_case)
+}
+
+/// Claim evidence spans, pruned sources, and explicit erasure.
+pub fn evidence(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/evidence", "workspace-interface", run_case)
+}
+
+/// The real three-pane shell rendered headlessly, priced per pane.
+pub fn render(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/render", "workspace-interface", run_case)
+}
+
+/// The notes-vault shell model over real workspaces and committed sources.
+pub fn notes(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/notes", "notes-vault", notes_case)
+}
+
+/// The note-management vault model over real workspaces and commits.
+pub fn note_management(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(
         fixtures,
-        "ui/visual",
-        "desktop-visual-system",
-        |_, case| run_visual(case),
+        "ui/note-management",
+        "note-management",
+        note_management_case,
     )
 }
 
-fn run_visual(case: &crate::cases::Case) -> Result<(), String> {
+fn visual_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
-        "theme-tokens" => mneme_desktop::design::token_self_check(),
-        "themed-render" => {
-            let digests = mneme_desktop::themed_render_smoke()?;
-            let parts: Vec<&str> = digests.split(',').collect();
-            if parts.len() != 2 || parts.iter().any(|digest| digest.is_empty()) {
-                return Err(format!("unexpected themed render digests {digests}"));
-            }
-            Ok(())
-        }
+        "theme-tokens" => token_case(case),
+        "shell-render-both-themes" => themed_shell_case(case),
         other => Err(format!("unknown visual acceptance case {other}")),
     }
 }
 
-/// Desktop launcher workspace bootstrap and path resolution.
-pub fn launcher(
-    root: &std::path::Path,
+/// The desktop visual system tokens and the themed shell rendering.
+pub fn visual(
+    _root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    load_and_run_as(
-        root,
-        fixtures,
-        "ui/launcher",
-        "desktop-launcher",
-        |_, case| run_launcher(case),
-    )
+    load_and_run(fixtures, "ui/visual", "desktop-visual-system", visual_case)
 }
 
-fn run_launcher(case: &crate::cases::Case) -> Result<(), String> {
-    match case.id.as_str() {
-        "workspace-path-order" => {
-            let explicit = mneme_desktop::notes::workspace_path_for(
-                Some(std::path::PathBuf::from("/explicit")),
-                Some(std::path::PathBuf::from("/xdg")),
-                Some(std::path::PathBuf::from("/home/user")),
-            );
-            if explicit.as_path() != std::path::Path::new("/explicit") {
-                return Err("explicit workspace did not win".to_owned());
-            }
-            let xdg = mneme_desktop::notes::workspace_path_for(
-                None,
-                Some(std::path::PathBuf::from("/xdg")),
-                Some(std::path::PathBuf::from("/home/user")),
-            );
-            if xdg.as_path() != std::path::Path::new("/xdg/mneme") {
-                return Err("XDG workspace was not used".to_owned());
-            }
-            let home = mneme_desktop::notes::workspace_path_for(
-                None,
-                None,
-                Some(std::path::PathBuf::from("/home/user")),
-            );
-            if home.as_path() != std::path::Path::new("/home/user/.local/share/mneme") {
-                return Err("home fallback workspace was not used".to_owned());
-            }
-            Ok(())
-        }
-        "ensure-creates-workspace" => {
-            let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-            let root = temp.path().join("vault");
-            let vault = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope())
-                .map_err(|error| error.to_string())?;
-            vault
-                .create_note("First note")
-                .map_err(|error| error.to_string())?;
-            if !root.join(mneme_store::LEDGER_FILE).exists() {
-                return Err("workspace ledger was not created".to_owned());
-            }
-            if vault.notes().map_err(|error| error.to_string())?.total != 1 {
-                return Err("created workspace note is missing".to_owned());
-            }
-            Ok(())
-        }
-        "ensure-refuses-non-empty" => {
-            let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-            let root = temp.path().join("occupied");
-            std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-            std::fs::write(root.join("unrelated.txt"), b"keep")
-                .map_err(|error| error.to_string())?;
-            if mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()).is_ok() {
-                return Err("non-empty directory was initialized".to_owned());
-            }
-            if std::fs::read(root.join("unrelated.txt")).map_err(|error| error.to_string())?
-                != b"keep"
-            {
-                return Err("non-empty directory content changed".to_owned());
-            }
-            Ok(())
-        }
-        other => Err(format!("unknown launcher acceptance case {other}")),
-    }
+/// Desktop launcher workspace bootstrap and path resolution.
+pub fn launcher(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/launcher", "desktop-launcher", launcher_case)
 }

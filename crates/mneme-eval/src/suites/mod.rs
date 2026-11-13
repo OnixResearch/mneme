@@ -131,7 +131,11 @@ pub fn decode_envelopes(
 }
 
 /// Render diagnostics for a failure detail.
-pub fn render(diagnostics: &[mneme_core::Diagnostic]) -> String {
+///
+/// Crate and document diagnostics are distinct types that both display their
+/// code, position and message, so one renderer serves both without converting
+/// either into the other.
+pub fn render<T: std::fmt::Display>(diagnostics: &[T]) -> String {
     diagnostics
         .iter()
         .map(ToString::to_string)
@@ -139,12 +143,16 @@ pub fn render(diagnostics: &[mneme_core::Diagnostic]) -> String {
         .join("; ")
 }
 
-/// Whether any diagnostic matches the declared error code and path.
+/// Whether a diagnostic matches the declared error code and path.
+///
+/// A case that declares no error code never matches a diagnostic: silence in
+/// the fixture must not accept an arbitrary rejection.
 pub fn matches_expected(diagnostics: &[mneme_core::Diagnostic], case: &crate::cases::Case) -> bool {
+    let Some(code) = case.error_code.as_ref() else {
+        return false;
+    };
     diagnostics.iter().any(|diagnostic| {
-        case.error_code
-            .as_ref()
-            .is_none_or(|code| diagnostic.code.as_str() == code)
+        diagnostic.code.as_str() == code
             && case
                 .error_path
                 .as_ref()
@@ -152,18 +160,32 @@ pub fn matches_expected(diagnostics: &[mneme_core::Diagnostic], case: &crate::ca
     })
 }
 
-/// Wrap a case result, honoring an explicit skip.
+/// Resolve one case result together with its declared skip.
+///
+/// A declared skip never hides a failure: the decision kernel's `case_status`
+/// decides, so a skipped case whose check failed is reported `failed` with the
+/// concrete detail instead of reading like pending work.
 pub fn finish(
     case: &crate::cases::Case,
     result: Result<(), String>,
 ) -> crate::summary::CaseOutcome {
-    if let Some(reason) = &case.skip {
-        return crate::summary::CaseOutcome::skipped(&case.id, reason);
+    crate::summary::CaseOutcome::resolved(&case.id, case.declared_skip(), result)
+}
+
+/// Require the fixture's declared expectation to match the scenario its case id
+/// selects.
+///
+/// A suite dispatches on the case id, so a swapped or corrupted `expect` cannot
+/// silently route a case to a different scenario; it must name the scenario the
+/// id selects or the case fails.
+pub fn declared_expectation(case: &crate::cases::Case, scenario: &str) -> Result<(), String> {
+    if case.expect != scenario {
+        return Err(format!(
+            "fixture case {} declares expectation {:?} but its id selects {scenario:?}",
+            case.id, case.expect
+        ));
     }
-    match result {
-        Ok(()) => crate::summary::CaseOutcome::passed(&case.id),
-        Err(detail) => crate::summary::CaseOutcome::failed(&case.id, detail),
-    }
+    Ok(())
 }
 
 /// Require a JSON member, render an invalid fixture.

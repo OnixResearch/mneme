@@ -3,6 +3,37 @@
   "version": 1,
   "suite": "documents/conflicts",
   "cases": [
-    {"id": "binding-conflict-and-stale-base-refused", "expect": "binding-conflict-and-stale-base-refused"}
+    {
+      "id": "binding-conflict-and-stale-base-refused",
+      "expect": "binding-conflict-and-stale-base-refused",
+      "value": {
+        "source": "= Stable\n:entity-id: 01010101010101010101010101010101\n\nfirst\n",
+        "secondSource": "= Stable\n:entity-id: 01010101010101010101010101010101\n\nsecond\n",
+        "conflictSource": "= Conflict\n:entity-id: 01010101010101010101010101010101\n:entity-id: 02020202020202020202020202020202\n\nbody\n",
+        "path": "docs/stable.adoc",
+        "binding": "01010101010101010101010101010101",
+        "conflictEntity": "02020202020202020202020202020202",
+        "diagnosticCode": "binding-conflict",
+        "staleErrorCode": "stale-base"
+      }
+    },
+    {
+      "id": "binding-unset-is-refused",
+      "expect": "binding-unset-refused",
+      "value": {
+        "unsetSource": "= Unset\n:entity-id: 01010101010101010101010101010101\n:!entity-id:\n\nbody\n",
+        "path": "docs/unset.adoc",
+        "diagnosticCode": "binding-unset"
+      }
+    },
+    {
+      "id": "anchor-conflict-is-refused",
+      "expect": "anchor-conflict-refused",
+      "value": {
+        "clashSource": "= Clash\n\n[[intro]]\nfirst\n\n[[intro]]\nsecond\n",
+        "path": "docs/clash.adoc",
+        "diagnosticCode": "anchor-conflict"
+      }
+    }
   ]
 }

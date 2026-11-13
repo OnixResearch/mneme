@@ -3,12 +3,111 @@
   "version": 1,
   "suite": "ui/note-management",
   "cases": [
-    { "id": "rename-preserves-identity-source", "expect": "rename-preserves-identity-source" },
-    { "id": "rename-collision-refused", "expect": "rename-collision-refused" },
-    { "id": "archive-restore-reversible", "expect": "archive-restore-reversible" },
-    { "id": "archive-collision-refused", "expect": "archive-collision-refused" },
-    { "id": "search-title-path-source", "expect": "search-title-path-source" },
-    { "id": "search-bounds-labeled", "expect": "search-bounds-labeled" },
-    { "id": "search-scope-isolated", "expect": "search-scope-isolated" }
+    {
+      "id": "rename-preserves-identity-source",
+      "expect": "rename-preserves-identity-source",
+      "value": {
+        "title": "Alpha",
+        "source": "= Alpha\n\nkept bytes\n",
+        "newTitle": "Renamed",
+        "newPath": "notes/renamed.adoc"
+      }
+    },
+    {
+      "id": "rename-collision-refused",
+      "expect": "rename-collision-refused",
+      "value": {
+        "alphaTitle": "Alpha",
+        "betaTitle": "Beta",
+        "occupiedPath": "alpha.adoc",
+        "alphaPath": "alpha.adoc",
+        "betaPath": "beta.adoc"
+      }
+    },
+    {
+      "id": "archive-restore-reversible",
+      "expect": "archive-restore-reversible",
+      "value": {
+        "title": "Alpha",
+        "archivedPath": "archive/alpha.adoc",
+        "restoredPath": "alpha.adoc"
+      }
+    },
+    {
+      "id": "archive-collision-refused",
+      "expect": "archive-collision-refused",
+      "value": {
+        "alphaTitle": "Alpha",
+        "betaTitle": "Beta",
+        "occupiedPath": "archive/alpha.adoc"
+      }
+    },
+    {
+      "id": "search-title-path-source",
+      "expect": "search-title-path-source",
+      "value": {
+        "title": "Alpha",
+        "source": "= Alpha\n\nthe quick brown fox\n",
+        "titleQuery": "alpha",
+        "pathQuery": "alpha.adoc",
+        "sourceQuery": "quick brown",
+        "snippet": "quick brown"
+      }
+    },
+    {
+      "id": "search-bounds-labeled",
+      "expect": "search-bounds-labeled",
+      "value": {
+        "titles": ["Alpha", "Beta"],
+        "query": "quick",
+        "limit": 1,
+        "hugeTitle": "Huge"
+      }
+    },
+    {
+      "id": "search-scope-isolated",
+      "expect": "search-scope-isolated",
+      "value": {
+        "inScopeTitle": "Cedar note",
+        "outOfScopeTitle": "Birch note",
+        "phrase": "shared phrase"
+      }
+    },
+    {
+      "id": "save-x-y-x-commits-x",
+      "expect": "save-x-y-x-commits-x",
+      "value": {
+        "title": "Alpha",
+        "firstSource": "= Alpha\n\nfirst\n",
+        "secondSource": "= Alpha\n\nsecond\n"
+      }
+    },
+    {
+      "id": "second-archive-moves-the-path",
+      "expect": "second-archive-moves-the-path",
+      "value": {
+        "title": "Alpha",
+        "archivedPath": "archive/alpha.adoc",
+        "restoredPath": "alpha.adoc"
+      }
+    },
+    {
+      "id": "stale-draft-rebases-or-discards",
+      "expect": "stale-draft-rebases-or-discards",
+      "value": {
+        "title": "Alpha",
+        "rebaseSource": "= Alpha\n\nrebased draft\n",
+        "discardSource": "= Alpha\n\ndiscard me\n",
+        "unrelatedTitles": ["Beta"]
+      }
+    },
+    {
+      "id": "erased-note-stays-erased",
+      "expect": "erased-note-stays-erased",
+      "value": {
+        "title": "Alpha",
+        "unrelatedTitle": "Beta"
+      }
+    }
   ]
 }

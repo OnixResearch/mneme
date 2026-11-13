@@ -3,11 +3,59 @@
   "version": 1,
   "suite": "prolog/proposals",
   "cases": [
-    {"id": "plan-acceptance-does-not-execute", "expect": "plan-acceptance-does-not-execute"},
-    {"id": "stale-preconditions-conflict", "expect": "stale-preconditions-conflict"},
-    {"id": "forgotten-support-conflict", "expect": "forgotten-support-conflict"},
-    {"id": "repeated-acceptance-returns-prior", "expect": "repeated-acceptance-returns-prior"},
-    {"id": "transient-output-is-not-reinserted", "expect": "transient-output-is-not-reinserted"},
-    {"id": "rollback-preserves-baseline", "expect": "rollback-preserves-baseline"}
+    {
+      "id": "plan-acceptance-does-not-execute",
+      "expect": "plan-acceptance",
+      "value": {
+        "outcome": "accepted"
+      }
+    },
+    {
+      "id": "stale-preconditions-conflict",
+      "expect": "stale-preconditions",
+      "value": {
+        "changed-precondition": "workspace-dirty",
+        "conflict": "changed-preconditions"
+      }
+    },
+    {
+      "id": "forgotten-support-conflict",
+      "expect": "forgotten-support",
+      "value": {
+        "conflict": "forgotten-source"
+      }
+    },
+    {
+      "id": "repeated-acceptance-returns-prior",
+      "expect": "repeated-acceptance",
+      "value": {
+        "first-outcome": "accepted",
+        "repeated-outcome": "prior-outcome"
+      }
+    },
+    {
+      "id": "transient-output-is-not-reinserted",
+      "expect": "result-not-reinserted",
+      "value": {
+        "status": "complete",
+        "minimum-solutions": 1,
+        "request-max-time-ms": 5000,
+        "max-solutions": 8,
+        "worker-max-wall-ms": 5000
+      }
+    },
+    {
+      "id": "rollback-preserves-baseline",
+      "expect": "rollback",
+      "value": {
+        "status": "partial",
+        "exhaustive": false,
+        "solutions": 1,
+        "request-max-time-ms": 5000,
+        "max-solutions": 1,
+        "worker-max-wall-ms": 5000,
+        "minimum-candidates": 1
+      }
+    }
   ]
 }

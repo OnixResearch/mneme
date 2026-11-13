@@ -12,7 +12,57 @@
         "typed-records/identity",
         "typed-records/time",
         "typed-records/evolution"
-      ]
+      ],
+      "cases": {
+        "typed-records/transport": [
+          "symbol-survives-json",
+          "string-survives-json",
+          "large-integer-survives-json",
+          "exact-double-nan-payload-survives-json",
+          "negative-zero-survives-json",
+          "bytes-survive-json",
+          "record-tag-survives-json",
+          "set-survives-json",
+          "non-string-dictionary-keys-survive-json",
+          "unknown-valid-time-survives-json",
+          "document-envelope-roundtrips",
+          "leading-zero-integer-is-rejected",
+          "noncanonical-base64-is-rejected",
+          "unknown-tag-is-rejected",
+          "unversioned-document-is-rejected"
+        ],
+        "typed-records/schema": [
+          "complete-batch-keeps-assertion-proposed",
+          "unsupported-schema-version-is-field-addressed",
+          "unknown-record-kind-is-field-addressed",
+          "inverted-valid-time-is-rejected",
+          "reference-kind-mismatch-is-rejected",
+          "unresolved-local-reference-is-rejected"
+        ],
+        "typed-records/canonical": [
+          "dictionary-entry-order-does-not-change-bytes",
+          "symbols-and-strings-have-distinct-bytes",
+          "collection-order-does-not-change-full-digest",
+          "equal-payloads-do-not-merge-identities"
+        ],
+        "typed-records/identity": [
+          "equal-content-records-remain-distinct",
+          "rename-preserves-identity-and-incoming-references",
+          "missing-local-target-is-rejected"
+        ],
+        "typed-records/time": [
+          "unknown-validity-is-not-the-epoch",
+          "unknown-and-always-valid-remain-distinct",
+          "inverted-validity-is-field-addressed"
+        ],
+        "typed-records/evolution": [
+          "retained-extension-is-preserved",
+          "older-editor-refuses-to-drop-extension",
+          "migration-records-lineage-and-preserves-lifecycle",
+          "migration-missing-target-field-commits-nothing",
+          "migration-to-unregistered-version-is-refused"
+        ]
+      }
     },
     {
       "capability": "workspace-transactions",
@@ -23,7 +73,33 @@
         "workspace/recovery",
         "workspace/publication",
         "workspace/barriers"
-      ]
+      ],
+      "cases": {
+        "workspace/commit": [
+          "commits-a-complete-batch-and-publishes",
+          "stale-base-is-rejected-without-mutation",
+          "projection-boundaries-are-explicit"
+        ],
+        "workspace/idempotency": [
+          "identical-retry-returns-the-original-revision",
+          "same-key-changed-payload-is-rejected"
+        ],
+        "workspace/recovery": [
+          "crash-before-commit-keeps-prior-revision",
+          "crash-after-commit-resumes-publication",
+          "missing-required-blob-is-not-visible",
+          "sweep-before-insert-does-not-strand-commit"
+        ],
+        "workspace/publication": [
+          "external-edit-during-publication-diverges",
+          "publication-path-escape-is-refused",
+          "symlinked-working-directory-creates-nothing-outside"
+        ],
+        "workspace/barriers": [
+          "barrier-suppresses-pending-publication",
+          "pinned-read-rejected-after-barrier"
+        ]
+      }
     },
     {
       "capability": "evidence-memory",
@@ -34,7 +110,38 @@
         "evidence/time",
         "evidence/support",
         "evidence/explanation"
-      ]
+      ],
+      "cases": {
+        "evidence/sources": [
+          "exact-span-returns-exact-bytes",
+          "out-of-range-span-is-rejected",
+          "source-change-keeps-pinned-citation"
+        ],
+        "evidence/lifecycle": [
+          "proposal-is-not-promoted-by-retrieval",
+          "explicit-acceptance-decision",
+          "temporal-correction-preserves-lineage",
+          "model-extraction-needs-lineage",
+          "model-extraction-is-recorded"
+        ],
+        "evidence/time": [
+          "future-effective-claim-absent-today",
+          "hypothesis-stays-out-of-project-memory"
+        ],
+        "evidence/support": [
+          "derivations-are-separate-complete-justifications",
+          "pure-derivation-cycles-are-not-support",
+          "copied-evidence-shares-one-root",
+          "independent-evidence-has-two-roots",
+          "incompatible-claims-remain-visible"
+        ],
+        "evidence/explanation": [
+          "pruned-source-has-no-excerpt",
+          "corrupt-source-is-reported-as-corrupt",
+          "explanation-respects-the-node-budget",
+          "cross-scope-evidence-is-inaccessible"
+        ]
+      }
     },
     {
       "capability": "memory-retention",
@@ -45,7 +152,32 @@
         "retention/forget",
         "retention/replay",
         "retention/contracts"
-      ]
+      ],
+      "cases": {
+        "retention/pruning": [
+          "prune-keeps-permitted-assertion"
+        ],
+        "retention/retraction": [
+          "one-independent-proof-survives",
+          "retraction-does-not-assert-opposite"
+        ],
+        "retention/forget": [
+          "forget-hides-source-evidence-and-assertion",
+          "shared-blob-retained",
+          "declared-store-is-not-reported-cleaned",
+          "forget-removes-document-copies"
+        ],
+        "retention/replay": [
+          "replay-under-new-identity-blocked",
+          "publication-of-forgotten-bytes-is-suppressed",
+          "import-candidate-of-forgotten-bytes-is-suppressed"
+        ],
+        "retention/contracts": [
+          "valid-time-expiry-removes-applicability",
+          "ambiguous-selector-refused",
+          "unauthorized-scope-refused"
+        ]
+      }
     },
     {
       "capability": "datalog-views",
@@ -54,7 +186,25 @@
         "datalog/rules",
         "datalog/completeness",
         "datalog/limits"
-      ]
+      ],
+      "cases": {
+        "datalog/rules": [
+          "positive-recursive-and-scoped",
+          "generative-head-rejected",
+          "computed-body-recursion-refused",
+          "publication-recheck-rejects-stale-and-invalid"
+        ],
+        "datalog/completeness": [
+          "negative-requires-complete-extent",
+          "forget-invalidates-projection",
+          "serialization-distinguishes-empty-incomplete-truncated"
+        ],
+        "datalog/limits": [
+          "timeout-and-row-cap-no-absence",
+          "cancellation-is-not-completion",
+          "recursion-depth-exhaustion-no-absence"
+        ]
+      }
     },
     {
       "capability": "memory-retrieval",
@@ -64,7 +214,35 @@
         "recall/fusion",
         "recall/budget",
         "recall/scope"
-      ]
+      ],
+      "cases": {
+        "recall/lexical": [
+          "lexical-highlighted-source-and-claim",
+          "empty-task-is-not-factual-absence",
+          "vector-mode-without-embeddings"
+        ],
+        "recall/fusion": [
+          "structured-coverage-and-derivation",
+          "shared-ancestry-is-not-independent",
+          "lexical-versus-token-vector-comparison",
+          "structured-unavailable-declared-fallback",
+          "independent-contradiction-survives-copies"
+        ],
+        "recall/budget": [
+          "quote-truncation-and-explicit-omission",
+          "instruction-text-remains-data",
+          "cancelled-or-timed-out-is-not-success"
+        ],
+        "recall/scope": [
+          "excluded-scope-is-not-ranked",
+          "same-name-other-scope-is-isolated",
+          "stale-revision-requires-explicit-permission",
+          "forget-invalidates-warm-index",
+          "forget-survives-restart-and-rebuild",
+          "source-pruning-keeps-claim-without-quote",
+          "historical-superseded-unknown-time"
+        ]
+      }
     },
     {
       "capability": "memory-consolidation",
@@ -73,7 +251,24 @@
         "consolidation/summary",
         "consolidation/promotion",
         "consolidation/invalidation"
-      ]
+      ],
+      "cases": {
+        "consolidation/summary": [
+          "supported-extraction-preserves-evidence",
+          "unsupported-detail-cannot-be-certified",
+          "partial-run-retains-validated-evidence"
+        ],
+        "consolidation/promotion": [
+          "supported-proposal-acceptance",
+          "stale-acceptance-conflict",
+          "repeated-acceptance-is-idempotent",
+          "later-ingestion-does-not-supersede-authored"
+        ],
+        "consolidation/invalidation": [
+          "explicit-forget-blocks-acceptance",
+          "pruned-bytes-preserve-claim-envelope"
+        ]
+      }
     },
     {
       "capability": "prolog-reasoning",
@@ -82,7 +277,28 @@
         "prolog/bounds",
         "prolog/cancellation",
         "prolog/proposals"
-      ]
+      ],
+      "cases": {
+        "prolog/bounds": [
+          "disabled-capability-preserves-baseline",
+          "allowlist-and-finite-terms-enforced",
+          "mixed-revision-image-rejected",
+          "cross-engine-callback-denied"
+        ],
+        "prolog/cancellation": [
+          "worker-timeout-is-qualified",
+          "worker-cancellation-is-qualified",
+          "timeout-leaves-baseline-workspace-usable"
+        ],
+        "prolog/proposals": [
+          "plan-acceptance-does-not-execute",
+          "stale-preconditions-conflict",
+          "forgotten-support-conflict",
+          "repeated-acceptance-returns-prior",
+          "transient-output-is-not-reinserted",
+          "rollback-preserves-baseline"
+        ]
+      }
     },
     {
       "capability": "document-authoring",
@@ -92,7 +308,26 @@
         "documents/anchors",
         "documents/preview",
         "documents/conflicts"
-      ]
+      ],
+      "cases": {
+        "documents/import": [
+          "exact-source-and-stable-identity",
+          "invalid-external-edit-keeps-prior-source"
+        ],
+        "documents/anchors": [
+          "explicit-anchor-exact-span",
+          "repeated-include-single-provenance"
+        ],
+        "documents/preview": [
+          "sanitized-active-content",
+          "historical-include-uses-pinned-source"
+        ],
+        "documents/conflicts": [
+          "binding-conflict-and-stale-base-refused",
+          "binding-unset-is-refused",
+          "anchor-conflict-is-refused"
+        ]
+      }
     },
     {
       "capability": "agent-memory-api",
@@ -101,7 +336,24 @@
         "api/cli",
         "api/mcp",
         "api/errors"
-      ]
+      ],
+      "cases": {
+        "api/cli": [
+          "transport-check-roundtrip",
+          "transport-check-malformed-is-rejected",
+          "direct-and-cli-recall-match",
+          "invalid-command-is-structured"
+        ],
+        "api/mcp": [
+          "mcp-command-matches-direct",
+          "mcp-unsupported-tag-is-structured"
+        ],
+        "api/errors": [
+          "cross-scope-denied-before-content",
+          "idempotent-retry-and-changed-key-conflict",
+          "unsupported-version-no-mutation"
+        ]
+      }
     },
     {
       "capability": "workspace-interface",
@@ -111,35 +363,94 @@
         "ui/edit",
         "ui/evidence",
         "ui/render"
-      ]
+      ],
+      "cases": {
+        "ui/snapshot": [
+          "snapshot-metadata-and-projection",
+          "cross-scope-read-denied"
+        ],
+        "ui/edit": [
+          "draft-save-and-reopen",
+          "stale-draft-conflict",
+          "property-edit-preserves-source"
+        ],
+        "ui/evidence": [
+          "claim-inspector-evidence-spans",
+          "pruned-source-keeps-claim",
+          "forget-is-explicit"
+        ],
+        "ui/render": [
+          "shell-render-three-panes"
+        ]
+      }
     },
     {
       "capability": "notes-vault",
       "change": "add-notes-vault",
       "suites": [
         "ui/notes"
-      ]
+      ],
+      "cases": {
+        "ui/notes": [
+          "vault-lists-created-notes",
+          "note-creation-refuses-collision",
+          "wiki-links-resolve",
+          "backlinks-are-committed-only",
+          "preview-parses-subset",
+          "preview-inline-spans",
+          "out-of-scope-note-denied"
+        ]
+      }
     },
     {
       "capability": "note-management",
       "change": "add-note-management",
       "suites": [
         "ui/note-management"
-      ]
+      ],
+      "cases": {
+        "ui/note-management": [
+          "rename-preserves-identity-source",
+          "rename-collision-refused",
+          "archive-restore-reversible",
+          "archive-collision-refused",
+          "search-title-path-source",
+          "search-bounds-labeled",
+          "search-scope-isolated",
+          "save-x-y-x-commits-x",
+          "second-archive-moves-the-path",
+          "stale-draft-rebases-or-discards",
+          "erased-note-stays-erased"
+        ]
+      }
     },
     {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [
         "ui/visual"
-      ]
+      ],
+      "cases": {
+        "ui/visual": [
+          "theme-tokens",
+          "shell-render-both-themes"
+        ]
+      }
     },
     {
       "capability": "desktop-launcher",
       "change": "add-desktop-launcher",
       "suites": [
         "ui/launcher"
-      ]
+      ],
+      "cases": {
+        "ui/launcher": [
+          "workspace-path-order",
+          "empty-and-relative-environment-are-unset",
+          "ensure-creates-workspace",
+          "ensure-refuses-non-empty"
+        ]
+      }
     },
     {
       "capability": "memory-evaluation",
@@ -149,7 +460,49 @@
         "evaluation/continuation",
         "evaluation/baselines",
         "evaluation/reporting"
-      ]
+      ],
+      "cases": {
+        "evaluation/harness": [
+          "scorer-self-test-retrieval-miss-attribution",
+          "scorer-self-test-reader-failure-attribution",
+          "scorer-self-test-citation-span-failure",
+          "scorer-self-test-citation-byte-failure",
+          "scorer-self-test-unknown-label-unscored",
+          "scorer-self-test-extraction-evidence-failure",
+          "scorer-self-test-long-distractor-within-context-budget",
+          "executed-history-measured-accuracy",
+          "executed-history-scope-confinement"
+        ],
+        "evaluation/continuation": [
+          "plan-only-not-success",
+          "unobserved-attempt-not-success",
+          "postcondition-check-establishes-success",
+          "observed-attempt-without-postcondition-not-success",
+          "failed-postcondition-overrides-observation"
+        ],
+        "evaluation/baselines": [
+          "comparator-self-test-identical-condition",
+          "comparator-self-test-missing-baseline",
+          "comparator-self-test-reader-or-context-groups",
+          "comparator-self-test-ablation-condition",
+          "comparator-self-test-non-held-out-rejected",
+          "comparator-self-test-external-unavailable",
+          "comparator-self-test-external-unlicensed",
+          "comparator-self-test-external-requires-pins",
+          "comparator-self-test-external-available-is-not-a-result",
+          "executed-baseline-measured-comparison"
+        ],
+        "evaluation/reporting": [
+          "complete-run-satisfied",
+          "failing-case-is-incomplete",
+          "declared-skip-never-hides-failure",
+          "zero-suite-capability-is-unimplemented",
+          "suite-without-fixtures-is-unimplemented",
+          "measured-budget-and-latency-reach-the-report",
+          "over-budget-measurement-blocks-satisfaction",
+          "latency-and-quality-rendering"
+        ]
+      }
     }
   ]
 }

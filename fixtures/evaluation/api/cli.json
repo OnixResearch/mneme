@@ -5,15 +5,37 @@
   "cases": [
     {
       "id": "transport-check-roundtrip",
-      "expect": "transport-check-roundtrip",
-      "valueFile": "typed-records/records/entity.json"
+      "expect": "transport-roundtrip",
+      "value": {
+        "value-file": "typed-records/records/entity.json",
+        "stdout-contains": "canonical"
+      }
     },
     {
       "id": "transport-check-malformed-is-rejected",
-      "expect": "transport-check-malformed-is-rejected",
-      "valueFile": "typed-records/invalid-transport.txt"
+      "expect": "transport-reject",
+      "value": {
+        "value-file": "typed-records/invalid-transport.txt",
+        "exit-code": 2,
+        "stderr-contains": "invalid-tagged-json",
+        "stdout-empty": true
+      }
     },
-    {"id": "direct-and-cli-recall-match", "expect": "direct-and-cli-recall-match"},
-    {"id": "invalid-command-is-structured", "expect": "invalid-command-is-structured"}
+    {
+      "id": "direct-and-cli-recall-match",
+      "expect": "cli-parity",
+      "value": {
+        "operation": "recall"
+      }
+    },
+    {
+      "id": "invalid-command-is-structured",
+      "expect": "unsupported-version",
+      "value": {
+        "version": 99,
+        "exit-code": 2,
+        "status": "unsupported-version"
+      }
+    }
   ]
 }

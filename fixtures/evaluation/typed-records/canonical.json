@@ -6,6 +6,7 @@
     {
       "id": "dictionary-entry-order-does-not-change-bytes",
       "expect": "same-canonical-bytes",
+      "value": { "canonicalBytesEqual": true },
       "left": {
         "t": "dictionary",
         "entries": [
@@ -24,18 +25,25 @@
     {
       "id": "symbols-and-strings-have-distinct-bytes",
       "expect": "different-canonical-bytes",
+      "value": { "canonicalBytesEqual": false },
       "left": { "t": "symbol", "v": "same" },
       "right": { "t": "string", "v": "same" }
     },
     {
       "id": "collection-order-does-not-change-full-digest",
       "expect": "same-full-digest",
+      "value": { "fullDigestEqual": true },
       "leftFile": "typed-records/records/entity-order-a.json",
       "rightFile": "typed-records/records/entity-order-b.json"
     },
     {
       "id": "equal-payloads-do-not-merge-identities",
       "expect": "different-full-digest",
+      "value": {
+        "payloadDigestEqual": true,
+        "recordIdsDiffer": true,
+        "fullDigestEqual": false
+      },
       "leftFile": "typed-records/records/entity.json",
       "rightFile": "typed-records/records/entity-other-id.json"
     }

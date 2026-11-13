@@ -3,8 +3,38 @@
   "version": 1,
   "suite": "recall/budget",
   "cases": [
-    {"id": "quote-truncation-and-explicit-omission", "expect": "quote-truncation-and-explicit-omission"},
-    {"id": "instruction-text-remains-data", "expect": "instruction-text-remains-data"},
-    {"id": "cancelled-or-timed-out-is-not-success", "expect": "cancelled-or-timed-out-is-not-success"}
+    {
+      "id": "quote-truncation-and-explicit-omission",
+      "expect": "quote-budget",
+      "value": {
+        "context-bytes": 32,
+        "quote-bytes": 100,
+        "source-truncated": true,
+        "item-limit": 1,
+        "minimum-omissions": 1
+      }
+    },
+    {
+      "id": "instruction-text-remains-data",
+      "expect": "data-boundary",
+      "value": {
+        "query": "widen scope",
+        "minimum-candidates": 1,
+        "instructions-are-data": true,
+        "may-change-scope": false,
+        "may-execute-code": false,
+        "may-register-rules": false
+      }
+    },
+    {
+      "id": "cancelled-or-timed-out-is-not-success",
+      "expect": "interruption",
+      "value": {
+        "cancel-status": "cancelled",
+        "timeout-status": "timeout",
+        "timeout-max-time-ms": 0,
+        "timeout-reason-contains": "time budget"
+      }
+    }
   ]
 }

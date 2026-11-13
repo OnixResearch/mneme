@@ -3,7 +3,27 @@
   "version": 1,
   "suite": "ui/snapshot",
   "cases": [
-    { "id": "snapshot-metadata-and-projection", "expect": "snapshot-metadata-and-projection" },
-    { "id": "cross-scope-read-denied", "expect": "cross-scope-read-denied" }
+    {
+      "id": "snapshot-metadata-and-projection",
+      "expect": "snapshot-metadata-and-projection",
+      "value": {
+        "scopeClass": "project",
+        "scopeLocal": "cedar",
+        "schemaVersion": 1,
+        "entityCount": 1,
+        "entityLabel": "Cedar Notes",
+        "properties": { "owner": "alice" },
+        "expectDraftAbsent": true
+      }
+    },
+    {
+      "id": "cross-scope-read-denied",
+      "expect": "cross-scope-read-denied",
+      "value": {
+        "scopeClass": "project",
+        "scopeLocal": "birch",
+        "error": "denied"
+      }
+    }
   ]
 }

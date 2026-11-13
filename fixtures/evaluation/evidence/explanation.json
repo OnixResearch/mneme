@@ -6,17 +6,61 @@
     {
       "id": "pruned-source-has-no-excerpt",
       "expect": "pruned",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "spanBytes": "SQLite",
+        "explanationAvailability": "pruned",
+        "excerptAbsent": true
+      }
     },
     {
       "id": "corrupt-source-is-reported-as-corrupt",
       "expect": "corrupt",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "explanationAvailability": "corrupt",
+        "excerptAbsent": true
+      }
     },
     {
       "id": "explanation-respects-the-node-budget",
       "expect": "bounded",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "secondSource": "= Second Notes\n\nAn independent source.\n",
+        "bounded": [
+          {
+            "maxExplanationNodes": 2,
+            "maxExcerptBytes": 4096,
+            "truncated": true,
+            "maxEvidence": 2,
+            "evidenceIncomplete": true,
+            "independentSupports": 2,
+            "sharedAncestry": false
+          },
+          {
+            "maxExplanationNodes": 64,
+            "maxExcerptBytes": 4,
+            "truncated": false,
+            "maxEvidence": 2,
+            "evidenceIncomplete": false,
+            "independentSupports": 2,
+            "sharedAncestry": false,
+            "excerptBytesMax": 4,
+            "excerptTruncated": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "cross-scope-evidence-is-inaccessible",
+      "expect": "cross-scope",
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "crossScopeSource": "= Birch\n\nBIRCH-ONLY acquisition notes.\n",
+        "inaccessibleEvidence": 1,
+        "readableEvidence": 1
+      }
     }
   ]
 }

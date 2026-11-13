@@ -3,12 +3,78 @@
   "version": 1,
   "suite": "recall/scope",
   "cases": [
-    {"id": "excluded-scope-is-not-ranked", "expect": "excluded-scope-is-not-ranked"},
-    {"id": "same-name-other-scope-is-isolated", "expect": "same-name-other-scope-is-isolated"},
-    {"id": "stale-revision-requires-explicit-permission", "expect": "stale-revision-requires-explicit-permission"},
-    {"id": "forget-invalidates-warm-index", "expect": "forget-invalidates-warm-index"},
-    {"id": "forget-survives-restart-and-rebuild", "expect": "forget-survives-restart-and-rebuild"},
-    {"id": "source-pruning-keeps-claim-without-quote", "expect": "source-pruning-keeps-claim-without-quote"},
-    {"id": "historical-superseded-unknown-time", "expect": "historical-superseded-unknown-time"}
+    {
+      "id": "excluded-scope-is-not-ranked",
+      "expect": "scope-exclusion",
+      "value": {
+        "query": "secret",
+        "candidates": 0,
+        "absence-established": false,
+        "operator-candidates": 0,
+        "control-scope": "project:birch",
+        "control-minimum": 1
+      }
+    },
+    {
+      "id": "same-name-other-scope-is-isolated",
+      "expect": "same-name-isolation",
+      "value": {
+        "query": "other project",
+        "forbidden-source": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "minimum-in-scope": 1,
+        "forbidden-entity": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+      }
+    },
+    {
+      "id": "stale-revision-requires-explicit-permission",
+      "expect": "stale-permission",
+      "value": {
+        "error": "stale-revision",
+        "stale-served": true
+      }
+    },
+    {
+      "id": "forget-invalidates-warm-index",
+      "expect": "warm-index",
+      "value": {
+        "warm-source": "20202020202020202020202020202020",
+        "forgotten-query": "widen scope",
+        "warm-minimum": 1,
+        "after-forgotten": 0,
+        "control-query": "independent",
+        "control-minimum": 1
+      }
+    },
+    {
+      "id": "forget-survives-restart-and-rebuild",
+      "expect": "restart-rebuild",
+      "value": {
+        "query": "SQLite",
+        "forgotten-source": "20202020202020202020202020202020",
+        "control-query": "independent",
+        "control-minimum": 1,
+        "forgotten-text": "SQLite"
+      }
+    },
+    {
+      "id": "source-pruning-keeps-claim-without-quote",
+      "expect": "pruned-claim",
+      "value": {
+        "claim": "40404040404040404040404040404040",
+        "evidence-availability": "pruned",
+        "minimum-evidence": 1,
+        "source-candidates": 0
+      }
+    },
+    {
+      "id": "historical-superseded-unknown-time",
+      "expect": "historical-status",
+      "value": {
+        "query": "legacy-value",
+        "assertion": "46464646464646464646464646464646",
+        "lifecycle": "superseded",
+        "valid-time": "unknown"
+      }
+    }
   ]
 }

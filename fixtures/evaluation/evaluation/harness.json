@@ -4,8 +4,8 @@
   "suite": "evaluation/harness",
   "cases": [
     {
-      "id": "retrieval-miss-is-not-a-reader-failure",
-      "expect": "retrieval-miss-attribution",
+      "id": "scorer-self-test-retrieval-miss-attribution",
+      "expect": "scorer-self-test-retrieval-miss-attribution",
       "value": {
         "historyFile": "histories/project-history.json",
         "extraction": [
@@ -40,8 +40,8 @@
       }
     },
     {
-      "id": "reader-failure-with-correct-retrieval",
-      "expect": "reader-failure-attribution",
+      "id": "scorer-self-test-reader-failure-attribution",
+      "expect": "scorer-self-test-reader-failure-attribution",
       "value": {
         "historyFile": "histories/project-history.json",
         "extraction": [
@@ -92,8 +92,8 @@
       }
     },
     {
-      "id": "citation-must-use-supporting-span",
-      "expect": "citation-span-failure",
+      "id": "scorer-self-test-citation-span-failure",
+      "expect": "scorer-self-test-citation-span-failure",
       "value": {
         "historyFile": "histories/project-history.json",
         "extraction": [
@@ -124,7 +124,7 @@
               "eventId": "event-01",
               "start": 0,
               "end": 3,
-              "quote": "The"
+              "quote": "The "
             }
           ]
         },
@@ -144,8 +144,8 @@
       }
     },
     {
-      "id": "citation-must-match-exact-bytes",
-      "expect": "citation-byte-failure",
+      "id": "scorer-self-test-citation-byte-failure",
+      "expect": "scorer-self-test-citation-byte-failure",
       "value": {
         "historyFile": "histories/project-history.json",
         "extraction": [
@@ -196,8 +196,8 @@
       }
     },
     {
-      "id": "unknown-label-remains-unscored",
-      "expect": "unknown-label-unscored",
+      "id": "scorer-self-test-unknown-label-unscored",
+      "expect": "scorer-self-test-unknown-label-unscored",
       "value": {
         "historyFile": "histories/project-history.json",
         "extraction": [
@@ -232,8 +232,8 @@
       }
     },
     {
-      "id": "extraction-failure-is-separate-from-reading",
-      "expect": "extraction-evidence-failure",
+      "id": "scorer-self-test-extraction-evidence-failure",
+      "expect": "scorer-self-test-extraction-evidence-failure",
       "value": {
         "historyFile": "histories/project-history.json",
         "extraction": [
@@ -280,6 +280,127 @@
               "quote": "SQLite"
             }
           ]
+        }
+      }
+    },
+    {
+      "id": "scorer-self-test-long-distractor-within-context-budget",
+      "expect": "scorer-self-test-long-distractor-within-context-budget",
+      "value": {
+        "historyFile": "histories/project-history.json",
+        "extraction": [
+          {
+            "claimId": "claim-storage",
+            "value": "SQLite",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          }
+        ],
+        "retrieval": [
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-01",
+            "start": 23,
+            "end": 28,
+            "quote": "SQLite"
+          },
+          {
+            "claimId": "claim-storage",
+            "eventId": "event-02",
+            "start": 0,
+            "end": 30,
+            "quote": "Later the team chose WAL mode.\n"
+          }
+        ],
+        "answer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        },
+        "oracleAnswer": {
+          "claimId": "claim-storage",
+          "value": "SQLite",
+          "citations": [
+            {
+              "claimId": "claim-storage",
+              "eventId": "event-01",
+              "start": 23,
+              "end": 28,
+              "quote": "SQLite"
+            }
+          ]
+        },
+        "contextBudgetBytes": 64
+      }
+    },
+    {
+      "id": "executed-history-measured-accuracy",
+      "expect": "executed-history-measured-accuracy",
+      "value": {
+        "historyFile": "histories/executed-history.json",
+        "modes": ["lexical", "vector", "lexical-structured"],
+        "limits": {
+          "maxItems": 8,
+          "maxContextBytes": 4096,
+          "maxQuoteBytes": 1024,
+          "maxTimeMs": 500
+        },
+        "expectation": {
+          "scoredQuestions": 3,
+          "answerableKnown": 2,
+          "oracleCorrect": 2,
+          "perMode": {
+            "lexical": { "correct": 3, "retrievalMisses": 0, "readingFailures": 0 },
+            "lexical-structured": {
+              "correct": 3,
+              "retrievalMisses": 0,
+              "readingFailures": 0
+            },
+            "vector": { "correct": 3, "retrievalMisses": 0, "readingFailures": 0 }
+          },
+          "citationsInsideSources": true,
+          "manifestBindsWorkspace": true
+        }
+      }
+    },
+    {
+      "id": "executed-history-scope-confinement",
+      "expect": "executed-history-scope-confinement",
+      "value": {
+        "historyFile": "histories/executed-history.json",
+        "scope": "project:birch",
+        "modes": ["lexical", "vector", "lexical-structured"],
+        "limits": {
+          "maxItems": 8,
+          "maxContextBytes": 4096,
+          "maxQuoteBytes": 1024,
+          "maxTimeMs": 500
+        },
+        "expectation": {
+          "scoredQuestions": 3,
+          "answerableKnown": 2,
+          "oracleCorrect": 2,
+          "perMode": {
+            "lexical": { "correct": 1, "retrievalMisses": 2, "readingFailures": 0 },
+            "lexical-structured": {
+              "correct": 1,
+              "retrievalMisses": 2,
+              "readingFailures": 0
+            },
+            "vector": { "correct": 1, "retrievalMisses": 2, "readingFailures": 0 }
+          },
+          "citationsInsideSources": true,
+          "manifestBindsWorkspace": true
         }
       }
     }

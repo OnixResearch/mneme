@@ -3,7 +3,29 @@
   "version": 1,
   "suite": "documents/import",
   "cases": [
-    {"id": "exact-source-and-stable-identity", "expect": "exact-source-and-stable-identity"},
-    {"id": "invalid-external-edit-keeps-prior-source", "expect": "invalid-external-edit-keeps-prior-source"}
+    {
+      "id": "exact-source-and-stable-identity",
+      "expect": "exact-source-and-stable-identity",
+      "value": {
+        "source": "= Imported\r\n:entity-id: 01010101010101010101010101010101\r\n\r\nExact trailing spaces.  \r\n",
+        "path": "docs/import.adoc",
+        "movedPath": "docs/moved.adoc",
+        "entity": "01010101010101010101010101010101",
+        "title": "Imported",
+        "sourceUnchanged": true,
+        "retiredWorkingCopy": "removed"
+      }
+    },
+    {
+      "id": "invalid-external-edit-keeps-prior-source",
+      "expect": "invalid-external-edit-keeps-prior-source",
+      "value": {
+        "source": "= Prior\n\nAccepted body.\n",
+        "invalidSource": "= Prior\n:entity-id: bad\n\nBroken.\n",
+        "path": "docs/edit.adoc",
+        "diagnosticCode": "binding-invalid",
+        "sourceUnchanged": true
+      }
+    }
   ]
 }

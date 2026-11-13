@@ -3,10 +3,53 @@
   "version": 1,
   "suite": "recall/fusion",
   "cases": [
-    {"id": "structured-coverage-and-derivation", "expect": "structured-coverage-and-derivation"},
-    {"id": "shared-ancestry-is-not-independent", "expect": "shared-ancestry-is-not-independent"},
-    {"id": "lexical-versus-token-vector-comparison", "expect": "lexical-versus-token-vector-comparison"},
-    {"id": "structured-unavailable-declared-fallback", "expect": "structured-unavailable-declared-fallback"},
-    {"id": "independent-contradiction-survives-copies", "expect": "independent-contradiction-survives-copies"}
+    {
+      "id": "structured-coverage-and-derivation",
+      "expect": "structured-coverage",
+      "value": {
+        "mode": "structured",
+        "relation": "claim",
+        "limit": 10,
+        "minimum-derivations": 1,
+        "relationship-exhaustive": true,
+        "coverage-complete": true
+      }
+    },
+    {
+      "id": "shared-ancestry-is-not-independent",
+      "expect": "shared-ancestry",
+      "value": {
+        "claim-candidates": 2,
+        "independent": 1
+      }
+    },
+    {
+      "id": "lexical-versus-token-vector-comparison",
+      "expect": "mode-comparison",
+      "value": {
+        "query": "SQlitee",
+        "lexical-candidates": 0,
+        "vector-minimum": 1
+      }
+    },
+    {
+      "id": "structured-unavailable-declared-fallback",
+      "expect": "declared-fallback",
+      "value": {
+        "status": "partial",
+        "structured-status": "unavailable",
+        "fallback-mode": "lexical",
+        "fallback-status": "used",
+        "reason-contains": "fallback"
+      }
+    },
+    {
+      "id": "independent-contradiction-survives-copies",
+      "expect": "contradiction-independence",
+      "value": {
+        "assertion": "49494949494949494949494949494949",
+        "independent": true
+      }
+    }
   ]
 }

@@ -6,22 +6,49 @@
     {
       "id": "derivations-are-separate-complete-justifications",
       "expect": "derivations",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "conclusionEligible": true,
+        "derivationAlternatives": 2,
+        "eligibleAlternatives": 1
+      }
     },
     {
       "id": "pure-derivation-cycles-are-not-support",
       "expect": "cycles",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": { "conclusionEligible": false }
     },
     {
       "id": "copied-evidence-shares-one-root",
       "expect": "corroboration",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "roots": 1,
+        "independentSupports": 1,
+        "sharedAncestry": true
+      }
+    },
+    {
+      "id": "independent-evidence-has-two-roots",
+      "expect": "independent-roots",
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "secondSource": "= Second Notes\n\nAn unrelated source.\n",
+        "roots": 2,
+        "independentSupports": 2,
+        "sharedAncestry": false
+      }
     },
     {
       "id": "incompatible-claims-remain-visible",
       "expect": "conflicts",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "at": "2026-11-10T00:00:00Z",
+        "conflictGroups": 1,
+        "conflictClaims": 2
+      }
     }
   ]
 }

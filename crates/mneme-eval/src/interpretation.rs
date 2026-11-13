@@ -14,6 +14,17 @@ pub enum StageStatus {
     Failed,
     Unscored,
 }
+
+impl StageStatus {
+    /// Stable report name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            StageStatus::Passed => "passed",
+            StageStatus::Failed => "failed",
+            StageStatus::Unscored => "unscored",
+        }
+    }
+}
 /// A stage result with an optional concrete reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageResult {
@@ -83,6 +94,9 @@ pub struct StageCase {
     pub retrieval: Vec<EvidenceCitation>,
     pub answer: ReaderAnswer,
     pub oracle_answer: Option<ReaderAnswer>,
+    /// Bytes of retrieval context the case allows. A context that exceeds it is
+    /// a failed retrieval, not a larger-memory win.
+    pub context_budget_bytes: Option<u64>,
 }
 /// Extraction quality over known labels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,12 +104,16 @@ pub struct ExtractionEvaluation {
     pub stage: StageResult,
     pub missing: std::collections::BTreeSet<String>,
     pub invalid: Vec<String>,
+    /// Known claims for which extraction emitted a value the label contradicts.
+    pub contradicted: std::collections::BTreeSet<String>,
 }
 /// Retrieval coverage of required evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetrievalEvaluation {
     pub stage: StageResult,
     pub missed: std::collections::BTreeSet<String>,
+    /// Bytes of context the retrieval supplied.
+    pub context_bytes: u64,
 }
 /// Reading quality under the supplied retrieval context or oracle evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,20 +132,49 @@ pub struct CaseEvaluation {
     pub oracle_context: Vec<EvidenceCitation>,
     pub oracle_reading: Option<ReadingEvaluation>,
 }
+
+/// The stage inputs one evaluation scores.
+struct StageInputs<'a> {
+    extraction: &'a [ExtractionCandidate],
+    retrieval: &'a [EvidenceCitation],
+    answer: &'a ReaderAnswer,
+    oracle_answer: Option<&'a ReaderAnswer>,
+    context_budget_bytes: Option<u64>,
+}
+
 /// Evaluate one staged case against its authored history.
 pub fn evaluate_case(
     history: &crate::receipts::SyntheticHistory,
     case: &StageCase,
 ) -> Result<CaseEvaluation, String> {
-    let bytes = event_bytes(history)?;
-    let extraction = evaluate_extraction(history, &bytes, &case.extraction);
-    let retrieval = evaluate_retrieval(history, &bytes, &case.retrieval);
-    let reading = evaluate_reading(history, &bytes, &case.answer, &retrieval.missed)?;
-    let oracle_context = oracle_context(history, &bytes)?;
-    let oracle_reading = case
+    let bytes = history_event_bytes(history)?;
+    let inputs = StageInputs {
+        extraction: &case.extraction,
+        retrieval: &case.retrieval,
+        answer: &case.answer,
+        oracle_answer: case.oracle_answer.as_ref(),
+        context_budget_bytes: case.context_budget_bytes,
+    };
+    evaluate_stages(history, &bytes, &inputs)
+}
+
+fn evaluate_stages(
+    history: &crate::receipts::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    inputs: &StageInputs<'_>,
+) -> Result<CaseEvaluation, String> {
+    let extraction = evaluate_extraction(history, bytes, inputs.extraction);
+    let retrieval = evaluate_retrieval(
+        history,
+        bytes,
+        inputs.retrieval,
+        inputs.context_budget_bytes,
+    );
+    let reading = evaluate_reading(history, bytes, inputs.answer, &retrieval.missed)?;
+    let oracle_context = oracle_evidence(history, bytes)?;
+    let oracle_reading = inputs
         .oracle_answer
-        .as_ref()
-        .map(|answer| evaluate_reading(history, &bytes, answer, &std::collections::BTreeSet::new()))
+        .map(|answer| evaluate_reading(history, bytes, answer, &std::collections::BTreeSet::new()))
         .transpose()?;
     Ok(CaseEvaluation {
         extraction,
@@ -136,6 +183,154 @@ pub fn evaluate_case(
         oracle_context,
         oracle_reading,
     })
+}
+
+/// The reading verdict of one measured question.
+///
+/// It reuses the scorer's stage attribution and adds one distinction the
+/// fixture-authored stage cases do not need: an `unknown` label is a scored
+/// requirement that the reader answers unknown, because an unanswerable
+/// question is a correct outcome rather than an unscored one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasuredReading {
+    pub stage: StageResult,
+    pub scored: bool,
+    pub answer_correct: bool,
+    pub citations_valid: bool,
+    /// The label is unknown and the correct answer is an explicit unknown.
+    pub expects_unknown: bool,
+}
+
+/// What one measured question hands the scorer.
+///
+/// `ingestion` is the record the runner committed, not a contestant: it lets a
+/// run prove it committed what the history declares. `retrieval` holds only
+/// citations derived from what production recall returned, and the answers are
+/// the deterministic reader's own outputs.
+pub struct MeasuredInputs<'a> {
+    pub ingestion: &'a [ExtractionCandidate],
+    pub retrieval: &'a [EvidenceCitation],
+    pub answer: &'a ReaderAnswer,
+    pub oracle_answer: &'a ReaderAnswer,
+    pub context_budget_bytes: Option<u64>,
+}
+
+/// Stage verdicts of one measured question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeasuredEvaluation {
+    pub ingestion: ExtractionEvaluation,
+    pub retrieval: RetrievalEvaluation,
+    pub reading: MeasuredReading,
+    pub oracle_reading: MeasuredReading,
+    pub oracle_context: Vec<EvidenceCitation>,
+}
+
+/// Evaluate one question whose stage inputs were produced, not authored.
+pub fn evaluate_measured(
+    history: &crate::receipts::SyntheticHistory,
+    inputs: &MeasuredInputs<'_>,
+) -> Result<MeasuredEvaluation, String> {
+    let bytes = history_event_bytes(history)?;
+    let stages = evaluate_stages(
+        history,
+        &bytes,
+        &StageInputs {
+            extraction: inputs.ingestion,
+            retrieval: inputs.retrieval,
+            answer: inputs.answer,
+            oracle_answer: Some(inputs.oracle_answer),
+            context_budget_bytes: inputs.context_budget_bytes,
+        },
+    )?;
+    let reading = measured_reading(history, &bytes, inputs.answer, &stages.retrieval.missed)?;
+    let oracle_reading = measured_reading(
+        history,
+        &bytes,
+        inputs.oracle_answer,
+        &std::collections::BTreeSet::new(),
+    )?;
+    Ok(MeasuredEvaluation {
+        ingestion: stages.extraction,
+        retrieval: stages.retrieval,
+        reading,
+        oracle_reading,
+        oracle_context: stages.oracle_context,
+    })
+}
+
+fn measured_reading(
+    history: &crate::receipts::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    answer: &ReaderAnswer,
+    retrieval_missed: &std::collections::BTreeSet<String>,
+) -> Result<MeasuredReading, String> {
+    let claim = history
+        .expected_claims
+        .iter()
+        .find(|claim| claim.id == answer.claim_id)
+        .ok_or_else(|| format!("answer references unknown claim {}", answer.claim_id))?;
+    match &claim.label {
+        crate::receipts::ExpectedLabel::Unknown { .. } => Ok(unknown_reading(answer)),
+        crate::receipts::ExpectedLabel::Unscored { reason } => Ok(MeasuredReading {
+            stage: StageResult::unscored(format!("expected label is not scored: {reason}")),
+            scored: false,
+            answer_correct: false,
+            citations_valid: false,
+            expects_unknown: false,
+        }),
+        crate::receipts::ExpectedLabel::Known { value } => {
+            if retrieval_missed.contains(&claim.id) {
+                let miss = unscored_retrieval_miss(&claim.id);
+                return Ok(MeasuredReading {
+                    stage: miss.stage,
+                    scored: miss.scored,
+                    answer_correct: miss.answer_correct,
+                    citations_valid: miss.citations_valid,
+                    expects_unknown: false,
+                });
+            }
+            Ok(measured_known_reading(bytes, claim, answer, value))
+        }
+    }
+}
+
+/// An unknown label is correct only when the reader answers unknown.
+fn unknown_reading(answer: &ReaderAnswer) -> MeasuredReading {
+    let is_unknown = answer.value.is_none();
+    let is_unquoted = answer.citations.is_empty();
+    let stage = if is_unknown && is_unquoted {
+        StageResult::passed()
+    } else {
+        StageResult::failed(format!(
+            "reader answered {:?} with {} citations for an unknown label; expected an explicit \
+             unknown with no citations",
+            answer.value,
+            answer.citations.len()
+        ))
+    };
+    MeasuredReading {
+        stage,
+        scored: true,
+        answer_correct: is_unknown,
+        citations_valid: is_unquoted,
+        expects_unknown: true,
+    }
+}
+
+fn measured_known_reading(
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    claim: &crate::receipts::ExpectedClaim,
+    answer: &ReaderAnswer,
+    value: &str,
+) -> MeasuredReading {
+    let evaluated = evaluate_known_reading(bytes, claim, answer, value);
+    MeasuredReading {
+        stage: evaluated.stage,
+        scored: evaluated.scored,
+        answer_correct: evaluated.answer_correct,
+        citations_valid: evaluated.citations_valid,
+        expects_unknown: false,
+    }
 }
 fn evaluate_extraction(
     history: &crate::receipts::SyntheticHistory,
@@ -154,13 +349,64 @@ fn evaluate_extraction(
             invalid.push(format!("{}: {reason}", candidate.claim_id));
         }
     }
-    let mut missing = std::collections::BTreeSet::new();
-    let mut known = 0_usize;
+    let findings = check_known_claims(history, bytes, candidates, &mut invalid);
+    let stage = extraction_stage(&findings, &invalid);
+    ExtractionEvaluation {
+        stage,
+        missing: findings.missing,
+        invalid,
+        contradicted: findings.contradicted,
+    }
+}
+
+/// What extraction did against the history's known labels.
+struct KnownClaimFindings {
+    /// How many claims the history labels as known.
+    known: usize,
+    /// Known claims extraction did not support.
+    missing: std::collections::BTreeSet<String>,
+    /// Known claims extraction assigned a value the label contradicts.
+    contradicted: std::collections::BTreeSet<String>,
+}
+
+/// Precision and support checks for extraction over the history's known labels.
+///
+/// A claim whose extracted value the label contradicts is appended to `invalid`
+/// with the reason the caller reports.
+fn check_known_claims(
+    history: &crate::receipts::SyntheticHistory,
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    candidates: &[ExtractionCandidate],
+    invalid: &mut Vec<String>,
+) -> KnownClaimFindings {
+    let mut findings = KnownClaimFindings {
+        known: 0,
+        missing: std::collections::BTreeSet::new(),
+        contradicted: std::collections::BTreeSet::new(),
+    };
     for claim in &history.expected_claims {
         let crate::receipts::ExpectedLabel::Known { value } = &claim.label else {
             continue;
         };
-        known += 1;
+        findings.known += 1;
+        // An extractor that emits every possible value for a claim, or a value
+        // the label contradicts, is a precision failure even when the right
+        // candidate is present.
+        let claim_values: std::collections::BTreeSet<&str> = candidates
+            .iter()
+            .filter(|candidate| candidate.claim_id == claim.id)
+            .map(|candidate| candidate.value.as_str())
+            .collect();
+        if claim_values
+            .iter()
+            .any(|candidate| *candidate != value.as_str())
+        {
+            findings.contradicted.insert(claim.id.clone());
+            invalid.push(format!(
+                "{}: extraction assigned a value the expected label contradicts",
+                claim.id
+            ));
+        }
         let is_supported = candidates.iter().any(|candidate| {
             candidate.claim_id == claim.id
                 && &candidate.value == value
@@ -177,37 +423,50 @@ fn evaluate_extraction(
                 )
         });
         if !is_supported {
-            missing.insert(claim.id.clone());
+            findings.missing.insert(claim.id.clone());
         }
     }
-    let stage = if !invalid.is_empty() {
+    findings
+}
+
+/// The stage result extraction's own findings imply.
+fn extraction_stage(findings: &KnownClaimFindings, invalid: &[String]) -> StageResult {
+    if !invalid.is_empty() {
         StageResult::failed(format!(
             "extraction produced invalid evidence: {}",
             invalid.join("; ")
         ))
-    } else if !missing.is_empty() {
+    } else if !findings.missing.is_empty() {
         StageResult::failed(format!(
             "extraction missed known claims: {}",
-            missing.iter().cloned().collect::<Vec<_>>().join(", ")
+            findings
+                .missing
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
         ))
-    } else if known == 0 {
+    } else if findings.known == 0 {
         StageResult::unscored("history has no known extraction labels")
     } else {
         StageResult::passed()
-    };
-    ExtractionEvaluation {
-        stage,
-        missing,
-        invalid,
     }
 }
 fn evaluate_retrieval(
     history: &crate::receipts::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
     context: &[EvidenceCitation],
+    budget_bytes: Option<u64>,
 ) -> RetrievalEvaluation {
     let mut known = 0_usize;
     let mut missed = std::collections::BTreeSet::new();
+    let context_bytes = context.iter().fold(0_u64, |total, citation| {
+        let span = citation
+            .end
+            .saturating_sub(citation.start)
+            .saturating_add(1);
+        total.saturating_add(span)
+    });
     for claim in &history.expected_claims {
         if !matches!(claim.label, crate::receipts::ExpectedLabel::Known { .. }) {
             continue;
@@ -230,17 +489,23 @@ fn evaluate_retrieval(
             missed.insert(claim.id.clone());
         }
     }
-    let stage = if !missed.is_empty() {
-        StageResult::failed(format!(
+    let over_budget = budget_bytes.filter(|limit| context_bytes > *limit);
+    let stage = match over_budget {
+        Some(limit) => StageResult::failed(format!(
+            "retrieval context is {context_bytes} bytes, above the declared cap of {limit}"
+        )),
+        None if !missed.is_empty() => StageResult::failed(format!(
             "retrieval missed required evidence for: {}",
             missed.iter().cloned().collect::<Vec<_>>().join(", ")
-        ))
-    } else if known == 0 {
-        StageResult::unscored("history has no known retrieval labels")
-    } else {
-        StageResult::passed()
+        )),
+        None if known == 0 => StageResult::unscored("history has no known retrieval labels"),
+        None => StageResult::passed(),
     };
-    RetrievalEvaluation { stage, missed }
+    RetrievalEvaluation {
+        stage,
+        missed,
+        context_bytes,
+    }
 }
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 fn evaluate_reading(
@@ -370,7 +635,12 @@ fn validate_reading_citations(
     (is_valid, failures)
 }
 
-fn oracle_context(
+/// The authored evidence of every known claim, ready for an oracle replay.
+///
+/// The reader is run again with exactly these citations as its context, so an
+/// oracle reading replays the deterministic reader rather than restating a
+/// fixture answer.
+pub fn oracle_evidence(
     history: &crate::receipts::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<EvidenceCitation>, String> {
@@ -406,7 +676,8 @@ fn oracle_context(
     }
     Ok(context)
 }
-fn event_bytes(
+/// The exact decoded bytes of every history event, keyed by event id.
+pub fn history_event_bytes(
     history: &crate::receipts::SyntheticHistory,
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
     history
@@ -418,6 +689,25 @@ fn event_bytes(
             Ok((event.id.clone(), bytes))
         })
         .collect()
+}
+
+/// Whether one citation's span and quote are the exact bytes of its event.
+///
+/// This is the citation check the executed run reports as "every cited span
+/// lies inside its source bytes"; a citation that fails it can never ground an
+/// answer.
+pub fn citation_is_exact(
+    bytes: &std::collections::BTreeMap<String, Vec<u8>>,
+    citation: &EvidenceCitation,
+) -> bool {
+    validate_citation(
+        bytes,
+        &citation.event_id,
+        citation.start,
+        citation.end,
+        &citation.quote,
+    )
+    .is_ok()
 }
 fn validate_citation(
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,
@@ -472,9 +762,143 @@ fn citation_supports_claim(
     {
         return false;
     }
-    claim.evidence.iter().any(|evidence| {
-        evidence.span.event_id == citation.event_id
-            && evidence.span.start <= citation.start
-            && citation.end <= evidence.span.end
-    })
+    claim
+        .evidence
+        .iter()
+        .any(|evidence| evidence_supports_citation(claim, evidence, &citation))
+}
+
+/// Whether one authored evidence span grounds a citation.
+///
+/// Lying inside the authored span is not enough: a one-byte fragment inside a
+/// sentence-wide span would otherwise count as support. The citation must
+/// either cover the authored span or carry the authored quote (or the expected
+/// value) verbatim.
+fn evidence_supports_citation(
+    claim: &crate::receipts::ExpectedClaim,
+    evidence: &crate::receipts::ExpectedEvidence,
+    citation: &CitationSupport<'_>,
+) -> bool {
+    if evidence.span.event_id != citation.event_id {
+        return false;
+    }
+    let is_covering = citation.start <= evidence.span.start && citation.end >= evidence.span.end;
+    if is_covering {
+        return true;
+    }
+    let is_within = evidence.span.start <= citation.start && citation.end <= evidence.span.end;
+    if !is_within {
+        return false;
+    }
+    match support_needle(claim, evidence) {
+        Some(needle) => citation.quote.contains(needle),
+        None => false,
+    }
+}
+
+/// The authored bytes a citation must carry: the exact evidence quote, or the
+/// expected value when the evidence span has no quote.
+fn support_needle<'a>(
+    claim: &'a crate::receipts::ExpectedClaim,
+    evidence: &'a crate::receipts::ExpectedEvidence,
+) -> Option<&'a str> {
+    if let Some(quote) = evidence.quote.as_deref()
+        && !quote.is_empty()
+    {
+        return Some(quote);
+    }
+    match &claim.label {
+        crate::receipts::ExpectedLabel::Known { value } if !value.is_empty() => {
+            Some(value.as_str())
+        }
+        crate::receipts::ExpectedLabel::Known { .. }
+        | crate::receipts::ExpectedLabel::Unknown { .. }
+        | crate::receipts::ExpectedLabel::Unscored { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn history() -> crate::receipts::SyntheticHistory {
+        crate::receipts::SyntheticHistory {
+            format: crate::receipts::HISTORY_FORMAT.to_owned(),
+            version: crate::receipts::HISTORY_SCHEMA_VERSION,
+            history_id: "history".to_owned(),
+            scope: "project:cedar".to_owned(),
+            description: "measured scoring".to_owned(),
+            events: Vec::new(),
+            expected_claims: vec![
+                crate::receipts::ExpectedClaim {
+                    id: "claim-known".to_owned(),
+                    label: crate::receipts::ExpectedLabel::Known {
+                        value: "SQLite".to_owned(),
+                    },
+                    evidence: Vec::new(),
+                },
+                crate::receipts::ExpectedClaim {
+                    id: "claim-unknown".to_owned(),
+                    label: crate::receipts::ExpectedLabel::Unknown {
+                        reason: "no authored value".to_owned(),
+                    },
+                    evidence: Vec::new(),
+                },
+                crate::receipts::ExpectedClaim {
+                    id: "claim-unscored".to_owned(),
+                    label: crate::receipts::ExpectedLabel::Unscored {
+                        reason: "outside deterministic scoring".to_owned(),
+                    },
+                    evidence: Vec::new(),
+                },
+            ],
+            questions: Vec::new(),
+        }
+    }
+
+    fn measured(claim_id: &str, value: Option<&str>) -> MeasuredReading {
+        let history = history();
+        let bytes = history_event_bytes(&history).expect("event bytes");
+        let answer = ReaderAnswer {
+            claim_id: claim_id.to_owned(),
+            value: value.map(str::to_owned),
+            citations: Vec::new(),
+        };
+        measured_reading(
+            &history,
+            &bytes,
+            &answer,
+            &std::collections::BTreeSet::new(),
+        )
+        .expect("reading")
+    }
+
+    #[test]
+    fn an_unknown_label_is_correct_only_as_an_explicit_unknown() {
+        let correct = measured("claim-unknown", None);
+        assert!(correct.scored);
+        assert!(correct.expects_unknown);
+        assert_eq!(correct.stage.status, StageStatus::Passed);
+        let wrong = measured("claim-unknown", Some("Dana"));
+        assert_eq!(wrong.stage.status, StageStatus::Failed);
+        assert!(!wrong.answer_correct);
+    }
+
+    #[test]
+    fn unscored_labels_never_score() {
+        let reading = measured("claim-unscored", None);
+        assert!(!reading.scored);
+        assert_eq!(reading.stage.status, StageStatus::Unscored);
+    }
+
+    #[test]
+    fn a_known_label_needs_the_value_and_a_supporting_citation() {
+        let wrong = measured("claim-known", Some("WAL"));
+        assert_eq!(wrong.stage.status, StageStatus::Failed);
+        assert!(!wrong.answer_correct);
+        let uncited = measured("claim-known", Some("SQLite"));
+        assert_eq!(uncited.stage.status, StageStatus::Failed);
+        assert!(uncited.answer_correct);
+        assert!(!uncited.citations_valid);
+    }
 }

@@ -5,11 +5,21 @@
   "cases": [
     {
       "id": "one-independent-proof-survives",
-      "expect": "one-independent-proof-survives"
+      "expect": "one-independent-proof-survives",
+      "value": {
+        "assertionEligible": true,
+        "withdrawnEvidence": 1,
+        "roots": 1
+      }
     },
     {
       "id": "retraction-does-not-assert-opposite",
-      "expect": "retraction-does-not-assert-opposite"
+      "expect": "retraction-does-not-assert-opposite",
+      "value": {
+        "lifecycle": "retracted",
+        "beliefCount": 0,
+        "assertionCountUnchanged": true
+      }
     }
   ]
 }

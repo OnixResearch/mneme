@@ -15,6 +15,7 @@
     {
       "id": "unknown-and-always-valid-remain-distinct",
       "expect": "distinct-validity",
+      "value": { "validityDistinct": true },
       "left": {
         "t": "record",
         "label": { "t": "symbol", "v": "valid-time" },

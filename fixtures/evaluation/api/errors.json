@@ -3,8 +3,37 @@
   "version": 1,
   "suite": "api/errors",
   "cases": [
-    {"id": "cross-scope-denied-before-content", "expect": "cross-scope-denied-before-content"},
-    {"id": "idempotent-retry-and-changed-key-conflict", "expect": "idempotent-retry-and-changed-key-conflict"},
-    {"id": "unsupported-version-no-mutation", "expect": "unsupported-version-no-mutation"}
+    {
+      "id": "cross-scope-denied-before-content",
+      "expect": "cross-scope",
+      "value": {
+        "status": "denied",
+        "operations": [
+          "record",
+          "recall",
+          "explain",
+          "resume",
+          "proposal.inspect"
+        ],
+        "authorized-control": true
+      }
+    },
+    {
+      "id": "idempotent-retry-and-changed-key-conflict",
+      "expect": "idempotency",
+      "value": {
+        "retry-equal": true,
+        "changed-status": "conflict"
+      }
+    },
+    {
+      "id": "unsupported-version-no-mutation",
+      "expect": "version-refusal",
+      "value": {
+        "version": 99,
+        "status": "unsupported-version",
+        "record-file": "typed-records/records/entity-schema-version-99.json"
+      }
+    }
   ]
 }

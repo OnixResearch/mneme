@@ -3,7 +3,24 @@
   "version": 1,
   "suite": "ui/visual",
   "cases": [
-    { "id": "theme-tokens", "expect": "theme-tokens" },
-    { "id": "themed-render", "expect": "themed-render" }
+    {
+      "id": "theme-tokens",
+      "expect": "theme-tokens",
+      "value": {
+        "themes": ["dark", "light"],
+        "minTextContrast": 4.5,
+        "minMutedContrast": 3.0,
+        "expectDisabledStyles": true
+      }
+    },
+    {
+      "id": "shell-render-both-themes",
+      "expect": "shell-render-both-themes",
+      "value": {
+        "regions": ["header", "sidebar", "main", "context"],
+        "minRegionInk": 200,
+        "expectDistinctThemes": true
+      }
+    }
   ]
 }

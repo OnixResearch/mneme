@@ -3,7 +3,26 @@
   "version": 1,
   "suite": "consolidation/invalidation",
   "cases": [
-    {"id": "explicit-forget-blocks-acceptance", "expect": "explicit-forget-blocks-acceptance"},
-    {"id": "pruned-bytes-preserve-claim-envelope", "expect": "pruned-bytes-preserve-claim-envelope"}
+    {
+      "id": "explicit-forget-blocks-acceptance",
+      "expect": "forget-suppression",
+      "value": {
+        "registration-refusal": "forgotten-source",
+        "registration-detail-contains": "explicitly forgotten",
+        "inspect-refusal-contains": "suppressed by retention",
+        "suppression-reason-contains": "explicitly forgotten",
+        "accept-conflict": "already-decided",
+        "source-quotable": false,
+        "committed-after-forget": 0
+      }
+    },
+    {
+      "id": "pruned-bytes-preserve-claim-envelope",
+      "expect": "pruned-envelope",
+      "value": {
+        "quoted-refusal": "pruned-source",
+        "envelope-accepted": true
+      }
+    }
   ]
 }

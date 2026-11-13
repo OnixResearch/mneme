@@ -72,6 +72,27 @@ pub struct ExpectedClaim {
     pub evidence: Vec<ExpectedEvidence>,
 }
 
+/// One question the executed evaluation asks of the retained memory.
+///
+/// A question names the expected claim it is scored against, the subject label
+/// and predicate the memory records for it, the query production recall
+/// receives, and the exact value pattern the deterministic reader looks for in
+/// the context it is given. It never carries the answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryQuestion {
+    pub id: String,
+    /// Expected claim this question is scored against.
+    pub claim_id: String,
+    /// Subject label retained for this question; also the memory entity.
+    pub subject: String,
+    pub predicate: String,
+    /// Query text handed to production recall.
+    pub query: String,
+    /// Exact value pattern the reader accepts from a context item.
+    pub pattern: String,
+}
+
 /// A versioned synthetic history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +104,10 @@ pub struct SyntheticHistory {
     pub description: String,
     pub events: Vec<HistoryEvent>,
     pub expected_claims: Vec<ExpectedClaim>,
+    /// Questions an executed run asks; a history without questions is only
+    /// usable by fixture-authored stage cases.
+    #[serde(default = "Vec::new")]
+    pub questions: Vec<HistoryQuestion>,
 }
 
 impl SyntheticHistory {
@@ -93,6 +118,7 @@ impl SyntheticHistory {
         self.validate_header()?;
         let bytes_by_event = validate_history_events(&self.events)?;
         validate_history_claims(&self.expected_claims, &bytes_by_event)?;
+        validate_history_questions(&self.questions, &self.expected_claims)?;
         self.events.sort_by(|left, right| {
             left.time
                 .recorded_at_ns
@@ -101,6 +127,7 @@ impl SyntheticHistory {
         });
         self.expected_claims
             .sort_by(|left, right| left.id.cmp(&right.id));
+        self.questions.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(self)
     }
 
@@ -203,6 +230,44 @@ fn validate_history_claim_label(claim: &ExpectedClaim) -> Result<(), String> {
         }
         ExpectedLabel::Unknown { .. } | ExpectedLabel::Unscored { .. } => Ok(()),
     }
+}
+
+/// Every question must name a declared claim and carry a usable query,
+/// subject, predicate and pattern; ids are unique so a question cannot be
+/// reported twice.
+fn validate_history_questions(
+    questions: &[HistoryQuestion],
+    claims: &[ExpectedClaim],
+) -> Result<(), String> {
+    let claim_ids: std::collections::BTreeSet<&str> =
+        claims.iter().map(|claim| claim.id.as_str()).collect();
+    let mut question_ids = std::collections::BTreeSet::new();
+    for question in questions {
+        if question.id.trim().is_empty() {
+            return Err("question id must not be empty".to_owned());
+        }
+        if !question_ids.insert(question.id.as_str()) {
+            return Err(format!("duplicate question id {}", question.id));
+        }
+        if !claim_ids.contains(question.claim_id.as_str()) {
+            return Err(format!(
+                "question {} references unknown claim {}",
+                question.id, question.claim_id
+            ));
+        }
+        let fields = [
+            ("subject", question.subject.as_str()),
+            ("predicate", question.predicate.as_str()),
+            ("query", question.query.as_str()),
+            ("pattern", question.pattern.as_str()),
+        ];
+        for (name, text) in fields {
+            if text.trim().is_empty() {
+                return Err(format!("question {} has an empty {name}", question.id));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_history_evidence(
@@ -322,6 +387,7 @@ mod tests {
                     evidence: vec![],
                 },
             ],
+            questions: Vec::new(),
         }
     }
 
@@ -365,5 +431,42 @@ mod tests {
         let mut bad_scope = history();
         bad_scope.scope = "not-a-scope".to_owned();
         assert!(bad_scope.validate_and_normalize().is_err());
+    }
+
+    #[test]
+    fn questions_require_a_declared_claim_and_a_usable_query() {
+        let question = |id: &str, claim: &str| HistoryQuestion {
+            id: id.to_owned(),
+            claim_id: claim.to_owned(),
+            subject: "alpha".to_owned(),
+            predicate: "state".to_owned(),
+            query: "alpha state".to_owned(),
+            pattern: "alpha".to_owned(),
+        };
+        let mut valid = history();
+        valid.questions = vec![
+            question("question-b", "claim-a"),
+            question("question-a", "claim-b"),
+        ];
+        let loaded = valid.validate_and_normalize().expect("history");
+        assert_eq!(loaded.questions[0].id, "question-a");
+        assert_eq!(loaded.questions[1].id, "question-b");
+
+        let mut unknown_claim = history();
+        unknown_claim.questions = vec![question("question-a", "claim-missing")];
+        assert!(unknown_claim.validate_and_normalize().is_err());
+
+        let mut duplicate = history();
+        duplicate.questions = vec![
+            question("question-a", "claim-a"),
+            question("question-a", "claim-b"),
+        ];
+        assert!(duplicate.validate_and_normalize().is_err());
+
+        let mut empty_pattern = history();
+        let mut blank = question("question-a", "claim-a");
+        blank.pattern = " ".to_owned();
+        empty_pattern.questions = vec![blank];
+        assert!(empty_pattern.validate_and_normalize().is_err());
     }
 }

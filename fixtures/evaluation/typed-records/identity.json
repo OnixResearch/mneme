@@ -6,12 +6,18 @@
     {
       "id": "equal-content-records-remain-distinct",
       "expect": "distinct-identities",
+      "value": {
+        "payloadDigestEqual": true,
+        "recordIdsDiffer": true,
+        "fullDigestEqual": false
+      },
       "leftFile": "typed-records/records/entity.json",
       "rightFile": "typed-records/records/entity-other-id.json"
     },
     {
       "id": "rename-preserves-identity-and-incoming-references",
       "expect": "preserves-identity",
+      "value": { "predecessorIsSource": true },
       "beforeFiles": [
         "typed-records/records/entity.json",
         "typed-records/records/source-revision.json",

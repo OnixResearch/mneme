@@ -5,7 +5,15 @@
   "cases": [
     {
       "id": "prune-keeps-permitted-assertion",
-      "expect": "prune-keeps-permitted-assertion"
+      "expect": "prune-keeps-permitted-assertion",
+      "value": {
+        "logicalWithdrawal": true,
+        "physicalCleanupComplete": true,
+        "purgedRevisions": 2,
+        "sourceAvailability": "pruned",
+        "assertionEligible": true,
+        "beliefCount": 1
+      }
     }
   ]
 }

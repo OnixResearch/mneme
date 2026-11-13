@@ -3,9 +3,42 @@
   "version": 1,
   "suite": "datalog/rules",
   "cases": [
-    {"id": "positive-recursive-and-scoped", "expect": "positive-recursive-and-scoped"},
-    {"id": "generative-head-rejected", "expect": "generative-head-rejected"},
-    {"id": "computed-body-recursion-refused", "expect": "computed-body-recursion-refused"},
-    {"id": "publication-recheck-rejects-stale-and-invalid", "expect": "publication-recheck-rejects-stale-and-invalid"}
+    {
+      "id": "positive-recursive-and-scoped",
+      "expect": "scoped-recursion",
+      "value": {
+        "scope": "project:cedar",
+        "rows": 3,
+        "status": "complete",
+        "excluded-entity": "13131313131313131313131313131313",
+        "require-canonical-ancestry": true
+      }
+    },
+    {
+      "id": "generative-head-rejected",
+      "expect": "generative-head",
+      "value": {
+        "diagnostic": "unsafe-head-variable",
+        "rule": "grow",
+        "variable": "next"
+      }
+    },
+    {
+      "id": "computed-body-recursion-refused",
+      "expect": "computed-body",
+      "value": {
+        "compare-diagnostic": "unsafe-head-variable",
+        "aggregate-diagnostic": "aggregate-coverage",
+        "accepted-control": true
+      }
+    },
+    {
+      "id": "publication-recheck-rejects-stale-and-invalid",
+      "expect": "publication-barrier",
+      "value": {
+        "invalid-bundle-error": "invalid-bundle",
+        "stale-error": "barrier-advanced"
+      }
+    }
   ]
 }

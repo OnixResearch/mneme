@@ -3,7 +3,37 @@
   "version": 1,
   "suite": "documents/preview",
   "cases": [
-    {"id": "sanitized-active-content", "expect": "sanitized-active-content"},
-    {"id": "historical-include-uses-pinned-source", "expect": "historical-include-uses-pinned-source"}
+    {
+      "id": "sanitized-active-content",
+      "expect": "sanitized-active-content",
+      "value": {
+        "source": "= Safe\n:entity-id: 01010101010101010101010101010101\n\n<SCRIPT>alert(1)</SCRIPT>\n\npass:[<img src=x onerror=alert(1)>]\n\n++++<svg onload=alert(1)>++++\n\nlink:javascript:alert(1)[bad]\n\nimage:https://example.invalid/x.png[alt]\n",
+        "path": "docs/safe.adoc",
+        "previewExcludes": [
+          "<script",
+          "<SCRIPT",
+          "<img",
+          "<svg",
+          "href=\"javascript:",
+          "href=\"JavaScript:"
+        ],
+        "previewContains": ["data-projection=\"entity-metadata\""],
+        "previewDiagnostics": ["external-asset-not-fetched"],
+        "truncated": false
+      }
+    },
+    {
+      "id": "historical-include-uses-pinned-source",
+      "expect": "historical-include-uses-pinned-source",
+      "value": {
+        "includeSource": "= Part\n\nold included\n",
+        "secondSource": "= Part\n\nnew included\n",
+        "source": "= Root\n\ninclude::part.adoc[]\n",
+        "path": "docs/part.adoc",
+        "previewContains": ["old included"],
+        "previewExcludes": ["new included"],
+        "truncated": false
+      }
+    }
   ]
 }

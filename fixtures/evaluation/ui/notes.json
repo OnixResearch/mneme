@@ -3,12 +3,78 @@
   "version": 1,
   "suite": "ui/notes",
   "cases": [
-    { "id": "vault-lists-created-notes", "expect": "vault-lists-created-notes" },
-    { "id": "note-creation-refuses-collision", "expect": "note-creation-refuses-collision" },
-    { "id": "wiki-links-resolve", "expect": "wiki-links-resolve" },
-    { "id": "backlinks-are-committed-only", "expect": "backlinks-are-committed-only" },
-    { "id": "preview-parses-subset", "expect": "preview-parses-subset" },
-    { "id": "preview-inline-spans", "expect": "preview-inline-spans" },
-    { "id": "out-of-scope-note-denied", "expect": "out-of-scope-note-denied" }
+    {
+      "id": "vault-lists-created-notes",
+      "expect": "vault-lists-created-notes",
+      "value": {
+        "titles": ["Alpha", "Beta"]
+      }
+    },
+    {
+      "id": "note-creation-refuses-collision",
+      "expect": "note-creation-refuses-collision",
+      "value": {
+        "title": "Alpha",
+        "rejectedTitles": ["Alpha", ""]
+      }
+    },
+    {
+      "id": "wiki-links-resolve",
+      "expect": "wiki-links-resolve",
+      "value": {
+        "alphaTitle": "Alpha",
+        "betaTitle": "Beta",
+        "betaSource": "= Beta\n\nSee [[Alpha]] and [[Unknown note]].\n",
+        "resolvedTarget": "Alpha",
+        "unresolvedTarget": "Unknown note"
+      }
+    },
+    {
+      "id": "backlinks-are-committed-only",
+      "expect": "backlinks-are-committed-only",
+      "value": {
+        "alphaTitle": "Alpha",
+        "betaTitle": "Beta",
+        "gammaTitle": "Gamma",
+        "betaSource": "= Beta\n\n[[Alpha]]\n",
+        "gammaDraft": "= Gamma\n\n[[Alpha]] unsaved\n",
+        "expectedBacklinks": ["Beta"]
+      }
+    },
+    {
+      "id": "preview-parses-subset",
+      "expect": "preview-parses-subset",
+      "value": {
+        "source": "= Title\n\nIntro\n\n== Section\n\n* one\n. two\n\n----\ncode\n----\n\nNOTE: read\n",
+        "blocks": [
+          "heading:1",
+          "paragraph",
+          "heading:2",
+          "bullets",
+          "ordered",
+          "code:code",
+          "admonition"
+        ]
+      }
+    },
+    {
+      "id": "preview-inline-spans",
+      "expect": "preview-inline-spans",
+      "value": {
+        "source": "a *bold* _soft_ `code` [[Note]]",
+        "strong": "bold",
+        "emphasis": "soft",
+        "code": "code",
+        "linkTarget": "Note"
+      }
+    },
+    {
+      "id": "out-of-scope-note-denied",
+      "expect": "out-of-scope-note-denied",
+      "value": {
+        "inScopeTitle": "Alpha",
+        "outOfScopeTitle": "Beta"
+      }
+    }
   ]
 }

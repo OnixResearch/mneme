@@ -3,8 +3,32 @@
   "version": 1,
   "suite": "ui/edit",
   "cases": [
-    { "id": "draft-save-and-reopen", "expect": "draft-save-and-reopen" },
-    { "id": "stale-draft-conflict", "expect": "stale-draft-conflict" },
-    { "id": "property-edit-preserves-source", "expect": "property-edit-preserves-source" }
+    {
+      "id": "draft-save-and-reopen",
+      "expect": "draft-save-and-reopen",
+      "value": {
+        "draftSource": "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nChanged.\n",
+        "expectedSource": "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nChanged.\n"
+      }
+    },
+    {
+      "id": "stale-draft-conflict",
+      "expect": "stale-draft-conflict",
+      "value": {
+        "draftSource": "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nStale.\n",
+        "competingSource": "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nCompeting.\n",
+        "expectedSource": "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nCompeting.\n"
+      }
+    },
+    {
+      "id": "property-edit-preserves-source",
+      "expect": "property-edit-preserves-source",
+      "value": {
+        "property": "owner",
+        "newValue": "bob",
+        "expectedOriginal": "alice",
+        "expectedSourceDigest": "sha256:fd244631a326f553d756f326183c99fb278c75939b493597753a1c0559d5d976"
+      }
+    }
   ]
 }

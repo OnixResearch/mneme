@@ -1,306 +1,607 @@
-//! Machine-readable and human report gates, metrics, budgets, and latency.
-// Octet structural exception: domain-qualified names and macro-only imports are intentional
+//! Report gates, metrics, budgets, and latency over real harness runs.
+//!
+//! Every case writes a scratch fixture root, runs the real harness over it with
+//! [`crate::run`], and compares the report's machine fields, its human rendering
+//! and its on-disk artifact with expectations authored in its fixture. No
+//! [`crate::summary::Report`] is built by hand here, so a defect in aggregation,
+//! digest binding, skip resolution or rendering makes a case fail.
 
-fn failed_report() -> crate::summary::Report {
-    let cases = vec![crate::summary::CaseOutcome::failed(
-        "reader-answer",
-        "reader answered WAL; expected SQLite",
-    )];
-    let suite =
-        crate::summary::SuiteOutcome::from_cases("evaluation/harness", "memory-evaluation", cases);
-    let totals = crate::summary::Totals {
-        failed: 1,
-        ..crate::summary::Totals::default()
-    };
-    let capability = crate::summary::CapabilityOutcome {
-        capability: "memory-evaluation".to_owned(),
-        change: "add-memory-evaluation".to_owned(),
-        status: crate::summary::Status::Failed,
-        suites: vec!["evaluation/harness".to_owned()],
-        detail: Some("suite evaluation/harness is failed".to_owned()),
-    };
-    crate::summary::Report {
-        format: crate::summary::REPORT_FORMAT.to_owned(),
-        version: crate::summary::REPORT_VERSION,
-        fixture_schema_version: 1,
-        generated_at: None,
-        capabilities: vec![capability.clone()],
-        suites: vec![suite],
-        totals,
-        satisfied: false,
-        reasons: vec!["memory-evaluation: failed".to_owned()],
-        correctness_gates: vec![crate::summary::GateResult {
-            name: "capability:memory-evaluation".to_owned(),
-            status: crate::summary::Status::Failed,
-            detail: capability.detail,
-        }],
-        quality_metrics: Vec::new(),
-        budgets: Vec::new(),
-        latency: Vec::new(),
-    }
+use serde::Deserialize;
+
+/// One inline fixture file written into a scratch fixture root.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScratchFixture {
+    id: String,
+    suite: String,
+    path: String,
+    #[serde(default = "String::new")]
+    description: String,
+    /// The exact fixture-file body.
+    file: serde_json::Value,
 }
 
-fn incomplete_report() -> crate::summary::Report {
-    crate::summary::Report {
-        format: crate::summary::REPORT_FORMAT.to_owned(),
-        version: crate::summary::REPORT_VERSION,
-        fixture_schema_version: 1,
-        generated_at: None,
-        capabilities: vec![crate::summary::CapabilityOutcome {
-            capability: "memory-evaluation".to_owned(),
-            change: "add-memory-evaluation".to_owned(),
-            status: crate::summary::Status::Unimplemented,
-            suites: vec!["evaluation/reporting".to_owned()],
-            detail: Some("suite evaluation/render is unimplemented".to_owned()),
-        }],
-        suites: vec![crate::summary::SuiteOutcome::unimplemented(
-            "evaluation/reporting",
-            "memory-evaluation",
-            "no implemented runner",
-        )],
-        totals: crate::summary::Totals::default(),
-        satisfied: false,
-        reasons: vec!["memory-evaluation: unimplemented".to_owned()],
-        correctness_gates: vec![crate::summary::GateResult {
-            name: "capability:memory-evaluation".to_owned(),
-            status: crate::summary::Status::Unimplemented,
-            detail: Some("suite evaluation/render is unimplemented".to_owned()),
-        }],
-        quality_metrics: Vec::new(),
-        budgets: Vec::new(),
-        latency: Vec::new(),
-    }
+/// What one scratch run must observe.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunExpectation {
+    satisfied: bool,
+    #[serde(default = "Vec::new")]
+    human_contains: Vec<String>,
+    #[serde(default = "Vec::new")]
+    human_lacks: Vec<String>,
+    #[serde(default = "std::collections::BTreeMap::new")]
+    case_status: std::collections::BTreeMap<String, String>,
+    #[serde(default = "std::collections::BTreeMap::new")]
+    suite_status: std::collections::BTreeMap<String, String>,
+    #[serde(default = "std::collections::BTreeMap::new")]
+    capability_status: std::collections::BTreeMap<String, String>,
+    /// Texts the report's own reason list must contain.
+    #[serde(default = "Vec::new")]
+    reasons_contain: Vec<String>,
+    #[serde(default = "Vec::new")]
+    budget_gates: Vec<String>,
+    #[serde(default)]
+    expect_budgets: bool,
+    #[serde(default)]
+    expect_latency: bool,
+    #[serde(default)]
+    expect_manifest_digest_bound: bool,
+    /// Latency summaries the report must carry, with declared expectations.
+    #[serde(default = "Vec::new")]
+    latency_samples: Vec<LatencySpec>,
+    /// Quality metrics the report must carry.
+    #[serde(default = "Vec::new")]
+    quality_metrics: Vec<QualitySpec>,
 }
 
-fn passing_report() -> crate::summary::Report {
-    let suite = crate::summary::SuiteOutcome::from_cases(
-        "evaluation/reporting",
-        "memory-evaluation",
-        vec![crate::summary::CaseOutcome::passed("gate")],
-    );
-    crate::summary::Report {
-        format: crate::summary::REPORT_FORMAT.to_owned(),
-        version: crate::summary::REPORT_VERSION,
-        fixture_schema_version: 1,
-        generated_at: None,
-        capabilities: vec![crate::summary::CapabilityOutcome {
-            capability: "memory-evaluation".to_owned(),
-            change: "add-memory-evaluation".to_owned(),
-            status: crate::summary::Status::Passed,
-            suites: vec!["evaluation/reporting".to_owned()],
-            detail: None,
-        }],
-        suites: vec![suite],
-        totals: crate::summary::Totals {
-            passed: 1,
-            ..crate::summary::Totals::default()
-        },
-        satisfied: true,
-        reasons: Vec::new(),
-        correctness_gates: vec![crate::summary::GateResult {
-            name: "capability:memory-evaluation".to_owned(),
-            status: crate::summary::Status::Passed,
-            detail: None,
-        }],
-        quality_metrics: Vec::new(),
-        budgets: Vec::new(),
-        latency: Vec::new(),
-    }
+/// One latency summary and the values it must summarize to.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LatencySpec {
+    name: String,
+    /// Raw millisecond samples fed to the production summary.
+    samples: Vec<u64>,
+    expect_samples: usize,
+    expect_total_ms: u64,
+    expect_min_ms: Option<u64>,
+    expect_max_ms: Option<u64>,
+    expect_p50_ms: Option<u64>,
+    expect_p95_ms: Option<u64>,
 }
 
-fn run_case(case: &crate::cases::Case) -> Result<(), String> {
-    match case.expect.as_str() {
-        "machine-and-human-report-retain-gates-failures-metrics" => report_retains(),
-        "incomplete-run-is-not-a-passing-milestone" => incomplete_not_pass(),
-        "single-latency-sample-withholds-percentiles" => single_latency(),
-        "sampled-latency-reports-sample-count" => sampled_latency(),
-        "exceeded-budget-blocks-satisfaction" => exceeded_budget(),
-        other => Err(format!("unknown evaluation/render expectation {other:?}")),
-    }
+/// One quality observation the report must carry.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QualitySpec {
+    name: String,
+    value: f64,
+    unit: String,
+    samples: usize,
 }
 
-fn report_retains() -> Result<(), String> {
-    let report = failed_report().with_metrics(
-        vec![crate::summary::QualityMetric {
-            name: "recall-at-k".to_owned(),
-            value: 0.75,
-            unit: "ratio".to_owned(),
-            samples: 4,
-        }],
-        vec![
-            crate::summary::BudgetUsage {
-                name: "context".to_owned(),
-                used: 2048,
-                limit: 4096,
-                unit: "bytes".to_owned(),
-            },
-            crate::summary::BudgetUsage {
-                name: "cost".to_owned(),
-                used: 1200,
-                limit: 2000,
-                unit: "micro-usd".to_owned(),
-            },
-        ],
-        vec![crate::summary::Latency::from_samples(
-            "read",
-            &[10, 20, 30, 40],
-        )],
-    );
-    let json = serde_json::to_value(&report).map_err(|error| error.to_string())?;
-    if let Some(value) = assert_report_render(report, json) {
-        return value;
-    }
-    Ok(())
+/// One scratch harness run and the expectation its report must meet.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunSpec {
+    #[serde(default = "Vec::new")]
+    required: Vec<ScratchRequirement>,
+    #[serde(default = "Vec::new")]
+    fixtures: Vec<ScratchFixture>,
+    /// Support files copied from the real fixture root into the scratch root.
+    #[serde(default = "Vec::new")]
+    support_files: Vec<String>,
+    expectation: RunExpectation,
 }
 
-fn assert_report_render(
-    report: crate::Report,
-    json: serde_json::Value,
-) -> Option<Result<(), String>> {
-    if json["satisfied"] != false
-        || json["quality_metrics"][0]["value"] != 0.75
-        || json["budgets"][0]["used"] != 2048
-        || json["budgets"][1]["used"] != 1200
-        || json["budgets"][1]["unit"] != "micro-usd"
-        || json["latency"][0]["samples"] != 4
-        || json["latency"][0]["p50_ms"] != 20
-        || json["latency"][0]["p95_ms"] != 40
-    {
-        return Some(Err(format!("machine report lost observations: {json}")));
+/// One required capability the scratch run loads, before the case lists it must
+/// declare are derived from the fixtures the scratch root holds.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScratchRequirement {
+    capability: String,
+    change: String,
+    suites: Vec<String>,
+}
+
+fn decode(case: &crate::cases::Case) -> Result<RunSpec, String> {
+    let value = case
+        .value
+        .as_ref()
+        .ok_or_else(|| format!("fixture case {} is missing value", case.id))?;
+    serde_json::from_value(value.clone()).map_err(|error| {
+        format!(
+            "fixture case {} has an invalid run specification: {error}",
+            case.id
+        )
+    })
+}
+
+fn run_case(root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let spec = decode(case)?;
+    let scratch =
+        tempfile::tempdir().map_err(|error| format!("cannot create a scratch root: {error}"))?;
+    let (report, written) = write_and_run(root, scratch.path(), &spec)?;
+    let report = apply_metrics(report, &spec.expectation)?;
+    check_fixture_inventory(&report, &written)?;
+    check_report(&report, &spec.expectation)?;
+    check_machine_report(&report, &spec.expectation)?;
+    check_human_report(&report.render_human(), &spec.expectation)?;
+    check_report_artifact(scratch.path(), &report, &spec.expectation)
+}
+
+/// Attach the declared latency and quality observations to the real run.
+///
+/// The report comes from `crate::run`; the observations are produced by the
+/// production summary functions (`Latency::from_samples`) and attached by the
+/// production `Report::with_metrics` path, so nothing here is a hand-built
+/// report. The declared summary values are checked against the observed ones
+/// before rendering.
+fn apply_metrics(
+    report: crate::summary::Report,
+    expectation: &RunExpectation,
+) -> Result<crate::summary::Report, String> {
+    if expectation.quality_metrics.is_empty() && expectation.latency_samples.is_empty() {
+        return Ok(report);
     }
-    if !json["correctness_gates"].as_array().is_some_and(|gates| {
-        gates.iter().any(|gate| {
-            gate["name"] == "capability:memory-evaluation" && gate["status"] == "failed"
+    let quality = expectation
+        .quality_metrics
+        .iter()
+        .map(|spec| crate::summary::QualityMetric {
+            name: spec.name.clone(),
+            value: spec.value,
+            unit: spec.unit.clone(),
+            samples: spec.samples,
         })
-    }) {
-        return Some(Err(
-            "machine report lost the failed correctness gate".to_owned()
-        ));
+        .collect();
+    let mut latency = Vec::with_capacity(expectation.latency_samples.len());
+    for spec in &expectation.latency_samples {
+        let observed = crate::summary::Latency::from_samples(spec.name.clone(), &spec.samples);
+        check_latency_summary(&observed, spec)?;
+        latency.push(observed);
     }
-    if !json["suites"][0]["cases"][0]["detail"]
-        .as_str()
-        .is_some_and(|detail| detail.contains("expected SQLite"))
-    {
-        return Some(Err("machine report lost the per-case failure".to_owned()));
-    }
-    let human = report.render_human();
-    for required in [
-        "reader-answer: failed",
-        "expected SQLite",
-        "quality metrics",
-        "recall-at-k: 0.75 ratio (samples 4)",
-        "budgets",
-        "context: 2048/4096 bytes",
-        "cost: 1200/2000 micro-usd",
-        "n=4",
-        "p50=20ms",
-        "result: incomplete",
-    ] {
-        if !human.contains(required) {
-            return Some(Err(format!("human report lacks {required:?}: {human}")));
-        }
-    }
-    if human.contains("result: satisfied") {
-        return Some(Err("failed report rendered as satisfied".to_owned()));
-    }
-    None
+    Ok(report.with_metrics(quality, Vec::new(), latency))
 }
 
-fn incomplete_not_pass() -> Result<(), String> {
-    let report = incomplete_report();
-    let json = serde_json::to_value(&report).map_err(|error| error.to_string())?;
-    if json["satisfied"] != false
-        || json["capabilities"][0]["status"] != "unimplemented"
-        || json["suites"][0]["status"] != "unimplemented"
-    {
-        return Err(format!("incomplete report claimed success: {json}"));
-    }
-    let human = report.render_human();
-    if !human.contains("unimplemented") || !human.contains("result: incomplete") {
-        return Err("human report hid the incomplete capability".to_owned());
-    }
-    if human.contains("result: satisfied") || human.contains("benchmark win") {
-        return Err("incomplete run made a passing or winning claim".to_owned());
-    }
-    Ok(())
-}
-
-fn single_latency() -> Result<(), String> {
-    let latency = crate::summary::Latency::from_samples("read", &[7]);
-    if latency.samples != 1
-        || latency.min_ms != Some(7)
-        || latency.max_ms != Some(7)
-        || latency.p50_ms.is_some()
-        || latency.p95_ms.is_some()
-    {
-        return Err(format!("single sample produced percentiles: {latency:?}"));
-    }
-    let report = passing_report().with_metrics(Vec::new(), Vec::new(), vec![latency]);
-    let human = report.render_human();
-    if !human.contains("n=1") || !human.contains("percentiles withheld (n<2)") {
-        return Err("single-sample latency was presented as a distribution".to_owned());
-    }
-    Ok(())
-}
-
-fn sampled_latency() -> Result<(), String> {
-    const SAMPLE_COUNT: usize = 4;
-    const TOTAL_MS: u64 = 100;
-    const P50_MS: u64 = 20;
-    const P95_MS: u64 = 40;
-    let samples = [10, 20, 30, 40];
-    let latency = crate::summary::Latency::from_samples("read", &samples);
-    if latency.samples != SAMPLE_COUNT
-        || latency.total_ms != TOTAL_MS
-        || latency.p50_ms != Some(P50_MS)
-        || latency.p95_ms != Some(P95_MS)
-    {
-        return Err(format!("sampled latency summary is wrong: {latency:?}"));
-    }
-    let report = passing_report().with_metrics(Vec::new(), Vec::new(), vec![latency]);
-    let human = report.render_human();
-    if !human.contains("n=4") || !human.contains("p50=20ms") || !human.contains("p95=40ms") {
-        return Err("sampled latency count/percentiles missing".to_owned());
-    }
-    Ok(())
-}
-
-fn exceeded_budget() -> Result<(), String> {
-    let report = passing_report().with_metrics(
-        Vec::new(),
-        vec![crate::summary::BudgetUsage {
-            name: "context".to_owned(),
-            used: 5000,
-            limit: 4096,
-            unit: "bytes".to_owned(),
-        }],
-        Vec::new(),
-    );
-    if report.satisfied
-        || !report
-            .reasons
-            .iter()
-            .any(|reason| reason.contains("budget context exceeded"))
-        || !report.correctness_gates.iter().any(|gate| {
-            gate.name == "budget:context" && gate.status == crate::summary::Status::Failed
-        })
+fn check_latency_summary(
+    observed: &crate::summary::Latency,
+    spec: &LatencySpec,
+) -> Result<(), String> {
+    if observed.samples != spec.expect_samples
+        || observed.total_ms != spec.expect_total_ms
+        || observed.min_ms != spec.expect_min_ms
+        || observed.max_ms != spec.expect_max_ms
+        || observed.p50_ms != spec.expect_p50_ms
+        || observed.p95_ms != spec.expect_p95_ms
     {
         return Err(format!(
-            "budget overrun did not block satisfaction: {report:?}"
+            "latency {} summarized {:?} instead of the declared samples {:?}: {} samples, {} ms total, min {:?}, max {:?}, p50 {:?}, p95 {:?}",
+            spec.name,
+            observed,
+            spec.samples,
+            spec.expect_samples,
+            spec.expect_total_ms,
+            spec.expect_min_ms,
+            spec.expect_max_ms,
+            spec.expect_p50_ms,
+            spec.expect_p95_ms
         ));
     }
-    let human = report.render_human();
-    if !human.contains("context: 5000/4096 bytes (exceeded)")
-        || !human.contains("result: incomplete")
-    {
-        return Err("human report hid the budget overrun".to_owned());
-    }
     Ok(())
+}
+
+fn write_and_run(
+    real_root: &std::path::Path,
+    scratch_root: &std::path::Path,
+    spec: &RunSpec,
+) -> Result<(crate::summary::Report, Vec<String>), String> {
+    let (manifest_bytes, written) = write_scratch_root(real_root, scratch_root, spec)?;
+    let required = required_capabilities(real_root, scratch_root, &spec.required)?;
+    let report = crate::run(scratch_root, &required, None)
+        .map_err(|error| format!("the harness run failed: {error}"))?;
+    let digest = format!(
+        "sha256:{}",
+        mneme_core::ContentDigest::of_source_bytes(&manifest_bytes).to_hex()
+    );
+    if spec.expectation.expect_manifest_digest_bound && report.fixture_manifest_digest != digest {
+        return Err(format!(
+            "the report bound {} instead of the manifest bytes it loaded ({digest})",
+            report.fixture_manifest_digest
+        ));
+    }
+    if !report.fixture_manifest_digest.starts_with("sha256:") {
+        return Err(format!(
+            "the report carries a fixture digest without the sha256: prefix: {:?}",
+            report.fixture_manifest_digest
+        ));
+    }
+    Ok((report, written))
+}
+
+/// Build the required capabilities the scratch run loads, naming the cases each
+/// required suite's fixtures hold.
+///
+/// The required file must declare its case lists, and a list derived from the
+/// scratch fixtures cannot drift from the files the run reads. A suite the
+/// scratch run writes no fixture for borrows the real fixture root's
+/// identifiers, which keeps the declaration honest for a suite the harness
+/// reports unimplemented.
+fn required_capabilities(
+    real_root: &std::path::Path,
+    scratch_root: &std::path::Path,
+    requirements: &[ScratchRequirement],
+) -> Result<crate::cases::RequiredCapabilities, String> {
+    let mut capabilities = Vec::with_capacity(requirements.len());
+    for requirement in requirements {
+        capabilities.push(crate::cases::RequiredCapability {
+            capability: requirement.capability.clone(),
+            change: requirement.change.clone(),
+            suites: requirement.suites.clone(),
+            cases: declared_cases(real_root, scratch_root, &requirement.suites)?,
+        });
+    }
+    Ok(crate::cases::RequiredCapabilities {
+        format: crate::cases::REQUIRED_FORMAT.to_owned(),
+        version: crate::cases::FIXTURE_SCHEMA_VERSION,
+        capabilities,
+    })
+}
+
+/// The case identifiers each suite's fixtures declare.
+fn declared_cases(
+    real_root: &std::path::Path,
+    scratch_root: &std::path::Path,
+    suites: &[String],
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+    suites
+        .iter()
+        .map(|suite| {
+            let scratch_ids = suite_case_ids(scratch_root, suite)?;
+            let ids = if scratch_ids.is_empty() {
+                suite_case_ids(real_root, suite)?
+            } else {
+                scratch_ids
+            };
+            Ok((suite.clone(), ids))
+        })
+        .collect()
+}
+
+/// The case identifiers the fixtures of one suite declare under `root`.
+fn suite_case_ids(root: &std::path::Path, suite: &str) -> Result<Vec<String>, String> {
+    let path = root.join("manifest.json");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let manifest: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("cannot decode {}: {error}", path.display()))?;
+    let mut ids = Vec::new();
+    let Some(entries) = manifest["fixtures"].as_array() else {
+        return Ok(ids);
+    };
+    for entry in entries {
+        if entry["suite"].as_str() != Some(suite) {
+            continue;
+        }
+        let Some(relative) = entry["path"].as_str() else {
+            continue;
+        };
+        let file = root.join(relative);
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+        let document: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|error| format!("cannot decode {}: {error}", file.display()))?;
+        let Some(declared) = document["cases"].as_array() else {
+            continue;
+        };
+        ids.reserve(declared.len());
+        for case in declared {
+            let Some(id) = case["id"].as_str() else {
+                continue;
+            };
+            if !ids.iter().any(|existing| existing.as_str() == id) {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    Ok(ids)
 }
 
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
+fn write_scratch_root(
+    real_root: &std::path::Path,
+    scratch_root: &std::path::Path,
+    spec: &RunSpec,
+) -> Result<(Vec<u8>, Vec<String>), String> {
+    let mut written = Vec::with_capacity(spec.fixtures.len() + spec.support_files.len() + 1);
+    for support in &spec.support_files {
+        let source = crate::suites::checked_path(real_root, support)?;
+        let bytes = std::fs::read(&source)
+            .map_err(|error| format!("cannot read {}: {error}", source.display()))?;
+        write_scratch_file(scratch_root, support, &bytes)?;
+        written.push(support.clone());
+    }
+    let mut entries = Vec::with_capacity(spec.fixtures.len());
+    for fixture in &spec.fixtures {
+        let body = serde_json::to_vec_pretty(&fixture.file)
+            .map_err(|error| format!("cannot encode scratch fixture {}: {error}", fixture.id))?;
+        write_scratch_file(scratch_root, &fixture.path, &body)?;
+        written.push(fixture.path.clone());
+        entries.push(serde_json::json!({
+            "id": fixture.id.as_str(),
+            "suite": fixture.suite.as_str(),
+            "path": fixture.path.as_str(),
+            "description": fixture.description.as_str(),
+        }));
+    }
+    let manifest = serde_json::json!({
+        "format": crate::cases::MANIFEST_FORMAT,
+        "version": crate::cases::FIXTURE_SCHEMA_VERSION,
+        "fixtures": entries,
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("cannot encode the scratch manifest: {error}"))?;
+    write_scratch_file(scratch_root, "manifest.json", &manifest_bytes)?;
+    written.push("manifest.json".to_owned());
+    Ok((manifest_bytes, written))
+}
+
+fn write_scratch_file(
+    scratch_root: &std::path::Path,
+    relative: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let path = crate::suites::checked_path(scratch_root, relative)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, bytes)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
+fn check_fixture_inventory(
+    report: &crate::summary::Report,
+    written: &[String],
+) -> Result<(), String> {
+    if report.fixture_files.is_empty() {
+        return Err("the report lists no fixture files".to_owned());
+    }
+    for path in written {
+        if !report.fixture_files.iter().any(|file| &file.path == path) {
+            return Err(format!("the report inventory is missing {path}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_report(
+    report: &crate::summary::Report,
+    expectation: &RunExpectation,
+) -> Result<(), String> {
+    if report.satisfied != expectation.satisfied {
+        return Err(format!(
+            "the report is satisfied={} but the fixture declares {}: {:?}",
+            report.satisfied, expectation.satisfied, report.reasons
+        ));
+    }
+    check_declared_statuses(report, expectation)?;
+    for gate in &expectation.budget_gates {
+        if !report
+            .correctness_gates
+            .iter()
+            .any(|observed| &observed.name == gate)
+        {
+            return Err(format!("the report carries no correctness gate {gate}"));
+        }
+    }
+    for required in &expectation.reasons_contain {
+        if !report
+            .reasons
+            .iter()
+            .any(|reason| reason.contains(required.as_str()))
+        {
+            return Err(format!(
+                "the report's reasons lack {required:?}: {:?}",
+                report.reasons
+            ));
+        }
+    }
+    if expectation.expect_budgets && report.budgets.is_empty() {
+        return Err("the report carries no measured budget".to_owned());
+    }
+    if expectation.expect_latency && report.latency.is_empty() {
+        return Err("the report carries no measured latency".to_owned());
+    }
+    Ok(())
+}
+
+/// Every case, suite and capability status the fixture declares must be the
+/// status the report recorded for it.
+fn check_declared_statuses(
+    report: &crate::summary::Report,
+    expectation: &RunExpectation,
+) -> Result<(), String> {
+    for (id, status) in &expectation.case_status {
+        let observed = report
+            .suites
+            .iter()
+            .flat_map(|suite| suite.cases.iter())
+            .find(|case| &case.id == id)
+            .ok_or_else(|| format!("the report has no case {id}"))?;
+        if observed.status.as_str() != status {
+            return Err(format!(
+                "case {id} is {} but the fixture declares {status}",
+                observed.status
+            ));
+        }
+    }
+    for (id, status) in &expectation.suite_status {
+        let observed = report
+            .suites
+            .iter()
+            .find(|suite| &suite.id == id)
+            .ok_or_else(|| format!("the report has no suite {id}"))?;
+        if observed.status.as_str() != status {
+            return Err(format!(
+                "suite {id} is {} but the fixture declares {status}",
+                observed.status
+            ));
+        }
+    }
+    for (id, status) in &expectation.capability_status {
+        let observed = report
+            .capabilities
+            .iter()
+            .find(|capability| &capability.capability == id)
+            .ok_or_else(|| format!("the report has no capability {id}"))?;
+        if observed.status.as_str() != status {
+            return Err(format!(
+                "capability {id} is {} but the fixture declares {status}",
+                observed.status
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_machine_report(
+    report: &crate::summary::Report,
+    expectation: &RunExpectation,
+) -> Result<(), String> {
+    let json = serde_json::to_value(report)
+        .map_err(|error| format!("the report does not serialize: {error}"))?;
+    if json["satisfied"] != serde_json::Value::Bool(expectation.satisfied) {
+        return Err(format!(
+            "the machine report lost the satisfaction decision: {json}"
+        ));
+    }
+    for (id, status) in &expectation.case_status {
+        let recorded = json["suites"]
+            .as_array()
+            .and_then(|suites| {
+                suites
+                    .iter()
+                    .flat_map(|suite| suite["cases"].as_array().into_iter().flatten())
+                    .find(|case| case["id"] == serde_json::Value::String(id.clone()))
+            })
+            .map(|case| case["status"].clone())
+            .ok_or_else(|| format!("the machine report has no case {id}"))?;
+        if recorded != serde_json::Value::String(status.clone()) {
+            return Err(format!(
+                "the machine report records case {id} as {recorded} instead of {status}"
+            ));
+        }
+    }
+    if expectation.expect_budgets
+        && json["budgets"]
+            .as_array()
+            .is_none_or(|values| values.is_empty())
+    {
+        return Err(format!("the machine report lost its budgets: {json}"));
+    }
+    if expectation.expect_latency
+        && json["latency"]
+            .as_array()
+            .is_none_or(|values| values.is_empty())
+    {
+        return Err(format!("the machine report lost its latency: {json}"));
+    }
+    check_machine_latency(&json, expectation)?;
+    check_machine_quality(&json, expectation)
+}
+
+/// The machine report's latency summaries must carry the declared samples.
+fn check_machine_latency(
+    json: &serde_json::Value,
+    expectation: &RunExpectation,
+) -> Result<(), String> {
+    for (index, spec) in expectation.latency_samples.iter().enumerate() {
+        let recorded = json["latency"].get(index).ok_or_else(|| {
+            format!(
+                "the machine report carries no latency summary {}",
+                spec.name
+            )
+        })?;
+        if recorded["name"] != serde_json::json!(spec.name.as_str())
+            || recorded["samples"] != serde_json::json!(spec.expect_samples)
+            || recorded["total_ms"] != serde_json::json!(spec.expect_total_ms)
+            || recorded.get("min_ms").and_then(serde_json::Value::as_u64) != spec.expect_min_ms
+            || recorded.get("max_ms").and_then(serde_json::Value::as_u64) != spec.expect_max_ms
+            || recorded.get("p50_ms").and_then(serde_json::Value::as_u64) != spec.expect_p50_ms
+            || recorded.get("p95_ms").and_then(serde_json::Value::as_u64) != spec.expect_p95_ms
+        {
+            return Err(format!(
+                "the machine report records latency {} as {recorded} instead of the declared summary",
+                spec.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The machine report's quality metrics must carry the declared observations.
+fn check_machine_quality(
+    json: &serde_json::Value,
+    expectation: &RunExpectation,
+) -> Result<(), String> {
+    for (index, spec) in expectation.quality_metrics.iter().enumerate() {
+        let recorded = json["quality_metrics"]
+            .get(index)
+            .ok_or_else(|| format!("the machine report carries no quality metric {}", spec.name))?;
+        if recorded["name"] != serde_json::json!(spec.name.as_str())
+            || recorded["value"] != serde_json::json!(spec.value)
+            || recorded["unit"] != serde_json::json!(spec.unit.as_str())
+            || recorded["samples"] != serde_json::json!(spec.samples)
+        {
+            return Err(format!(
+                "the machine report records quality metric {} as {recorded} instead of the declared observation",
+                spec.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_human_report(human: &str, expectation: &RunExpectation) -> Result<(), String> {
+    for required in &expectation.human_contains {
+        if !human.contains(required.as_str()) {
+            return Err(format!("the human report lacks {required:?}: {human}"));
+        }
+    }
+    for refused in &expectation.human_lacks {
+        if human.contains(refused.as_str()) {
+            return Err(format!("the human report claims {refused:?}: {human}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_report_artifact(
+    scratch_root: &std::path::Path,
+    report: &crate::summary::Report,
+    expectation: &RunExpectation,
+) -> Result<(), String> {
+    let path = scratch_root.join("report.json");
+    report
+        .write_atomic(&path)
+        .map_err(|error| format!("cannot write the report artifact: {error}"))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read the report artifact: {error}"))?;
+    let decoded: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("the report artifact is not JSON: {error}"))?;
+    if decoded["satisfied"] != serde_json::Value::Bool(expectation.satisfied) {
+        return Err("the report artifact lost the satisfaction decision".to_owned());
+    }
+    crate::summary::invalidate_report(&path)
+        .map_err(|error| format!("cannot invalidate the report artifact: {error}"))?;
+    if path.exists() {
+        return Err("invalidating the report left the previous artifact in place".to_owned());
+    }
+    Ok(())
+}
+
 fn load_and_run(
-    _root: &std::path::Path,
+    root: &std::path::Path,
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
@@ -308,7 +609,9 @@ fn load_and_run(
         let cases = crate::suites::load_cases(&fixture.path, &fixture.entry.suite)?;
         outcomes.reserve(cases.len());
         for case in cases {
-            outcomes.push(crate::suites::finish(&case, run_case(&case)));
+            let result = crate::suites::declared_expectation(&case, &case.id)
+                .and_then(|()| run_case(root, &case));
+            outcomes.push(crate::suites::finish(&case, result));
         }
     }
     Ok(crate::summary::SuiteOutcome::from_cases(

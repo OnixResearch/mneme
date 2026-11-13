@@ -6,6 +6,7 @@
     {
       "id": "retained-extension-is-preserved",
       "expect": "extension-retained",
+      "value": { "extensionRetained": true },
       "recordFile": "typed-records/records/entity-extension.json",
       "extension": "future-extension"
     },
@@ -21,6 +22,11 @@
     {
       "id": "migration-records-lineage-and-preserves-lifecycle",
       "expect": "migration-succeeds",
+      "value": {
+        "schemaVersion": 2,
+        "predecessorIsSource": true,
+        "lifecyclePreserved": true
+      },
       "recordFile": "typed-records/records/assertion-proposed.json",
       "targetRevision": "14141414141414141414141414141414"
     },

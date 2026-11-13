@@ -107,7 +107,9 @@ pub struct ReaderDescriptor {
 }
 
 impl ReaderDescriptor {
-    fn validate(&self) -> Result<(), String> {
+    /// Validate the reader identity, revision, instructions digest and context
+    /// budget.
+    pub fn validate(&self) -> Result<(), String> {
         if self.identity.trim().is_empty()
             || self.source_revision.trim().is_empty()
             || self.instructions_digest.trim().is_empty()
@@ -124,7 +126,8 @@ impl ReaderDescriptor {
 }
 
 /// A pinned evaluation run description. The fixture digest binds the run to the
-/// exact fixture manifest that was loaded.
+/// exact fixture manifest that was loaded; it is a real `sha256:` digest of the
+/// manifest bytes, never a placeholder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunManifest {
@@ -154,8 +157,11 @@ impl RunManifest {
         if self.run_id.trim().is_empty() {
             return Err("run id must not be empty".to_owned());
         }
-        if !self.fixture_manifest_digest.starts_with("sha256:") {
-            return Err("fixture manifest digest must use sha256: prefix".to_owned());
+        if !is_sha256_digest(&self.fixture_manifest_digest) {
+            return Err(format!(
+                "fixture manifest digest {:?} must be sha256: followed by 64 lowercase hex digits",
+                self.fixture_manifest_digest
+            ));
         }
         if self.split.trim().is_empty() {
             return Err("run split must not be empty".to_owned());
@@ -182,6 +188,12 @@ impl RunManifest {
     }
 }
 
+/// Whether text is `sha256:` followed by 64 lowercase hex digits.
+fn is_sha256_digest(text: &str) -> bool {
+    text.strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && mneme_kernel::text::is_lower_hex(hex.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,7 +218,7 @@ mod tests {
             format: RUN_MANIFEST_FORMAT.to_owned(),
             version: RUN_SCHEMA_VERSION,
             run_id: "run-1".to_owned(),
-            fixture_manifest_digest: "sha256:abc".to_owned(),
+            fixture_manifest_digest: format!("sha256:{}", "ab".repeat(32)),
             backend: adapter(availability),
             reader: ReaderDescriptor {
                 identity: "reader".to_owned(),
@@ -255,5 +267,20 @@ mod tests {
         invalid.backend.max_context_bytes = 1;
         invalid.fixture_manifest_digest = "not-a-digest".to_owned();
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn placeholder_fixture_manifest_digests_are_refused() {
+        for placeholder in ["sha256:", "sha256:fixtures", "sha256:not-a-digest-at-all"] {
+            let mut manifest = manifest(BackendAvailability::Available);
+            manifest.fixture_manifest_digest = placeholder.to_owned();
+            assert!(
+                manifest.validate().is_err(),
+                "{placeholder:?} must not bind a run"
+            );
+        }
+        let mut uppercase = manifest(BackendAvailability::Available);
+        uppercase.fixture_manifest_digest = format!("sha256:{}", "AB".repeat(32));
+        assert!(uppercase.validate().is_err());
     }
 }

@@ -1,0 +1,90 @@
+{
+  "format": "mneme.synthetic-history",
+  "version": 1,
+  "historyId": "history-executed-cedar",
+  "scope": "project:cedar",
+  "description": "Executed evaluation history: two answerable claims with exact spans, one unknown question the retained memory cannot answer, one unscored question, and a distractor event. Production recall and the deterministic reader are measured against it.",
+  "events": [
+    {
+      "id": "event-runbook",
+      "time": { "recordedAtNs": 1000, "validFromNs": 1000, "validUntilNs": null },
+      "sourceBytesBase64": "VGhlIENlZGFyIHByb2plY3Qgc3RvcmVzIHJlbGVhc2UgbWV0YWRhdGEgaW4gU1FMaXRlLgo=",
+      "sourceDigest": "sha256:208eb42204997aa26d6a39630c9a27a352e2461c69be9c5e12d6239c2ea844ff",
+      "mediaType": "text/plain"
+    },
+    {
+      "id": "event-cadence",
+      "time": { "recordedAtNs": 2000, "validFromNs": 2000, "validUntilNs": null },
+      "sourceBytesBase64": "VGhlIENlZGFyIHByb2plY3Qgc2hpcHMgYSByZWxlYXNlIGV2ZXJ5IEZyaWRheS4K",
+      "sourceDigest": "sha256:3932b525c69f927e4508b4b4cb77def57233e6f46e91cf01ad3bd06a05700d42",
+      "mediaType": "text/plain"
+    },
+    {
+      "id": "event-distractor",
+      "time": { "recordedAtNs": 3000, "validFromNs": 3000, "validUntilNs": null },
+      "sourceBytesBase64": "QW4gdW5yZWxhdGVkIG5vdGUgcmVjb3JkcyB0aGUgb2ZmaWNlIHBsYW50IHdhdGVyaW5nIHNjaGVkdWxlLgo=",
+      "sourceDigest": "sha256:ff05b998eeacbd6f31be9d1e8079d833a2f32dcab865f4b3f54a1147a6da789a",
+      "mediaType": "text/plain"
+    }
+  ],
+  "expectedClaims": [
+    {
+      "id": "claim-storage",
+      "label": { "kind": "known", "value": "SQLite" },
+      "evidence": [
+        { "span": { "eventId": "event-runbook", "start": 45, "end": 50 }, "quote": "SQLite" }
+      ]
+    },
+    {
+      "id": "claim-cadence",
+      "label": { "kind": "known", "value": "Friday" },
+      "evidence": [
+        { "span": { "eventId": "event-cadence", "start": 40, "end": 45 }, "quote": "Friday" }
+      ]
+    },
+    {
+      "id": "claim-owner",
+      "label": { "kind": "unknown", "reason": "no authored owner was provided" },
+      "evidence": []
+    },
+    {
+      "id": "claim-tone",
+      "label": { "kind": "unscored", "reason": "tone is outside deterministic correctness scoring" },
+      "evidence": []
+    }
+  ],
+  "questions": [
+    {
+      "id": "question-storage",
+      "claimId": "claim-storage",
+      "subject": "Cedar",
+      "predicate": "storage",
+      "query": "Cedar release metadata storage",
+      "pattern": "SQLite"
+    },
+    {
+      "id": "question-cadence",
+      "claimId": "claim-cadence",
+      "subject": "Cedar",
+      "predicate": "cadence",
+      "query": "Cedar release cadence",
+      "pattern": "Friday"
+    },
+    {
+      "id": "question-owner",
+      "claimId": "claim-owner",
+      "subject": "Cedar",
+      "predicate": "owner",
+      "query": "Cedar project owner",
+      "pattern": "Dana"
+    },
+    {
+      "id": "question-tone",
+      "claimId": "claim-tone",
+      "subject": "Cedar",
+      "predicate": "tone",
+      "query": "Cedar tone notes",
+      "pattern": "formal"
+    }
+  ]
+}

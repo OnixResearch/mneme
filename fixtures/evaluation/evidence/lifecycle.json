@@ -6,22 +6,56 @@
     {
       "id": "proposal-is-not-promoted-by-retrieval",
       "expect": "proposal",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "at": "2026-11-10T00:00:00Z",
+        "beliefCount": 0,
+        "lifecycle": "proposed"
+      }
     },
     {
       "id": "explicit-acceptance-decision",
       "expect": "acceptance",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "at": "2026-11-10T00:00:00Z",
+        "beliefCount": 1,
+        "lifecycle": "accepted"
+      }
     },
     {
       "id": "temporal-correction-preserves-lineage",
       "expect": "temporal-correction-preserves-lineage",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "priorValue": "SQLite",
+        "priorValidity": "always",
+        "correctedValue": "LMDB",
+        "correctedValidFrom": "2020-01-01T00:00:00Z",
+        "correctedValidUntil": "2021-01-01T00:00:00Z",
+        "correctionAt": "2020-06-01T00:00:00Z",
+        "afterAt": "2022-01-01T00:00:00Z",
+        "revisionCount": 3
+      }
     },
     {
       "id": "model-extraction-needs-lineage",
       "expect": "extraction-lineage",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "errorCode": "extraction-lineage-required"
+    },
+    {
+      "id": "model-extraction-is-recorded",
+      "expect": "extraction-recorded",
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "at": "2026-11-10T00:00:00Z",
+        "beliefCount": 0,
+        "lifecycle": "proposed",
+        "origin": "model-extraction",
+        "extractionModel": "mneme-extractor/1",
+        "extractionPrompt": "summarise the recorded storage decision"
+      }
     }
   ]
 }

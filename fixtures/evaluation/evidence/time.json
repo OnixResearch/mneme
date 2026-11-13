@@ -6,12 +6,25 @@
     {
       "id": "future-effective-claim-absent-today",
       "expect": "future",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "at": "2026-11-10T00:00:00Z",
+        "futureAt": "2030-01-01T00:00:00Z",
+        "beliefCount": 0,
+        "authorizedBeliefCount": 1
+      }
     },
     {
       "id": "hypothesis-stays-out-of-project-memory",
       "expect": "hypothesis",
-      "sourceFiles": ["workspace/project.adoc"]
+      "sourceFiles": ["workspace/project.adoc"],
+      "value": {
+        "at": "2026-11-10T00:00:00Z",
+        "hypothesisScope": "eval-plan",
+        "beliefCount": 0,
+        "authorizedBeliefCount": 1,
+        "unauthorizedBeliefCount": 0
+      }
     }
   ]
 }

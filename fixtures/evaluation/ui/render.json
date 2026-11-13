@@ -3,6 +3,14 @@
   "version": 1,
   "suite": "ui/render",
   "cases": [
-    { "id": "headless-render-smoke", "expect": "headless-render-smoke" }
+    {
+      "id": "shell-render-three-panes",
+      "expect": "shell-render-three-panes",
+      "value": {
+        "regions": ["header", "sidebar", "main", "context"],
+        "minRegionInk": 200,
+        "expectDistinctThemes": true
+      }
+    }
   ]
 }

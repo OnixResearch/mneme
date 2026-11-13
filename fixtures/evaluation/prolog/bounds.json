@@ -3,9 +3,39 @@
   "version": 1,
   "suite": "prolog/bounds",
   "cases": [
-    {"id": "disabled-capability-preserves-baseline", "expect": "disabled-capability-preserves-baseline"},
-    {"id": "allowlist-and-finite-terms-enforced", "expect": "allowlist-and-finite-terms-enforced"},
-    {"id": "mixed-revision-image-rejected", "expect": "mixed-revision-image-rejected"},
-    {"id": "cross-engine-callback-denied", "expect": "cross-engine-callback-denied"}
+    {
+      "id": "disabled-capability-preserves-baseline",
+      "expect": "disabled-baseline",
+      "value": {
+        "status": "disabled",
+        "reason": "Prolog is not configured for this workspace",
+        "minimum-candidates": 1
+      }
+    },
+    {
+      "id": "allowlist-and-finite-terms-enforced",
+      "expect": "profile-refusals",
+      "value": {
+        "disallowed-error": "disallowed-predicate",
+        "invalid-error": "invalid-request",
+        "limit-error": "limit-exceeded"
+      }
+    },
+    {
+      "id": "mixed-revision-image-rejected",
+      "expect": "image-mismatch",
+      "value": {
+        "before-spawn": true
+      }
+    },
+    {
+      "id": "cross-engine-callback-denied",
+      "expect": "cross-engine",
+      "value": {
+        "predicate": "datalog_query",
+        "metadata-error": "invalid-metadata",
+        "request-error": "disallowed-predicate"
+      }
+    }
   ]
 }

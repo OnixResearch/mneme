@@ -3,8 +3,60 @@
   "version": 1,
   "suite": "datalog/completeness",
   "cases": [
-    {"id": "negative-requires-complete-extent", "expect": "negative-requires-complete-extent"},
-    {"id": "forget-invalidates-projection", "expect": "forget-invalidates-projection"},
-    {"id": "serialization-distinguishes-empty-incomplete-truncated", "expect": "serialization-distinguishes-empty-incomplete-truncated"}
+    {
+      "id": "negative-requires-complete-extent",
+      "expect": "negation-coverage",
+      "value": {
+        "row-entities": [
+          "10101010101010101010101010101010",
+          "11111111111111111111111111111111"
+        ],
+        "excluded-entity": "12121212121212121212121212121212",
+        "absent-entity": "99999999999999999999999999999999",
+        "absent-established": true,
+        "incomplete-exhaustive": false,
+        "incomplete-absence-established": false,
+        "incomplete-coverage": "incomplete"
+      }
+    },
+    {
+      "id": "forget-invalidates-projection",
+      "expect": "forget-barrier",
+      "value": {
+        "before-rows": 1,
+        "after-rows": 0,
+        "publication-error": "barrier-advanced",
+        "query-error": "barrier-advanced"
+      }
+    },
+    {
+      "id": "serialization-distinguishes-empty-incomplete-truncated",
+      "expect": "summary-encodings",
+      "value": {
+        "summaries": [
+          {
+            "exhaustive": true,
+            "truncated": false,
+            "absence-established": true,
+            "status": "complete",
+            "row-count": 0
+          },
+          {
+            "exhaustive": false,
+            "truncated": false,
+            "absence-established": false,
+            "status": "partial",
+            "row-count": 0
+          },
+          {
+            "exhaustive": false,
+            "truncated": true,
+            "absence-established": false,
+            "status": "complete",
+            "row-count": 1
+          }
+        ]
+      }
+    }
   ]
 }

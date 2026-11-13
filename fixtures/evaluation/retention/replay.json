@@ -5,7 +5,18 @@
   "cases": [
     {
       "id": "replay-under-new-identity-blocked",
-      "expect": "replay-under-new-identity-blocked"
+      "expect": "replay-under-new-identity-blocked",
+      "errorCode": "retention-suppressed"
+    },
+    {
+      "id": "publication-of-forgotten-bytes-is-suppressed",
+      "expect": "publication-suppressed",
+      "errorCode": "retention-suppressed"
+    },
+    {
+      "id": "import-candidate-of-forgotten-bytes-is-suppressed",
+      "expect": "import-candidate-suppressed",
+      "errorCode": "retention-suppressed"
     }
   ]
 }

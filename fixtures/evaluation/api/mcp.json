@@ -3,7 +3,22 @@
   "version": 1,
   "suite": "api/mcp",
   "cases": [
-    {"id": "mcp-command-matches-direct", "expect": "mcp-command-matches-direct"},
-    {"id": "mcp-unsupported-tag-is-structured", "expect": "mcp-unsupported-tag-is-structured"}
+    {
+      "id": "mcp-command-matches-direct",
+      "expect": "mcp-parity",
+      "value": {
+        "stdout-frames": 2
+      }
+    },
+    {
+      "id": "mcp-unsupported-tag-is-structured",
+      "expect": "mcp-refusal",
+      "value": {
+        "status": "unsupported-version",
+        "record-file": "typed-records/records/entity-schema-version-99.json",
+        "tag": "float32",
+        "stdout-frames": 2
+      }
+    }
   ]
 }

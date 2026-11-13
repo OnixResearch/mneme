@@ -6,19 +6,44 @@
     {
       "id": "crash-before-commit-keeps-prior-revision",
       "expect": "crash-before-commit",
-      "recordFiles": ["typed-records/records/entity.json"]
+      "value": {
+        "recoveryCleansStaged": true,
+        "revisionUnchanged": true
+      },
+      "recordFiles": ["typed-records/records/entity.json"],
+      "errorCode": "injected-fault"
     },
     {
       "id": "crash-after-commit-resumes-publication",
       "expect": "crash-after-commit",
+      "value": {
+        "sequence": 1,
+        "publicationStates": ["published"]
+      },
       "recordFiles": ["typed-records/records/entity.json"],
       "publications": [
         { "path": "recovered.adoc", "text": "recovered after restart" }
-      ]
+      ],
+      "errorCode": "injected-fault"
     },
     {
       "id": "missing-required-blob-is-not-visible",
       "expect": "missing-required-blob",
+      "recordFiles": [
+        "typed-records/records/entity.json",
+        "workspace/source-revision.json"
+      ],
+      "sourceFiles": ["workspace/project.adoc"],
+      "errorCode": "integrity"
+    },
+    {
+      "id": "sweep-before-insert-does-not-strand-commit",
+      "expect": "sweep-before-insert",
+      "value": {
+        "recoveryCleansStaged": true,
+        "sequence": 1,
+        "blobReadable": true
+      },
       "recordFiles": [
         "typed-records/records/entity.json",
         "workspace/source-revision.json"

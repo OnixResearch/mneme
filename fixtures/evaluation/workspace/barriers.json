@@ -6,15 +6,18 @@
     {
       "id": "barrier-suppresses-pending-publication",
       "expect": "barrier-suppresses-publication",
+      "value": { "suppressedPublications": 1 },
       "recordFiles": ["typed-records/records/entity.json"],
       "publications": [
         { "path": "suppressed.adoc", "text": "must not be written" }
-      ]
+      ],
+      "errorCode": "injected-fault"
     },
     {
       "id": "pinned-read-rejected-after-barrier",
       "expect": "pinned-read-rejected",
-      "recordFiles": ["typed-records/records/entity.json"]
+      "recordFiles": ["typed-records/records/entity.json"],
+      "errorCode": "barrier-advanced"
     }
   ]
 }

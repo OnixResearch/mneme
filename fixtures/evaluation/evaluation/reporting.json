@@ -4,24 +4,574 @@
   "suite": "evaluation/reporting",
   "cases": [
     {
-      "id": "machine-and-human-report-retain-gates-failures-metrics",
-      "expect": "machine-and-human-report-retain-gates-failures-metrics"
+      "id": "complete-run-satisfied",
+      "expect": "complete-run-satisfied",
+      "value": {
+        "required": [
+          {
+            "capability": "desktop-launcher",
+            "change": "add-ui-evaluation",
+            "suites": [
+              "ui/launcher"
+            ]
+          }
+        ],
+        "fixtures": [
+          {
+            "id": "scratch-launcher",
+            "suite": "ui/launcher",
+            "path": "ui/launcher.json",
+            "description": "One resolving workspace path declaration.",
+            "file": {
+              "format": "mneme.fixture-file",
+              "version": 1,
+              "suite": "ui/launcher",
+              "cases": [
+                {
+                  "id": "workspace-path-order",
+                  "expect": "workspace-path-order",
+                  "value": {
+                    "cases": [
+                      {
+                        "explicit": "/explicit",
+                        "xdgDataHome": "/xdg",
+                        "home": "/home/user",
+                        "expected": "/explicit"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "expectation": {
+          "satisfied": true,
+          "humanContains": [
+            "capability:desktop-launcher: passed",
+            "desktop-launcher (add-ui-evaluation): passed",
+            "suite ui/launcher: passed",
+            "case totals: passed 1",
+            "result: satisfied — every required capability passed"
+          ],
+          "humanLacks": [
+            "result: incomplete"
+          ],
+          "caseStatus": {
+            "workspace-path-order": "passed"
+          },
+          "suiteStatus": {
+            "ui/launcher": "passed"
+          },
+          "capabilityStatus": {
+            "desktop-launcher": "passed"
+          },
+          "expectManifestDigestBound": true
+        }
+      }
     },
     {
-      "id": "incomplete-run-is-not-a-passing-milestone",
-      "expect": "incomplete-run-is-not-a-passing-milestone"
+      "id": "failing-case-is-incomplete",
+      "expect": "failing-case-is-incomplete",
+      "value": {
+        "required": [
+          {
+            "capability": "desktop-launcher",
+            "change": "add-ui-evaluation",
+            "suites": [
+              "ui/launcher"
+            ]
+          }
+        ],
+        "fixtures": [
+          {
+            "id": "scratch-launcher",
+            "suite": "ui/launcher",
+            "path": "ui/launcher.json",
+            "description": "One case whose id selects no implemented scenario.",
+            "file": {
+              "format": "mneme.fixture-file",
+              "version": 1,
+              "suite": "ui/launcher",
+              "cases": [
+                {
+                  "id": "unknown-launcher-scenario",
+                  "expect": "unknown-launcher-scenario"
+                }
+              ]
+            }
+          }
+        ],
+        "expectation": {
+          "satisfied": false,
+          "humanContains": [
+            "case unknown-launcher-scenario: failed",
+            "suite ui/launcher: failed",
+            "reason: desktop-launcher: failed",
+            "result: incomplete"
+          ],
+          "humanLacks": [
+            "result: satisfied"
+          ],
+          "caseStatus": {
+            "unknown-launcher-scenario": "failed"
+          },
+          "suiteStatus": {
+            "ui/launcher": "failed"
+          },
+          "capabilityStatus": {
+            "desktop-launcher": "failed"
+          },
+          "expectManifestDigestBound": true
+        }
+      }
     },
     {
-      "id": "single-latency-sample-withholds-percentiles",
-      "expect": "single-latency-sample-withholds-percentiles"
+      "id": "declared-skip-never-hides-failure",
+      "expect": "declared-skip-never-hides-failure",
+      "value": {
+        "required": [
+          {
+            "capability": "desktop-launcher",
+            "change": "add-ui-evaluation",
+            "suites": [
+              "ui/launcher"
+            ]
+          }
+        ],
+        "fixtures": [
+          {
+            "id": "scratch-launcher",
+            "suite": "ui/launcher",
+            "path": "ui/launcher.json",
+            "description": "One skipped case that fails and one that passes.",
+            "file": {
+              "format": "mneme.fixture-file",
+              "version": 1,
+              "suite": "ui/launcher",
+              "cases": [
+                {
+                  "id": "workspace-path-order",
+                  "expect": "workspace-path-order",
+                  "skip": "launcher adapter unavailable",
+                  "value": {
+                    "cases": [
+                      {
+                        "explicit": "/explicit",
+                        "expected": "/not-the-explicit-path"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "ensure-creates-workspace",
+                  "expect": "ensure-creates-workspace",
+                  "skip": "workspace bootstrap deferred",
+                  "value": {
+                    "root": "vault",
+                    "title": "First note"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "expectation": {
+          "satisfied": false,
+          "humanContains": [
+            "case workspace-path-order: failed",
+            "case ensure-creates-workspace: skipped",
+            "failed 1, skipped 1",
+            "result: incomplete"
+          ],
+          "humanLacks": [
+            "result: satisfied"
+          ],
+          "caseStatus": {
+            "workspace-path-order": "failed",
+            "ensure-creates-workspace": "skipped"
+          },
+          "suiteStatus": {
+            "ui/launcher": "failed"
+          },
+          "expectManifestDigestBound": true
+        }
+      }
     },
     {
-      "id": "sampled-latency-reports-sample-count",
-      "expect": "sampled-latency-reports-sample-count"
+      "id": "zero-suite-capability-is-unimplemented",
+      "expect": "zero-suite-capability-is-unimplemented",
+      "value": {
+        "required": [
+          {
+            "capability": "desktop-launcher",
+            "change": "add-ui-evaluation",
+            "suites": []
+          }
+        ],
+        "fixtures": [],
+        "expectation": {
+          "satisfied": false,
+          "humanContains": [
+            "capability:desktop-launcher: unimplemented",
+            "capability declares no required suites",
+            "reason: desktop-launcher: unimplemented",
+            "result: incomplete"
+          ],
+          "humanLacks": [
+            "result: satisfied"
+          ],
+          "capabilityStatus": {
+            "desktop-launcher": "unimplemented"
+          },
+          "expectManifestDigestBound": true
+        }
+      }
     },
     {
-      "id": "exceeded-budget-blocks-satisfaction",
-      "expect": "exceeded-budget-blocks-satisfaction"
+      "id": "suite-without-fixtures-is-unimplemented",
+      "expect": "suite-without-fixtures-is-unimplemented",
+      "value": {
+        "required": [
+          {
+            "capability": "notes-vault",
+            "change": "add-ui-evaluation",
+            "suites": [
+              "ui/notes"
+            ]
+          }
+        ],
+        "fixtures": [],
+        "expectation": {
+          "satisfied": false,
+          "humanContains": [
+            "suite ui/notes: unimplemented (passed 0, failed 0, skipped 0, unimplemented 0) — required suite has no registered fixture files",
+            "result: incomplete"
+          ],
+          "humanLacks": [
+            "result: satisfied"
+          ],
+          "suiteStatus": {
+            "ui/notes": "unimplemented"
+          },
+          "capabilityStatus": {
+            "notes-vault": "unimplemented"
+          },
+          "expectManifestDigestBound": true
+        }
+      }
+    },
+    {
+      "id": "measured-budget-and-latency-reach-the-report",
+      "expect": "measured-budget-and-latency-reach-the-report",
+      "value": {
+        "required": [
+          {
+            "capability": "memory-evaluation",
+            "change": "add-memory-evaluation",
+            "suites": [
+              "evaluation/harness"
+            ]
+          }
+        ],
+        "supportFiles": [
+          "histories/project-history.json"
+        ],
+        "fixtures": [
+          {
+            "id": "scratch-harness",
+            "suite": "evaluation/harness",
+            "path": "evaluation/harness.json",
+            "description": "One scorer self-test that declares a context budget.",
+            "file": {
+              "format": "mneme.fixture-file",
+              "version": 1,
+              "suite": "evaluation/harness",
+              "cases": [
+                {
+                  "id": "scorer-self-test-retrieval-miss-attribution",
+                  "expect": "scorer-self-test-retrieval-miss-attribution",
+                  "value": {
+                    "historyFile": "histories/project-history.json",
+                    "extraction": [
+                      {
+                        "claimId": "claim-storage",
+                        "value": "SQLite",
+                        "eventId": "event-01",
+                        "start": 23,
+                        "end": 28,
+                        "quote": "SQLite"
+                      }
+                    ],
+                    "retrieval": [],
+                    "answer": {
+                      "claimId": "claim-storage",
+                      "value": "WAL",
+                      "citations": []
+                    },
+                    "oracleAnswer": {
+                      "claimId": "claim-storage",
+                      "value": "SQLite",
+                      "citations": [
+                        {
+                          "claimId": "claim-storage",
+                          "eventId": "event-01",
+                          "start": 23,
+                          "end": 28,
+                          "quote": "SQLite"
+                        }
+                      ]
+                    },
+                    "contextBudgetBytes": 4096
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "expectation": {
+          "satisfied": true,
+          "humanContains": [
+            "suite evaluation/harness: passed",
+            "budgets:",
+            "retrieval-context-bytes: 0/4096 bytes",
+            "budget:retrieval-context-bytes: passed",
+            "latency:",
+            "evaluation-harness-case: n=1",
+            "result: satisfied"
+          ],
+          "humanLacks": [
+            "result: incomplete"
+          ],
+          "caseStatus": {
+            "scorer-self-test-retrieval-miss-attribution": "passed"
+          },
+          "suiteStatus": {
+            "evaluation/harness": "passed"
+          },
+          "capabilityStatus": {
+            "memory-evaluation": "passed"
+          },
+          "budgetGates": [
+            "budget:retrieval-context-bytes"
+          ],
+          "expectBudgets": true,
+          "expectLatency": true,
+          "expectManifestDigestBound": true
+        }
+      }
+    },
+    {
+      "id": "over-budget-measurement-blocks-satisfaction",
+      "expect": "over-budget-measurement-blocks-satisfaction",
+      "value": {
+        "required": [
+          {
+            "capability": "memory-evaluation",
+            "change": "add-memory-evaluation",
+            "suites": [
+              "evaluation/harness"
+            ]
+          }
+        ],
+        "supportFiles": [
+          "histories/project-history.json"
+        ],
+        "fixtures": [
+          {
+            "id": "scratch-harness",
+            "suite": "evaluation/harness",
+            "path": "evaluation/harness.json",
+            "description": "One passing scorer self-test whose measured context exceeds its declared cap.",
+            "file": {
+              "format": "mneme.fixture-file",
+              "version": 1,
+              "suite": "evaluation/harness",
+              "cases": [
+                {
+                  "id": "scorer-self-test-over-budget-context",
+                  "expect": "scorer-self-test-over-budget-context",
+                  "value": {
+                    "historyFile": "histories/project-history.json",
+                    "extraction": [
+                      {
+                        "claimId": "claim-storage",
+                        "value": "SQLite",
+                        "eventId": "event-01",
+                        "start": 23,
+                        "end": 28,
+                        "quote": "SQLite"
+                      }
+                    ],
+                    "retrieval": [
+                      {
+                        "claimId": "claim-storage",
+                        "eventId": "event-01",
+                        "start": 23,
+                        "end": 28,
+                        "quote": "SQLite"
+                      }
+                    ],
+                    "answer": {
+                      "claimId": "claim-storage",
+                      "value": "SQLite",
+                      "citations": [
+                        {
+                          "claimId": "claim-storage",
+                          "eventId": "event-01",
+                          "start": 23,
+                          "end": 28,
+                          "quote": "SQLite"
+                        }
+                      ]
+                    },
+                    "oracleAnswer": {
+                      "claimId": "claim-storage",
+                      "value": "SQLite",
+                      "citations": [
+                        {
+                          "claimId": "claim-storage",
+                          "eventId": "event-01",
+                          "start": 23,
+                          "end": 28,
+                          "quote": "SQLite"
+                        }
+                      ]
+                    },
+                    "contextBudgetBytes": 4
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "expectation": {
+          "satisfied": false,
+          "humanContains": [
+            "suite evaluation/harness: passed (passed 1, failed 0, skipped 0, unimplemented 0)",
+            "retrieval-context-bytes: 6/4 bytes (exceeded)",
+            "budget:retrieval-context-bytes: failed",
+            "result: incomplete"
+          ],
+          "humanLacks": [
+            "benchmark win",
+            "result: satisfied"
+          ],
+          "caseStatus": {
+            "scorer-self-test-over-budget-context": "passed"
+          },
+          "suiteStatus": {
+            "evaluation/harness": "passed"
+          },
+          "capabilityStatus": {
+            "memory-evaluation": "passed"
+          },
+          "reasonsContain": [
+            "budget retrieval-context-bytes exceeded: 6 > 4 bytes"
+          ],
+          "budgetGates": [
+            "budget:retrieval-context-bytes"
+          ],
+          "expectBudgets": true,
+          "expectLatency": true,
+          "expectManifestDigestBound": true
+        }
+      }
+    },
+    {
+      "id": "latency-and-quality-rendering",
+      "expect": "latency-and-quality-rendering",
+      "value": {
+        "required": [
+          {
+            "capability": "desktop-launcher",
+            "change": "add-ui-evaluation",
+            "suites": [
+              "ui/launcher"
+            ]
+          }
+        ],
+        "fixtures": [
+          {
+            "id": "scratch-launcher",
+            "suite": "ui/launcher",
+            "path": "ui/launcher.json",
+            "description": "One resolving workspace path declaration.",
+            "file": {
+              "format": "mneme.fixture-file",
+              "version": 1,
+              "suite": "ui/launcher",
+              "cases": [
+                {
+                  "id": "workspace-path-order",
+                  "expect": "workspace-path-order",
+                  "value": {
+                    "cases": [
+                      {
+                        "explicit": "/explicit",
+                        "xdgDataHome": "/xdg",
+                        "home": "/home/user",
+                        "expected": "/explicit"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "expectation": {
+          "satisfied": true,
+          "humanContains": [
+            "quality metrics",
+            "recall-at-k: 0.75 ratio (samples 4)",
+            "read: n=1, total=7ms, min=7ms, max=7ms, percentiles withheld (n<2)",
+            "read-sampled: n=4, total=100ms, min=10ms, max=40ms, p50=20ms, p95=40ms",
+            "result: satisfied"
+          ],
+          "humanLacks": [
+            "result: incomplete"
+          ],
+          "qualityMetrics": [
+            {
+              "name": "recall-at-k",
+              "value": 0.75,
+              "unit": "ratio",
+              "samples": 4
+            }
+          ],
+          "latencySamples": [
+            {
+              "name": "read",
+              "samples": [
+                7
+              ],
+              "expectSamples": 1,
+              "expectTotalMs": 7,
+              "expectMinMs": 7,
+              "expectMaxMs": 7,
+              "expectP50Ms": null,
+              "expectP95Ms": null
+            },
+            {
+              "name": "read-sampled",
+              "samples": [
+                10,
+                20,
+                30,
+                40
+              ],
+              "expectSamples": 4,
+              "expectTotalMs": 100,
+              "expectMinMs": 10,
+              "expectMaxMs": 40,
+              "expectP50Ms": 20,
+              "expectP95Ms": 40
+            }
+          ],
+          "expectManifestDigestBound": true
+        }
+      }
     }
   ]
 }

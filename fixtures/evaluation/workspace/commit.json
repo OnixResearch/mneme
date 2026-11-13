@@ -6,6 +6,11 @@
     {
       "id": "commits-a-complete-batch-and-publishes",
       "expect": "commits-batch",
+      "value": {
+        "sequence": 1,
+        "recordCount": 4,
+        "publicationStates": ["published"]
+      },
       "recordFiles": [
         "typed-records/records/entity.json",
         "workspace/source-revision.json",
@@ -27,6 +32,12 @@
     {
       "id": "projection-boundaries-are-explicit",
       "expect": "projection-boundaries",
+      "value": {
+        "projectionBehind": true,
+        "pinnedCompatible": true,
+        "missingProjection": true,
+        "barrierInvalidates": true
+      },
       "recordFiles": ["typed-records/records/entity.json"]
     }
   ]

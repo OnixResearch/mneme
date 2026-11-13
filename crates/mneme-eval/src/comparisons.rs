@@ -65,7 +65,7 @@ impl BaselineMetrics {
     }
 }
 /// Conditions that must be identical before two runs may be compared.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ComparisonCondition {
     pub reader: crate::runmanifest::ReaderDescriptor,
     pub task_input_digest: String,
@@ -132,6 +132,45 @@ impl BaselineRun {
                 ablation.name()
             ));
         }
+        // A run that used more context or time than its own declared bounds is
+        // not a controlled comparison; accepting it would present a
+        // more-context gain as a memory gain.
+        let context_limit = self
+            .manifest
+            .reader
+            .context_budget_bytes
+            .min(self.manifest.backend.max_context_bytes);
+        if self.metrics.context_bytes > context_limit {
+            return Err(format!(
+                "baseline {} used {} context bytes, above its declared cap of {context_limit}",
+                self.family.name(),
+                self.metrics.context_bytes
+            ));
+        }
+        let time_limit = self
+            .manifest
+            .max_time_ms
+            .min(self.manifest.backend.max_time_ms);
+        if self.metrics.elapsed_ms > time_limit {
+            return Err(format!(
+                "baseline {} took {} ms, above its declared bound of {time_limit} ms",
+                self.family.name(),
+                self.metrics.elapsed_ms
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether this run is bound to the fixture manifest the harness loaded.
+    pub fn validate_against_fixture(&self, fixture_manifest_digest: &str) -> Result<(), String> {
+        if self.manifest.fixture_manifest_digest != fixture_manifest_digest {
+            return Err(format!(
+                "baseline {} was recorded against fixture manifest {} but this harness loaded {}",
+                self.family.name(),
+                self.manifest.fixture_manifest_digest,
+                fixture_manifest_digest
+            ));
+        }
         Ok(())
     }
     fn condition(&self) -> ComparisonCondition {
@@ -159,7 +198,7 @@ impl BaselineRun {
     }
 }
 /// One scored baseline in a comparison group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct BaselineScore {
     pub label: String,
     pub family: BaselineFamily,
@@ -171,7 +210,7 @@ pub struct BaselineScore {
     pub elapsed_ms: u128,
 }
 /// A comparable group with explicit missing baselines.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct BaselineGroup {
     pub condition: ComparisonCondition,
     pub available: std::collections::BTreeMap<String, BaselineScore>,
@@ -180,7 +219,7 @@ pub struct BaselineGroup {
 }
 /// All comparison groups for a set of runs. Multiple groups mean the
 /// conditions changed and the runs cannot be compared directly.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct BaselineComparison {
     pub groups: Vec<BaselineGroup>,
 }
@@ -282,7 +321,7 @@ fn record_unavailable_runs(
         if !groups[index]
             .available
             .values()
-            .any(|score| score.family == family)
+            .any(|score| score.family == family && score.ablation.is_none())
         {
             groups[index].missing.insert(family, reason);
         }
@@ -295,17 +334,28 @@ fn add_expected_baselines(
 ) {
     for group in groups {
         for family in expected {
+            // An ablation is a delta against the base run, never a stand-in for
+            // it: an expected family needs a run without an ablation.
             if group
                 .available
                 .values()
-                .any(|score| score.family == *family)
+                .any(|score| score.family == *family && score.ablation.is_none())
             {
                 continue;
             }
+            let has_ablation = group
+                .available
+                .values()
+                .any(|score| score.family == *family && score.ablation.is_some());
+            let reason = if has_ablation {
+                "only ablation runs are available; the base run is missing"
+            } else {
+                "baseline not configured"
+            };
             group
                 .missing
                 .entry(*family)
-                .or_insert_with(|| "baseline not configured".to_owned());
+                .or_insert_with(|| reason.to_owned());
         }
     }
 }
@@ -321,7 +371,7 @@ pub enum ExternalBenchmark {
 /// A pinned external benchmark adapter declaration. It records data-use
 /// constraints; it never downloads a dataset or invokes a model by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExternalBenchmarkAdapter {
     pub format: String,
     pub version: u32,
@@ -329,11 +379,15 @@ pub struct ExternalBenchmarkAdapter {
     pub dataset_revision: String,
     pub harness_revision: String,
     pub preprocessing: String,
+    /// Reader identity, revision, instructions digest and context limit the
+    /// benchmark is run under. A result without it cannot be reproduced.
+    pub reader: crate::runmanifest::ReaderDescriptor,
     pub data_use_constraints: Vec<String>,
     pub availability: crate::runmanifest::BackendAvailability,
 }
 impl ExternalBenchmarkAdapter {
-    /// Validate pins, preprocessing, data-use constraints, and availability.
+    /// Validate pins, preprocessing, reader configuration, data-use constraints,
+    /// and availability.
     pub fn validate(&self) -> Result<(), String> {
         if self.format != EXTERNAL_ADAPTER_FORMAT {
             return Err(format!(
@@ -365,6 +419,7 @@ impl ExternalBenchmarkAdapter {
         {
             return Err("external benchmark data-use constraints are required".to_owned());
         }
+        self.reader.validate()?;
         if let crate::runmanifest::BackendAvailability::Unavailable { reason }
         | crate::runmanifest::BackendAvailability::Unlicensed { reason } = &self.availability
             && reason.trim().is_empty()

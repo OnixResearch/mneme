@@ -5,15 +5,23 @@
   "cases": [
     {
       "id": "valid-time-expiry-removes-applicability",
-      "expect": "valid-time-expiry-removes-applicability"
+      "expect": "valid-time-expiry-removes-applicability",
+      "value": {
+        "effectiveNanos": 4000,
+        "validEndNanos": 4000,
+        "atNanos": 5000,
+        "beliefCount": 0
+      }
     },
     {
       "id": "ambiguous-selector-refused",
-      "expect": "ambiguous-selector-refused"
+      "expect": "ambiguous-selector-refused",
+      "errorCode": "invalid"
     },
     {
       "id": "unauthorized-scope-refused",
-      "expect": "unauthorized-scope-refused"
+      "expect": "unauthorized-scope-refused",
+      "errorCode": "not-found"
     }
   ]
 }
