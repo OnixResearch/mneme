@@ -26,8 +26,8 @@ pub const REPORT_VERSION: u32 = 1;
 pub enum Retriever {
     /// BM25 over the LongMemEval paper's space-split tokens.
     Bm25SplitSpace,
-    /// BM25 over the lowercase alphanumeric tokens Mneme's lexical index uses.
-    Bm25Alphanumeric,
+    /// BM25 over the terms Mneme's lexical index uses.
+    Bm25MnemeTerms,
     /// Production recall, lexical mode.
     MnemeLexical,
     /// Production recall, character-trigram vector mode.
@@ -40,7 +40,7 @@ impl Retriever {
     /// Every retriever, in report order.
     pub const ALL: [Retriever; 5] = [
         Retriever::Bm25SplitSpace,
-        Retriever::Bm25Alphanumeric,
+        Retriever::Bm25MnemeTerms,
         Retriever::MnemeLexical,
         Retriever::MnemeVector,
         Retriever::MnemeFused,
@@ -50,7 +50,7 @@ impl Retriever {
     pub const fn id(self) -> &'static str {
         match self {
             Retriever::Bm25SplitSpace => "bm25-split-space",
-            Retriever::Bm25Alphanumeric => "bm25-alphanumeric",
+            Retriever::Bm25MnemeTerms => "bm25-mneme-terms",
             Retriever::MnemeLexical => "mneme-lexical",
             Retriever::MnemeVector => "mneme-vector",
             Retriever::MnemeFused => "mneme-fused",
@@ -74,9 +74,10 @@ impl Retriever {
         );
         match self {
             Retriever::Bm25SplitSpace => format!("{okapi} over str.split(\" \") tokens"),
-            Retriever::Bm25Alphanumeric => {
-                format!("{okapi} over lowercase alphanumeric tokens")
-            }
+            Retriever::Bm25MnemeTerms => format!(
+                "{okapi} over Mneme's lexical terms (index {})",
+                mneme_recall::LEXICAL_INDEX_VERSION
+            ),
             Retriever::MnemeLexical => format!(
                 "production recall, lexical mode, index {}",
                 mneme_recall::LEXICAL_INDEX_VERSION
@@ -96,7 +97,7 @@ impl Retriever {
     pub(crate) const fn tokenizer(self) -> Option<bm25::Tokenizer> {
         match self {
             Retriever::Bm25SplitSpace => Some(bm25::Tokenizer::SplitSpace),
-            Retriever::Bm25Alphanumeric => Some(bm25::Tokenizer::Alphanumeric),
+            Retriever::Bm25MnemeTerms => Some(bm25::Tokenizer::MnemeTerms),
             Retriever::MnemeLexical | Retriever::MnemeVector | Retriever::MnemeFused => None,
         }
     }
@@ -107,7 +108,7 @@ impl Retriever {
             Retriever::MnemeLexical => Some(recall::Configuration::Lexical),
             Retriever::MnemeVector => Some(recall::Configuration::Vector),
             Retriever::MnemeFused => Some(recall::Configuration::Fused),
-            Retriever::Bm25SplitSpace | Retriever::Bm25Alphanumeric => None,
+            Retriever::Bm25SplitSpace | Retriever::Bm25MnemeTerms => None,
         }
     }
 }

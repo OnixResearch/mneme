@@ -108,7 +108,7 @@ fn longmemeval_turns_are_scored_at_turn_and_session_level() {
         &mut |_, _| {},
     )
     .unwrap();
-    let bm25 = &report.queries[0].results["bm25-alphanumeric"];
+    let bm25 = &report.queries[0].results["bm25-mneme-terms"];
     // User turns only; the unlabelled turn of the answer session is renamed.
     let mut ranked = bm25.ranked.clone();
     ranked.sort();

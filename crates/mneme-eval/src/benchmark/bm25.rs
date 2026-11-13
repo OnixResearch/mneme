@@ -17,9 +17,9 @@ pub const EPSILON: f64 = 0.25;
 pub enum Tokenizer {
     /// Python's `str.split(" ")`: the LongMemEval paper's tokenisation.
     SplitSpace,
-    /// Lowercase runs of alphanumeric characters: the terms Mneme's lexical
-    /// index matches.
-    Alphanumeric,
+    /// The terms Mneme's lexical index matches, read from the same function
+    /// recall indexes with.
+    MnemeTerms,
 }
 
 impl Tokenizer {
@@ -27,12 +27,7 @@ impl Tokenizer {
     pub fn tokens(self, text: &str) -> Vec<String> {
         match self {
             Tokenizer::SplitSpace => text.split(' ').map(str::to_owned).collect(),
-            Tokenizer::Alphanumeric => text
-                .to_lowercase()
-                .split(|character: char| !character.is_alphanumeric())
-                .filter(|term| !term.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            Tokenizer::MnemeTerms => mneme_recall::lexical_terms(text),
         }
     }
 }
@@ -198,10 +193,6 @@ mod tests {
         assert_eq!(
             Tokenizer::SplitSpace.tokens(" a  b"),
             vec!["", "a", "", "b"]
-        );
-        assert_eq!(
-            Tokenizer::Alphanumeric.tokens("Hey, Mel! Grüße 2023-05"),
-            vec!["hey", "mel", "grüße", "2023", "05"]
         );
     }
 

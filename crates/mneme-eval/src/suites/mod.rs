@@ -11,6 +11,7 @@ pub mod documents;
 pub mod evaluation;
 pub mod evidence;
 pub mod prolog;
+pub mod ranking;
 pub mod recall;
 pub mod reporting;
 pub mod retention;
@@ -68,6 +69,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("recall/fusion", recall::fusion),
     ("recall/budget", recall::budget),
     ("recall/scope", recall::scope_suite),
+    ("recall/ranking", ranking::relevance),
     ("api/cli", api::cli),
     ("api/mcp", api::mcp),
     ("api/errors", api::errors),

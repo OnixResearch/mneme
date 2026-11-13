@@ -245,6 +245,22 @@
       }
     },
     {
+      "capability": "lexical-relevance",
+      "change": "add-weighted-lexical-ranking",
+      "suites": [
+        "recall/ranking"
+      ],
+      "cases": {
+        "recall/ranking": [
+          "rare-term-outranks-common-terms",
+          "inflected-forms-match",
+          "other-scope-does-not-change-scores",
+          "forgotten-source-does-not-change-scores",
+          "exact-phrase-ranks-first"
+        ]
+      }
+    },
+    {
       "capability": "memory-consolidation",
       "change": "add-memory-consolidation",
       "suites": [

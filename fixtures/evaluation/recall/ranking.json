@@ -1,0 +1,49 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "recall/ranking",
+  "cases": [
+    {
+      "id": "rare-term-outranks-common-terms",
+      "expect": "rarity-weighting",
+      "value": {
+        "query": "what did I bake with sourdough",
+        "first-contains": "Sourdough",
+        "candidates": 6
+      }
+    },
+    {
+      "id": "inflected-forms-match",
+      "expect": "stemming",
+      "value": {
+        "query": "join choirs",
+        "candidate-contains": "joined the choir",
+        "candidates": 1
+      }
+    },
+    {
+      "id": "other-scope-does-not-change-scores",
+      "expect": "scoped-statistics",
+      "value": {
+        "query": "kettle garage",
+        "candidates": 3
+      }
+    },
+    {
+      "id": "forgotten-source-does-not-change-scores",
+      "expect": "forget-statistics",
+      "value": {
+        "query": "kettle garage",
+        "candidates": 3
+      }
+    },
+    {
+      "id": "exact-phrase-ranks-first",
+      "expect": "phrase-first",
+      "value": {
+        "query": "garden shed",
+        "first-contains": "garden shed"
+      }
+    }
+  ]
+}

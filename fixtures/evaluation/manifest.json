@@ -303,6 +303,12 @@
       "description": "Scope exclusion, stale disclosure, forget invalidation, and historical status."
     },
     {
+      "id": "recall-ranking",
+      "suite": "recall/ranking",
+      "path": "recall/ranking.json",
+      "description": "Rarity weighting, stems, statistics confined to readable documents, and phrase precedence."
+    },
+    {
       "id": "api-cli",
       "suite": "api/cli",
       "path": "api/cli.json",

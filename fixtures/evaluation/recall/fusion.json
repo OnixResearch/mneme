@@ -27,7 +27,7 @@
       "id": "lexical-versus-token-vector-comparison",
       "expect": "mode-comparison",
       "value": {
-        "query": "SQlitee",
+        "query": "SQLitte",
         "lexical-candidates": 0,
         "vector-minimum": 1
       }
