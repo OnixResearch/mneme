@@ -7,17 +7,17 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
-**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty-one changes:
-sixteen product capabilities and five assurance-tooling capabilities. All 16
+**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty-two changes:
+seventeen product capabilities and five assurance-tooling capabilities. All 17
 planned capabilities are complete, and the five tooling capabilities are
 archived with them, each with a populated baseline. There is no active change.
 The last one,
-`add-external-retrieval-benchmarks` (tooling, capability
-`external-retrieval-benchmarks`), is archived as
-`openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks`; it
-scores recall on LongMemEval and LMEB ([results](docs/benchmarks.md)). The
-pure decision kernel from `add-verified-decision-kernel` is what the shells call
-at [the decision points below](#the-decision-kernel).
+`add-weighted-lexical-ranking` (capability `lexical-relevance`), is archived
+as `openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking`: lexical
+recall weights stems by rarity, measured on LongMemEval and LMEB with
+`add-external-retrieval-benchmarks` ([results](docs/benchmarks.md)). The pure
+decision kernel from `add-verified-decision-kernel` is what the shells call at
+[the decision points below](#the-decision-kernel).
 
 The workspace is fourteen Rust crates: `mneme-kernel` (pure, `no_std` decisions),
 `mneme-core`, `mneme-store`, `mneme-memory`, `mneme-retention`,
@@ -37,8 +37,8 @@ for the verification record and the open items listed below.
 
 Open items are stated where the affected capability is described, and collected
 here: commit and snapshot cost per operation still grows linearly with retained
-records; a view holds at most 1,000,000 history entries; lexical recall weights
-every query term equally and ranks below BM25 on most
+records; a view holds at most 1,000,000 history entries; opt-in fused recall
+(lexical plus trigram vector) ranks below lexical recall alone on most
 [retrieval benchmarks](docs/benchmarks.md); the desktop refuses a
 second command while one runs and cannot cancel a dispatched one; native
 screen-reader support is unavailable in the pinned Iced fork; and the kernel
@@ -89,7 +89,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. All twenty-one changes are archived with populated
+and an implementation task list. All twenty-two changes are archived with populated
 baselines under [`openspec/specs/`](openspec/specs/README.md); there is no
 active change.
 
@@ -116,6 +116,7 @@ active change.
 | [add-octet-all-lint-ratchet](openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet/proposal.md) | Full-catalog lint profile with a committed baseline |
 | [add-verified-decision-kernel](openspec/changes/archive/2026-11-12-add-verified-decision-kernel/proposal.md) | Pure decision functions extracted to Lean with Aeneas and proved there |
 | [add-external-retrieval-benchmarks](openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks/proposal.md) | LongMemEval and LMEB retrieval runs through production recall, with a BM25 baseline |
+| [add-weighted-lexical-ranking](openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking/proposal.md) | Lexical recall weights stems by rarity with statistics from the readable index |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -138,8 +139,9 @@ Implemented baselines are
 [`openspec/specs/octet-workspace-gate`](openspec/specs/octet-workspace-gate/spec.md),
 [`openspec/specs/octet-all-lint-ratchet`](openspec/specs/octet-all-lint-ratchet/spec.md),
 [`openspec/specs/verified-decision-kernel`](openspec/specs/verified-decision-kernel/spec.md),
+[`openspec/specs/external-retrieval-benchmarks`](openspec/specs/external-retrieval-benchmarks/spec.md),
 and
-[`openspec/specs/external-retrieval-benchmarks`](openspec/specs/external-retrieval-benchmarks/spec.md);
+[`openspec/specs/lexical-relevance`](openspec/specs/lexical-relevance/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Run the desktop
@@ -191,11 +193,12 @@ mneme eval benchmark lmeb --task-dir lmeb/Dialogue/LoCoMo \
   --dataset-revision <revision> --report locomo.json
 ```
 
-On LongMemEval_S sessions, fused recall reaches 0.783 NDCG@10 against 0.882 for
-BM25 over the same tokens; on the six LMEB dialogue tasks it ranges from 0.210
-(TMD) to 0.644 (ConvoMem), above BM25 on ConvoMem and TMD. [Retrieval
-benchmarks](docs/benchmarks.md) has the pinned revisions, every table, the
-agreement checks against the reference code, and the limits.
+Lexical recall weights English stems by rarity. On LongMemEval_S sessions it
+reaches 0.890 NDCG@10 against 0.900 for BM25 over the same terms (0.769 before
+the weighting); on the six LMEB dialogue tasks it is within 0.042 of that BM25
+or ahead of it (ConvoMem). [Retrieval benchmarks](docs/benchmarks.md) has the
+pinned revisions, every table, the before-and-after comparison, the agreement
+checks against the reference code, and the limits.
 
 ## Develop with Nix
 

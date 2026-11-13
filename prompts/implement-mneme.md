@@ -5,8 +5,8 @@ and durable external memory for agents. This file is the recurring OMP loop
 prompt. Execute the work; do not merely propose another plan. Each invocation
 must advance a coherent, testable slice or record a concrete blocker. Continue
 across iterations until the whole OpenSpec plan is implemented and verified.
-The plan is now complete: twenty changes, sixteen product capabilities and four
-tooling capabilities, all implemented and archived. On a complete plan, confirm
+The plan is now complete: twenty-two changes, seventeen product capabilities and
+five tooling capabilities, all implemented and archived. On a complete plan, confirm
 that state and stop instead of inventing more scope. A first vertical slice is a
 milestone, not the finish line.
 
@@ -38,7 +38,7 @@ pass `nix flake check`. Use the same pinned Rust toolchain for the development
 shell, application derivations, and checks. Never substitute an unrelated host
 toolchain silently or leave fake dependency hashes in committed Nix expressions.
 
-Preserve the existing sixteen product capabilities, the four tooling
+Preserve the existing seventeen product capabilities, the five tooling
 capabilities, and their requirements. Do not make completion easier by deleting
 tasks, weakening scenarios, excluding difficult tests, returning hard-coded
 fixtures, or relabeling required work as deferred.
@@ -271,7 +271,7 @@ benchmarks, latency guarantees, or transferred formal proofs.
 
 Completion requires all of the following:
 
-- Every one of the sixteen planned product capabilities has its real behavior implemented
+- Every one of the seventeen planned product capabilities has its real behavior implemented
   and every required task/scenario has concrete verification evidence. No required
   path ends in a placeholder, unconditional success, panic, or test-only fake.
 - The Rust CLI, stdio MCP service, and desktop application are runnable against a

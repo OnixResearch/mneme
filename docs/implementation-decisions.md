@@ -638,6 +638,31 @@ and allocates nothing; a shell reads the facts and calls the function.
   controller runs it as the `kernel-proofs` gate. The proofs cover the
   translation only; see [the README](../README.md#trusted-base-and-non-claims).
 
+## Lexical ranking decisions
+
+`add-weighted-lexical-ranking` replaced the share-of-matched-words score of
+lexical recall.
+
+- Terms are English Snowball stems (`rust-stemmers` 1.2.0, MIT/BSD-3-Clause,
+  no `unsafe`) of lowercase alphanumeric runs, with counts. No stop words are
+  removed: rarity weighting already gives frequent words little weight, and a
+  list would be language-specific. Excerpts still search the surface words.
+- Statistics (document count, document frequencies, mean term count) are
+  computed in `CachedIndex::new` from the index's own documents. The index is
+  already confined to authorized scopes and available sources and is cached
+  under revision, scope, authorization and eligibility generation, so the
+  statistics inherit every visibility and erasure rule without a second
+  filter.
+- The score is BM25 with Lucene's always-positive IDF, k1 1.2 and b 0.25,
+  divided by the query's largest possible sum; a full-query phrase adds 1, which
+  keeps the old rule that a phrase match outranks every other match. b is mild
+  because records range from path hints to whole notes; it was chosen on the
+  public benchmarks the results are reported on (see
+  [the design](../openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking/design.md)).
+- Ranking is not a kernel decision: it is floating-point relevance, not an
+  admission, visibility or completeness rule, and the kernel table is
+  unchanged.
+
 ## Current mismatches and limits
 
 - Evidence policy is a bounded local implementation, not a universal ontology or

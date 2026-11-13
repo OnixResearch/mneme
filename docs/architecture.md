@@ -1,12 +1,12 @@
 # Architecture
 
-Status: implemented, 2026-11-12. Normative behavior lives in the
+Status: implemented, 2026-11-13. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
 explains how the pieces fit together. Every product capability is implemented
 and archived: the typed-record contract, SQLite/blob workspace coordinator,
 attributed evidence/belief policy, scoped retention barriers and cleanup,
 source-first AsciiDoc documents with bounded preview, Datalog projections,
-hybrid recall, consolidation, the optional bounded Prolog adapter, the local
+hybrid recall with weighted lexical ranking, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, visual system and launcher).
 The five tooling capabilities are archived too. The decision rules are taken
@@ -250,7 +250,10 @@ and independent verification may then be unavailable.
 
 The recall path combines exact IDs, typed constraints, lexical search and an
 optional sparse character-trigram projection that approximates character
-overlap; it is not a learned embedding. Optional embeddings would contribute
+overlap; it is not a learned embedding. Lexical search matches English stems
+and weights them by BM25, with document frequencies taken from the request's
+own index, so a document outside the authorization or a forgotten source never
+changes a score. Optional embeddings would contribute
 candidates as versioned indexes, not canonical memories. Candidate generation,
 joins and rule evaluation operate within authorized scope. Final results are
 checked against the current barriers again before release.

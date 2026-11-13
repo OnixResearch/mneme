@@ -37,6 +37,7 @@ const expectedCapabilities = {
   'add-octet-all-lint-ratchet': 'octet-all-lint-ratchet',
   'add-verified-decision-kernel': 'verified-decision-kernel',
   'add-external-retrieval-benchmarks': 'external-retrieval-benchmarks',
+  'add-weighted-lexical-ranking': 'lexical-relevance',
 };
 
 // A plan entry marked `"kind": "tooling"` is repository assurance or lint

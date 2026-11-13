@@ -3,7 +3,7 @@
 The complete recurring prompt is
 [prompts/implement-mneme.md](../prompts/implement-mneme.md). It drove the
 OpenSpec capabilities through real Rust implementation, behavior checks, and
-archival; the plan is now complete, with all twenty-one changes archived. A later
+archival; the plan is now complete, with all twenty-two changes archived. A later
 change can reuse the same loop.
 
 ## Start

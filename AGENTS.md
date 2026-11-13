@@ -3,12 +3,12 @@
 ## Current state
 
 This repository contains specifications plus an implemented Rust workspace of
-fourteen crates. [`docs/plan.json`](docs/plan.json) lists twenty-one changes:
-sixteen product capabilities and five tooling capabilities; all twenty-one are
+fourteen crates. [`docs/plan.json`](docs/plan.json) lists twenty-two changes:
+seventeen product capabilities and five tooling capabilities; all twenty-two are
 implemented and archived with populated baselines in `openspec/specs/`, and
 there is no active change. The baselines are typed records, workspace
 transactions, evidence memory, memory retention, Datalog views, memory
-retrieval, document authoring, the agent memory API and stdio MCP, the native
+retrieval and lexical relevance, document authoring, the agent memory API and stdio MCP, the native
 desktop workspace (notes vault, note management, visual system, launcher),
 memory consolidation, the optional Prolog adapter, memory evaluation, the three
 Octet lint gates, the verified decision kernel, and the external retrieval

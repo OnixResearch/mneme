@@ -410,6 +410,21 @@ suites.
 | Failures and partial runs stay visible | per-query `status`/`reason`; `incompleteReasons`; `--limit` marks a run incomplete; `exclusions` keep excluded rows | `a_limited_run_is_incomplete`, `lmeb_queries_without_a_relevant_label_are_kept_but_not_averaged`, `a_candidate_missing_from_the_corpus_is_refused` | passed |
 | Retrieval declarations carry no reader | `comparisons::{BenchmarkProtocol, ExternalBenchmarkAdapter::validate}` | `external_adapters_pin_a_reader_exactly_for_answer_runs` | passed |
 
+## Lexical relevance (`add-weighted-lexical-ranking`, archived)
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Query terms are weighted by rarity | `engine::lexical_rank` and `bm25`: normalised BM25 sum (k1 1.2, b 0.25) over distinct query stems; `model::LexicalStatistics::idf` | `recall/ranking` case `rare-term-outranks-common-terms`; `model::lexical_statistics_tests::rarer_terms_weigh_more_and_every_weight_is_positive` | passed |
+| Inflected forms match | `lookup::lexical_terms` (English Snowball stems via `rust-stemmers` 1.2.0) for documents and queries | `recall/ranking` case `inflected-forms-match`; `lookup::lexical_term_tests::terms_are_lowercase_stems_in_order_with_repeats` | passed |
+| Ranking statistics come only from readable documents | `CachedIndex::new` computes `LexicalStatistics` from the index's own documents, which are scope-, authorization- and availability-filtered and cached under the index key | `recall/ranking` cases `other-scope-does-not-change-scores`, `forgotten-source-does-not-change-scores` (each with a control that must differ) | passed |
+| An exact phrase still ranks first | weighted part below 1, plus 1 for a full-query phrase; `sort_rank` keeps identifier order for ties | `recall/ranking` case `exact-phrase-ranks-first` | passed |
+| The index version names the weighting | `LEXICAL_INDEX_VERSION = "mneme-lexical-bm25-v2"` in every lexical mode report | reported in every [benchmark report](benchmarks.md) retriever configuration | passed |
+| Same-term benchmark baseline (modified `external-retrieval-benchmarks`) | `benchmark::bm25::Tokenizer::MnemeTerms` reads `mneme_recall::lexical_terms`; retriever `bm25-mneme-terms` | `longmemeval_turns_are_scored_at_turn_and_session_level` | passed |
+
+The `recall/ranking` cases were checked against three mutants of the scoring
+(no rarity weighting, no stemming, no phrase bonus); each mutant failed exactly
+the case written for it.
+
 ## Datalog views (`add-datalog-views`)
 
 Archived 2026-11-10 as
@@ -736,14 +751,14 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All twenty-one changes are archived; there is
+`openspec/specs/memory-evaluation/`. All twenty-two changes are archived; there is
 no active change.
 
 ## Incomplete capabilities
 
-All sixteen product capabilities in
+All seventeen product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set, all twenty-one changes are implemented and
+have a registered required suite set, all twenty-two changes are implemented and
 archived, and there is no active change. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -762,7 +777,8 @@ Open rows in this file, with the reason each is not a pass:
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |
 | workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |
 | verified-decision-kernel | proof trusted base | the proofs cover the translation of the kernel only; the [README](../README.md#trusted-base-and-non-claims) lists the trusted base and non-claims |
-| memory-retrieval | lexical ranking quality | lexical recall scores the share of distinct query terms a document contains, with no term weighting; on the same tokens it ranks below BM25 on LongMemEval_S and on five of six LMEB dialogue tasks ([Retrieval benchmarks](benchmarks.md#reading-the-results)) |
+| memory-retrieval | fused ranking quality | opt-in fused mode (lexical plus trigram vector, reciprocal-rank fusion) ranks below lexical mode alone on four of eight benchmark runs, by up to 0.154 NDCG@10; every product default uses lexical mode ([Retrieval benchmarks](benchmarks.md#reading-the-results)) |
+| lexical-relevance | parameter selection and language | b was chosen on the same benchmarks the results are reported on, with no held-out set; the stemmer is English only ([Retrieval benchmarks](benchmarks.md#limits)) |
 
 ## Verification log (2026-11-11)
 

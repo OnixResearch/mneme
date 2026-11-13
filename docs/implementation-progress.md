@@ -2528,6 +2528,31 @@ all-lint baseline accepts 2,234 identities, all in the existing baseline lints.
 The reference runs and the checker (Python, `rank_bm25`, `bm25s`,
 `pytrec_eval`) were kept outside the repository with the data.
 
+## Weighted lexical ranking: 2026-11-13
+
+Change `add-weighted-lexical-ranking` (capability `lexical-relevance`).
+Lexical terms are English Snowball stems (`rust-stemmers` 1.2.0) with counts;
+`CachedIndex::new` computes document frequencies and the mean term count from
+the index's own documents; `lexical_rank` scores the normalised BM25 sum (k1
+1.2, b 0.25, Lucene IDF) plus 1 for a full-query phrase. Index version
+`mneme-lexical-bm25-v2`. The benchmark baseline `bm25-alphanumeric` became
+`bm25-mneme-terms`, which reads `mneme_recall::lexical_terms`. The
+`recall/fusion` mode-comparison query moved from `SQlitee` (now a stem match)
+to `SQLitte`, and the baseline self-tests were re-pinned to the new fixture
+manifest digest.
+
+Evidence: new required suite `recall/ranking` (5 cases: rarity, stems, another
+scope and a forgotten source leave scores unchanged with controls that must
+differ, phrase precedence); each of three scoring mutants (no IDF, no stemming,
+no phrase bonus) failed exactly its case. Unit tests for terms and IDF.
+Benchmarks: lexical NDCG@10 +0.098 to +0.301 on six of eight runs, within
+0.0005 of the prototype; all 1,699,830 per-query metrics match the reference
+code within 1.1e-16; unchanged retrievers reproduced identically; an
+interleaved A/B found no measurable cost. Strict Octet 0 findings; the
+all-lint baseline accepts 2,245 identities, all in the existing baseline lints.
+Opt-in fused mode now ranks below lexical alone on four runs; that is recorded
+as an open item, not changed here.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

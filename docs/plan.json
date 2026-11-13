@@ -235,6 +235,20 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks"
+    },
+    {
+      "id": "add-weighted-lexical-ranking",
+      "capability": "lexical-relevance",
+      "phase": 9,
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-evidence-memory",
+        "add-retention-and-retraction",
+        "add-hybrid-recall",
+        "add-external-retrieval-benchmarks"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking"
     }
   ]
 }

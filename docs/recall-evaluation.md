@@ -10,11 +10,14 @@ establish general retrieval quality or reader-task improvement.
 generation before candidate generation. The default plan is lexical only. Modes
 are explicit:
 
-- **Lexical:** in-memory token index over eligible claims, accepted source text,
-  raw episodes, and entity labels. Source matches return exact source bytes and
-  an inclusive byte span. A source whose bytes are pruned, erased, corrupt, or
-  not UTF-8 text is not indexed; eligible claim envelopes remain retrievable with
-  an unavailable-evidence label.
+- **Lexical:** in-memory index of English Snowball stems over eligible claims,
+  accepted source text, raw episodes, and entity labels, ranked by BM25 with
+  statistics from the request's own index (`mneme-lexical-bm25-v2`; see
+  [weighted lexical ranking](../openspec/specs/lexical-relevance/spec.md)).
+  Source matches return exact source bytes and an inclusive byte span. A source
+  whose bytes are pruned, erased, corrupt, or not UTF-8 text is not indexed;
+  eligible claim envelopes remain retrievable with an unavailable-evidence
+  label.
 - **Structured:** an optional caller-supplied Datalog bundle and query over the
   same revision and scope. Rows retain Datalog coverage and their conditional
   derivations. A structured relation can be exhaustive in its own result, but the
@@ -37,12 +40,15 @@ independently identified rather than as shared ancestry.
 The vector adapter uses `mneme-trigram-hash-v1`, a pinned, dependency-free
 projection. It is explicitly opt-in; lexical remains the default. The
 `recall/fusion` case `lexical-versus-token-vector-comparison` runs both modes over
-the same committed snapshot, query (`SQlitee`), item budget, and context budget:
+the same committed snapshot, query (`SQLitte`), item budget, and context budget:
 
 | Mode | Observed result |
 | --- | --- |
-| Lexical | no candidate: the exact token `sqlitee` is absent |
+| Lexical | no candidate: the stem `sqlitt` is absent |
 | Local token vector | candidate returned from the SQLite source/claim trigram overlap |
+
+The case used `SQlitee` until lexical terms became stems: the English stemmer
+removes its final `e`, so it now matches `SQLite` lexically.
 
 This demonstrates approximate character matching, not semantic retrieval.
 No embedding model, remote provider, or vector database is activated. Since the
@@ -94,8 +100,9 @@ retrieval contract, and its licensing boundary is unchanged.
 ## Residual limits
 
 - The local vector is a lexical/trigram approximation, not an embedding model.
-- Lexical tokenization is Unicode alphanumeric but does not provide stemming,
-  language-specific analyzers, phrase syntax, or relevance learning.
+- Lexical terms are Unicode alphanumeric runs with English stemming only: other
+  languages are stemmed by English rules, and there are no other
+  language-specific analyzers, phrase syntax or relevance learning.
 - Time is checked around index/structured/packing steps; an individual large
   source excerpt or SQLite read can exceed the requested wall time.
 - Source spans for non-UTF-8 bytes are not invented; those sources are skipped.

@@ -119,6 +119,10 @@ chosen dependencies and verify their actual contracts.
 - [rank_bm25](https://github.com/dorianbrown/rank_bm25) 0.2.2 `BM25Okapi`: the
   BM25 scorer LongMemEval's retrieval baseline uses and the one Mneme's
   benchmark harness ports.
+- [Snowball English stemmer](https://snowballstem.org/algorithms/english/stemmer.html)
+  and its Rust port [rust-stemmers](https://github.com/CurrySoftware/rust-stemmers)
+  1.2.0: the stems lexical recall indexes. Lexical recall's BM25 uses the
+  always-positive IDF form `ln(1 + (N − n + 0.5)/(n + 0.5))` that Lucene uses.
 
 Mneme's evaluation proposal requires reproducible configurations, controlled
 baselines, explicit failures and separate correctness/usefulness measurements.

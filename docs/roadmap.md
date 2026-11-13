@@ -1,10 +1,10 @@
 # Roadmap and dependency plan
 
-All sixteen product capabilities and all five tooling capabilities are
+All seventeen product capabilities and all five tooling capabilities are
 implemented and archived; there is no active change.
-`add-external-retrieval-benchmarks` (tooling, capability
-`external-retrieval-benchmarks`) was archived on 2026-11-13; its runs are
-recorded in [Retrieval benchmarks](benchmarks.md). Phase numbers describe implementation order, not
+`add-weighted-lexical-ranking` (capability `lexical-relevance`) was archived
+on 2026-11-13; it and `add-external-retrieval-benchmarks` are measured in
+[Retrieval benchmarks](benchmarks.md). Phase numbers describe implementation order, not
 dates, effort estimates or completed milestones, and a tooling capability never
 counts as planned product scope. The machine-readable dependency inventory is
 [plan.json](plan.json).
@@ -34,6 +34,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-octet-all-lint-ratchet](../openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet/proposal.md) | `octet-all-lint-ratchet` (tooling) | `expand-octet-full-workspace` | 6 |
 | [add-verified-decision-kernel](../openspec/changes/archive/2026-11-12-add-verified-decision-kernel/proposal.md) | `verified-decision-kernel` (tooling) | `add-canonical-workspace`, `add-evidence-memory`, `add-retention-and-retraction`, `add-memory-evaluation` | 7 |
 | [add-external-retrieval-benchmarks](../openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks/proposal.md) | `external-retrieval-benchmarks` (tooling) | `add-canonical-workspace`, `add-evidence-memory`, `add-hybrid-recall`, `add-memory-evaluation` | 8 |
+| [add-weighted-lexical-ranking](../openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking/proposal.md) | `lexical-relevance` | `add-canonical-workspace`, `add-evidence-memory`, `add-retention-and-retraction`, `add-hybrid-recall`, `add-external-retrieval-benchmarks` | 9 |
 
 ## Phase 0: settle contracts and establish the harness
 
