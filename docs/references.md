@@ -110,7 +110,18 @@ chosen dependencies and verify their actual contracts.
 - [LongMemEval-V2](https://github.com/xiaowu0162/LongMemEval-V2): reference tasks for
   agent trajectories, evolving state, workflows and environment details. Dataset
   question-answering performance is distinct from actual autonomous task success.
+- [LMEB paper](https://arxiv.org/abs/2603.12572),
+  [repository](https://github.com/KaLM-Embedding/LMEB) and
+  [dataset](https://huggingface.co/datasets/KaLM-Embedding/LMEB): memory
+  retrieval tasks with per-scene candidate sets, scored through MTEB with
+  `pytrec_eval`; its dialogue tasks re-package LoCoMo, LongMemEval, REALTALK,
+  TMD, ConvoMem and MemBench. Each dataset keeps its upstream licence.
+- [rank_bm25](https://github.com/dorianbrown/rank_bm25) 0.2.2 `BM25Okapi`: the
+  BM25 scorer LongMemEval's retrieval baseline uses and the one Mneme's
+  benchmark harness ports.
 
 Mneme's evaluation proposal requires reproducible configurations, controlled
 baselines, explicit failures and separate correctness/usefulness measurements.
-There are no Mneme scores to report at the specification stage.
+Measured retrieval scores on LongMemEval and LMEB are in
+[Retrieval benchmarks](benchmarks.md); they are rankings, not question-answering
+accuracy.

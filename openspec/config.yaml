@@ -14,9 +14,9 @@ context: |
   registered suite against acceptance/required-capabilities.json and requires
   every required product capability to pass; the evaluation suites are
   correctness fixtures and measured runs, not benchmark results.
-  docs/plan.json lists twenty changes: sixteen product capabilities and four
-  tooling capabilities. All twenty are implemented with archived baselines,
-  and there is no active change.
+  docs/plan.json lists twenty-one changes: sixteen product capabilities and
+  five tooling capabilities. All twenty-one are implemented with archived
+  baselines, and there is no active change.
   crates/mneme-kernel is the pure decision core: shells take admission,
   publish, purge, cleanup, restore, isolation, claim, completeness, budget,
   extent, digest and text decisions from it, and proofs/kernel holds its

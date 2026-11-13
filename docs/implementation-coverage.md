@@ -399,6 +399,17 @@ suites.
 | The harness executes the system under test for `executed-history-*` cases | `mneme_eval::execution::run` commits a synthetic history through the production store and memory APIs, runs production recall per mode, answers with `mneme_eval::reader`, scores the result, replays the reader on oracle evidence, and writes measured runs | `evaluation/harness` cases `executed-history-measured-accuracy`, `executed-history-scope-confinement`; `execution::tests::run_manifest_names_the_history_mode_and_revision` | passed |
 | Required case sets are pinned | `acceptance/required-capabilities.json` `cases` member; the harness fails a required suite on a missing declared case or an undeclared fixture case, and `scripts/loop-state.mjs` validates the member | `dropping_a_declared_case_from_a_pinned_fixture_fails_the_suite`, `dropping_a_declared_case_from_an_unpinned_fixture_fails_the_suite`, `an_undeclared_fixture_case_fails_the_suite` | passed |
 
+## External retrieval benchmarks (`add-external-retrieval-benchmarks`, archived)
+
+| Obligation | Implementation | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Benchmark corpora are served by the production path | `mneme_eval::benchmark::recall::Scene`: one scratch workspace per question or scene, one `CommitCommand` of `SourceRevision` records built by `mneme_memory::build_source` (no path hint or entity), one `mneme_recall::Service` per scene | `recall::tests::rankings_resolve_to_document_positions`, `a_refused_query_is_a_failed_ranking`; `tests/benchmark.rs` `longmemeval_ranks_every_question_and_averages_the_answerable_ones`, `lmeb_ranks_only_the_scene_candidates` | passed |
+| Runs pin their inputs and protocol | `benchmark::Report` embeds a retrieval-protocol `ExternalBenchmarkAdapter`, every input's size and SHA-256, binary version, retriever configurations with recall index and fusion versions | `longmemeval_ranks_every_question_and_averages_the_answerable_ones` (input digest), `identical_inputs_give_identical_rankings_and_metrics`; [reproduction commands](benchmarks.md#reproduce) | passed |
+| Metrics follow the reference definitions | `benchmark::metrics`: literal ports of LongMemEval `eval_utils.py` and of the `pytrec_eval`/LMEB measures | `metrics::tests::*`; every per-query metric of the eight [recorded runs](benchmarks.md#agreement-with-the-reference-code) recomputed with the reference code | passed |
+| A same-harness baseline sees identical inputs | `benchmark::bm25`: port of `rank_bm25` 0.2.2 `BM25Okapi` with the paper's and Mneme's tokens | `bm25::tests::*`; the reference `flat-bm25` aggregates reproduced on LongMemEval_S ([agreement](benchmarks.md#agreement-with-the-reference-code)) | passed |
+| Failures and partial runs stay visible | per-query `status`/`reason`; `incompleteReasons`; `--limit` marks a run incomplete; `exclusions` keep excluded rows | `a_limited_run_is_incomplete`, `lmeb_queries_without_a_relevant_label_are_kept_but_not_averaged`, `a_candidate_missing_from_the_corpus_is_refused` | passed |
+| Retrieval declarations carry no reader | `comparisons::{BenchmarkProtocol, ExternalBenchmarkAdapter::validate}` | `external_adapters_pin_a_reader_exactly_for_answer_runs` | passed |
+
 ## Datalog views (`add-datalog-views`)
 
 Archived 2026-11-10 as
@@ -725,14 +736,14 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All twenty changes are archived; there is
+`openspec/specs/memory-evaluation/`. All twenty-one changes are archived; there is
 no active change.
 
 ## Incomplete capabilities
 
 All sixteen product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set, all twenty changes are implemented and
+have a registered required suite set, all twenty-one changes are implemented and
 archived, and there is no active change. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -740,6 +751,7 @@ are limitations of the shipped implementation, not unfinished capabilities.
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
 | `add-verified-decision-kernel` | `verified-decision-kernel` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; baseline [`openspec/specs/verified-decision-kernel/spec.md`](../openspec/specs/verified-decision-kernel/spec.md) |
+| `add-external-retrieval-benchmarks` | `external-retrieval-benchmarks` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks`; baseline [`openspec/specs/external-retrieval-benchmarks/spec.md`](../openspec/specs/external-retrieval-benchmarks/spec.md) |
 
 Open rows in this file, with the reason each is not a pass:
 
@@ -750,6 +762,7 @@ Open rows in this file, with the reason each is not a pass:
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |
 | workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |
 | verified-decision-kernel | proof trusted base | the proofs cover the translation of the kernel only; the [README](../README.md#trusted-base-and-non-claims) lists the trusted base and non-claims |
+| memory-retrieval | lexical ranking quality | lexical recall scores the share of distinct query terms a document contains, with no term weighting; on the same tokens it ranks below BM25 on LongMemEval_S and on five of six LMEB dialogue tasks ([Retrieval benchmarks](benchmarks.md#reading-the-results)) |
 
 ## Verification log (2026-11-11)
 

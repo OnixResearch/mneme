@@ -221,6 +221,20 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-12-add-verified-decision-kernel"
+    },
+    {
+      "id": "add-external-retrieval-benchmarks",
+      "capability": "external-retrieval-benchmarks",
+      "kind": "tooling",
+      "phase": 8,
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-evidence-memory",
+        "add-hybrid-recall",
+        "add-memory-evaluation"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks"
     }
   ]
 }

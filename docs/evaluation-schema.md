@@ -1,6 +1,6 @@
 # Evaluation run and adapter schemas
 
-Status: 2026-11-12. These are versioned evaluation contracts, not benchmark
+Status: 2026-11-13. These are versioned evaluation contracts, not benchmark
 results. The fixture and report formats remain defined in `mneme-eval` and
 `fixtures/evaluation/manifest.json`; this note records the backend-adapter and
 run-manifest additions.
@@ -119,8 +119,11 @@ condition.
 
 These schemas do not download external datasets, call an external model, or
 claim an evaluation result. They do not make an unavailable adapter pass.
-LongMemEval and LongMemEval-V2 adapters remain optional and must carry pinned
-revisions, preprocessing, and data-use constraints when they are implemented.
+The LongMemEval and LMEB retrieval adapters (`mneme eval benchmark`) are
+implemented: they read a caller-supplied local copy of the data and run no
+model. Answer-protocol runs and the LongMemEval-V2 adapter remain
+unimplemented and must carry pinned revisions, preprocessing, a reader and
+data-use constraints when they are added.
 
 What does execute is in this repository: the `executed-history-*` and
 `executed-baseline-*` cases commit a synthetic history into a scratch workspace
@@ -338,12 +341,53 @@ The `comparator-self-test-*` cases keep their role: their run metrics are
 fixture-authored, so they examine grouping, missing-baseline reporting and
 refusals, not a backend.
 
-`mneme.external-benchmark-adapter` version `1` declares LongMemEval or
-LongMemEval-V2 with pinned dataset and harness revisions, preprocessing, at
-least one data-use constraint, and availability. Availability `available` only
-means the adapter may be invoked; it is not a result. Unavailable maps to
-skipped and unlicensed to unimplemented. These declarations do not download
-external data, invoke online models, or make a benchmark claim.
+`mneme.external-benchmark-adapter` version `1` declares LongMemEval,
+LongMemEval-V2 or LMEB with pinned dataset and harness revisions,
+preprocessing, at least one data-use constraint, and availability. Its
+`protocol` is `answer` (the default, for declarations written before retrieval
+runs existed) or `retrieval`. An answer declaration must pin its reader; a
+retrieval declaration must not name one, because no reader takes part.
+Availability `available` only means the adapter may be invoked; it is not a
+result. Unavailable maps to skipped and unlicensed to unimplemented. These
+declarations do not download external data, invoke online models, or make a
+benchmark claim.
+
+## Benchmark reports
+
+`mneme eval benchmark longmemeval` and `mneme eval benchmark lmeb` write
+`mneme.benchmark-report` version `1`, compact JSON, through a temporary file;
+a run removes the previous report before it starts. The report holds:
+
+- `adapter` — the retrieval-protocol `mneme.external-benchmark-adapter`
+  declaration: benchmark, dataset revision, reference harness revision,
+  preprocessing and data-use constraints;
+- `inputs` — path, size and SHA-256 of every file the run read;
+- `binaryVersion`, `sourceRevision` (when the build recorded one),
+  `generatedAt`, `granularity` (LongMemEval) or `task` (LMEB), `kValues`,
+  `rankedDepth` and `limit`;
+- `datasetQueries`, `complete` and `incompleteReasons`: a run is complete only
+  when it ranked every dataset query and every retriever answered every query
+  completely;
+- `exclusions` — queries kept in the report but left out of the averages, by
+  reason (`abstention`, `no-target`, `no-relevance`);
+- `ingest` — microsecond timing of each scratch workspace commit and index
+  build;
+- `retrievers` — per retriever: identifier, configuration with the versions
+  that pin it, number of averaged queries, status counts, mean number of
+  ranked documents, means over queries (`metrics`), means of per-subset means
+  (`subsetMean`), per-subset means and query counts, and microsecond timing of
+  each ranking call;
+- `headline` and `averaging` — the metrics the summary prints and whether it
+  averages over queries (LongMemEval) or subsets (LMEB);
+- `queries` — every query with its question type or subset, scene, exclusion
+  and, per retriever, status, reason, number of ranked documents, ranked
+  identifiers to `rankedDepth` (0 keeps the whole ranking), metrics and
+  microseconds.
+
+A query recall cannot answer completely keeps its row with status
+`incomplete` or `failed` and its reason, and its metrics count in the averages
+with the ranking it did return. [Retrieval benchmarks](benchmarks.md) records
+the protocol, the reproduction commands and the measured results.
 
 ## Report observations
 

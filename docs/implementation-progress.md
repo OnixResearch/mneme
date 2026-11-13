@@ -2497,6 +2497,37 @@ both monitors showed a clock 14 minutes old: niri was not presenting frames
 (monitors powered off while the user was away). The same binaries rendered
 normally in a headless sway at scale 1 and 1.75 and under Xvfb.
 
+## External retrieval benchmarks: 2026-11-13
+
+Change `add-external-retrieval-benchmarks` (tooling, capability
+`external-retrieval-benchmarks`). `mneme eval benchmark longmemeval` and
+`mneme eval benchmark lmeb` (`crates/mneme-eval/src/benchmark/`,
+`crates/mneme-cli/src/benchmarkcmd.rs`) commit each question's or scene's
+documents to a scratch workspace as source revisions in one commit, rank them
+with production recall (lexical, vector, fused) and with a port of
+`rank_bm25` 0.2.2 `BM25Okapi` over the paper's and Mneme's tokens, and score
+the rankings with ports of LongMemEval's `eval_utils.py` and the
+`pytrec_eval`/LMEB measures. `mneme.external-benchmark-adapter` gained LMEB and
+a `retrieval` protocol without a reader; `mneme.benchmark-report` version 1
+records input digests, pins, per-query rankings and metrics, statuses and
+timing.
+
+Evidence: 18 unit tests in `benchmark::{metrics, bm25, recall, longmemeval}`;
+`crates/mneme-eval/tests/benchmark.rs` (8 end-to-end runs on miniature
+datasets in both formats); `external_adapters_pin_a_reader_exactly_for_answer_runs`.
+On the real data (LongMemEval_S cleaned at `98d7416c`, LMEB at `f9d4294b`), all
+eight reports are complete; two runs gave identical rankings and metrics for
+110,780 query and retriever pairs; 1,699,830 per-query metrics recomputed with
+the reference code differ by at most 2.2e-16; `bm25-split-space` reproduces the
+reference `flat-bm25` aggregates within 1.4e-5. Results and limits are in
+[Retrieval benchmarks](benchmarks.md): on the same tokens, BM25 ranks above
+lexical recall on LongMemEval_S and five of six LMEB dialogue tasks, which is
+now an open item for `memory-retrieval`. Strict Octet profile 0 findings; the
+all-lint baseline accepts 2,234 identities, all in the existing baseline lints.
+
+The reference runs and the checker (Python, `rank_bm25`, `bm25s`,
+`pytrec_eval`) were kept outside the repository with the data.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

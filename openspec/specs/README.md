@@ -1,12 +1,12 @@
 # Baseline specifications
 
-All twenty archived changes have populated baselines here: typed-records,
+All twenty-one archived changes have populated baselines here: typed-records,
 workspace-transactions, evidence-memory, memory-retention, document-authoring,
 datalog-views, memory-retrieval, agent-memory-api, workspace-interface,
 notes-vault, note-management, desktop-visual-system, desktop-launcher,
 octet-lint-gate, octet-workspace-gate, octet-all-lint-ratchet,
-memory-evaluation, memory-consolidation, prolog-reasoning, and
-verified-decision-kernel. They are indexed in the
+memory-evaluation, memory-consolidation, prolog-reasoning,
+verified-decision-kernel, and external-retrieval-benchmarks. They are indexed in the
 [project README](../../README.md#openspec-changes). There is no active change;
 the archived proposals, designs and tasks remain under
 [changes](../changes/).

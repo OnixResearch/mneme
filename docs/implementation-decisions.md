@@ -1,6 +1,6 @@
 # Implementation decisions
 
-Status: 2026-11-12. Every product capability and every tooling capability is
+Status: 2026-11-13. Every product capability and every tooling capability is
 implemented and archived; there is no active change. The decisions below hold
 for the current tree. This file records decisions and their rationale, not
 evidence that a capability is complete; open items are listed in
@@ -69,11 +69,15 @@ toolkit is introduced.
 
 ### Evaluation references
 
-LongMemEval and LongMemEval-V2 remain referenced benchmarks, not data or results.
-No external dataset, reader model, embedding model or paid API is used. Where a
-case declares execution, the local harness runs the product and reports measured
-values; a missing adapter is reported unavailable instead of an invented
-baseline.
+The acceptance suites use no external dataset, reader model, embedding model or
+paid API. Where a case declares execution, the local harness runs the product
+and reports measured values; a missing adapter is reported unavailable instead
+of an invented baseline. LongMemEval and LMEB are scored separately, as
+retrieval only, by `mneme eval benchmark` over a caller-supplied local copy of
+the data: the corpus goes through the store's commit and production recall,
+the metrics and the BM25 baseline are literal ports of the reference code, and
+no data is committed (see [Retrieval benchmarks](benchmarks.md)).
+LongMemEval-V2 and any question-answering run remain references only.
 
 ## Typed-record profile decisions
 

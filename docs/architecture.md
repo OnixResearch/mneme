@@ -9,7 +9,7 @@ source-first AsciiDoc documents with bounded preview, Datalog projections,
 hybrid recall, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, visual system and launcher).
-The four tooling capabilities are archived too. The decision rules are taken
+The five tooling capabilities are archived too. The decision rules are taken
 from the pure `mneme-kernel` crate, whose translation is proved in Lean and
 whose baseline is `openspec/specs/verified-decision-kernel`. Open items are
 listed in the [README](../README.md) and where the affected capability is

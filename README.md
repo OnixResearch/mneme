@@ -7,16 +7,17 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
-**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty changes:
-sixteen product capabilities and four assurance-tooling capabilities. All 16
-planned capabilities are complete, and the four tooling capabilities are
+**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty-one changes:
+sixteen product capabilities and five assurance-tooling capabilities. All 16
+planned capabilities are complete, and the five tooling capabilities are
 archived with them, each with a populated baseline. There is no active change.
 The last one,
-`add-verified-decision-kernel` (tooling, capability
-`verified-decision-kernel`), is archived as
-`openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; the pure
-decision kernel it introduced is what the shells call at [the decision points
-below](#the-decision-kernel).
+`add-external-retrieval-benchmarks` (tooling, capability
+`external-retrieval-benchmarks`), is archived as
+`openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks`; it
+scores recall on LongMemEval and LMEB ([results](docs/benchmarks.md)). The
+pure decision kernel from `add-verified-decision-kernel` is what the shells call
+at [the decision points below](#the-decision-kernel).
 
 The workspace is fourteen Rust crates: `mneme-kernel` (pure, `no_std` decisions),
 `mneme-core`, `mneme-store`, `mneme-memory`, `mneme-retention`,
@@ -36,7 +37,9 @@ for the verification record and the open items listed below.
 
 Open items are stated where the affected capability is described, and collected
 here: commit and snapshot cost per operation still grows linearly with retained
-records; a view holds at most 1,000,000 history entries; the desktop refuses a
+records; a view holds at most 1,000,000 history entries; lexical recall weights
+every query term equally and ranks below BM25 on most
+[retrieval benchmarks](docs/benchmarks.md); the desktop refuses a
 second command while one runs and cannot cancel a dispatched one; native
 screen-reader support is unavailable in the pinned Iced fork; and the kernel
 proofs cover the translation of the kernel only, as
@@ -79,13 +82,14 @@ for the update protocol and reasoning boundary.
 - [Required Rats UI integration and source pin](docs/rats-integration.md)
 - [Primary references and source review](docs/references.md)
 - [Evaluation fixture, adapter, run, and report schemas](docs/evaluation-schema.md)
+- [Retrieval benchmarks: protocol, reproduction and results](docs/benchmarks.md)
 - [Synthetic document and memory example](examples/README.md)
 - [Contributor and agent guidance](AGENTS.md)
 
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. All twenty changes are archived with populated
+and an implementation task list. All twenty-one changes are archived with populated
 baselines under [`openspec/specs/`](openspec/specs/README.md); there is no
 active change.
 
@@ -111,6 +115,7 @@ active change.
 | [expand-octet-full-workspace](openspec/changes/archive/2026-11-11-expand-octet-full-workspace/proposal.md) | Required lint gate over the whole workspace |
 | [add-octet-all-lint-ratchet](openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet/proposal.md) | Full-catalog lint profile with a committed baseline |
 | [add-verified-decision-kernel](openspec/changes/archive/2026-11-12-add-verified-decision-kernel/proposal.md) | Pure decision functions extracted to Lean with Aeneas and proved there |
+| [add-external-retrieval-benchmarks](openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks/proposal.md) | LongMemEval and LMEB retrieval runs through production recall, with a BM25 baseline |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -132,8 +137,9 @@ Implemented baselines are
 [`openspec/specs/octet-lint-gate`](openspec/specs/octet-lint-gate/spec.md),
 [`openspec/specs/octet-workspace-gate`](openspec/specs/octet-workspace-gate/spec.md),
 [`openspec/specs/octet-all-lint-ratchet`](openspec/specs/octet-all-lint-ratchet/spec.md),
+[`openspec/specs/verified-decision-kernel`](openspec/specs/verified-decision-kernel/spec.md),
 and
-[`openspec/specs/verified-decision-kernel`](openspec/specs/verified-decision-kernel/spec.md);
+[`openspec/specs/external-retrieval-benchmarks`](openspec/specs/external-retrieval-benchmarks/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Run the desktop
@@ -170,6 +176,26 @@ from 1,112 logical pixels, and below that a narrower notes list beside the
 main pane with the context pane under it. Half of a laptop screen under a
 tiling compositor is in the second range. The window asks for at least
 676 × 560.
+
+## Measure retrieval
+
+`mneme eval benchmark` scores recall on public retrieval benchmarks read from a
+local copy of the data: every question's history is committed to a scratch
+workspace and ranked by production recall, next to a BM25 baseline on the same
+documents.
+
+```bash
+mneme eval benchmark longmemeval --data longmemeval_s_cleaned.json \
+  --dataset-revision <revision> --granularity session --report session.json
+mneme eval benchmark lmeb --task-dir lmeb/Dialogue/LoCoMo \
+  --dataset-revision <revision> --report locomo.json
+```
+
+On LongMemEval_S sessions, fused recall reaches 0.783 NDCG@10 against 0.882 for
+BM25 over the same tokens; on the six LMEB dialogue tasks it ranges from 0.210
+(TMD) to 0.644 (ConvoMem), above BM25 on ConvoMem and TMD. [Retrieval
+benchmarks](docs/benchmarks.md) has the pinned revisions, every table, the
+agreement checks against the reference code, and the limits.
 
 ## Develop with Nix
 
