@@ -1,6 +1,6 @@
 # Agent API evaluation
 
-Reviewed 2026-11-11 for `add-agent-memory-api`. This records the shared command
+Reviewed 2026-11-12 for `add-agent-memory-api`. This records the shared command
 surface, local authorization boundary, transport mapping, and known operation
 limits. It does not claim a remote service or production identity system.
 
@@ -10,8 +10,10 @@ limits. It does not claim a remote service or production identity system.
 
 - `record` — generic validated records and source blobs through the coordinator.
 - `accept` — explicit acceptance decision plus assertion revision.
-- `recall` — bounded lexical/vector recall, with structured mode reported
-  unavailable when no Datalog request is attached.
+- `recall` — bounded lexical/vector recall; a structured request may carry a
+  Datalog rule bundle (inline or by validated path) and is forwarded to the
+  recall service. The response carries execution, coverage, completeness, the
+  absence flag and index versions.
 - `explain` — bounded evidence, decision, derivation, and corroboration view.
 - `revise` — explicit supersede/correct, dispute, or retract transition.
 - `resume` — read-only checkpoint view with episodes, attempts, observations,
@@ -23,9 +25,24 @@ limits. It does not claim a remote service or production identity system.
 Commands and results are versioned tagged JSON documents using the typed-records
 mapping. A command has `format`, `version`, `request-id`, `operation`, and
 `payload`; a result has `format`, `version`, `request-id`, `operation`, `status`,
-optional `context`, `data`, and optional structured `error`. The exact Preserves
-value distinctions inside payloads and results are preserved by
-`encode_document`/`decode_document`.
+optional `context`, `data`, and optional structured `error`. Unknown or
+wrong-typed members are refused, and `temporal` and the other enum members are
+symbols, not strings. The exact Preserves value distinctions inside payloads and
+results are preserved by `encode_document`/`decode_document`.
+
+A result document is a deterministic function of workspace state and the
+request. Recall results carry `context.at` and `budget`: `items`,
+`context-bytes`, `quote-bytes` and `work` as `{used, allowed}`, and `time-ms` as
+`{allowed, exhausted}`. No measured duration is written into a document, so the
+same state and request produce the same bytes. Candidates carry
+`support-limited` when their support was truncated, and each evidence entry
+carries `eligible`. A recall that names no revision is served at the head read
+once and discloses `stale` if a commit landed meanwhile. Every `invalid-input`
+and `unsupported-version` error document carries at least one diagnostic object
+with `code`, `stage`, `path` and `message`; the CLI prints diagnostics on
+standard error. The `api/mcp` case `mcp-unsupported-tag-is-structured` and the
+CLI/MCP parity cases exercise that path. API and MCP calls are bounded by their
+time limit and cannot be cancelled mid-call.
 
 ## Local authorization
 
@@ -36,20 +53,29 @@ scope labels never grant access. Results include scope, workspace revision, and
 current eligibility generation. Recall and explain recheck the eligibility
 barrier; a changed generation retries once and otherwise returns a conflict.
 
+`crates/mneme-api/tests/api.rs::scope_is_authorized_before_content_or_receipt_lookup`
+sends a cross-scope recall, explain, resume, forget and proposal inspection
+through the service and requires a `denied` result with no context and no
+revision change. The eval suites' `cross-scope-denied-before-content` case
+exercises the record path; the integration test covers the reads.
+
 This is local-process authorization, not a remote identity service. The session
 file must be protected by host filesystem permissions.
 
 ## Transports
 
 - CLI: `mneme agent execute --session <file> [command.json|-]` prints the tagged
-  result on stdout. Non-OK results exit 2; diagnostics are on stderr. Parse
-  failures also produce a structured tagged error result.
+  result on stdout and exits 2 for a non-OK result. A document that cannot be
+  decoded produces a structured tagged error document on stdout, with its
+  diagnostics.
 - Capabilities: `mneme agent capabilities --session <file>`.
 - MCP: `mneme agent mcp --session <file>` serves newline-delimited JSON-RPC over
   stdin/stdout. `initialize`, `ping`, `tools/list`, and `tools/call` are
   implemented. Tool `mneme_command` accepts a tagged `document`; tool
   `mneme_capabilities` returns the API capability document. Only JSON-RPC
-  messages are written to stdout.
+  messages are written to stdout; diagnostics go to stderr. The server keeps
+  one shared record cache for its lifetime, and it runs startup recovery before
+  serving: each publication intent it settles is reported on standard error.
 
 The `api/cli`, `api/mcp`, and `api/errors` suites compare direct core calls with
 the CLI and MCP adapters at the same workspace revision and test denied scope,
@@ -57,10 +83,13 @@ idempotent retry, changed-key conflict, and unsupported versions.
 
 ## Coordinator and lifecycle semantics
 
-- Mutations carry a base revision and scoped idempotency key. `Memory::commit_at_base`
-  validates the batch and then calls the coordinator with the caller's base, so
-  lost-response retries return the original revision while stale bases and
-  changed-key reuse return conflicts.
+- Mutations carry a base revision and a scoped idempotency key bound to a request
+  fingerprint. `Memory::commit_at_base` validates the batch and then commits with
+  `commit_bound`, and a replay first asks `replay_outcome`, so a retry of the same
+  request returns the original revision while a stale base or a reused key with
+  different content returns a conflict. The evidence for a *lost response*
+  retry across processes is limited: the tests retry in process, and the
+  fingerprint rule is what makes a cross-process replay safe.
 - Acceptance and revision operations build explicit decision records and
   assertion revisions; they never make a proposal accepted implicitly and never
   erase source history.
@@ -90,7 +119,8 @@ MCP adapters contain no independent database writes or inference.
   recorded separately and linked by `superseded-by`. `proposal.inspect` exposes
   proposed status; rejection can be represented by an explicit retraction
   transition rather than a separate lifecycle value.
-- Structured recall is unavailable through the transport unless a future
-  versioned rule request is added; lexical/vector recall remains usable.
+- A structured recall request is forwarded, but it must name exactly one of an
+  inline bundle or a validated bundle path, and the structured mode reports its
+  own coverage; it does not make the recall response exhaustive.
 - Resume reports stored facts but cannot discover external effects that were never
   recorded.

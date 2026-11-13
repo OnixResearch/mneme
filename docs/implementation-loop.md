@@ -1,9 +1,10 @@
 # Run the Rust implementation loop
 
 The complete recurring prompt is
-[prompts/implement-mneme.md](../prompts/implement-mneme.md). It drives all twelve
+[prompts/implement-mneme.md](../prompts/implement-mneme.md). It drove the
 OpenSpec capabilities through real Rust implementation, behavior checks, and
-archival. This setup does not itself implement those capabilities.
+archival; the plan is now complete, with all twenty changes archived. A later
+change can reuse the same loop.
 
 ## Start
 
@@ -110,7 +111,7 @@ budget produced a verified release.
 
 ## OpenSpec lifecycle
 
-[plan.json](plan.json) remains the dependency inventory. It now supports an
+[plan.json](plan.json) remains the dependency inventory. It supports an
 explicit implementation lifecycle:
 
 | Field | Allowed values / behavior |
@@ -119,17 +120,19 @@ explicit implementation lifecycle:
 | `changes[].status` | `planned`, `in_progress`, `implemented`; omitted means `planned` |
 | `changes[].archivePath` | Required only for implemented changes; exact `openspec/changes/archive/YYYY-MM-DD-<id>` |
 
-Set state to `active` as implementation starts. Mark individual tasks only after
-their behavior and checks exist. After a capability is complete and verified,
-use the pinned OpenSpec CLI to archive it and sync its baseline specification.
-Check the installed CLI's `archive --help` when selecting flags. Repair links in
-README, roadmap, design documents, and archived artifacts as part of the move.
+The plan moved from `proposal-only` to `active` to `complete` as the work
+proceeded, and there is no active change now. For a new change, set state to
+`active` as implementation starts. Mark individual tasks only after their
+behavior and checks exist. After a capability is complete and verified, use the
+pinned OpenSpec CLI to archive it and sync its baseline specification. Check the
+installed CLI's `archive --help` when selecting flags. Repair links in README,
+roadmap, design documents, and archived artifacts as part of the move.
 
 An `implemented` entry requires all numbered tasks completed, no remaining
 active duplicate, the archived artifacts, and a populated capability baseline
 retaining the archived requirement headings. Set plan state to `complete` only
-after all twelve entries meet that contract. The checker rejects premature
-archives, missing baselines, duplicate archives, and incomplete terminal plans.
+after every entry meets that contract. The checker rejects premature archives,
+missing baselines, duplicate archives, and incomplete terminal plans.
 
 Archival proves that the repository's workflow was followed; executable behavior
 and coverage evidence are still required by the completion controller and review.
@@ -143,10 +146,11 @@ an adapter. Optional vector/external benchmark choices may remain disabled where
 the specification permits, with actual evaluation decisions and honest capability
 metadata. No paid API or private dataset is required for baseline operation.
 
-The initial source-to-memory vertical slice comes first, but the loop must then
-complete the remaining capabilities. Runtime implementation remains pending in
-this setup commit. `verify` is expected to reject the current specification-only
-state rather than announce false completion.
+`verify` runs the fixed gates against the current source and records completion
+only when they pass; it rejects a specification-only state rather than
+announcing false completion. The last recorded run covers the committed source
+in [implementation-state.json](implementation-state.json), and a source change
+invalidates it.
 
 ## Primary OMP references
 

@@ -178,6 +178,7 @@
     {
       "id": "add-octet-lint-gate",
       "capability": "octet-lint-gate",
+      "kind": "tooling",
       "phase": 6,
       "dependencies": [
         "add-preserves-record-model"
@@ -188,6 +189,7 @@
     {
       "id": "expand-octet-full-workspace",
       "capability": "octet-workspace-gate",
+      "kind": "tooling",
       "phase": 6,
       "dependencies": [
         "add-octet-lint-gate"
@@ -198,12 +200,27 @@
     {
       "id": "add-octet-all-lint-ratchet",
       "capability": "octet-all-lint-ratchet",
+      "kind": "tooling",
       "phase": 6,
       "dependencies": [
         "expand-octet-full-workspace"
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet"
+    },
+    {
+      "id": "add-verified-decision-kernel",
+      "capability": "verified-decision-kernel",
+      "kind": "tooling",
+      "phase": 7,
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-evidence-memory",
+        "add-retention-and-retraction",
+        "add-memory-evaluation"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-12-add-verified-decision-kernel"
     }
   ]
 }

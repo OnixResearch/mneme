@@ -21,9 +21,9 @@ persistence, clocks, indexes and protected effects in caller-owned shells:
 Those boundaries are promising for Mneme's deterministic core and imperative
 shell. Reading exports and repository documentation does not establish that their
 complete semantics match the new requirements. No compatibility pilot or core
-test run has been performed as part of this specification scaffold.
+test run has been performed as part of this repository's work.
 
-| Existing component | Candidate use | Mneme work still required |
+| Existing component | Candidate use | Mneme implementation assessed |
 | --- | --- | --- |
 | `memory-ir-contracts-core` | Artifact envelopes, epistemic states and temporal contracts | Preserves schema, source spans, document bindings, transport mapping |
 | `memory-ir-planner-core` | Dependency invalidation planning | Map document/rule/index dependencies and independent evidence supports |
@@ -91,7 +91,8 @@ Before implementing overlapping policy:
    at the exact selected revision. A successful build alone is not compatibility.
 
 This is an implementation task, not a reason to delay the requested new
-repository or its specifications. The current scaffold copies no upstream source.
+repository or its specifications. The current implementation copies no upstream
+source.
 
 ## Flowstone and Humanist
 

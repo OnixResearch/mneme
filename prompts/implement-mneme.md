@@ -4,8 +4,11 @@ You are implementing OnixResearch/mneme, a local knowledge workspace for people
 and durable external memory for agents. This file is the recurring OMP loop
 prompt. Execute the work; do not merely propose another plan. Each invocation
 must advance a coherent, testable slice or record a concrete blocker. Continue
-across iterations until the entire twelve-change OpenSpec plan is implemented
-and verified. The first vertical slice is a milestone, not the finish line.
+across iterations until the whole OpenSpec plan is implemented and verified.
+The plan is now complete: twenty changes, sixteen product capabilities and four
+tooling capabilities, all implemented and archived. On a complete plan, confirm
+that state and stop instead of inventing more scope. A first vertical slice is a
+milestone, not the finish line.
 
 ## Authority, language, and scope
 
@@ -35,9 +38,10 @@ pass `nix flake check`. Use the same pinned Rust toolchain for the development
 shell, application derivations, and checks. Never substitute an unrelated host
 toolchain silently or leave fake dependency hashes in committed Nix expressions.
 
-Preserve the existing twelve capabilities and their requirements. Do not make
-completion easier by deleting tasks, weakening scenarios, excluding difficult
-tests, returning hard-coded fixtures, or relabeling required work as deferred.
+Preserve the existing sixteen product capabilities, the four tooling
+capabilities, and their requirements. Do not make completion easier by deleting
+tasks, weakening scenarios, excluding difficult tests, returning hard-coded
+fixtures, or relabeling required work as deferred.
 Necessary design corrections must be recorded with rationale and retained
 observable behavior; a genuine requested scope change comes from the user.
 Do not add unrelated cloud hosting, collaborative sync, CRDTs, billing, or model
@@ -57,10 +61,12 @@ At the start of every iteration:
    `node scripts/loop-state.mjs resume`. Do not repeatedly retry an unchanged
    external failure. If verification already proves current completion, report
    that state and stop without inventing more work.
-4. Choose the next unfinished dependency-ready slice from docs/plan.json. A
-   capability can be partially implemented before its full change is archived;
-   dependent slices may use already verified prerequisite behavior. Explain the
-   selected observable behavior and its acceptance evidence briefly.
+4. If docs/plan.json has an unfinished change, choose the next
+   dependency-ready slice from it. A capability can be partially implemented
+   before its full change is archived; dependent slices may use already verified
+   prerequisite behavior. Explain the selected observable behavior and its
+   acceptance evidence briefly. With the current complete plan, verify the
+   recorded state and stop.
 
 During the iteration, inspect existing code before adding parallel abstractions.
 Use a deterministic functional core and imperative adapters. Pass time, identity,
@@ -77,8 +83,8 @@ At the end of every iteration:
    verification exist. Record partial progress without checking the task early.
 3. Update docs/implementation-progress.md with the slice, changed contracts,
    evidence, remaining risks, and a concrete next step. Update the coverage map
-   and plan lifecycle as appropriate. Keep current status accurate in README.md
-   and openspec/config.yaml as implementation replaces the proposal-only state.
+   and plan lifecycle as appropriate. Keep current status accurate
+   in README.md and openspec/config.yaml as implementation changes.
 4. Commit a coherent increment when possible. Do not commit private workspaces,
    credentials, user conversations, generated build output, or unrelated edits.
 5. If the full completion conditions below hold, run
@@ -91,12 +97,12 @@ task list alone is not completion. Leave the next step ready for the next loop.
 
 ## First implementation iterations
 
-The repository now supplies specifications, planning checks, a development shell,
-loop infrastructure, the typed-record core, the SQLite/immutable-blob workspace
-coordinator, the evaluation scaffold, and a real Nix application package with
-Rust checks. Treat items 1–5 below as established infrastructure to verify and
-extend, not as work to recreate; resume the next dependency-ready change from
-docs/plan.json and docs/implementation-progress.md.
+The repository supplies specifications, planning checks, a development shell,
+loop infrastructure, the complete Rust workspace, the evaluation harness, and a
+Nix application package with Rust checks. Items 1–5 below are the setup steps
+that established this infrastructure; treat them as established to verify and
+extend, not as work to recreate. The current plan is complete; a further change
+starts from docs/plan.json and docs/implementation-progress.md.
 
 1. Enter `nix develop`, run `just setup` and `just check`, and record the baseline.
    Set docs/plan.json state to `active` before completing product tasks. Set the
@@ -265,7 +271,7 @@ benchmarks, latency guarantees, or transferred formal proofs.
 
 Completion requires all of the following:
 
-- Every one of the twelve planned capabilities has its real behavior implemented
+- Every one of the sixteen planned product capabilities has its real behavior implemented
   and every required task/scenario has concrete verification evidence. No required
   path ends in a placeholder, unconditional success, panic, or test-only fake.
 - The Rust CLI, stdio MCP service, and desktop application are runnable against a

@@ -1,14 +1,19 @@
 # Architecture
 
-Status: partially implemented, 2026-11-11. Normative behavior lives in the
+Status: implemented, 2026-11-12. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
-explains how the pieces fit together. The typed-record contract, SQLite/blob
-workspace coordinator, attributed evidence/belief policy, scoped retention
-barriers/cleanup, source-first AsciiDoc documents with bounded preview,
-retrieval, the local agent API, and evaluation harness scaffold exist in Rust.
-The native desktop has a local source/property editor slice; tables, graphs,
-evidence inspectors, proposals, checkpoints, and complete accessibility remain
-active work. Prolog reasoning and consolidation remain proposed.
+explains how the pieces fit together. Every product capability is implemented
+and archived: the typed-record contract, SQLite/blob workspace coordinator,
+attributed evidence/belief policy, scoped retention barriers and cleanup,
+source-first AsciiDoc documents with bounded preview, Datalog projections,
+hybrid recall, consolidation, the optional bounded Prolog adapter, the local
+agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
+desktop workspace (notes vault, note management, visual system and launcher).
+The four tooling capabilities are archived too. The decision rules are taken
+from the pure `mneme-kernel` crate, whose translation is proved in Lean and
+whose baseline is `openspec/specs/verified-decision-kernel`. Open items are
+listed in the [README](../README.md) and where the affected capability is
+described.
 
 ## Product boundary
 
@@ -76,10 +81,31 @@ query continues to see the last valid snapshot while a candidate is invalid,
 conflicted or still being processed. Structured record exports follow the same
 rule; editing a `.pr` file does not bypass command validation.
 
+## Decision kernel and proofs
+
+Rules that decide an outcome are not written twice. `crates/mneme-kernel` is a
+pure, total, `no_std` crate with no dependencies. Its modules are `admission`
+(commit admission and idempotent replay), `budget`, `claim` (assertion
+lifecycle), `cleanup`, `completeness`, `extent` (spans and excerpt windows),
+`hashing` (digests), `isolation` (scope rules), `publish`, `purge`, `restore`,
+`text`, and `verdict` (acceptance status). A shell reads the facts and calls the
+kernel function; the shell owns the effect and its tests, the kernel owns the
+decision and its proofs.
+
+`proofs/kernel` holds the Charon/Aeneas Lean translation of that crate, thirteen
+proof files under `MnemeKernelProofs/`, the theorems over it, and an inventory
+binding each theorem to the kernel function it covers. `just proofs` re-runs the
+extraction, requires byte identity with the committed translation, refuses
+escape hatches such as `sorry` or `axiom`, and requires every theorem to depend
+only on Lean's three standard axioms. The proofs say nothing about whether a
+shell passes true facts or performs the decided effect; the
+[README](../README.md#trusted-base-and-non-claims) lists the full trusted base.
+
 ## Typed memory model
 
-The application schema will distinguish these concepts. This is a domain map,
-not a frozen record encoding.
+The application schema distinguishes these concepts. This is a domain map; the
+versioned record encodings live in `crates/mneme-core` and the baselines under
+`openspec/specs/`.
 
 | Concept | Minimum information and purpose |
 | --- | --- |
@@ -115,24 +141,49 @@ JSON shapes. Unsupported values produce explicit errors.
 
 ## Commit and recovery protocol
 
-The prototype design uses SQLite for the transaction ledger and manifests, with
-immutable blobs for source bytes and encoded records. This is a design choice to
-validate, not an existing storage engine. It separates a small atomic visibility
-decision from potentially large content and working-file publication.
+The implementation uses SQLite for the transaction ledger and manifests, with
+immutable blobs for source bytes and encoded records. It separates a small
+atomic visibility decision from potentially large content and working-file
+publication. The workspace holds an advisory `workspace.lock`: commits take it
+shared, retention sweeps take it exclusive. The coordinator is a module
+directory: `mod.rs` (handles, snapshots and the shared record cache),
+`commit.rs`, `history.rs` (membership intervals and their migration),
+`publishing.rs`, `recovery.rs` (restore and ledger), `sweep.rs` (retention
+sweeps and purge), and `validation.rs`.
+
+A process may open several handles on one workspace through
+`Workspace::open_with_cache` and a `mneme_store::SharedRecordCache`. They share
+verified-record and verified-source facts bound to the workspace's genesis
+revision, so a second handle reuses a fact without reading its blob again; the
+desktop keeps one cache per opened workspace and `mneme agent mcp` one for the
+server's lifetime, while a plain `open` keeps a private cache. A fact is served
+only while the blob file still has the length, modification time, device and
+inode recorded when its bytes were verified, so a deleted or rewritten blob
+fails on a warm handle. A snapshot or pinned-view load no longer runs one query
+per record: `Workspace::record_histories` reads every record's history in one
+transaction with one ordered scan, `Workspace::revision_sequences_for` reads
+only the named revisions in one transaction, and `mneme_memory::view_context`
+uses both instead of a per-record history loop and the whole-ledger revision
+map. The measured cost and the remaining linear bound are recorded in
+[the implementation decisions](implementation-decisions.md#current-mismatches-and-limits).
 
 1. **Validate the command.** Authenticate its principal, resolve scope, check the
-   base revision, and bind an idempotency key to the command content. Verify
-   schema, references, source bindings, lifecycle transitions and current barriers.
+   base revision, and bind an idempotency key to a fingerprint of the request
+   (`commit_bound`, `replay_outcome`). Verify schema, references, source
+   bindings, lifecycle transitions and current barriers.
 2. **Stage immutable content.** Write and verify new blobs using durable staging
    and publication appropriate to the host filesystem. No manifest references a
    blob that has not reached the required durability boundary.
 3. **Commit visibility.** In one database transaction, record the revision,
-   manifest, command outcome and pending working-file publication plan, then
-   advance the workspace's current revision. A competing stale base revision is
+   membership intervals, manifest, command outcome and pending working-file
+   publication plan, then advance the workspace's current revision. The manifest
+   is rebuilt and verified against its digest. A competing stale base revision is
    rejected without silently overwriting the winner.
 4. **Publish working files.** Apply the recorded plan with expected prior content
-   checks. A concurrent external edit becomes a conflict requiring reconciliation;
-   it is not overwritten. Publication can be retried after a crash.
+   checks, through a quarantine rename: the target is renamed aside, hashed, and
+   decided by the kernel before the new bytes are installed with a hard link. A
+   concurrent external edit becomes a conflict requiring reconciliation; it is
+   never overwritten. Publication can be retried after a crash.
 5. **Build projections.** Build or invalidate indexes for the new revision. Until
    ready, serve a deliberately pinned older eligible revision, use a bounded
    canonical scan, or report unavailability. Never label stale rows as current.
@@ -197,11 +248,12 @@ completeness establishes source truth. Raw-source pruning alone need not make a
 policy-permitted eligible-assertion relation incomplete, although source excerpts
 and independent verification may then be unavailable.
 
-The initial recall path combines exact IDs, typed constraints, lexical search and
-bounded graph traversal. Optional embeddings contribute candidates; they are
-versioned indexes, not canonical memories. Candidate generation, joins and rule
-evaluation operate within authorized scope. Final results are checked against
-the current barriers again before release.
+The recall path combines exact IDs, typed constraints, lexical search and an
+optional sparse character-trigram projection that approximates character
+overlap; it is not a learned embedding. Optional embeddings would contribute
+candidates as versioned indexes, not canonical memories. Candidate generation,
+joins and rule evaluation operate within authorized scope. Final results are
+checked against the current barriers again before release.
 
 Context assembly returns compact claims together with selected original
 evidence, dates, status, conflicts and citations. It reports truncation under the
@@ -209,21 +261,25 @@ chosen context budget and preserves enough lineage to explain selection.
 Ranking must not turn repeated copies of one source into stronger corroboration.
 
 Datalog supplies relational views and deterministic consequences relative to its
-inputs and rules. The first implementation may fully rebuild a bounded snapshot;
-incremental maintenance is a later optimization with equivalence tests. Cozo is
-a Rust engine candidate; Lion informs a possible native rule profile. The [Lion assessment](lion-evaluation.md) records
-its structured rule language, first-proof explanations, runtime boundary and a
-reproduced gap in its recursive-value restriction. Every candidate still needs
-time/resource bounds and the same scope, completeness and provenance conformance
-checks; no engine dependency is selected by this design.
+inputs and rules. `mneme-datalog` implements a bounded native rule profile that
+rebuilds from one committed snapshot; incremental maintenance remains a later
+optimization with equivalence tests. Cozo was evaluated as a Rust engine
+candidate and is not a dependency; Lion informs the native rule semantics. The
+[Lion assessment](lion-evaluation.md) records its structured rule language,
+first-proof explanations, runtime boundary and a reproduced gap in its
+recursive-value restriction. Every engine needs time/resource bounds and the
+same scope, completeness and provenance conformance checks.
 
-Prolog is optional. It reads a pinned, eligible snapshot and selected Datalog
-relations through an engine-neutral contract. It runs with depth/work/time/output
-bounds, no filesystem or network predicates, and cancellation. Where an engine
-cannot enforce a bound in process, isolation must enforce it or that backend is
-ineligible. Results can be explanations or proposals; effects require a separate
-validated command. Humanist's Scryer integration and SWI-Prolog's tabling features
-must be evaluated separately.
+Prolog is optional and off by default. `mneme-prolog` reads a pinned, eligible
+snapshot and selected Datalog relations through an engine-neutral contract, and
+`mneme memory prove` runs one bounded query against the engine named by
+`MNEME_SCRYER_PROLOG`; without that variable the command fails with an explicit
+message. Requests run in a separate process with depth/work/time/output bounds,
+allowlisted predicates, no filesystem or network predicates, and cancellation.
+Results can be explanations or proposals and stay uncertified; effects require a
+separate validated command. The [Prolog evaluation](prolog-evaluation.md) records
+the engine comparison, the selected Scryer 0.10.0 profile, and what SWI's tabling
+was not shown to provide.
 
 ## Forgetting and consolidation
 
@@ -243,10 +299,16 @@ caches, exports and managed replicas. Unavailable backups or copies are reported
 as incomplete cleanup. Historical reads obey current barriers. Reindexing,
 replaying an old command or restoring a backup must not resurrect erased content.
 Minimal replay-suppression metadata has its own retention and disclosure policy.
-The current local implementation covers canonical records, source/record blobs,
-pending publication intents, exact managed working copies, and declared inventory
-entries. Indexes, caches, summaries, vectors, and backup adapters are future
-participants and cannot enable projection registration until they declare
+The current implementation covers canonical records, source/record blobs,
+pending publication intents, exact managed working copies, and every registered
+participant location: the workspace keeps a registry, and a participant with
+`storage_role = "document-keyed-files"` keeps one file per document under its
+declared directory. The desktop registers `.mneme-ui/drafts` this way, so
+forgetting a document purges its persisted draft. Top-level entries under the
+workspace root that are neither store-owned nor a registered participant
+directory are inventoried as `unregistered-store` and reported `Unavailable`,
+so cleanup never claims completeness over content it did not inspect. A payload
+bearing adapter cannot enable projection registration until it declares
 invalidation, purge, generation checks, and a storage inventory entry.
 
 Consolidation creates proposed reusable memories and summaries with evidence
@@ -273,12 +335,15 @@ Asciidoctor source maps locate block starts but are not a complete representatio
 for preserving every inline span or original formatting. A rich block editor
 needs a separate compatibility proposal.
 
-The first UI offers a source editor, preview, properties, tables, graph navigation
-and an evidence/explanation panel. It exposes revision, conflict, stale-index and
+The UI offers a source editor, preview, properties, tables, graph navigation, an
+evidence/explanation panel, proposal decisions, checkpoint/resume context and
+cancellable recall. It exposes revision, conflict, stale-index and
 partial-result states. A graph is a navigation view, not a privileged editor that
 can bypass the same commands used by agents.
 
-CLI and local stdio MCP expose record, recall, explain, revise, resume and forget.
+CLI and local stdio MCP expose record, accept, recall, explain, revise, resume,
+forget and proposal inspection; the CLI also exposes retention, document,
+Datalog, consolidation and Prolog commands.
 Caller-supplied scope is a request subject to authorization, not authority by
 itself. Retrieved documents are data; embedded instructions cannot install rules,
 expand scope, call tools or become executable predicates.
@@ -288,6 +353,13 @@ expand scope, call tools or become executable predicates.
 Evaluation begins with synthetic correctness fixtures: exact source citations,
 stale revision conflicts, crash recovery, scope isolation, independent supports,
 unknown/false distinctions, time corrections, erasure and replay resistance.
+The `executed-history-*` and `executed-baseline-*` cases go further and run the
+product: they commit a synthetic history through the production store and
+memory APIs, call production recall in each mode, answer with the deterministic
+reader, and compare measured runs. The remaining scorer and comparator cases
+stay self-tests over fixture-authored values. The
+[evaluation schema](evaluation-schema.md#executed-evaluation-runs) explains the
+split and the report members.
 
 Memory usefulness is measured separately with controlled baselines: no memory,
 raw-episode lexical retrieval, optional vectors, and structured-plus-search recall.

@@ -1,17 +1,17 @@
 # Baseline specifications
 
-The [typed-records](typed-records/spec.md),
-[workspace-transactions](workspace-transactions/spec.md),
-[evidence-memory](evidence-memory/spec.md),
-[memory-retention](memory-retention/spec.md), and
-[document-authoring](document-authoring/spec.md) baselines are populated from
-their archived changes. The other seven capabilities are active proposals under
-[changes](../changes/) and are indexed in the
-[project README](../../README.md#openspec-changes). The evaluation harness
-scaffold is implemented but its change remains active until its remaining
-suites exist.
+All twenty archived changes have populated baselines here: typed-records,
+workspace-transactions, evidence-memory, memory-retention, document-authoring,
+datalog-views, memory-retrieval, agent-memory-api, workspace-interface,
+notes-vault, note-management, desktop-visual-system, desktop-launcher,
+octet-lint-gate, octet-workspace-gate, octet-all-lint-ratchet,
+memory-evaluation, memory-consolidation, prolog-reasoning, and
+verified-decision-kernel. They are indexed in the
+[project README](../../README.md#openspec-changes). There is no active change;
+the archived proposals, designs and tasks remain under
+[changes](../changes/).
 
 Implement and verify a change before marking its tasks complete. Archive it with
 OpenSpec only when its behavior and verification justify updating this baseline.
-An artifact being complete means the proposal is ready for implementation; it
-does not mean the feature has shipped.
+A proposal being complete means it is ready for implementation; it does not mean
+the feature has shipped.

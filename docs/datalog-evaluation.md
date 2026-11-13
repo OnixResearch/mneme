@@ -24,6 +24,11 @@ Mneme keeps its own small Rust rule profile in `mneme-datalog`:
 - Absence is available only for a declared-complete relation whose evaluation is
   complete, non-cancelled, non-timed-out, and not row- or support-truncated.
   Unrelated incomplete extents do not invalidate a complete queried relation.
+- A `QueryResult` carries `stale`. An answer served past a newer commit is
+  returned only when the caller permits it, and then discloses both the
+  requested (head) revision and the served revision; a refused stale request
+  names the same pair. `stale_builds_require_explicit_permission_and_publication_is_registered`
+  pins the refusal and the allowed path.
 
 The selected profile is tested by `cargo test -p mneme-datalog` and by the
 `datalog/rules`, `datalog/completeness`, and `datalog/limits` evaluation suites.

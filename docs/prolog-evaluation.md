@@ -1,7 +1,10 @@
 # Prolog engine evaluation
 
-Status: 2026-11-11. This records an engine-choice decision, not a Prolog
-implementation or benchmark result. Prolog remains disabled.
+Status: 2026-11-12. This records the engine-choice decision and what the
+implemented adapter does and does not provide. It is not a benchmark result.
+Prolog support is optional and off unless an engine is configured: the dev shell
+exports `MNEME_SCRYER_PROLOG` for the pinned Scryer 0.10.0, and `mneme memory
+prove` refuses to run without it instead of choosing a default engine.
 
 ## Candidates
 
@@ -48,9 +51,10 @@ separate conformance proof, which this evaluation did not establish.
 
 Neither engine supplies the complete premise certificate required for supported
 solutions, and both can construct cyclic terms. Those are explicit adapter
-obligations, not properties granted by the engine. The feature remains disabled
-until the engine-neutral types, allowlists, worker isolation, and proof/fallback
-fixtures are implemented.
+obligations, not properties granted by the engine. The engine-neutral types,
+allowlists, worker isolation and proof/fallback fixtures are implemented, which
+is what makes the profile usable; the certification gap is not closed, so every
+solution stays uncertified.
 
 ## Engine-neutral contract
 
@@ -67,8 +71,16 @@ engine-neutral request/result/proposal boundary:
 - errors for unavailable capabilities, unadvertised features, invalid terms, and
   exceeded limits.
 
-The adapter remains disabled. No request is routed to Scryer until the bounded
-input image, allowlists, worker isolation, and proof/fallback fixtures exist.
+The capability metadata still starts disabled: a request that names a feature the
+profile does not advertise is refused before a process starts. The product entry
+point is `mneme_prolog::run_query(engine, metadata, image, request, control,
+limits)`, which refuses a mismatched input image, starts the worker, parses
+`Name=Term,Name=Term` solution lines, and returns
+`ExecutionStatus::{Complete, Partial, Timeout, Cancelled, Failed}`; only a run
+whose output ends with `mneme_prolog::COMPLETION_MARKER` is exhaustive. A
+non-ground answer has no finite binding set: the script reports it on its own
+marker line, and `run_query` returns `ExecutionStatus::Failed` with an
+explanatory reason instead of a partial solution. `mneme memory prove` calls it.
 
 ## Allowlist and finite-term profile
 
@@ -77,19 +89,30 @@ heads, and rule-body atoms outside that set fail with `DisallowedPredicate`;
 file, process, network, consult/load, dynamic mutation, meta-call, and flag
 predicates are explicitly forbidden. Input terms are the finite typed `Term`
 subset: cyclic/rational terms are not representable, variables are invalid input,
-and depth/collection/reference rules are checked. Encoding and solution
-serialization enforce an output-byte budget. These checks are host-side and do
-not claim that the engine is sandboxed.
+and depth/collection/reference rules are checked.
+`CapabilityMetadata::validate` also refuses an allow-list entry that is not a
+safe atom (for example one containing a hyphen) or that names a forbidden or
+reserved predicate. Encoding and solution serialization enforce an output-byte
+budget. These checks are host-side and do not claim that the engine is
+sandboxed.
 
 ## Bounded worker
 
-`mneme_prolog::worker` runs each request in a fresh external process with a
-temporary script and separate stdout/stderr files. Host polling enforces
-wall-clock and output limits, cooperative cancellation kills and reaps the
-child, and reset discards the process/temp directory. Output is read through a
-bounded reader. Outcomes distinguish complete, partial (output budget),
-timeout, cancelled, and failed; timeout leaves ordinary workspace operations
-available.
+`mneme_prolog::process::run_worker` runs each request in a fresh external process
+with a temporary script and separate stdout/stderr files, a cleared environment
+with an empty `PATH`, and its own process group. Host polling enforces wall-clock
+and output limits; cooperative cancellation kills and reaps the whole group, and
+reset discards the process and temporary directory. The group is signalled with
+one `kill` system call rather than through a shell, so stopping a worker does not
+depend on what the host's `/bin/sh` provides; a signal the kernel refuses is
+named in the outcome reason. Output is read through a
+bounded reader. Outcomes distinguish complete, partial (output budget), timeout,
+cancelled, and failed; timeout leaves ordinary workspace operations available.
+
+The worker trusts nothing from the request: it builds the input image itself from
+the relations in `snapshot::InputImage` (`assertion/3` and `relation/2`, whose
+names are fixed constants) and refuses an image whose digest does not match
+`request.image_digest`.
 
 ## Conditional support and assumptions
 
@@ -107,11 +130,12 @@ assumption declarations.
 
 The initial profile does not advertise `guarded-negation` or `aggregation`;
 metadata validation rejects either feature and requests for them return
-`UnsupportedFeature`. `evaluate_negative_guard` is the future contract: a
-negative conclusion is `Established` only when the input relation is complete,
-the subgoal search completed and was ground, no pruned source bytes were needed,
-and limits were not exhausted. Timeout, incomplete relations, non-ground goals,
-pruned searches, or budget exhaustion always yield `Unknown`.
+`UnsupportedFeature`. `evaluate_negative_guard` is the contract for a profile
+that does: a negative conclusion is `Established` only when the input relation
+is complete, the subgoal search completed and was ground, no pruned source bytes
+were needed, and limits were not exhausted. Timeout, incomplete relations,
+non-ground goals, pruned searches, or budget exhaustion always yield `Unknown`.
+With the current profile the guard can only return `Unknown`.
 
 ## Plan acceptance
 
@@ -120,7 +144,10 @@ assumptions, evidence, and expected effects. `PlanRegistry::accept` is a separat
 compare-and-swap command that rechecks plan revision, base, preconditions, source
 digests, forgotten evidence, pruned quotation requirements, and idempotency. It
 records only an acceptance decision; no action is executed and no canonical
-effect is applied. Repeated acceptance returns the prior outcome.
+effect is applied. Repeated acceptance returns the prior outcome. Plan
+acceptance is a crate-level command exercised by the crate tests and the
+`prolog/proposals` suite; no CLI or API entry point exposes it, and
+`proposal.inspect` inspects assertion proposals, not Prolog plans.
 
 ## Conformance suites
 
@@ -130,3 +157,23 @@ is disabled, predicate/term limits, mixed-revision images, denied cross-engine
 callbacks, worker timeout/cancellation without blocking workspace operations,
 plan acceptance conflicts and idempotency, transient output not being reinserted,
 and rollback leaving canonical records and baseline operations usable.
+
+The suites drive the adapter with a fake engine script, so they prove the
+adapter's own contract: allowlists, term encoding, budgets, cancellation and
+plan acceptance. The `prolog/bounds` cases that deny a cross-engine callback check
+the allowlist, not an engine sandbox. The crate's real-engine tests in
+`crates/mneme-prolog/tests/prolog.rs` (for example
+`real_engine_worker_status_reflects_the_process`) drive the engine named by
+`MNEME_SCRYER_PROLOG` and fail loudly when it is unset rather than passing
+without an engine; the dev shell and the `rust-checks` Nix derivation set it.
+
+## Limits
+
+- Every returned solution is uncertified: the engine supplies no premise
+  certificate, so a solution can be inspected and proposed but never treated as a
+  supported assertion.
+- Guarded negation and aggregation are not in the advertised profile, so a
+  negative conclusion remains `Unknown` even when the relation is complete.
+- The adapter cannot detect effects a misconfigured engine performs outside the
+  allowlist beyond running it in an isolated process group with a cleared
+  environment.

@@ -11,8 +11,12 @@ Reviewed source revision:
 2026-11-10. The repository is private. Its workspace is Rust edition 2024 with an
 MIT root license; review the actual selected dependency licenses as part of the
 consumer build. The relevant library is a preview and is not published to
-crates.io. Pin an authorized Git/source dependency rather than inventing a
-published package or requiring an undeclared sibling checkout.
+crates.io. Mneme consumes it as a pinned source rather than inventing a
+published package: `flake.nix` fetches `ssh://git@github.com/brittonr/rats.git`
+at that revision with `builtins.fetchTree` and a NAR hash, copies it to
+`vendor/rats` inside each build tree, and `Cargo.toml` excludes `vendor` from
+the workspace. Local Cargo work needs a checkout at the same revision there; see
+[development.md](../development.md#the-pinned-rats-source).
 
 | Source | Role in Mneme |
 | --- | --- |
@@ -23,12 +27,11 @@ published package or requiring an undeclared sibling checkout.
 | `meteorite/` | Dioxus reference; not the selected native desktop path |
 
 The inspected workspace uses an Iced 0.15-dev fork, with the lockfile resolving
-`1296490` to **`12964902550c35bd984d7628d646cd8190a92af6`**. When the Cargo workspace
-is created, preserve Rats' exact Iced source URL, revision selector, and compatible
-feature choices so the application and `iced-widgets` do not acquire incompatible
-Iced type families. Check `cargo tree` and compile a real minimal Mneme consumer.
-The pinned Mneme toolchain is Rust 1.99.1; its consumer compatibility must be
-verified rather than inferred from the edition or upstream receipts.
+`1296490` to **`12964902550c35bd984d7628d646cd8190a92af6`**. The application
+keeps Rats' exact Iced source URL, revision selector, and compatible feature
+choices, so the application and `iced-widgets` share one Iced type family;
+`Cargo.lock` pins the full commit and `crates/mneme-desktop` is the real consumer.
+It builds with the pinned Rust 1.99.1 toolchain in Nix and the local shell.
 
 The inspected Iced dependency uses `https://github.com/ibaryshnikov/iced`,
 `rev = "1296490"`, `default-features = false`, and the `advanced`, `fira-sans`,
@@ -36,11 +39,11 @@ The inspected Iced dependency uses `https://github.com/ibaryshnikov/iced`,
 dependency uses the same source and revision. Preserve this family when adding
 direct application dependencies; the committed Cargo lock pins the full commit.
 
-Add the real Rats dependency and its reproducible Nix source/vendor integration
-when implementing the UI crate. Use the user's existing authorized private Git
-access without placing credentials in manifests, lockfiles, build outputs, or
-the Nix store. The development shell itself does not need private repository
-access. No Rats source has been copied into this setup commit.
+The Rats dependency and its Nix source/vendor integration are in place.
+Evaluating `ratsSrc` needs the user's authorized private Git access; credentials
+must stay out of manifests, lockfiles, build outputs, and the Nix store. The
+development shell itself does not add the Rats flake input, and no Rats source
+is copied into this repository.
 
 ## State and command ownership
 
@@ -88,10 +91,22 @@ Rats also marks normalized portability receipts stale after its Iced fork
 upgrade; existing smoke evidence is not a blanket current portability receipt.
 
 The Nix shell supplies Linux X11/Wayland loading libraries and Xvfb for headless
-X11 testing. The first real GUI package must also wrap its installed binary with
-the required runtime library paths; build inputs alone are insufficient for
-libraries loaded dynamically. Use the pinned Rats native smoke procedure as a
-reference, including the software renderer path when no GPU/display is present.
+X11 testing, and sets the loader path on entry. The installed package wraps
+`mneme-desktop` with the same runtime library paths, because build inputs alone
+are insufficient for libraries loaded dynamically; the `mneme` binary needs no
+wrapper. The desktop also has a `--render-shell DIR` mode that renders the shell
+headlessly and prints its region evidence, which is the display-free check.
+
+Iced embeds one regular Fira Sans face. Its text renderer shapes plain Latin
+text with a single face and no fallback. Observed on a host without system
+fonts: bold and monospaced text is not drawn, and italic text stops the
+process in the shaper (`no default font found`), because no registered face
+has the requested slant. `mneme_desktop::typeface` therefore reads the
+registered faces once and requests a bold, italic or monospaced face only when
+one exists; otherwise the text is drawn with the body face, which is the
+embedded face when the generic sans-serif family resolves to nothing. Text
+keeps its content and loses its weight or slant. The Nix checks run without
+system fonts and exercise that path.
 
 Rats documents that the selected Iced release does not provide a native
 accessibility API. Semantic snapshots and headless tests are not native screen
@@ -103,7 +118,8 @@ upstream semantic test establishes OS accessibility support.
 ## Required integration evidence
 
 - A pinned `ratcore`/`iced-widgets` consumer compiles under the selected Rust/Nix
-  toolchain with one compatible Iced dependency family.
+  toolchain with one compatible Iced dependency family
+  (`packages.default` and `rust-checks` build `mneme-desktop`).
 - Snapshot-to-view and intent-to-command tests reject stale revision, changed
   scope/erasure generation, and mismatched identity-domain inputs.
 - The real UI edits/saves/reopens source, preserves invalid/conflicting drafts,

@@ -1,6 +1,6 @@
 # Recall evaluation
 
-Reviewed 2026-11-11 for `add-hybrid-recall`. This records the selected retrieval
+Reviewed 2026-11-12 for `add-hybrid-recall`. This records the selected retrieval
 plan, the local vector comparison, and the memory-ir reuse boundary. It does not
 establish general retrieval quality or reader-task improvement.
 
@@ -67,6 +67,13 @@ retrieval contract, and its licensing boundary is unchanged.
   enforced during packing. Any text cut is marked; source-span end is adjusted
   to the exact returned bytes. If attribution cannot fit, the item is omitted
   with a reason.
+- A response reports the evaluation instant as `context.at` and its budget use
+  as `budget` (`items`, `context-bytes`, `quote-bytes`, `work` as
+  `{used, allowed}` and `time-ms` as `{allowed, exhausted}`). A candidate whose
+  support was truncated is marked `support-limited`, and every evidence entry
+  carries `eligible` for the current view. `budget_truncation_keeps_source_span_and_reports_omissions`
+  and `recall_reports_budget_use_and_the_evaluation_instant` (API) pin the
+  accounting.
 - Cancellation and time exhaustion produce `cancelled` or `timeout` status and
   never an exhaustive empty or absence result. A failed or unavailable requested
   mode is reported; `allow_fallback` and `allow_partial` determine whether other

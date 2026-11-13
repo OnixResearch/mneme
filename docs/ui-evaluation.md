@@ -1,11 +1,12 @@
 # Desktop UI evaluation
 
-Status: 2026-11-11. `add-workspace-ui`, `add-notes-vault`,
+Status: 2026-11-12. `add-workspace-ui`, `add-notes-vault`,
 `add-note-management`, `add-desktop-visual-system`, and `add-desktop-launcher`
 are implemented, their `ui/*`, `ui/notes`, `ui/note-management`, `ui/visual`,
-and `ui/launcher` acceptance suites pass, and all are archived. This document records the evaluated foundation, all
-implemented slices, and the remaining explicit limitations (notably the pinned
-Iced release's lack of a native accessibility tree).
+and `ui/launcher` acceptance suites pass, and all are archived. This document
+records the evaluated foundation, all implemented slices, and the remaining
+explicit limitations (notably the pinned Iced release's lack of a native
+accessibility tree).
 
 ## Foundation choice
 
@@ -65,12 +66,26 @@ coercion exists.
 ### Draft storage and recovery
 
 Drafts live under the workspace's `.mneme-ui/drafts/` directory, outside the
-committed workspace content, keyed by canonical document ID. Saving publishes
-the working file only after the external-edit and generation checks. A failed
-validation keeps the draft and committed source separate. A lost response or a
-fault after the ledger commit is recovered by reading the committed outcome for
-the draft's idempotency key; the accepted revision is retained instead of
-resubmitting it.
+committed workspace content, named `<document record id, lowercase hex>.json`.
+The directory is registered with the store as a retention participant
+(`{ name: "mneme-desktop-drafts", storage_role: "document-keyed-files",
+supports_invalidation/supports_purge/checks_generation: true,
+inventory_locator: ".mneme-ui/drafts" }`) whenever a workspace opens, so
+retention plans one `participant-file` location per affected document and
+forgetting a document purges its persisted draft.
+`forget_drops_the_retained_draft_and_every_snippet` asserts that the file is gone
+after a forget.
+
+Saving publishes the working file only after the external-edit and generation
+checks. A failed validation keeps the draft and committed source separate. A
+lost response or a fault after the ledger commit is recovered through
+`Workspace::replay_outcome` with the draft's request fingerprint: the stored
+outcome is accepted only when the fingerprint matches, so the accepted revision
+is retained instead of resubmitted and a different request under the same key is
+a conflict. When the committed base moved under an unsaved draft, the shell
+offers rebase, discard, or save-as-a-copy rather than an overwrite
+(`a_draft_behind_an_unrelated_commit_rebases_instead_of_stranding`,
+`a_draft_that_conflicts_can_be_discarded_or_saved_as_a_copy`).
 
 ## Interaction verification
 
@@ -80,10 +95,11 @@ a display server, and checks non-white pixels and a content digest. The source
 preview itself is the `text` widget over `preview_label`, so hostile
 `<script>`, HTML, and URL text remains plain text. The external smoke test
 launched the compiled binary under `Xvfb` against a real temporary workspace and
-`xwininfo` reported a mapped window titled `Mneme`. The smoke
-process was then stopped; no interactive window remained.
-The smoke explicitly unsets the host `WAYLAND_DISPLAY` so winit selects the
-Xvfb X11 display rather than the user's Wayland session.
+`xwininfo` reported a mapped window titled `Mneme`; the process was then
+stopped. That observation was manual and left no script or artifact, so the
+executable evidence for the shell is the headless render test and the `ui/*`
+suites. The smoke unsets the host `WAYLAND_DISPLAY` so winit selects the Xvfb
+X11 display rather than the user's Wayland session.
 
 ## Revision, scope, and erasure invalidation (task 2.1)
 
@@ -160,7 +176,7 @@ revision or erasure changes.
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
-| 2.2 | Bounded filter/sort/paging; stable row identity; typed authored-cell mapping; computed read-only cells; page-local ordering label | `table_pages_sorts_and_labels_loaded_order_as_page_local`; `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`; `table_panel_renders_bounded_rows_and_computed_cells`; typed integer parsing assertion | passed |
+| 2.2 | Bounded filter/sort/paging; stable row identity; typed authored-cell mapping; computed read-only cells; page-local ordering label | `table_pages_sort_the_full_result_and_label_that_coverage`; `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`; `table_panel_renders_bounded_rows_and_computed_cells`; typed integer parsing assertion | passed |
 
 Known table limits: columns are not user-selectable, grouping is not
 implemented, and a table page cannot be used after its revision/generation
@@ -312,9 +328,11 @@ timeout, cancelled, or failed execution status.
 
 Execution status is displayed separately from result coverage. The panel shows
 the served revision, exhaustive flag, absence-established flag, truncation,
-omission count, mode statuses, and ranked candidates. A ranked top-k result is
-labeled as not enumerating all matching facts; a successful result does not
-become an absence claim.
+omission count, mode statuses, the evaluation instant, and ranked candidates. It
+also shows the response's budget line (items, text bytes, excerpt bytes, work
+used/allowed, and elapsed/allowed milliseconds). A ranked top-k result is labeled as
+not enumerating all matching facts; a successful result does not become an
+absence claim.
 
 Cancellation is available while a query is active. Starting a new query
 cancels the previous token, retains the previous outcome in the bounded
@@ -398,13 +416,16 @@ guessed.
 
 Executed evidence:
 
-- `ui/notes` acceptance suite (7 cases) in strict acceptance: 180 total cases,
-  `result: satisfied`.
+- `ui/notes` acceptance suite (7 cases) in the strict acceptance run of
+  2026-11-11, which then reported 180 total cases and `result: satisfied`. The
+  counts are that day's point-in-time figures; the suite and its cases are the
+  stable evidence.
 - 8 vault/link integration tests, preview-parser tests, shell create/open/link/
   save-conflict tests, and a 1200×800 headless render of the shell.
-- Xvfb review of the compiled binary at 1400×950: sidebar listing, rendered
-  preview, 2 derived backlinks, preview wiki-link click navigating from Ideas to
-  Mneme kickoff, and the Memory tab rendering the existing panels.
+- A manual Xvfb review of the compiled binary at 1400×950 (sidebar listing,
+  rendered preview, 2 derived backlinks, a preview wiki-link click navigating
+  from Ideas to Mneme kickoff, and the Memory tab rendering the existing
+  panels). The review was manual and left no script, screenshot or check.
 
 Known limits: wiki links and backlinks are presentation state rather than
 canonical records; backlinks are recomputed per open note instead of a durable
@@ -433,12 +454,12 @@ Archived 2026-11-11 as `openspec/changes/archive/2026-11-11-add-note-management`
 
 Executed evidence:
 
-- Xvfb review at 1400×950: renamed Ideas to `Ideas renamed` and observed the
-  title, sidebar entry, and document revision change with unchanged source;
-  archived to `archive/ideas.adoc`, observed the `ARCHIVED` badge, hidden note,
-  `Archived 1`, and Restore; submitted `kickoff` search, observed 3 hits with
-  snippets, and opened one.
-- `ui/note-management` acceptance suite (7 cases), shell tests for rename,
+- A manual Xvfb review at 1400×950 (renamed Ideas to `Ideas renamed` and
+  observed the title, sidebar entry, and document revision change with unchanged
+  source; archived to `archive/ideas.adoc`, observed the `ARCHIVED` badge,
+  hidden note, `Archived 1`, and Restore; submitted `kickoff` search, observed 3
+  hits with snippets, and opened one). It left no script or artifact.
+- `ui/note-management` acceptance suite (11 cases), shell tests for rename,
   draft refusal, archive/restore, and search-open, and document tests for
   title moves and empty-title refusal.
 
@@ -468,9 +489,10 @@ panes:
   listings on a raised surface, accent quote rule, and warning admonition
   surfaces.
 
-Executed evidence: 361 workspace tests including contrast, variant, both-theme
-render, and theme-state tests; `ui/visual` acceptance cases `theme-tokens` and
-`themed-render`; strict acceptance 189 passed; Xvfb review in both themes.
+Executed evidence: the workspace test run of 2026-11-11 (361 tests at that
+point) including contrast, variant, both-theme render, and theme-state tests;
+`ui/visual` acceptance cases `theme-tokens` and `shell-render-both-themes`; and a manual
+Xvfb review in both themes that left no artifact.
 
 Known limits: no icon assets, so markers are text; monospace uses the renderer's
 fallback family; theme choice is not persisted; the accessibility tree
@@ -492,13 +514,31 @@ arguments:
   prompt; creating the first note opens it in the writing pane.
 - `nix run .#cli` keeps the CLI/MCP/evaluation harness reachable.
 
-Executed evidence: direct help/version/error runs; zero-argument Xvfb launch
-with a fresh XDG data directory creating the ledger; first-note creation through
-the UI; launcher unit tests, `ui/launcher` acceptance cases, and the Nix
-`desktop-help` check.
+Executed evidence: launcher unit tests for argument parsing, help/version and
+error exit codes; `ui/launcher` acceptance cases; the Nix `desktop-help` check
+(`--help` and `--version` against the installed binary); and a manual
+zero-argument Xvfb launch with a fresh XDG data directory that created the
+ledger and a first note, which left no artifact.
 
-Known limits: a GUI launch requires a display server; theme/state preferences are
-not persisted; notes from another scope need an explicit `--scope`.
+Known limits: a GUI launch requires a display server (`--render-shell DIR` gives
+the headless render path); theme/state preferences are not persisted; notes from
+another scope need an explicit `--scope`.
+
+## Background loading
+
+Note loading and panel reloads run off the UI thread in background tasks. Each
+load carries a generation: a newer load, a changed filter, or Escape supersedes
+a running one, and a result whose generation no longer matches is dropped, so an
+outdated result cannot replace the newer note or its draft. Unit tests and
+`--render-shell` run the same load functions inline.
+`background_note_load_stages_the_screen_until_its_result_arrives`,
+`stale_background_result_keeps_the_newer_note_and_its_draft`,
+`failed_background_load_reports_the_error_and_keeps_the_draft`, and
+`background_refresh_preserves_editor_text_and_cursor` pin the behaviour.
+
+Still synchronous and bounded: the note-list reload, revalidation's single
+snapshot, saves and other single commands, search, and inspectors opened by a
+click. DesktopAudit-10 is closed except for those operations.
 
 ## Known limitations and next work
 
@@ -508,8 +548,10 @@ not persisted; notes from another scope need an explicit `--scope`.
   source editor, keyboard shortcuts, text fields, typed controls, and textual
   status cues work, but OS screen-reader support remains unsupported and is not
   claimed.
+- The synchronous operations above can stall the shell briefly on a large
+  workspace; note loading and panel reloads are no longer among them.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault
-  boundary with no external publication intent because this local slice has no
-  publication-facing control. The desktop save path now consults the committed
-  outcome by idempotency key on any post-commit error, including a publication
-  failure, but a UI publication target is not part of this slice.
+  boundary without an external publication intent because this slice has no
+  publication-facing control. The desktop save path asks `replay_outcome` for
+  the committed outcome on any post-commit error, including a publication
+  failure, and accepts it only when the request fingerprint matches.

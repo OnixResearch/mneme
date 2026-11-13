@@ -1,6 +1,6 @@
 # Evaluation run and adapter schemas
 
-Status: 2026-11-11. These are versioned evaluation contracts, not benchmark
+Status: 2026-11-12. These are versioned evaluation contracts, not benchmark
 results. The fixture and report formats remain defined in `mneme-eval` and
 `fixtures/evaluation/manifest.json`; this note records the backend-adapter and
 run-manifest additions.
@@ -15,6 +15,48 @@ run-manifest additions.
 A registered suite with no runner or fixture is reported `unimplemented`; a
 failed case is reported `failed`; a skipped case is reported `skipped`. None of
 these states contributes a pass.
+
+## Required capabilities
+
+`mneme.required-capabilities` version `1` names, for every capability, the
+suites that must pass and the cases each of those suites' fixtures must contain:
+
+```json
+{
+  "format": "mneme.required-capabilities",
+  "version": 1,
+  "capabilities": [
+    {
+      "capability": "typed-records",
+      "change": "add-preserves-record-model",
+      "suites": ["typed-records/transport"],
+      "cases": {
+        "typed-records/transport": ["symbol-survives-json", "bytes-survive-json"]
+      }
+    }
+  ]
+}
+```
+
+`cases` is required and maps each listed suite to a non-empty list of unique
+case identifiers. Validation refuses a file whose capability declares cases for
+a suite it does not list, omits a listed suite, declares an empty list, or
+repeats an identifier; nothing is defaulted, because a missing member would
+restore the defect the member exists to prevent. `scripts/loop-state.mjs`
+performs the same check over `acceptance/required-capabilities.json` before
+completion is accepted.
+
+A required suite's outcome is then compared with its declared list. A declared
+identifier the fixture no longer contains is reported as a failed case with the
+detail `required case is missing from the fixture`, and a fixture case the
+required file does not declare is reported as a failed case with the detail
+`case is not declared in the required-capabilities file` (its runner detail
+follows after a separator when it had one). Either fails the suite and its
+capability through the ordinary status aggregation. A runner that pins its own
+case set also refuses the lost case; its refusal is kept after the harness's
+detail, so the report never depends on the runner noticing the loss. A required
+suite whose fixtures hold no cases at all stays `unimplemented`, and a suite the
+required file does not list is not checked.
 
 ## Backend adapter descriptor
 
@@ -75,16 +117,24 @@ condition.
 
 ## Boundaries
 
-These schemas do not download external datasets, call a reader, or claim an
-evaluation result. They do not make an unavailable adapter pass. LongMemEval and
-LongMemEval-V2 adapters remain optional and must carry pinned revisions,
-preprocessing, and data-use constraints when they are implemented.
+These schemas do not download external datasets, call an external model, or
+claim an evaluation result. They do not make an unavailable adapter pass.
+LongMemEval and LongMemEval-V2 adapters remain optional and must carry pinned
+revisions, preprocessing, and data-use constraints when they are implemented.
+
+What does execute is in this repository: the `executed-history-*` and
+`executed-baseline-*` cases commit a synthetic history into a scratch workspace
+through the production store and memory APIs, run production recall in-process,
+and answer with the deterministic reader described below. The remaining
+`scorer-self-test-*` and `comparator-self-test-*` cases stay self-tests: they
+score and compare fixture-authored values and therefore exercise the scorer,
+the comparator and the reporting logic, never a reader.
 
 ## Synthetic histories
 
 `mneme.synthetic-history` version `1` binds stable event IDs to exact source
-bytes, recorded/valid time bounds, a scope, and expected evidence. Two authored
-fixtures live under `fixtures/evaluation/histories/`:
+bytes, recorded/valid time bounds, a scope, and expected evidence. Three
+authored fixtures live under `fixtures/evaluation/histories/`:
 
 - `project-history.json` (scope `project:cedar`) has two events, a known
   SQLite claim with an exact quoted span, an explicit `unknown` owner label, and
@@ -92,6 +142,17 @@ fixtures live under `fixtures/evaluation/histories/`:
 - `cross-scope-history.json` (scope `project:birch`) intentionally contains the
   same source shape in a different scope; scope isolation must not be inferred
   from content equality.
+- `executed-history.json` (scope `project:cedar`) carries `questions`: two
+  answerable claims with exact spans, one unknown question whose value appears
+  in no event, one unscored question, and a distractor event. Only this history
+  is written to be run by the executed evaluation.
+
+A `questions` entry names the expected claim it is scored against, the subject
+label and predicate the memory records for it, the query production recall
+receives, and the exact value pattern the reader accepts from a context item.
+It never carries the answer. A question must reference a declared claim; ids
+are unique and a missing or blank subject, predicate, query or pattern is
+rejected by the loader.
 
 Event bytes are base64-encoded and checked against a `sha256:` digest. Spans are
 inclusive byte offsets and quotes must match the exact retained bytes. Loading
@@ -140,6 +201,82 @@ Citation spans are inclusive and quotes must equal the exact event bytes.
 Fixture case IDs, history IDs, and claim IDs are stable; expected unknown or
 unscored labels are never converted into passes.
 
+These `scorer-self-test-*` cases keep their role: they score fixture-authored
+stage outputs, so they examine the scorer's attribution, the citation checks and
+the context cap, not a system under test.
+
+## Executed evaluation runs
+
+An `executed-history-*` case declares what to run rather than what to score:
+`historyFile`, optional `scope`, the `modes` to exercise, the request `limits`
+(`maxItems`, `maxContextBytes`, `maxQuoteBytes`, `maxTimeMs`) and authored
+`expectation` counts. `mneme_eval::execution::run` then:
+
+1. loads and validates the history and computes `sha256:` digests of the history
+   file bytes and of the ordered event identities and source digests;
+2. creates a scratch workspace and commits the history through the production
+   store and memory builders **under the history's own scope**: one entity per
+   question subject, one source revision per event with its exact bytes, one
+   evidence record per authored evidence span pinned to that source revision, a
+   proposed claim per answerable known claim, and — in a second batch — an
+   accepting decision per claim with the accepted revision. A case's optional
+   `scope` overrides only the scope the recall requests ask for (with that scope
+   as its whole `mneme_memory::Access`), never the commit scope, so a request
+   outside it must see nothing;
+3. asks production recall (`mneme_recall::Service`) every history question in
+   each declared mode, with the fixture limits: `lexical` (`Lexical`), `vector`
+   (the local character-trigram projection) and `lexical-structured`
+   (`Lexical` plus a `Structured` Datalog projection whose rule selects the
+   question's predicate from the assertion extent);
+4. hands the returned candidates to the deterministic reader, scores the answer
+   with `interpretation::evaluate_measured`, and repeats the reader on the
+   authored evidence as an oracle replay;
+5. builds a run manifest per mode and compares the measured counts with the
+   fixture expectation, naming the observed and the expected value on failure.
+
+Everything is measured: context bytes come from the recall response's own
+budget accounting, elapsed milliseconds from the suites' single measurement
+boundary, counts from the scored records, and the manifest's fixture digest,
+history digest, workspace revision and eligibility generation from the run
+itself. The suite fails if production recall is not called, because the
+authored correct-answer counts cannot then be reached.
+
+Scored questions are the known and unknown labels; unscored labels stay
+unscored. A known label is correct only when the reader's value matches and its
+citation covers the authored evidence span with exact bytes. An unknown label is
+correct only when the reader answers unknown with no citation — an empty
+retrieved context is not a pass by itself. Per question the report states the
+verdict: `correct`, `retrieval-miss` (the oracle replay succeeds, the retrieval
+run does not), `reading-failure` (both fail) or `unscored`.
+
+### Reader identity
+
+The reader is `mneme_eval::reader`: identity `mneme-exact-pattern-reader`,
+revision `1`, temperature `0`, and an instructions digest computed from its
+documented rules. It receives one question and the retrieved candidates with
+their attribution — never a label, value or citation — and applies three rules
+in order:
+
+1. the best-ranked claim candidate about the asked subject and predicate whose
+   lifecycle is `accepted`, whose stance is `affirm` and whose text contains the
+   question's exact value pattern; the answer is that pattern, cited at the
+   claim's first attributed evidence span;
+2. otherwise the best-ranked source excerpt whose exact text contains the
+   pattern; the answer is the pattern, cited at the pattern's own span inside
+   the excerpt. A candidate whose text is not exactly the bytes of its span is
+   refused rather than cited;
+3. otherwise an explicit unknown with no value and no citation.
+
+### Oracle replay
+
+`oracleAnswer` in a fixture-authored case is still a hand-written value. An
+executed case has no oracle answer: the same reader is run again with the
+history's authored evidence as its whole context (`interpretation::oracle_evidence`)
+and its real answer, with real citations, is the oracle answer. Oracle accuracy
+is reported over answerable known questions — known labels that declare at least
+one evidence span — and is a property of the reader and the labels, not of the
+retrieval mode.
+
 ## Task continuation cases
 
 `evaluation/continuation` scores checkpoints and simulated interruptions without
@@ -159,7 +296,7 @@ postcondition overrides a claimed success and names the failing path.
 
 ## Baseline, ablation, and external-adapter contracts
 
-`mneme-eval::baselines` compares deterministic observations only after its
+`mneme_eval::comparisons` compares deterministic observations only after its
 condition key matches: reader identity/revision/instructions/context budget/
 temperature, task-input digest, authorized-corpus digest, context builder,
 tokenizer, scoring protocol, permitted-tool set, split, seed, and time bound.
@@ -180,6 +317,27 @@ each expected family. An unavailable adapter contributes a skip-like reason,
 an unlicensed adapter an unimplemented-like reason, and an absent family
 `baseline not configured`; no missing baseline can be counted as a win.
 
+The `executed-baseline-*` case supplies measured runs rather than authored
+metrics. `mneme_eval::execution` produces one `BaselineRun` per executed mode:
+`lexical` maps to `lexical-raw-episode`, `vector` to `vector`, and
+`lexical-structured` to `structured-plus-search`. `cases` is the number of
+scored questions, `correct` the number whose reading stage passed,
+`contextBytes` the text bytes the recall responses report spending over the
+scored questions, and `elapsedMs` the wall time of the whole mode, measured
+through the suites' single measurement boundary. Run manifests carry the
+scratch workspace revision and eligibility generation, the fixture-manifest
+digest, the reader identity/revision/instructions digest, the recall index
+versions and the mode's declared limits; no placeholder identity is accepted.
+The reader/backend context budget is declared as the run bound (per-question
+limit times question count), which the comparator checks the measured total
+against. The resulting `BaselineComparison` is attached to the suite outcome
+and serialized into the report, so a comparison that was performed is never
+dropped.
+
+The `comparator-self-test-*` cases keep their role: their run metrics are
+fixture-authored, so they examine grouping, missing-baseline reporting and
+refusals, not a backend.
+
 `mneme.external-benchmark-adapter` version `1` declares LongMemEval or
 LongMemEval-V2 with pinned dataset and harness revisions, preprocessing, at
 least one data-use constraint, and availability. Availability `available` only
@@ -190,7 +348,14 @@ external data, invoke online models, or make a benchmark claim.
 ## Report observations
 
 `mneme.evaluation-report` version `1` retains capabilities, suites, per-case
-failures, reasons, totals, and `satisfied`. It also carries:
+failures, reasons, totals, and `satisfied`. A report also binds the run to its
+inputs: `fixture_manifest_digest` (`sha256:<64 hex>` of the fixture manifest),
+`fixture_files` (every fixture file with its digest), `required_manifest_digest`
+(the required-capability manifest), `binary_version` (the harness that produced
+the report), and, when the build recorded one, `source_revision`. A report
+written to a path is written atomically, and a run removes the previous report
+before it starts, so an aborted run cannot leave an older satisfying report in
+place. It also carries:
 
 - `correctness_gates` — one gate per capability plus `budget:<name>` gates;
 - `quality_metrics` — named value/unit/sample observations;
@@ -198,6 +363,10 @@ failures, reasons, totals, and `satisfied`. It also carries:
   failed budget gate, an explicit reason, and forces `satisfied = false`;
 - `latency` — sample count, total/min/max milliseconds, and p50/p95 only when at
   least two samples exist. One sample is never presented as a distribution.
+- `comparisons` — every measured `BaselineComparison` the suites attached. The
+  human rendering prints each group, its available scores (label, score,
+  correct/cases, context bytes, elapsed milliseconds) and every explicitly
+  missing family with its reason.
 
 `Report::render_human` prints gates, non-passing cases with details, quality
 metrics, budgets, latency, totals, and either `result: satisfied` or

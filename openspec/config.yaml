@@ -1,16 +1,26 @@
 schema: spec-driven
 context: |
   Mneme is a new OnixResearch project for a local knowledge workspace and durable
-  external agent memory. Implemented in Rust: the versioned Preserves record
-  contract, the
-  SQLite/immutable-blob workspace coordinator with CAS/idempotency/publication/
-  recovery, attributed evidence/belief policy with decisions and bounded
-  explanations, scoped retention barriers with resumable managed cleanup, and
-  source-first AsciiDoc document import/binding/preview with anchored evidence,
-  plus the staged evaluation-harness scaffold. Retrieval, reasoning, API, MCP,
-  UI, and full evaluation capabilities remain active and unimplemented; strict
-  acceptance fails while their required suites are absent. There are no
-  benchmark results.
+  external agent memory. Implemented in Rust as fourteen crates: the versioned
+  Preserves record contract, the SQLite/immutable-blob workspace coordinator
+  with CAS, request-fingerprinted idempotency, publication, recovery and a
+  workspace lock, attributed evidence/belief policy with decisions and bounded
+  explanations, scoped retention barriers with resumable managed cleanup and
+  ledger export/restore, source-first AsciiDoc import/binding/preview with
+  anchored evidence, Datalog projections, hybrid lexical/structured/vector
+  recall, evidence-linked consolidation proposals, an optional bounded Prolog
+  adapter, the local agent API and stdio MCP, the native Rats/Iced desktop
+  shell, and the evaluation harness that executes the system under test. Strict acceptance runs every
+  registered suite against acceptance/required-capabilities.json and requires
+  every required product capability to pass; the evaluation suites are
+  correctness fixtures and measured runs, not benchmark results.
+  docs/plan.json lists twenty changes: sixteen product capabilities and four
+  tooling capabilities. All twenty are implemented with archived baselines,
+  and there is no active change.
+  crates/mneme-kernel is the pure decision core: shells take admission,
+  publish, purge, cleanup, restore, isolation, claim, completeness, budget,
+  extent, digest and text decisions from it, and proofs/kernel holds its
+  Charon/Aeneas Lean translation with the theorems checked by `just proofs`.
   Read README.md, docs/architecture.md, docs/roadmap.md, and AGENTS.md.
   Read docs/implementation-decisions.md and docs/implementation-coverage.md
   before changing implemented behavior.
@@ -18,7 +28,7 @@ context: |
   UI foundation: brittonr/rats Ratcore and native iced-widgets; read
   docs/rats-integration.md for the exact revision and authority contract.
   Node is development tooling only; do not add a JavaScript product runtime.
-  Planned core: Preserves typed records, source-first AsciiDoc, a transactional
+  Core model: Preserves typed records, source-first AsciiDoc, a transactional
   workspace manifest, Rust Datalog projections, optional bounded Prolog reasoning.
   Lion is a semantics/editor reference; its JavaScript runtime is not a dependency.
   Use flake.nix and rust-toolchain.toml for the pinned development/build toolchain.

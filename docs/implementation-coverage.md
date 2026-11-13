@@ -1,10 +1,13 @@
 # Implementation coverage
 
-Status: 2026-11-11. Coverage is recorded capability by capability. A row names
+Status: 2026-11-12. Coverage is recorded capability by capability. A row names
 the requirement or scenario, the implementation that owns it, and executable
-evidence with its current result. "Not implemented" is a real result: the
-acceptance harness reports those capabilities as unimplemented and strict
-acceptance fails. This file is not a completion claim.
+evidence with its current result. Module and test names are the ones in the tree
+at this commit. `limitation` means the behavior is narrower than the requirement
+or the cited instrument does not force the condition; a row may also say
+`passed with documented limits`. This file is a coverage record, not a benchmark
+or a completion claim; the open items are listed in
+[Incomplete capabilities](#incomplete-capabilities).
 
 ## Typed records (`add-preserves-record-model`)
 
@@ -12,73 +15,76 @@ Archived 2026-11-10 as
 `openspec/changes/archive/2026-11-10-add-preserves-record-model`; the
 implemented baseline is [`openspec/specs/typed-records/spec.md`](../openspec/specs/typed-records/spec.md).
 Implemented in `crates/mneme-core` (envelope, schema, value, binary,
-tagged_json, ids, time, scope, reference, digest, adapter, editing, migration)
-with evaluation suites in `crates/mneme-eval` and CLI paths in
-`crates/mneme-cli`.
+ids, time, scope, reference, digest, adapter, editing and migration). The module
+files are `wire` (envelopes), `fields` (schemas and kinds), `typed` (values),
+`binary`, `transport` (tagged JSON), `ids`, `clock` (time), `tenancy` (scope),
+`pointer` (references), `hashing` (digests), `projection` (adapter capability),
+`editing` and `upgrade` (migration). Evaluation suites live in
+`crates/mneme-eval` and CLI paths in `crates/mneme-cli`.
 
 ### Requirement: Versioned durable record envelopes
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Every durable record names schema version, kind, record ID, immutable revision, scope, and typed payload; unsupported interpretations are refused; storage does not promote lifecycle | `envelope::RecordEnvelope`, `schema::SchemaRegistry`, `schema::RecordKind` | `envelope::tests::valid_batch_resolves_references_and_keeps_proposed_lifecycle`; evaluation `typed-records/schema` case `complete-batch-keeps-assertion-proposed` | passed |
-| Scenario: proposed record is stored without becoming accepted belief | `envelope::RecordEnvelope::assertion_lifecycle`; validation is pure | `envelope::tests::accepted_lifecycle_is_preserved_but_never_inferred`; `fixtures::tests::proposed_and_accepted_differ_only_in_explicit_lifecycle_and_lineage`; CLI `record digest` test asserts `lifecycle: proposed` | passed |
-| Scenario: unknown schema version is encountered | `envelope::validate_record` (schema-version lookup) | `envelope::tests::unknown_schema_version_is_refused_at_the_version_field`; evaluation `unsupported-schema-version-is-field-addressed`; CLI test checks `$[0].schema-version` and exit 2 | passed |
-| Unknown record kinds are field-addressed | `schema::RecordKind::from_value` | `envelope::tests::unknown_kind_is_refused_at_the_kind_field`; evaluation `unknown-record-kind-is-field-addressed` | passed |
+| Every durable record names schema version, kind, record ID, immutable revision, scope, and typed payload; unsupported interpretations are refused; storage does not promote lifecycle | `wire::RecordEnvelope`, `fields::SchemaRegistry`, `fields::RecordKind` | `wire::tests::valid_batch_resolves_references_and_keeps_proposed_lifecycle`; evaluation `typed-records/schema` case `complete-batch-keeps-assertion-proposed` | passed |
+| Scenario: proposed record is stored without becoming accepted belief | `wire::RecordEnvelope::assertion_lifecycle`; validation is pure | `wire::tests::accepted_lifecycle_is_preserved_but_never_inferred`; `fixtures::tests::proposed_and_accepted_differ_only_in_explicit_lifecycle_and_lineage`; CLI `record digest` test asserts `lifecycle: proposed` | passed |
+| Scenario: unknown schema version is encountered | `wire::validate_record` (schema-version lookup) | `wire::tests::unknown_schema_version_is_refused_at_the_version_field`; evaluation `unsupported-schema-version-is-field-addressed`; CLI test checks `$[0].schema-version` and exit 2 | passed |
+| Unknown record kinds are field-addressed | `fields::RecordKind::from_value` | `wire::tests::unknown_kind_is_refused_at_the_kind_field`; evaluation `unknown-record-kind-is-field-addressed` | passed |
 
 ### Requirement: Stable identity and explicit references
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Record IDs are independent of path, name, and content; references name target, kind and optional revision | `ids`; `reference::Reference`, `SnapshotIndex` | `ids::tests::identifier_roundtrips_through_preserves`; `reference::tests::all_reference_forms_roundtrip`; digest scenario below | passed |
-| Local unresolved or mismatched references fail unless the schema permits a typed state | `schema::validate_field`; `reference::Reference::validate` | `reference::tests::local_reference_requires_a_present_target_of_the_declared_kind`; evaluation `unresolved-local-reference-is-rejected`, `reference-kind-mismatch-is-rejected` | passed |
-| Scenario: document move preserves identity | `reference`; workspace fixture scenario | `tests/scenarios.rs::document_move_preserves_identity_and_incoming_references`; evaluation `rename-preserves-identity-and-incoming-references`, `equal-content-records-remain-distinct` | passed |
+| Record IDs are independent of path, name, and content; references name target, kind and optional revision | `ids`; `pointer::Reference`, `SnapshotIndex` | `ids::tests::identifier_roundtrips_through_preserves`; `pointer::tests::all_reference_forms_roundtrip`; digest scenario below | passed |
+| Local unresolved or mismatched references fail unless the schema permits a typed state | `fields::validate_field`; `pointer::Reference::validate` | `pointer::tests::local_reference_requires_a_present_target_of_the_declared_kind`; evaluation `unresolved-local-reference-is-rejected`, `reference-kind-mismatch-is-rejected` | passed |
+| Scenario: document move preserves identity | `pointer`; workspace fixture scenario | `tests/scenarios.rs::document_move_preserves_identity_and_incoming_references`; evaluation `rename-preserves-identity-and-incoming-references`, `equal-content-records-remain-distinct` | passed |
 
 ### Requirement: Typed value fidelity
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Preserves kinds and equality distinctions survive parsing and serialization; no coercion or truncation | `value::Value` total order; `binary`; `tagged_json` | `value::tests::*`; `binary::tests::roundtrips_every_kind`; `tagged_json::tests::rich_values_survive_the_json_boundary`; evaluation `typed-records/transport` | passed |
-| Durable records exclude live embedded objects | `envelope::RecordEnvelope::from_value` | `envelope::tests::embedded_values_are_refused_in_durable_records` | passed |
-| Scenario: an adapter cannot represent a large integer | `adapter::project_value`, `AdapterCapabilities` | `adapter::tests::large_integers_fail_explicitly_without_coercion`; `adapter::tests::unsupported_kinds_fail_without_partial_output` | passed |
+| Preserves kinds and equality distinctions survive parsing and serialization; no coercion or truncation | `typed::Value` total order; `binary`; `transport` | `typed::tests::*`; `binary::tests::roundtrips_every_kind`; `transport::tests::rich_values_survive_the_json_boundary`; evaluation `typed-records/transport` | passed |
+| Durable records exclude live embedded objects | `wire::RecordEnvelope::from_value` | `wire::tests::embedded_values_are_refused_in_durable_records` | passed |
+| Scenario: an adapter cannot represent a large integer | `projection::project_value`, `AdapterCapabilities` | `projection::tests::large_integers_fail_explicitly_without_coercion`; `projection::tests::unsupported_kinds_fail_without_partial_output` | passed |
 
 ### Requirement: Authoritative metadata is ordinary data
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Identity, provenance, lifecycle, scope, and references are ordinary payload/envelope fields, never annotations | `envelope`; annotation-free `binary` profile | `binary::tests::skips_annotations`; evaluation `typed-records/schema` lifecycle check | passed |
+| Identity, provenance, lifecycle, scope, and references are ordinary payload/envelope fields, never annotations | `wire`; annotation-free `binary` profile | `binary::tests::skips_annotations`; evaluation `typed-records/schema` lifecycle check | passed |
 | Scenario: annotation stripping leaves semantics unchanged | `binary::decode` skips annotation representations; encoder omits them | `tests/scenarios.rs::annotation_omitting_codec_preserves_authoritative_fields` compares decoded value, lifecycle, identity and full digest | passed |
 
 ### Requirement: Canonical content identity
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Digests name algorithm, encoding profile and boundary; canonical encoding is order-independent; raw source bytes hash separately | `digest::ContentDigest`; `binary::encode` | `digest::tests::*`; `tests/scenarios.rs::raw_source_digest_is_separate_from_semantic_payload_digest` | passed |
-| Scenario: equivalent unordered collections have equal digests | `binary::encode` canonical ordering | `digest::tests::equivalent_unordered_collections_have_equal_digests`; evaluation `collection-order-does-not-change-full-digest` | passed |
-| Scenario: authoritative provenance changes | `ContentDigest::of_full_record` / `of_payload` | `envelope::tests::full_record_digest_covers_identity_and_provenance`; `envelope::tests::provenance_changes_alter_the_digest_while_the_claim_text_stays_equal`; evaluation `equal-payloads-do-not-merge-identities` | passed |
+| Digests name algorithm, encoding profile and boundary; canonical encoding is order-independent; raw source bytes hash separately | `hashing::ContentDigest`; `binary::encode` | `hashing::tests::*`; `tests/scenarios.rs::raw_source_digest_is_separate_from_semantic_payload_digest` | passed |
+| Scenario: equivalent unordered collections have equal digests | `binary::encode` canonical ordering | `hashing::tests::equivalent_unordered_collections_have_equal_digests`; evaluation `collection-order-does-not-change-full-digest` | passed |
+| Scenario: authoritative provenance changes | `ContentDigest::of_full_record` / `of_payload` | `wire::tests::full_record_digest_covers_identity_and_provenance`; `wire::tests::provenance_changes_alter_the_digest_while_the_claim_text_stays_equal`; evaluation `equal-payloads-do-not-merge-identities` | passed |
 
 ### Requirement: Explicit lossless JSON interchange
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Versioned, type-tagged JSON roundtrips symbols, strings, large integers, exact floats, bytes, records, sets and non-string dictionary keys; malformed or unsupported payloads fail before mutation | `tagged_json`; `cli transport` | `tagged_json::tests::rich_values_survive_the_json_boundary`; evaluation `typed-records/transport`; CLI `transport_encode_decode_and_check_roundtrip` | passed |
-| Scenario: rich values cross a JSON-only boundary | `tagged_json::encode_document` / `decode_document` | `tagged_json::tests::user_data_cannot_impersonate_codec_control_members`; transport reject cases (`invalid-integer-text`, `invalid-base64`, `unsupported-value-kind`, unversioned document) | passed |
+| Versioned, type-tagged JSON roundtrips symbols, strings, large integers, exact floats, bytes, records, sets and non-string dictionary keys; malformed or unsupported payloads fail before mutation | `transport`; `cli transport` | `transport::tests::rich_values_survive_the_json_boundary`; evaluation `typed-records/transport`; CLI `transport_encode_decode_and_check_roundtrip` | passed |
+| Scenario: rich values cross a JSON-only boundary | `transport::encode_document` / `decode_document` | `transport::tests::user_data_cannot_impersonate_codec_control_members`; transport reject cases (`invalid-integer-text`, `invalid-base64`, `unsupported-value-kind`, unversioned document) | passed |
 
 ### Requirement: Safe schema evolution
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Declared compatible unknown fields are retained; an editor that cannot preserve one refuses instead of discarding | `schema::ExtensionPolicy::Retain`; `editing::EditorView` | `envelope::tests::extension_fields_are_retained_by_version_one`; `editing::tests::older_editor_refuses_to_drop_an_extension`, `editing::tests::editor_that_preserves_the_extension_roundtrips_it`; evaluation `retained-extension-is-preserved`, `older-editor-refuses-to-drop-extension` | passed |
-| Migrations are explicit, versioned, validated and lineage-preserving; failure leaves the source readable | `migration::Migration`; `schema::RecordSchema::synthetic_v2` (fixtures only) | `migration::tests::successful_migration_records_lineage_and_leaves_source_intact`, `migration::tests::failing_transformation_leaves_source_and_reports_identity`, `migration::tests::target_validation_failure_commits_nothing`; evaluation `migration-records-lineage-and-preserves-lifecycle`, `migration-missing-target-field-commits-nothing`, `migration-to-unregistered-version-is-refused` | passed |
+| Declared compatible unknown fields are retained; an editor that cannot preserve one refuses instead of discarding | `fields::ExtensionPolicy::Retain`; `editing::EditorView` | `wire::tests::extension_fields_are_retained_by_version_one`; `editing::tests::older_editor_refuses_to_drop_an_extension`, `editing::tests::editor_that_preserves_the_extension_roundtrips_it`; evaluation `retained-extension-is-preserved`, `older-editor-refuses-to-drop-extension` | passed |
+| Migrations are explicit, versioned, validated and lineage-preserving; failure leaves the source readable | `upgrade::Migration`; `fields::RecordSchema::synthetic_v2` (fixtures only) | `upgrade::tests::successful_migration_records_lineage_and_leaves_source_intact`, `upgrade::tests::failing_transformation_leaves_source_and_reports_identity`, `upgrade::tests::target_validation_failure_commits_nothing`; evaluation `migration-records-lineage-and-preserves-lifecycle`, `migration-missing-target-field-commits-nothing`, `migration-to-unregistered-version-is-refused` | passed |
 | Shared codec/domain fixtures separate proposed from accepted assertions without fabricating runtime modules | `mneme_core::fixtures` | `fixtures::tests::fixture_batch_validates_and_keeps_the_assertion_proposed`, `fixtures::tests::proposed_and_accepted_differ_only_in_explicit_lifecycle_and_lineage`, `fixtures::tests::synthetic_migration_fixture_produces_a_valid_version_two_record` | passed |
 
 ### Requirement: Explicit temporal and scope primitives
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Valid and recorded time are distinct; unknown/open bounds remain explicit; invalid intervals are rejected; a scope alone is not authorization | `time::ValidTime`, `RecordedTime`; `scope::ScopeId` | `time::tests::valid_time_states_remain_distinct`, `time::tests::recorded_time_keeps_wall_clock_and_order_separate`, `time::tests::invalid_interval_is_rejected_at_its_field_path`; `scope::tests::*`; `tests/scenarios.rs::future_valid_time_remains_distinct_from_unknown` | passed |
-| Scenario: unknown validity is retained | `ValidTime::Unknown` | `time::tests::parses_and_formats_rfc3339`; evaluation `unknown-validity-is-not-the-epoch`, `unknown-and-always-valid-remain-distinct` | passed |
+| Valid and recorded time are distinct; unknown/open bounds remain explicit; invalid intervals are rejected; a scope alone is not authorization | `clock::ValidTime`, `RecordedTime`; `tenancy::ScopeId` | `clock::tests::valid_time_states_remain_distinct`, `clock::tests::recorded_time_keeps_wall_and_order_separate`, `clock::tests::invalid_interval_is_rejected_at_its_field_path`; `tenancy::tests::*`; `tests/scenarios.rs::future_valid_time_remains_distinct_from_unknown` | passed |
+| Scenario: unknown validity is retained | `ValidTime::Unknown` | `clock::tests::parses_and_formats_rfc3339`; evaluation `unknown-validity-is-not-the-epoch`, `unknown-and-always-valid-remain-distinct` | passed |
 | Scenario: invalid temporal interval is rejected | `ValidTime::validate` | evaluation `inverted-valid-time-is-rejected`, `inverted-validity-is-field-addressed` | passed |
-| Scope does not grant access | `scope` documentation and type boundary; no read API exists yet | No authorization read path exists to exercise; the observable check activates with the recall/API capability. Recorded as an open obligation, not a pass. | not yet exercisable |
+| Scope does not grant access | `tenancy` type boundary; `mneme_api` session allowlist; `mneme_memory::Access` in views | `crates/mneme-api/tests/api.rs::scope_is_authorized_before_content_or_receipt_lookup` sends a cross-scope recall, explain, resume, forget and proposal inspection through the service and requires `denied` with no context and no revision change; `crates/mneme-memory` view tests cover `Access` filtering | passed for the API session and memory views; the eval suites' cross-scope case exercises only a record write |
 
 ## Workspace transactions (`add-canonical-workspace`)
 
@@ -95,6 +101,8 @@ suites in `crates/mneme-eval` and `mneme workspace` CLI commands.
 | --- | --- | --- | --- |
 | A revision identifies record revisions, source bindings, payload hashes, becomes visible only when required blobs exist, and reads resolve from one pinned revision | `workspace::Manifest`, `Workspace::commit`, `Workspace::load_snapshot` | `tests/workspace.rs::commit_advances_one_revision_and_reads_a_complete_snapshot`, `missing_or_corrupt_record_blob_is_an_explicit_integrity_failure`, `historical_snapshot_is_pinned_while_a_new_revision_commits`; evaluation `workspace/commit` | passed |
 | Scenario: reader remains consistent during a commit | `snapshot_at` loads one manifest and verifies its blobs | `historical_snapshot_is_pinned_while_a_new_revision_commits`; evaluation `projection-boundaries-are-explicit` | passed |
+| A process shares verified record and source facts across handles, bound to the workspace genesis revision | `mneme_store::SharedRecordCache`, `Workspace::open_with_cache`; a fact is served only while the blob identity (length, modification time, device, inode) matches | `a_shared_cache_serves_a_second_handle_without_a_content_read`, `a_shared_cache_detects_a_removed_and_a_rewritten_record_blob`, `a_shared_cache_refuses_a_second_workspace`, `a_forget_through_one_handle_stops_the_other_serving_a_shared_fact`, `a_verified_source_is_served_from_its_identity_without_a_content_read` | passed |
+| A snapshot or pinned-view load reads its history and revision data with set-based statements, one transaction per lookup, instead of one query per record | `Workspace::record_histories`, `Workspace::revision_sequences_for`, `Workspace::revision_at_sequence`, `mneme_memory::view_context` | `record_histories_matches_record_revisions_for_every_snapshot_record`, `record_histories_serves_verified_blobs_without_a_content_read`, `revision_sequences_for_reads_only_the_named_revisions`, `revision_at_sequence_answers_every_committed_sequence`, `read_side_view_context_reads_only_the_history_and_revisions_a_view_uses` | passed |
 
 ### Requirement: Serialized conditional mutation
 
@@ -115,16 +123,16 @@ suites in `crates/mneme-eval` and `mneme workspace` CLI commands.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Blobs are durably staged; commitment and publication are separate observable states; recovery distinguishes pre-commit staging from post-commit intents | `blob::stage`, publication intent table, `Workspace::publish_pending`, `Workspace::recover` | `fault_before_commit_leaves_the_previous_revision_and_recovery_cleans_orphans`, `fault_after_commit_leaves_a_pending_publication_for_recovery`, `fault_before_file_replace_leaves_the_intent_pending_and_no_file`, `fault_after_file_replace_recovers_without_rewriting`; evaluation `workspace/recovery` | passed |
-| Scenario: crash before manifest commitment | no revision visible; staging cleaned | fault-before-commit test; evaluation `crash-before-commit-keeps-prior-revision` | passed |
-| Scenario: crash after commitment before file publication | committed revision queryable; recovery publishes | fault-after-commit test; evaluation `crash-after-commit-resumes-publication` | passed |
+| Blobs are durably staged; commitment and publication are separate observable states; recovery distinguishes pre-commit staging from post-commit intents | `payload::stage`, publication intent table, `Workspace::publish_pending`, `Workspace::recover` | `fault_before_commit_leaves_the_previous_revision_and_recovery_cleans_orphans`, `fault_after_commit_leaves_a_pending_publication_for_recovery`, `fault_before_file_replace_leaves_the_intent_pending_and_no_file`, `fault_after_file_replace_recovers_without_rewriting`; evaluation `workspace/recovery` | passed |
+| Scenario: crash before manifest commitment | no revision visible; staging cleaned | `fault_before_commit_leaves_the_previous_revision_and_recovery_cleans_orphans`; evaluation `crash-before-commit-keeps-prior-revision` | passed |
+| Scenario: crash after commitment before file publication | committed revision queryable; recovery publishes | `fault_after_commit_leaves_a_pending_publication_for_recovery`; evaluation `crash-after-commit-resumes-publication` | passed |
 
 ### Requirement: External edits cannot be silently overwritten
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Publication verifies the expected previous file digest; divergence preserves bytes and committed payload; invalid import candidates leave the prior snapshot | `blob::publish_working_file`, `publish_intent`, `CommitCommand.import_candidates` | `external_edit_during_pending_publication_is_preserved_and_reported`, `external_import_candidate_must_match_existing_bytes_and_bindings`, `malformed_import_candidate_is_refused_and_keeps_the_prior_snapshot`; evaluation `workspace/publication` | passed |
-| Scenario: user edits while publication is pending | expected digest mismatch → `Diverged` | external-edit test; evaluation `external-edit-during-publication-diverges` | passed |
+| Publication verifies the expected previous file digest; divergence preserves bytes and committed payload; invalid import candidates leave the prior snapshot | `payload::publish_working_file`, `publish_intent`, `CommitCommand.import_candidates`; a quarantine rename decides with `mneme_kernel::publish` and installs with a hard link | `external_edit_during_pending_publication_is_preserved_and_reported`, `external_import_candidate_must_match_existing_bytes_and_bindings`, `malformed_import_candidate_is_refused_and_keeps_the_prior_snapshot`; evaluation `workspace/publication` | passed |
+| Scenario: user edits while publication is pending | expected digest mismatch → `Diverged` | `external_edit_during_pending_publication_is_preserved_and_reported`; evaluation `external-edit-during-publication-diverges` | passed |
 | Scenario: external import candidate is invalid | candidate must match current bytes, record digest/length, and entity binding | `malformed_import_candidate_is_refused_and_keeps_the_prior_snapshot`, `external_import_candidate_must_match_existing_bytes_and_bindings` | passed |
 
 ### Requirement: Structured metadata has one authority
@@ -140,7 +148,7 @@ suites in `crates/mneme-eval` and `mneme workspace` CLI commands.
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Projections declare revision, schema/rule/index versions, scope, and generation; consumers reject incompatible projections; canonical reads need no index | `ProjectionRegistration`, `ProjectionResolution` | `projections_are_revision_scope_and_generation_fenced`; evaluation `projection-boundaries-are-explicit` | passed |
-| Scenario: available index is behind the requested revision | explicit `Behind` resolution | projection test; evaluation `projection-boundaries-are-explicit` | passed |
+| Scenario: available index is behind the requested revision | explicit `Behind` resolution | `projections_are_revision_scope_and_generation_fenced`; evaluation `projection-boundaries-are-explicit` | passed |
 
 ### Requirement: Current eligibility applies to pinned snapshots
 
@@ -153,8 +161,8 @@ suites in `crates/mneme-eval` and `mneme workspace` CLI commands.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Missing or hash-invalid required blobs cause an explicit integrity failure, never empty content | `blob::read`, `Workspace::load_snapshot`, `Workspace::recover` | `missing_or_corrupt_record_blob_is_an_explicit_integrity_failure`, `corrupt_blob_content_is_an_explicit_integrity_failure` | passed |
-| Scenario: a committed source blob is corrupted | integrity failure before success | corrupt-blob test | passed |
+| Missing or hash-invalid required blobs cause an explicit integrity failure, never empty content | `payload::read`, `Workspace::load_snapshot`, `Workspace::recover` | `missing_or_corrupt_record_blob_is_an_explicit_integrity_failure`, `corrupt_blob_content_is_an_explicit_integrity_failure` | passed |
+| Scenario: a committed source blob is corrupted | integrity failure before success | `corrupt_blob_content_is_an_explicit_integrity_failure` | passed |
 
 ## Evidence memory (`add-evidence-memory`)
 
@@ -175,8 +183,8 @@ and replay suppression; evidence memory does not claim those are implemented.
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Evidence names exact source revision, origin, scope, and span/selector; spans validate; unavailable content is not fabricated | evidence builders, `MemoryView::validate_evidence`, `source_status` | `invalid_span_rejects_the_whole_batch`, `source_change_after_extraction_keeps_the_pinned_citation`; evaluation `evidence/sources` | passed |
-| Scenario: source changes after extraction | pinned revision resolution over retained history | source-change test and evaluation case | passed |
-| Scenario: evidence span is invalid | inclusive span bound check before commit | invalid-span test and evaluation case | passed |
+| Scenario: source changes after extraction | pinned revision resolution over retained history | `source_change_after_extraction_keeps_the_pinned_citation`; evaluation `evidence/sources` case `source-change-keeps-pinned-citation` | passed |
+| Scenario: evidence span is invalid | inclusive span bound check before commit | `invalid_span_rejects_the_whole_batch`; evaluation `evidence/sources` case `out-of-range-span-is-rejected` | passed |
 
 ### Requirement: Assertions preserve origin and epistemic lifecycle
 
@@ -191,13 +199,14 @@ and replay suppression; evidence memory does not claim those are implemented.
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Scope and valid/recorded time qualify claims; unknown/open bounds explicit; hypotheses isolated; current view pins revision/time | `BeliefView`, `current_beliefs`, store recorded time | `future_and_unknown_validity_do_not_answer_the_current_view`, `hypothesis_scope_is_isolated_and_promotion_is_explicit`, retroactive correction test; evaluation `evidence/time` | passed |
-| Scenario: future change learned early / hypothesis useful to planner | valid-time filter and explicit promotion decision | future and hypothesis tests/evaluation | passed |
+| Scenario: future change learned early / hypothesis useful to planner | valid-time filter and explicit promotion decision | `future_and_unknown_validity_do_not_answer_the_current_view`, `hypothesis_scope_is_isolated_and_promotion_is_explicit`; evaluation cases `future-effective-claim-absent-today`, `hypothesis-stays-out-of-project-memory` | passed |
 
 ### Requirement: Disagreement and unknown remain explicit
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Incompatible claims retained; explicit resolution; no accepted absence from partial evidence | `conflicts`, conflict-resolution decisions, completeness check | `conflicts_remain_visible_and_resolution_is_recorded`, `disjoint_validity_does_not_create_a_conflict`, `accepted_absence_requires_an_explicit_completeness_basis`; evaluation conflicts | passed |
+| Conflicts honour the requested instant with the same inclusive-bound rule as beliefs | `View::conflicts`, `mneme memory conflicts --at` | `read_side_conflicts_honour_the_view_instant`; evaluation `evidence/support` case `incompatible-claims-remain-visible` | passed |
 
 ### Requirement: Derivations capture complete alternative supports
 
@@ -209,7 +218,7 @@ and replay suppression; evidence memory does not claim those are implemented.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Ancestry retained; copies do not imply independence; roots identified; cycles rejected | evidence ancestry, `evidence_roots`, `corroboration` | `corroboration_counts_distinct_sources_not_record_copies`, `cyclic_evidence_ancestry_is_rejected`; evaluation corroboration | passed |
+| Ancestry retained; copies do not imply independence; roots identified; cycles rejected; evidence declares roots at its ancestors' roots only and unresolvable ancestry is ineligible and truncates the explanation | evidence ancestry, `evidence_roots`, `corroboration` | `read_side_declared_ancestry_roots_follow_the_ancestors`, `corroboration_counts_distinct_sources_not_record_copies`, `cyclic_evidence_ancestry_is_rejected`; evaluation `evidence/support` case `copied-evidence-shares-one-root` | passed |
 
 ### Requirement: Revision and withdrawal preserve meaning
 
@@ -244,9 +253,9 @@ then runs resumable cleanup.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Expiry, retraction, pruning, and forget have separate selectors, policies, and effects; ambiguous/unauthorized requests fail before mutation | `OperationKind`, `Selector`, `RetentionPolicy`, `validate_request`, `authorize*` | `ambiguous_operation_and_selector_combinations_are_rejected_before_mutation`, `unauthorized_scope_fails_without_mutation_or_detail`; evaluation `retention/pruning`, `retention/retraction` | passed |
+| Expiry, retraction, pruning, and forget have separate selectors, policies, and effects; ambiguous/unauthorized requests fail before mutation | `OperationKind`, `Selector`, `RetentionPolicy`, `validate_request`, `authorize*` | `ambiguous_operation_and_selector_combinations_are_rejected_before_mutation`, `out_of_scope_selector_is_reported_like_an_unknown_target`; evaluation `retention/contracts` case `unauthorized-scope-refused` | passed |
 | Scenario: pruning preserves only policy-permitted memory | `plan_pruning`, unavailable source revision with prior digest | `pruning_keeps_a_permitted_assertion_and_reports_pruned_bytes`, `policy_can_refuse_pruning_when_it_would_hide_required_support`; evaluation pruning case | passed |
-| Scenario: selector exceeds caller scope | scope preflight before impact construction | `unauthorized_scope_fails_without_mutation_or_detail` | passed |
+| Scenario: selector exceeds caller scope | scope preflight before impact construction | `out_of_scope_selector_is_reported_like_an_unknown_target`; evaluation `retention/contracts` case `unauthorized-scope-refused` | passed |
 
 ### Requirement: Atomic current eligibility barrier
 
@@ -259,14 +268,14 @@ then runs resumable cleanup.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Service queries reacquire current generation; pending publication is suppressed at barrier | `Memory::view_at`, `snapshot_at` generation check, transaction `publication_intents` suppression | existing `memory_explanation_rechecks_the_current_eligibility_generation`, `workspace/barriers`; retention barrier test | passed for the current direct path |
-| Scenario: pending file publication contains forgotten content | barrier transaction marks earlier pending intents suppressed | store barrier tests plus retention transaction path; no late publication observed | passed |
+| Service queries reacquire current generation; pending publication is suppressed at barrier | `Memory::view_at`, `snapshot_at` generation check, transaction `publication_intents` suppression | `memory_explanation_rechecks_the_current_eligibility_generation`, `barrier_advance_suppresses_publication_and_pinned_reads`; evaluation `workspace/barriers` | passed for the current direct path |
+| Scenario: pending file publication contains forgotten content | barrier transaction marks earlier pending intents suppressed | `barrier_advance_suppresses_publication_and_pinned_reads`; evaluation `workspace/barriers` case `barrier-suppresses-pending-publication` | passed |
 
 ### Requirement: Dependency-aware support withdrawal
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Withdraw every proof alternative containing a withdrawn premise; retain independent grounded proof; copies/cycles are not independent; retraction asserts no opposite | `dependencies_for_sources`, `independent_evidence_exists`, `dependent_derivations`, `build_assertion_revision` | `support_retraction_keeps_an_independent_proof`, `support_retraction_without_independent_proof_removes_current_belief`, `retraction_records_lifecycle_and_invalidates_dependent_derivation`; evaluation retraction cases | passed |
+| Withdraw every proof alternative containing a withdrawn premise; retain independent grounded proof; copies/cycles are not independent; retraction asserts no opposite | `plan_support_retraction`, `dependencies_for_sources`, `dependent_derivations`, `build_assertion_revision` | `support_retraction_keeps_an_independent_proof`, `support_retraction_without_independent_proof_removes_current_belief`, `retraction_records_lifecycle_and_invalidates_dependent_derivation`; evaluation retraction cases | passed |
 | Scenario: one independent proof survives | suppression overlay excludes withdrawn evidence from grounding/corroboration | `support_retraction_keeps_an_independent_proof` | passed |
 | Scenario: summary repeats the only forgotten evidence | checkpoint reference closure suppression; revised assertions drop forgotten citations | `forget_preserves_an_independent_assertion_without_its_forgotten_citation`, `forgetting_a_source_suppresses_dependent_checkpoint`; evaluation forget/retraction cases | passed |
 
@@ -274,31 +283,31 @@ then runs resumable cleanup.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Inventory each managed location; verify purge/absence; distinguish logical, physical, shared, and unavailable | `retention_locations`, `purge_retention_blob`, `purge_retention_working_file`, `retention_required_digests`, `CleanupSummary` | `pruning_keeps_a_permitted_assertion_and_reports_pruned_bytes`, `pruning_removes_only_an_exact_managed_working_copy`, `external_working_edit_is_preserved_and_reported_unavailable`, `shared_content_address_retains_bytes_and_reports_without_owner_detail`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier`; evaluation forget cases | passed for the registered local stores |
+| Inventory each managed location; verify purge/absence; distinguish logical, physical, shared, and unavailable | `retention_locations`, `purge_retention_blob`, `purge_retention_working_file`, `retention_required_digests`, `Workspace::retention_participants`, `Workspace::unregistered_payload_entries`, `CleanupSummary`; a location counts as absent only after inspection (`mneme_kernel::cleanup`) | `pruning_keeps_a_permitted_assertion_and_reports_pruned_bytes`, `pruning_removes_only_an_exact_managed_working_copy`, `external_working_edit_is_preserved_and_reported_unavailable`, `shared_content_address_retains_bytes_and_reports_without_owner_detail`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier`; evaluation forget cases | passed for the registered stores and participant directories; unregistered top-level entries are reported `unregistered-store`/`Unavailable` |
 | Scenario: managed cache fails to purge | failed location remains terminal-incomplete while barrier stays; retry/resume preserves barrier | `failed_managed_cache_keeps_barrier_and_reports_incomplete_cleanup`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier` | passed |
-| Scenario: backup unavailable to application | inventory report distinguishes unavailable/external from purged | `working-file` and shared-location result paths report unavailable/retained; no backup adapter exists | limitation recorded |
+| Scenario: backup unavailable to application | inventory report distinguishes unavailable/external from purged | `working-file` and shared-location result paths report unavailable/retained; an unregistered top-level directory is inventoried as `unregistered-store`; no backup adapter exists | limitation recorded |
 
 ### Requirement: Shared payload and scope safety
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Count permitted untargeted references before delete; retain shared bytes; no scope escalation or owner disclosure | `retention_required_digests`, `BlobPurgeOutcome::RetainedShared`, safe result locators | `shared_content_address_retains_bytes_and_reports_without_owner_detail`; evaluation shared-blob case | passed |
-| Scenario: two scoped sources share a blob | required-digest set spans unsuppressed records | same shared test | passed |
+| Count permitted untargeted references before delete; retain shared bytes; no scope escalation or owner disclosure | `retention_required_digests`, `BlobPurgeOutcome::RetainedShared`, safe result locators | `shared_content_address_retains_bytes_and_reports_without_owner_detail`; evaluation `retention/forget` case `shared-blob-retained` | passed |
+| Scenario: two scoped sources share a blob | required-digest set spans unsuppressed records | `shared_content_address_retains_bytes_and_reports_without_owner_detail`; evaluation `retention/forget` case `shared-blob-retained` | passed |
 
 ### Requirement: Durable replay and restore suppression
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Minimal suppression ledger; reject forgotten identity/content on new writes; restore applies ledger before reads/publication | `ensure_not_suppressed`, `export_suppression_ledger`, `open_restored`, `apply_restore_suppression_ledger`, `MissingRetentionState` | `forgotten_content_cannot_be_replayed_under_a_new_identity`, `restore_without_current_suppression_state_fails_closed_until_applied`; evaluation replay case | passed |
-| Scenario: old snapshot rebuilt after forgetting | current snapshot/history filters forgotten identities/revisions; rebuild guard rejects a pre-forget snapshot | historical assertion in `forget_hides_dependents_and_purges_payload_blobs`, `rebuild_from_a_pre_forget_snapshot_is_refused`, replay case | passed |
-| Scenario: restore cannot obtain suppression ledger | `open_restored` fails closed until ledger applied | restore test | passed |
+| Minimal suppression ledger; reject forgotten identity/content on new writes; restore applies ledger before reads/publication | `ensure_not_suppressed`, `export_suppression_ledger`, `open_restored`, `apply_restore_suppression_ledger`, `MissingRetentionState` | `forgotten_content_cannot_be_replayed_under_a_new_identity`, `restore_without_current_suppression_state_fails_closed_until_applied`; evaluation `retention/replay` cases `replay-under-new-identity-blocked`, `publication-of-forgotten-bytes-is-suppressed`, `import-candidate-of-forgotten-bytes-is-suppressed` | passed |
+| Scenario: old snapshot rebuilt after forgetting | current snapshot/history filters forgotten identities/revisions; `Workspace::require_replay_eligible` refuses a pre-forget snapshot and is called by the production rebuild path `Retention::rebuild_view` (`crates/mneme-retention/src/lib.rs`) | historical assertion in `forget_hides_dependents_and_purges_payload_blobs`, `rebuild_from_a_pre_forget_snapshot_is_refused`; evaluation `retention/replay` case `replay-under-new-identity-blocked` | passed |
+| Scenario: restore cannot obtain suppression ledger | `open_restored` fails closed until ledger applied | `restore_without_current_suppression_state_fails_closed_until_applied` | passed |
 
 ### Requirement: Resumable idempotent retention execution
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Persist operation identity, barrier, per-location progress; retry/idempotent resume; failures/cancellation never lift barrier | `retention_operations`, `retention_locations`, `Retention::cleanup`, `resume`, command idempotency | `repeated_command_returns_the_same_operation_and_generation`, `cleanup_resumes_after_a_fault_and_keeps_the_barrier`, `fault_before_barrier_commit_leaves_source_and_generation_unchanged` | passed |
-| Scenario: cleanup restarts after interruption | pending locations resumed; completed skipped | resume test | passed |
+| Scenario: cleanup restarts after interruption | pending locations resumed; completed skipped | `cleanup_resumes_after_a_fault_and_keeps_the_barrier` | passed |
 
 ### Requirement: Minimal safe retention audit
 
@@ -319,74 +328,76 @@ suites.
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Stable document ID independent of path/title/hash; literal header binding to an existing authorized entity; duplicate/conflicting/conditional/substituted/invalid bindings reject without changing the committed document | `DocumentView`, `parse_header`, `prepare_source`, `DocumentBinding`, `patch_entity_header` | `import_move_and_property_edit_preserve_identity_and_source_bytes`, `conflicting_and_conditional_bindings_are_rejected_without_commit`, `substituted_binding_and_invalid_utf8_are_rejected`, `binding_patch_changes_only_the_header_attribute`; evaluation `documents/import`, `documents/conflicts` | passed |
-| Scenario: rename a bound document | `move_document` preserves ID/source | import/move test; evaluation `exact-source-and-stable-identity` | passed |
-| Scenario: conflicting binding import | header conflict diagnostics before commit | conflicting-binding test and evaluation | passed |
+| Scenario: rename a bound document | `move_document` preserves ID/source | `import_move_and_property_edit_preserve_identity_and_source_bytes`; evaluation `documents/import` case `exact-source-and-stable-identity` | passed |
+| Scenario: conflicting binding import | header conflict diagnostics before commit | `conflicting_and_conditional_bindings_are_rejected_without_commit`; evaluation `documents/conflicts` case `binding-conflict-and-stale-base-refused` | passed |
 
 ### Requirement: Exact source revisions and explicit draft state
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Exact UTF-8 bytes/hash retained; external edits become candidates; draft identifies candidate/base; failed validation leaves prior source | raw SourceRevision blob, `validate_working_file`, `ValidatedDocument`, canonical working-file check | `invalid_external_edit_leaves_prior_revision_authoritative`, `draft_validation_reports_candidate_without_mutating`, `substituted_binding_and_invalid_utf8_are_rejected`; evaluation `documents/import` | passed |
-| Scenario: invalid external edit | validation diagnostics; prior source bytes unchanged | invalid external edit test/evaluation | passed |
+| Scenario: invalid external edit | validation diagnostics; prior source bytes unchanged | `invalid_external_edit_leaves_prior_revision_authoritative`; evaluation `documents/import` case `invalid-external-edit-keeps-prior-source` | passed |
 
 ### Requirement: Single authority for entity metadata
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Entity property edits commit structured records and preserve source bytes; metadata display is a labelled projection; binding/prose changes are explicit source mutations | `edit_entity_property`, source bytes untouched, preview metadata `data-projection="entity-metadata"` | `import_move_and_property_edit_preserve_identity_and_source_bytes`, `binding_patch_changes_only_the_header_attribute`, preview test/evaluation | passed |
-| Scenario: change a property from the document view | Entity revision changes; document source hash/bytes unchanged | property edit test | passed |
+| Entity property edits commit structured records and preserve source bytes; metadata display is a labelled projection; binding/prose changes are explicit source mutations | `edit_entity_property`, source bytes untouched, preview metadata `data-projection="entity-metadata"` | `import_move_and_property_edit_preserve_identity_and_source_bytes`, `binding_patch_changes_only_the_header_attribute`, `preview_does_not_render_header_attribute_entries_as_prose` | passed |
+| Scenario: change a property from the document view | Entity revision changes; document source hash/bytes unchanged | `import_move_and_property_edit_preserve_identity_and_source_bytes` | passed |
 
 ### Requirement: Bounded and revisioned include resolution
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Local allowlists; depth/input/byte/time limits; reject remote/traversal/cycles/missing; preview pins dependency revisions and obeys current source availability | `resolve_import_includes`, `DocumentPolicy`, include dictionary, `include-unavailable` diagnostics | include/limit/cycle tests, unavailable-source test, historical preview test; evaluation `documents/preview` | passed |
-| Scenario: include escapes workspace | path normalization and symlink-safe working-file read | traversal/remote validation tests; symlink escape test | passed |
-| Scenario: historical include preview | pinned closure + current availability overlay | historical include test/evaluation | passed |
+| Local allowlists; depth/input/byte/time limits; reject remote/traversal/cycles/missing; preview pins dependency revisions and obeys current source availability | `resolve_import_includes`, `DocumentPolicy`, include dictionary, `include-unavailable` diagnostics | `include_traversal_remote_cycle_and_limits_fail_closed`, `unavailable_root_and_include_sources_are_reported_without_substitution`, `includes_pin_dependencies_and_historical_preview_uses_the_old_closure`; evaluation `documents/preview` | passed |
+| Scenario: include escapes workspace | path normalization and symlink-safe working-file read | `include_traversal_remote_cycle_and_limits_fail_closed`, `symlinked_working_file_cannot_escape_the_workspace` | passed |
+| Scenario: historical include preview | pinned closure + current availability overlay | `includes_pin_dependencies_and_historical_preview_uses_the_old_closure`; evaluation `documents/preview` case `historical-include-uses-pinned-source` | passed |
 
 ### Requirement: Restricted and sanitized preview
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| No network/executable extensions; escape active HTML/unsafe URLs/asset references; identify source revision/config/processor | `mneme-doc::preview`, fixed-tag renderer, `RenderConfig`, `PreviewArtifact` | `preview_escapes_active_content_and_unregistered_constructs`, `preview_cache_keys_cover_configuration_processor_dependencies_and_generation`; evaluation sanitized preview | passed |
-| Scenario: active content in prose | escaped text and diagnostics | sanitized preview test/evaluation | passed |
-| Scenario: unregistered custom macro | no execution; unsupported-macro diagnostic | sanitized preview test | passed |
+| No network/executable extensions; escape active HTML/unsafe URLs/asset references; identify source revision/config/processor | `mneme-doc::preview`, fixed-tag renderer, `RenderConfig`, `PreviewArtifact` | `preview_escapes_active_content_and_unregistered_constructs`, `preview_cache_keys_cover_configuration_processor_dependencies_and_generation`; evaluation `documents/preview` case `sanitized-active-content` | passed |
+| Scenario: active content in prose | escaped text and diagnostics | `preview_escapes_active_content_and_unregistered_constructs`; evaluation `documents/preview` case `sanitized-active-content` | passed |
+| Scenario: unregistered custom macro | no execution; unsupported-macro diagnostic | `preview_escapes_active_content_and_unregistered_constructs` | passed |
 
 ### Requirement: Evidence refers to exact source revisions
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Evidence locations use document/source revision and validated byte span; included excerpts refer to origin; missing mappings are explicit | DocumentAnchor records, SourceRevision pins, exact spans | anchor span test, evidence pinning test, include occurrence test; evaluation `documents/anchors` | passed |
-| Scenario: heading/body change after citation | old source revision retained and resolved by pin | evidence pinning test | passed |
-| Scenario: source revision unavailable | preview reports unavailable and omits substitute text | unavailable source preview test | passed |
+| Evidence locations use document/source revision and validated byte span; included excerpts refer to origin; missing mappings are explicit | DocumentAnchor records, SourceRevision pins, exact spans | `anchors_are_scoped_to_the_current_document_source_revision`, `evidence_keeps_a_pinned_document_span_after_the_document_changes`, `repeated_includes_share_extraction_provenance`; evaluation `documents/anchors` | passed |
+| Scenario: heading/body change after citation | old source revision retained and resolved by pin | `evidence_keeps_a_pinned_document_span_after_the_document_changes` | passed |
+| Scenario: source revision unavailable | preview reports unavailable and omits substitute text | `unavailable_root_and_include_sources_are_reported_without_substitution` | passed |
 
 ### Requirement: Extraction preserves provenance and claim status
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Distinguish observations, proposals, and accepted assertions; extraction records source ancestry/configuration; generated/repeated copies do not become independent evidence | `ExtractionCandidate`, deduplicated spans, metadata excluded | repeated includes test/evaluation; preview metadata projection | passed |
-| Scenario: repeated included statement | one candidate with multiple occurrences and shared source pin | repeated-include test/evaluation | passed |
+| Distinguish observations, proposals, and accepted assertions; extraction records source ancestry/configuration; generated/repeated copies do not become independent evidence | `ExtractionCandidate`, deduplicated spans, metadata excluded | `repeated_includes_share_extraction_provenance`, `preview_does_not_render_header_attribute_entries_as_prose`; evaluation `documents/anchors` case `repeated-include-single-provenance` | passed |
+| Scenario: repeated included statement | one candidate with multiple occurrences and shared source pin | `repeated_includes_share_extraction_provenance`; evaluation `documents/anchors` case `repeated-include-single-provenance` | passed |
 
 ### Requirement: Document mutations use recoverable commits
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Base revision/idempotency; stale pre-commit conflict; post-commit recovery no duplicate revision; publication expected-bytes divergence | workspace coordinator, `command_outcome_by_key`, publication drafts | stale candidate test, repeated save test, publication recovery test; evaluation `documents/conflicts` | passed |
-| Scenario: interrupted staging before commitment | stale base preserves newer revision | stale test | passed |
-| Scenario: interrupted publication after commitment | committed revision preserved; external edit diverges, no overwrite | publication recovery test | passed |
+| Base revision/idempotency; stale pre-commit conflict; post-commit recovery no duplicate revision; publication expected-bytes divergence | workspace coordinator; `replay_outcome` with a request fingerprint and `commit_bound`; publication drafts | `stale_candidate_conflicts_and_preserves_newer_document`, `repeated_save_with_the_same_key_returns_the_same_revision`, `publication_recovery_does_not_overwrite_an_external_edit`; evaluation `documents/conflicts` | passed |
+| Scenario: interrupted staging before commitment | stale base preserves newer revision | `stale_candidate_conflicts_and_preserves_newer_document`; evaluation `documents/conflicts` case `binding-conflict-and-stale-base-refused` | passed |
+| Scenario: interrupted publication after commitment | committed revision preserved; external edit diverges, no overwrite | `publication_recovery_does_not_overwrite_an_external_edit` | passed |
 
 ## Memory evaluation (`add-memory-evaluation`, archived)
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Versioned fixture/report schemas; passed, failed, skipped, and unimplemented are distinct; absent adapters are not passes | `mneme-eval::{fixture, report}`, `run` | `crates/mneme-eval/tests/harness.rs` (missing runner, failed/skipped cases, missing fixtures) | passed for the scaffold |
+| Versioned fixture/report schemas; passed, failed, skipped, and unimplemented are distinct; absent adapters are not passes | `cases` (fixture manifest and file), `summary::{Report, Status}`, `run` | `crates/mneme-eval/tests/harness.rs` (missing runner, failed/skipped cases, missing fixtures) | passed |
 | Existing cores assessed before duplication | [implementation decisions](implementation-decisions.md#reuse-assessment) | Written assessment; no memory-ir source access or compatibility claim | passed for this capability's assessment task |
-| Versioned backend-adapter and run-manifest descriptors | `run_manifest::{BackendAdapterDescriptor, RunManifest}` validation and round trips | `run_manifest::tests::*`; evaluation coverage row 1.2 | passed |
-| Independently authored synthetic histories with expected evidence and unknown/unscored labels | `history::SyntheticHistory` validated base64 bytes, digests, spans, quotes, times, scopes, and explicit unknown/unscored reasons | `history::tests::*`; `fixtures/evaluation/histories/*.json` | passed |
-| Extraction/retrieval/reading stage separation and oracle-evidence attribution | `evaluation::{StageStatus, evaluate_case}`; exact citation-span/byte checks; retrieval misses block reading attribution; unknown labels unscored | `evaluation/harness` cases `retrieval-miss-is-not-a-reader-failure`, `reader-failure-with-correct-retrieval`, `citation-must-use-supporting-span`, `citation-must-match-exact-bytes`, `unknown-label-remains-unscored`, `extraction-failure-is-separate-from-reading` | passed |
-| Task-checkpoint resume and independent postconditions | `task::{evaluate_task, TaskEvaluation}`; read-only resume context; uncertainty for unobserved/unverified attempts; simulated action counter; independent postcondition gate | `evaluation/continuation` 5 cases | passed |
-| Controlled baseline/ablation groups and optional external adapters | `baselines::{compare_baselines, BaselineRun, ExternalBenchmarkAdapter}`; held-out splits; condition keys; explicit missing-baseline reasons; pinned data-use descriptors | `evaluation/baselines` 9 cases | passed |
-| Report gates, per-case failures, quality metrics, budgets/costs, and sampled latency | `report::{GateResult, QualityMetric, BudgetUsage, LatencySummary}`; budget overruns fail gates; sampled percentiles withheld below two samples | `evaluation/reporting` 5 cases | passed |
+| Versioned backend-adapter and run-manifest descriptors | `runmanifest::{BackendAdapterDescriptor, RunManifest}` validation and round trips | `runmanifest::tests::*`; evaluation coverage row 1.2 | passed |
+| Independently authored synthetic histories with expected evidence and unknown/unscored labels | `receipts::SyntheticHistory` validated base64 bytes, digests, spans, quotes, times, scopes, and explicit unknown/unscored reasons | `receipts::tests::*`; `fixtures/evaluation/histories/*.json` | passed |
+| Extraction/retrieval/reading stage separation and oracle-evidence attribution | `interpretation::{StageStatus, evaluate_case}`; exact citation-span/byte checks; retrieval misses block reading attribution; unknown labels unscored | `evaluation/harness` cases `scorer-self-test-retrieval-miss-attribution`, `scorer-self-test-reader-failure-attribution`, `scorer-self-test-citation-span-failure`, `scorer-self-test-citation-byte-failure`, `scorer-self-test-unknown-label-unscored`, `scorer-self-test-extraction-evidence-failure`, `scorer-self-test-long-distractor-within-context-budget` | passed |
+| Task-checkpoint resume and independent postconditions | `work::{evaluate_task, TaskEvaluation}`; read-only resume context; uncertainty for unobserved/unverified attempts; simulated action counter; independent postcondition gate | `evaluation/continuation` 5 cases | passed |
+| Controlled baseline/ablation groups and optional external adapters | `comparisons::{compare_baselines, BaselineRun, ExternalBenchmarkAdapter}`; held-out splits; condition keys; explicit missing-baseline reasons; pinned data-use descriptors; `execution::check_baselines` validates measured runs | `evaluation/baselines` 10 cases including `executed-baseline-measured-comparison`; the `comparator-self-test-*` cases are fixture-level self-tests, the executed case measures production recall | passed |
+| Report gates, per-case failures, quality metrics, budgets/costs, and sampled latency | `summary::{GateResult, QualityMetric, BudgetUsage, LatencySummary}`; budget overruns fail gates; sampled percentiles withheld below two samples | `evaluation/reporting` 8 cases | passed |
+| The harness executes the system under test for `executed-history-*` cases | `mneme_eval::execution::run` commits a synthetic history through the production store and memory APIs, runs production recall per mode, answers with `mneme_eval::reader`, scores the result, replays the reader on oracle evidence, and writes measured runs | `evaluation/harness` cases `executed-history-measured-accuracy`, `executed-history-scope-confinement`; `execution::tests::run_manifest_names_the_history_mode_and_revision` | passed |
+| Required case sets are pinned | `acceptance/required-capabilities.json` `cases` member; the harness fails a required suite on a missing declared case or an undeclared fixture case, and `scripts/loop-state.mjs` validates the member | `dropping_a_declared_case_from_a_pinned_fixture_fails_the_suite`, `dropping_a_declared_case_from_an_unpinned_fixture_fails_the_suite`, `an_undeclared_fixture_case_fails_the_suite` | passed |
 
 ## Datalog views (`add-datalog-views`)
 
@@ -401,14 +412,14 @@ the Cozo and memory-ir boundary decisions.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Build/query context pins revision, scope, schema, rule version, build identity, limits, and eligibility generation; current barriers apply | `BuildContext`, bound build identity, `DatalogService::build`, `query_loaded` | `positive_recursive_paths_are_scoped_to_the_pinned_revision`, `stale_builds_require_explicit_permission_and_publication_is_registered`, `build_identity_binds_limits_and_incomplete_extents`; evaluation `positive-recursive-and-scoped` | passed |
-| Excluded scope cannot change rows or absence | scoped snapshot load before rule evaluation | same path test and excluded-scope assertion | passed |
+| Build/query context pins revision, scope, schema, rule version, build identity, limits, and eligibility generation; current barriers apply | `BuildContext`, bound build identity, `DatalogService::build`, `query_loaded` | `positive_recursive_paths_are_scoped_to_the_pinned_revision`, `stale_builds_require_explicit_permission_and_publication_is_registered`, `build_identity_binds_limits_incomplete_extents_and_time`; evaluation `positive-recursive-and-scoped` checks status and scope only, so the pinned-field assertions rest on the crate tests | passed |
+| Excluded scope cannot change rows or absence | scoped snapshot load before rule evaluation | `positive_recursive_paths_are_scoped_to_the_pinned_revision`; evaluation `datalog/rules` case `positive-recursive-and-scoped` | passed |
 
 ### Requirement: Validated versioned rule profiles
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Reject unsafe variables, forbidden operations, non-stratified negation, and schema mismatch before execution | `RuleBundle::validate`, `rules::validate` | `unsafe_forbidden_non_stratified_and_schema_rules_are_rejected`; evaluation `generative-head-rejected`, `computed-body-recursion-refused` | passed |
+| Reject unsafe variables, forbidden operations, non-stratified negation, and schema mismatch before execution | `RuleBundle::validate`, `rules::validate` | `unsafe_forbidden_non_stratified_and_schema_rules_are_rejected` covers every rejection; the evaluation cases `generative-head-rejected` and `computed-body-recursion-refused` exercise only `unsafe-head-variable` | passed, with the eval cases narrower than their names |
 
 ### Requirement: Explicit relation completeness
 
@@ -420,7 +431,7 @@ the Cozo and memory-ir boundary decisions.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Work, time, recursion-depth, row, and support bounds; cancellation; no exhaustive empty result after a bound | `Limits`, `Evaluation::charge`, fixpoint depth check, query row cap | `cancellation_timeout_and_row_caps_never_establish_absence`, `recursion_depth_exhaustion_is_partial_and_non_exhaustive`, `support_budget_truncation_is_explicit`, `terminal_failures_are_recomputed_and_never_published`; evaluation `datalog/limits` | passed |
+| Work, time, recursion-depth, row, and support bounds; cancellation; no exhaustive empty result after a bound | `Limits`, `Evaluation::charge`, fixpoint depth check, query row cap | `cancellation_timeout_and_row_caps_never_establish_absence`, `recursion_depth_exhaustion_is_partial_and_non_exhaustive`, `support_budget_truncation_is_explicit`, `terminal_failures_are_recomputed_and_never_published`; evaluation `datalog/limits` (3 cases) | passed for the crate paths; query-time cancellation is exercised only by the crate tests, not by an eval case |
 
 ### Requirement: Coherent versioned publication
 
@@ -450,7 +461,7 @@ the Cozo and memory-ir boundary decisions.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Selected profile passes snapshot, scope, bounds, completeness, provenance, and retraction suites; unsupported features fail explicitly | native profile documented in `docs/datalog-evaluation.md` | `datalog/rules` 4/4, `datalog/completeness` 3/3, `datalog/limits` 2/2 | passed |
+| Selected profile passes snapshot, scope, bounds, completeness, provenance, and retraction suites; unsupported features fail explicitly | native profile documented in `docs/datalog-evaluation.md` | `datalog/rules` 4 cases, `datalog/completeness` 3, `datalog/limits` 3, all registered in `crates/mneme-eval/src/suites/mod.rs` | passed |
 
 ## Memory retrieval (`add-hybrid-recall`)
 
@@ -472,7 +483,7 @@ local token-vector comparison, fusion policy, and memory-ir boundary.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Lexical/raw-episode recall works without embeddings | `index::build_index`, `lexical_rank` | `lexical_source_quote_and_claim_keep_exact_provenance`; evaluation `recall/lexical` | passed |
+| Lexical/raw-episode recall works without embeddings | `crates/mneme-recall/src/lookup.rs::build_index`, `lexical_rank` | `lexical_source_quote_and_claim_keep_exact_provenance`; evaluation `recall/lexical` | passed |
 | Structured/vector use and unavailability are explicit; fallback follows caller options | mode reports, `allow_fallback`, `allow_partial`, structured degradation | `structured_unavailable_uses_declared_lexical_fallback`; evaluation fallback case | passed |
 
 ### Requirement: Versioned index coverage and freshness
@@ -485,7 +496,7 @@ local token-vector comparison, fusion policy, and memory-ir boundary.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Execution, coverage, and exhaustiveness remain separate; empty top-k is not absence | `RecallExecution`, `ModeReport`, always-false recall absence | empty/cancellation tests; evaluation `empty-task-is-not-factual-absence`, `cancelled-or-timed-out-is-not-success` | passed |
+| Execution, coverage, and exhaustiveness remain separate; empty top-k is not absence | `RecallExecution`, `ModeReport`, always-false recall absence | `scope_and_empty_search_do_not_claim_absence`, `cancellation_never_looks_successful`; evaluation `recall/lexical` case `empty-task-is-not-factual-absence` and `recall/budget` case `cancelled-or-timed-out-is-not-success` | passed |
 
 ### Requirement: Inspectable ranking and independent evidence
 
@@ -509,19 +520,19 @@ local token-vector comparison, fusion policy, and memory-ir boundary.
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Time/result budgets, cancellation, and qualified partial results without absence | `max_time_ms`, cancellation flag, packing omissions, partial status | `cancellation_and_time_budget_never_look_successful`; evaluation budget cases | passed |
+| Time/result budgets, cancellation, and qualified partial results without absence | `max_time_ms`, cancellation flag, packing omissions, partial status | `cancellation_never_looks_successful` and `a_spent_time_budget_is_an_explicit_timeout`; evaluation `recall/budget` case `cancelled-or-timed-out-is-not-success` | passed |
 
 ### Requirement: Erasure-aware serving and rebuilds
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Recheck generation before delivery; clear warm caches; forget blocks replay; pruning removes quotes but retains eligible claims | generation retry/cache clear, snapshot rebuild, evidence availability | `forget_invalidates_warm_index_and_removes_source_candidates`, `source_pruning_keeps_claim_envelope_without_a_quote`; evaluation scope cases | passed |
+| Recheck generation before delivery; clear warm caches; forget blocks replay; pruning removes quotes but retains eligible claims | generation retry and cache clear (`Service::recall` clears the index cache when the generation changes and retries once on a barrier error), snapshot rebuild, evidence availability | `forget_invalidates_warm_index_and_removes_source_candidates`, `source_pruning_keeps_claim_envelope_without_a_quote`, `the_barrier_retry_is_bounded`; evaluation scope cases | passed for forget, pruning and the retry bound; no test forces a mid-query barrier, so the pre-delivery recheck remains a documented limit |
 
 ### Requirement: Retrieved material remains data
 
 | Obligation | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Retrieved text cannot change scope, tools, execution, or rule registration | `DataBoundary`, no execution path | `lexical_source_quote_and_claim_keep_exact_provenance`; evaluation instruction case | passed |
+| Retrieved text cannot change scope, tools, execution, or rule registration | `DataBoundary`, no execution path | `instruction-text-remains-data` retrieves the instruction-like episode and requires the response context (scope, requested and served revision) to be unchanged, no other-scope content in the candidates, exact quoted bytes, and the constant boundary flags | passed; there is no execution path to change tools or rule registration |
 
 ## Agent memory API (`add-agent-memory-api`)
 
@@ -534,15 +545,15 @@ transport, reuse, and operation limits.
 | Requirement | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
 | One core API across CLI and stdio MCP | `ApiService`, `ApiCommand`, CLI/MCP adapters | API integration tests; `api/cli`, `api/mcp` | passed |
-| Typed transport fidelity and protocol-clean stdout | tagged command/result documents; structured parse errors | unsupported-version and MCP tests | passed |
-| Authorization before reads, receipts, or mutation | `LocalSession` scope allowlist; generation rechecks | `scope_is_checked_before_content_or_receipt_lookup`; cross-scope suite | passed |
-| Persistent idempotency and revision conflicts | `Memory::commit_at_base` and coordinator | retry/conflict and vertical-slice tests | passed |
-| Recording preserves proposal status and data boundaries | record/accept/proposal.inspect | proposal inspection and boundary tests | passed |
-| Bounded recall with coverage/status/provenance | recall handler over `RecallService` | API recall tests; CLI/MCP suites | passed |
-| Explain returns traceable support | explain over `MemoryView` | explanation and evidence suites | passed |
-| Revise preserves explicit transitions and history | decision + assertion revisions | dispute/history test; vertical slice | passed |
-| Resume is read-only and separates attempts/outcomes | checkpoint view | resume and vertical-slice tests | passed |
-| Forget reports logical and physical progress honestly | retention delegation and receipt | forget and retention tests | passed |
+| Typed transport fidelity and protocol-clean stdout | tagged command/result documents; structured parse errors with diagnostics | `unsupported_schema_and_tag_failures_keep_their_codes_and_diagnostics`, `malformed_and_unknown_members_are_refused`; evaluation `api/errors` case `unsupported-version-no-mutation`, `api/mcp` case `mcp-unsupported-tag-is-structured` | passed |
+| Authorization before reads, receipts, or mutation | `LocalSession` scope allowlist checked before dispatch; `mneme_memory::Access` in views; generation rechecks | `crates/mneme-api/tests/api.rs::scope_is_authorized_before_content_or_receipt_lookup` sends cross-scope recall, explain, resume, forget and proposal inspection and requires `denied` with no context and no mutation; evaluation `api/errors` case `cross-scope-denied-before-content` sends recall, explain, resume, proposal inspection and a record write | passed |
+| Persistent idempotency and revision conflicts | `Memory::commit_at_base` and coordinator | `record_retries_are_idempotent_and_conflicts_are_structural`, `accept_retries_replay_and_a_stale_base_is_a_conflict`; evaluation `api/errors` case `idempotent-retry-and-changed-key-conflict` | passed |
+| Recording preserves proposal status and data boundaries | record/accept/proposal.inspect | `record_refuses_decisions_and_lifecycle_revisions`, `proposal_inspection_reports_status_at_the_read_revision` | passed |
+| Bounded recall with coverage/status/provenance, `context.at` and `budget` | recall handler over `RecallService`; result document members `context.at`, `budget` (`items`, `context-bytes`, `quote-bytes`, `work`, `time-ms`), candidate `support-limited`, evidence `eligible`; no measured duration in a document | `recall_reports_budget_use_and_the_evaluation_instant`; API recall tests; CLI/MCP suites | passed |
+| Explain returns traceable support | explain over `MemoryView` | `explain_reports_spans_truncation_and_derivations`, `explain_returns_the_revision_it_evaluated` | passed |
+| Revise preserves explicit transitions and history | decision + assertion revisions | `dispute_through_the_api_changes_lifecycle_and_preserves_history`, `accept_and_revise_check_the_from_state` | passed |
+| Resume is read-only and separates attempts/outcomes | checkpoint view | `resume_reports_plan_uncertainty_and_pinned_revision` | passed |
+| Forget reports logical and physical progress honestly | retention delegation and receipt | `forget_receipt_reports_replay_prevention_and_barrier` | passed |
 
 ## Workspace interface (`add-workspace-ui`, archived)
 
@@ -560,21 +571,24 @@ foundation, Nix source pin, native smoke, draft storage, and limitations.
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Source editor and preview distinguish drafts from commits | persisted drafts outside the workspace, revision/generation status, plain-text preview | `draft_survives_restart_without_becoming_committed_source`, `invalid_draft_keeps_diagnostics_and_committed_state` | passed with documented limits |
+| Source editor and preview distinguish drafts from commits | drafts persisted under `.mneme-ui/drafts/<document id hex>.json` (outside committed content and registered as a `document-keyed-files` retention participant), revision/generation status, plain-text preview, rebase/discard/save-as-copy when the base moved | `draft_survives_restart_without_becoming_committed_source`, `invalid_draft_keeps_diagnostics_and_committed_state`, `a_draft_behind_an_unrelated_commit_rebases_instead_of_stranding`, `a_draft_that_conflicts_can_be_discarded_or_saved_as_a_copy`, `forget_drops_the_retained_draft_and_every_snippet` | passed with documented limits |
 | Properties have explicit editing authority | typed edit/remove controls; unsupported values read-only | `property_edit_preserves_source_and_revalidates_stale_selection`, `unsupported_values_are_read_only_and_render_as_typed_data` | passed with documented limits |
 | Mutations preserve intent and surface conflicts | persistent idempotency keys, external-edit refusal, post-commit outcome recovery | `save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit`, `accepted_revision_survives_post_commit_fault` | passed with documented limits |
 | UI intents revalidate canonical authority | canonical/component IDs remain distinct; stale revision/generation rejected before intents | `generation_change_invalidates_a_live_projection_selection`, `binding_change_is_an_explicit_source_edit_not_a_property_edit` | passed with documented limits |
 | Views respect revision and current access policy | revision/scope/schema/rule/index/generation metadata; scoped document/source loading; preview/row/snippet invalidation and unavailable state | `opening_a_document_outside_the_view_scope_is_denied`, `erasure_invalidates_cached_preview_rows_and_snippets`, `view_metadata` assertions | passed with documented limits |
-| Tables distinguish authored and derived values | bounded typed table with stable IDs, filter/sort/paging, explicit property mappings, computed read-only column, page-local ordering label | `table_pages_sorts_and_labels_loaded_order_as_page_local`, `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`, `table_panel_renders_bounded_rows_and_computed_cells` | passed with documented limits |
+| Tables distinguish authored and derived values | bounded typed table with stable IDs, filter/sort/paging, explicit property mappings, computed read-only column, page-local ordering label | `table_pages_sort_the_full_result_and_label_that_coverage`, `table_computed_cells_are_read_only_and_authored_cells_use_explicit_mapping`, `table_panel_renders_bounded_rows_and_computed_cells` | passed with documented limits |
 | Graphs are bounded provenance views | BFS entity graph with node/edge/depth bounds, stable IDs, relation provenance, node documents/assertions/evidence, truncation flags, non-existence disclaimer | `graph_bounds_nodes_and_depth_without_claiming_absent_edges`, `graph_panel_renders_nodes_edges_and_coverage` | passed with documented limits |
 | Evidence and claim status remain inspectable | claim lifecycle/stance/origin, valid vs recorded time, decisions, exact source revision/span, retained excerpts, unavailable source states, deduplicated ancestry, corroboration, derivations, scope checks, explicit forgotten state | `claim_inspector_reports_times_spans_and_deduplicated_ancestry`, `claim_inspector_distinguishes_source_pruning_and_explicit_forget`, `claim_inspector_shows_retraction_separately_from_missing_source`, `inspector_panel_renders_times_status_and_corroboration` | passed with documented limits |
 | Proposals and task checkpoints are not completed work | read-only proposal view with proposed change, evidence/base revision/affected entity/validation; explicit deterministic accept or retract; stale inspection conflicts without mutation | `proposal_inspection_does_not_mutate_and_accept_is_explicit`, `proposal_reject_is_explicit_and_retains_the_retracted_claim`, `stale_proposal_inspection_returns_an_actionable_conflict_without_mutation` | passed with documented limits |
 | Checkpoint and resume context | read-only checkpoint list with goal/state/revisions; planned, attempted, observed, outcome, other and verified separation; unresolved-attempt warning; no execution path | `checkpoint_resume_separates_states_and_never_executes_an_attempt`, `checkpoint_panel_renders_uncertain_attempts_without_execution` | passed with documented limits |
 | Execution status separate from result coverage | async lexical recall runner; explicit running/complete/partial/timeout/cancelled/failed status; served revision, exhaustive, absence, truncation, omissions, modes, top-k candidates; cancel token; superseded responses retained with own labels | `recall_session_suppresses_stale_responses_and_cancels_active_work`, `recall_panel_renders_timeout_and_coverage_separately` | passed with documented limits |
-| Core interactions are keyboard operable without color or pointer | stable focus IDs and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`, `return_to_result_clears_evidence_and_sets_focus_target`, panel render tests | passed with documented limits |
+| Core interactions are keyboard operable without color or pointer | stable focus IDs and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`, `return_to_result_clears_evidence_and_sets_focus_target`, panel render tests | passed by crate tests; no `ui/*` acceptance case exercises keyboard operation |
+| Note loads and panel reloads run off the UI thread with load generations | `begin_note_load`, `begin_panel_load`, `load_generation`, `apply_note_load`, `apply_panel_load`; a newer load or Escape supersedes a running one and stale results are dropped; tests and `--render-shell` run the same functions inline | `background_note_load_stages_the_screen_until_its_result_arrives`, `stale_background_result_keeps_the_newer_note_and_its_draft`, `failed_background_load_reports_the_error_and_keeps_the_draft`, `background_refresh_preserves_editor_text_and_cursor` | passed with the documented synchronous exceptions |
 
 Native screen-reader support remains unsupported by the pinned Iced release.
-The archived `ui/*` suites pass.
+The archived `ui/*` suites pass. Note loads and panel reloads run in background
+tasks with load generations; the remaining synchronous operations are listed in
+the [desktop evaluation](ui-evaluation.md#background-loading).
 
 ## Notes vault (`add-notes-vault`, archived)
 
@@ -590,7 +604,7 @@ limits.
 | Note creation through the coordinator | validated title/slug; collision refusal; exact working file; `import_working_file` with deterministic key; idempotent recovery lookup | `note_creation_refuses_collisions_and_invalid_titles_without_committing`; `ui/notes` case `note-creation-refuses-collision`; `shell_creates_and_opens_a_note`, `shell_refuses_empty_and_duplicate_titles` | passed |
 | Derived wiki links and backlinks | `[[target]]`/alias/heading parser skipping anchors, listing blocks, comments, monospace; normalized title/path resolution; unresolved/ambiguous labels; committed-source backlinks under 500-note/512 KiB bounds | `wiki_links_skip_anchors_code_and_comments`; `links_and_backlinks_come_from_committed_sources_only`, `ambiguous_targets_are_reported_not_guessed`, `oversized_sources_are_skipped_and_labeled`; `ui/notes` cases `wiki-links-resolve`, `backlinks-are-committed-only` | passed |
 | Rendered AsciiDoc-subset preview | `mneme-desktop::preview` blocks/spans for headings, paragraphs, lists, code, quote, admonition, rule, inline emphasis/monospace/links; 512 KiB bound with explicit disable | `parses_headings_paragraphs_lists_and_code`, `parses_quotes_admonitions_and_rules`, `parses_inline_spans_and_wiki_links`, `comment_blocks_and_unsupported_macros_do_not_leak_content`; `ui/notes` cases `preview-parses-subset`, `preview-inline-spans` | passed |
-| Three-pane notes shell | persistent sidebar/editor/preview/context layout; note switching keeps vault; unavailable note clears dependent panes; `--document` optional | `notes_shell_renders_sidebar_editor_and_context`; `shell_creates_and_opens_a_note`; `save_conflict_keeps_the_draft_and_rendered_preview`; Xvfb visual review with link navigation | passed |
+| Three-pane notes shell | persistent sidebar/editor/preview/context layout; note switching keeps vault; unavailable note clears dependent panes; `--document` optional | `notes_shell_renders_sidebar_editor_and_context`; `shell_creates_and_opens_a_note`; `save_conflict_keeps_the_draft_and_rendered_preview` | passed; the recorded Xvfb review with link navigation was a manual observation and left no artifact |
 | Vault interaction and failure states | Ctrl+P/Ctrl+N/Ctrl+E/Ctrl+S; draft conflict retention; unresolved/ambiguous/incomplete labels; scope denial keeps the previous authorized view | `preview_link_opens_the_resolved_note`, `save_conflict_keeps_the_draft_and_rendered_preview`, `out_of_scope_documents_are_denied`; `ui/notes` case `out-of-scope-note-denied` | passed with documented limits |
 
 ## Note management (`add-note-management`, archived)
@@ -615,8 +629,8 @@ Archived 2026-11-11 as
 | --- | --- | --- | --- |
 | Coherent application themes | custom dark/light palettes, derived canvas/card/raised surfaces, muted/faint text, runtime header switch; presentation-only | `both_themes_keep_primary_text_readable`; `ui/visual` case `theme-tokens`; `theme_toggle_preserves_note_draft_and_projection`; `notes_shell_renders_in_both_themes` | passed |
 | Component style variants | primary/secondary/ghost/selectable buttons, input/editor focus borders, cards, badges, quotes, admonitions, rules, thin scrollbars; hover/pressed/disabled differ and selected rows keep a marker | `button_variants_have_distinct_states`, `selected_rows_use_the_accent_surface`, `inputs_and_editor_show_focus`; `ui/visual` case `theme-tokens` | passed with documented limits |
-| Layered shell layout | header bar plus three rounded cards; Memory becomes a full-width workbench in the main pane; all controls/status/shortcut text retained | `notes_shell_renders_sidebar_editor_and_context`; `ui/visual` case `themed-render`; Xvfb dark/light review | passed with documented limits |
-| Reading-view typography | type scale for title/headings/body, monospace listings on a raised surface, accent quote rule, warning admonition surface | `parses_headings_paragraphs_lists_and_code`; `parses_quotes_admonitions_and_rules`; rendered preview review | passed with documented limits |
+| Layered shell layout | header bar plus three rounded cards; Memory becomes a full-width workbench in the main pane; all controls/status/shortcut text retained | `notes_shell_renders_sidebar_editor_and_context` asserts the sidebar, editor and context regions of the real shell; `ui/visual` case `shell-render-both-themes` renders the shell in both themes | passed by the shell render test; the recorded dark/light Xvfb review was manual and left no artifact |
+| Reading-view typography | type scale for title/headings/body, monospace listings on a raised surface, accent quote rule, warning admonition surface | `parses_headings_paragraphs_lists_and_code`; `parses_quotes_admonitions_and_rules` | passed by the parser tests; the typography review itself was a manual observation |
 
 ## Desktop launcher (`add-desktop-launcher`, archived)
 
@@ -626,10 +640,10 @@ Archived 2026-11-11 as
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Zero-configuration desktop startup | `Vault::ensure` bootstraps missing/empty roots and refuses non-empty non-workspaces; first-run empty state names the vault and prompts for a note | `ensure_creates_a_missing_workspace_and_refuses_a_non_empty_directory`; `ui/launcher` cases `ensure-creates-workspace`, `ensure-refuses-non-empty`; Xvfb zero-argument first-run review | passed |
+| Zero-configuration desktop startup | `Vault::ensure` bootstraps missing/empty roots and refuses non-empty non-workspaces; first-run empty state names the vault and prompts for a note | `ensure_creates_a_missing_workspace_and_refuses_a_non_empty_directory`; `ui/launcher` cases `ensure-creates-workspace`, `ensure-refuses-non-empty` | passed; the recorded zero-argument Xvfb first-run was manual and left no artifact |
 | Deterministic default workspace and scope | ordered resolution (explicit, env, XDG, home, local) via `workspace_path_for`; `user:default` scope | `workspace_path_resolution_prefers_explicit_then_xdg_then_home`; `ui/launcher` case `workspace-path-order` | passed |
-| Early CLI help and errors | `--help`, `--version`, `--flag=value`, early scope/document validation, unknown/incomplete arguments exit 2 before GUI | direct `--help`/`--version`/unknown-flag runs; Nix `desktop-help` check | passed |
-| Flake app aliases | `apps.default`/`apps.desktop` -> desktop, `apps.cli` -> CLI; `packages.desktop` alias | `nix flake show --json`; `nix run . -- --help` | passed |
+| Early CLI help and errors | `--help`, `--version`, `--flag=value`, early scope/document validation, unknown/incomplete arguments exit 2 before GUI, `--render-shell DIR` renders and exits | Nix `desktop-help` check (`--help`, `--version`); desktop launcher unit tests cover argument parsing and exit codes | passed |
+| Flake app aliases | `apps.default`/`apps.desktop` -> desktop, `apps.cli` -> CLI; `packages.desktop` alias | `flake.nix` `apps` and `packages` outputs; `nix flake show --json` reports them | passed |
 
 ## Octet lint gate (`add-octet-lint-gate`, archived)
 
@@ -640,8 +654,8 @@ Archived 2026-11-11 as
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
 | Pinned Octet dependency | flake input pinned by revision; wrapped `cargo-octet` in the dev shell and `apps.octet`; lock records the closure | `flake.lock`; `nix run .#octet -- check`; dev-shell runner | passed |
-| Consumer-owned configuration | `[workspace.metadata.octet]` scopes `mneme-core --lib`; `dylint.toml` names every disabled lint with a rollout reason; enabled lints are deny-level; no baseline | `cargo octet check` clean; temporary raw-bool/compound-assertion probe failed at deny severity then was removed | passed |
-| Reproducible Nix check | `checks.octet-core` via `octet.lib.mkConsumerCheck` with vendored locked deps and the Rats source materialized; included in `nix flake check` | `nix build --no-link .#checks.x86_64-linux.octet-core` clean; full flake check | passed |
+| Workspace-wide consumer configuration | `[workspace.metadata.octet]` scopes `--workspace` with `--all-targets --all-features`; `dylint.toml` names every disabled lint with a rollout reason and keeps the high-signal families at deny; no baseline for this profile | configuration in `Cargo.toml` and `dylint.toml`; the gate runs as `cargo octet check` and as `checks.octet` | passed; the baseline requirement is `Workspace-wide consumer configuration` |
+| Reproducible Nix check | `checks.octet` via `octet.lib.mkConsumerCheck` for the whole workspace with vendored locked deps and the Rats source materialized; included in `nix flake check` | `flake.nix` `checks.octet`; the check compiles the workspace with the pinned toolchain | passed |
 
 ## Octet workspace gate (`expand-octet-full-workspace`, archived)
 
@@ -655,7 +669,7 @@ is [`openspec/specs/octet-workspace-gate/spec.md`](../openspec/specs/octet-works
 | Deny-level integer/API lints | `fallible_int_fallback` and `usize_in_public_api` enabled and denied; `StoreError::ValueOutOfRange` conversion helpers; document error propagation; narrow reasoned allowances | clean full-workspace Octet run; unit/clippy gates | passed |
 | Typed boolean interfaces | `ReferenceValidation`, `RetentionLocationUpdate`, `BeliefFilter`, `ThemeMode`, `Selected`; public bool conversion helpers removed | full-workspace Octet clean (no `raw_bool_parameter`/`raw_bool_parameter_suppression`); tests | passed |
 | Timing shells explicit | narrow `ambient_clock` allowances on named shell functions; clocks/limits injected elsewhere | full-workspace Octet clean; tests | passed with documented limits |
-| Full lint catalog rollout boundary | all-72 measurement 3343 findings recorded; disabled families remain explicit in `dylint.toml` | measured `--output-format json` run; config review | documented debt |
+| Full lint catalog rollout boundary | the strict `dylint.toml` profile deliberately disables a named rollout set; the full-catalog ratchet is the profile that measures every lint | `dylint.toml` header and disabled entries; `dylint-all.toml` | documented debt |
 
 ## Octet all-lint ratchet (`add-octet-all-lint-ratchet`, archived)
 
@@ -665,9 +679,22 @@ is [`openspec/specs/octet-all-lint-ratchet/spec.md`](../openspec/specs/octet-all
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
-| All lints registered and checked | `dylint-all.toml` (empty config, 72 lints); `octet-all` Nix check over `--workspace --all-targets --all-features` with crane-vendored offline deps | `nix build .#checks.x86_64-linux.octet-all`; local baseline run | passed |
-| New finding fails | committed `octet-baseline.json` (currently 0 findings; structural families use documented scoped exceptions); baseline comparison fails on new IDs | temporary probe produced new findings and exit 1; current baseline 0 new | passed |
-| Baseline is explicit debt | accepted/stale counts reported; strict `octet` profile remains clean; remaining families documented | local and Nix runs; progress/coverage measurement | documented debt |
+| All lints registered and checked | `dylint-all.toml` registers the full catalog (the pinned runner declares 77 lints; 18 allow-by-default lints are raised) and `octet-all` runs over `--workspace --all-targets --all-features` with crane-vendored offline deps; `excessive_file_length_max` is raised to 5000 | `flake.nix` `checks.octet-all`; `dylint-all.toml` | passed |
+| New finding fails | `octet-baseline.json` records accepted findings by stable identity; a finding absent from the baseline fails the check. The baseline was empty before the 18 newly registered lints and is regenerated by the integration owner | `octet-baseline.json` schema/metadata; `flake.nix` passes `--baseline octet-baseline.json` | mechanism verified by inspection; the regenerated counts are recorded in the progress log |
+| Baseline is explicit debt | accepted/stale counts reported; source-level `#[allow(...)]` waivers sit outside the baseline; the strict `octet` profile stays separate | `octet-baseline.json`; source waivers | documented debt |
+
+## Verified decision kernel (`add-verified-decision-kernel`, archived)
+
+Archived 2026-11-12 as
+`openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; the
+baseline is
+[`openspec/specs/verified-decision-kernel/spec.md`](../openspec/specs/verified-decision-kernel/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Pure `no_std` decision core with one module per decision family | `crates/mneme-kernel` modules `admission`, `budget`, `claim`, `cleanup`, `completeness`, `extent`, `hashing`, `isolation`, `publish`, `purge`, `restore`, `text`, `verdict`; shells convert their own enums and call it | `crates/mneme-kernel/tests/kernel.rs`; the consuming crates' tests; no kernel dependency | passed |
+| Every public kernel function is covered by a Lean theorem over a byte-identical translation | `proofs/kernel/MnemeKernel.lean` (generated), thirteen proof files under `MnemeKernelProofs/`, `proofs/kernel/inventory.json`; last gate result `KERNEL-PROOFS: 128 theorems over 47 kernel functions; translation identical; standard axioms only` | `just proofs` (`node scripts/verify-kernel-proofs.mjs`), which re-runs the extraction, compares bytes, refuses escape hatches, rebuilds the proofs and audits the axioms | passed at the last recorded gate run |
+| Trusted base and non-claims are documented | [README](../README.md#trusted-base-and-non-claims) names rustc, Charon/Aeneas, the Aeneas library, Lean, the Mathlib lemmas used, and the digest conversion | `proofs/kernel/inventory.json`, `proofs/kernel/lean-toolchain` | documented limit: the proofs cover the translation of the kernel only |
 
 ## Memory evaluation (`add-memory-evaluation`)
 
@@ -682,39 +709,53 @@ shapes and boundaries.
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
-| 1.2 | Versioned fixture/report envelopes plus backend-adapter and run-manifest schemas; explicit non-pass availability mapping; round-trip/validation tests | `run_manifest::tests::absent_or_unlicensed_backend_is_never_a_pass`; `run_manifest::tests::run_manifest_roundtrips_and_rejects_bad_bounds`; existing harness honesty tests | passed |
-| 1.3 | Independently authored synthetic histories with exact source bytes, stable event IDs, recorded/valid time bounds, scopes, expected spans/quotes, and explicit unknown/unscored labels; deterministic normalization and rejection tests | `histories_load_deterministically_with_exact_bytes_and_labels`; `history::tests::*` | passed |
+| 1.2 | Versioned fixture/report envelopes plus backend-adapter and run-manifest schemas; explicit non-pass availability mapping; round-trip/validation tests | `runmanifest::tests::absent_or_unlicensed_backend_is_never_a_pass`; `runmanifest::tests::run_manifest_roundtrips_and_rejects_bad_bounds`; existing harness honesty tests | passed |
+| 1.3 | Independently authored synthetic histories with exact source bytes, stable event IDs, recorded/valid time bounds, scopes, expected spans/quotes, and explicit unknown/unscored labels; deterministic normalization and rejection tests | `histories_load_deterministically_with_exact_bytes_and_labels` (`crates/mneme-eval/tests/history.rs`); `receipts::tests::*` | passed |
 | 2.1 | Schema and tagged-transport conformance across core fixtures and CLI `transport check`; valid round trips and deterministic malformed/incompatible rejections | existing `typed-records/schema` and `typed-records/transport` suites; `api/cli` cases `transport-check-roundtrip`, `transport-check-malformed-is-rejected` | passed |
 | 2.2 | Stale-writer rejection, idempotent retry/one logical commit, fault-injected pre/post-commit recovery, publication divergence, and a committed revision with a removed required blob remaining invisible | workspace suites `commit`, `idempotency`, `recovery`, `publication`, `barriers`; recovery case `missing-required-blob-is-not-visible` | passed |
-| 2.3 | Exact source spans, repeated-include single provenance, pinned historical includes, labelled generated metadata, sanitized preview, copied-claim non-independence, and instruction text bounded as data | `evidence/sources` case `exact-span`; `documents/anchors` cases `explicit-anchor-exact-span`, `repeated-include-single-provenance`; `documents/preview` cases `sanitized-active-content`, `historical-include-uses-pinned-source`; `evidence/support` case `corroboration`; `recall/fusion` case `shared-ancestry-is-not-independent`; `recall/budget` case `instruction-text-remains-data` | passed |
-| 2.4 | Temporal correction with retained lineage, independent contradictions, same-name cross-scope isolation, source pruning without quote fabrication, independent-support retraction, explicit forget, historical views, warm-index invalidation, restart/rebuild, and persisted erasure-generation fencing | `evidence/lifecycle` case `temporal-correction-preserves-lineage`; `evidence/support` case `conflicts`; `recall/fusion` case `independent-contradiction-survives-copies`; `recall/scope` cases `same-name-other-scope-is-isolated`, `historical-superseded-unknown-time`, `forget-invalidates-warm-index`, `forget-survives-restart-and-rebuild`, `source-pruning-keeps-claim-without-quote`; `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay`, `retention/contracts` | passed |
+| 2.3 | Exact source spans, repeated-include single provenance, pinned historical includes, labelled generated metadata, sanitized preview, copied-claim non-independence, and instruction text bounded as data | `evidence/sources` case `exact-span-returns-exact-bytes`; `documents/anchors` cases `explicit-anchor-exact-span`, `repeated-include-single-provenance`; `documents/preview` cases `sanitized-active-content`, `historical-include-uses-pinned-source`; `evidence/support` case `copied-evidence-shares-one-root`; `recall/fusion` case `shared-ancestry-is-not-independent`; `recall/budget` case `instruction-text-remains-data` | passed |
+| 2.4 | Temporal correction with retained lineage, independent contradictions, same-name cross-scope isolation, source pruning without quote fabrication, independent-support retraction, explicit forget, historical views, warm-index invalidation, restart/rebuild, and persisted erasure-generation fencing | `evidence/lifecycle` case `temporal-correction-preserves-lineage`; `evidence/support` case `incompatible-claims-remain-visible`; `recall/fusion` case `independent-contradiction-survives-copies`; `recall/scope` cases `same-name-other-scope-is-isolated`, `historical-superseded-unknown-time`, `forget-invalidates-warm-index`, `forget-survives-restart-and-rebuild`, `source-pruning-keeps-claim-without-quote`; `retention/pruning`, `retention/retraction`, `retention/forget`, `retention/replay`, `retention/contracts` | passed |
 | 2.5 | Complete-relation negative extents, row/top-k caps, work/depth timeouts, build and query cancellation, partial depth results, no absence from incomplete/terminal results, and truthful work/limit envelopes | `datalog/completeness` cases `negative-requires-complete-extent`, `serialization-distinguishes-empty-incomplete-truncated`; `datalog/limits` cases `timeout-and-row-cap-no-absence`, `cancellation-is-not-completion`, `recursion-depth-exhaustion-no-absence`; `recall/budget` cases `quote-truncation-and-explicit-omission`, `cancelled-or-timed-out-is-not-success`; `recall/lexical` case `empty-task-is-not-factual-absence` | passed |
-| 3.1 | Separate extraction, retrieval, and reading stages; oracle-evidence replay; retrieval-miss attribution distinct from reader failure; exact supporting-span/byte citation checks; unknown labels unscored | `evaluation::{StageStatus, evaluate_case}`; `evaluation/harness` 6 cases including retrieval-miss, reader-failure, span, byte, unknown-label, and extraction-failure adversaries | passed |
-| 3.2 | Read-only checkpoint resume; plan and unknown attempts never count as success; resume changes no action invocation; independent postcondition required for completion; failed postcondition overrides self-report | `task::evaluate_task`; `evaluation/continuation` cases `plan-only-is-not-success`, `unobserved-attempt-is-uncertain-not-success`, `independent-postcondition-establishes-success`, `observed-attempt-without-postcondition-is-not-success`, `failed-postcondition-overrides-observation` | passed |
-| 3.3 | Controlled baseline and ablation comparisons under identical reader/context conditions; held-out-only runs; explicit missing baselines; pinned optional LongMemEval/V2 adapter declarations with data-use constraints | `baselines::compare_baselines`; `evaluation/baselines` cases `identical-reader-and-context-conditions`, `missing-vector-and-structured-baselines-are-declared`, `reader-or-context-change-is-a-new-group`, `ablations-keep-reader-and-context`, `tuning-split-is-not-a-held-out-comparison`, external-adapter cases | passed |
-| 3.4 | Machine-readable and human reports retain correctness gates, per-case failures, quality metrics, budgets/costs, and sampled latency; exceeded budgets fail satisfaction; incomplete or unimplemented runs render incomplete and never a benchmark win | `report::{Report::with_metrics, render_human, LatencySummary}`; `evaluation/reporting` cases `machine-and-human-report-retain-gates-failures-metrics`, `incomplete-run-is-not-a-passing-milestone`, `single-latency-sample-withholds-percentiles`, `sampled-latency-reports-sample-count`, `exceeded-budget-blocks-satisfaction` | passed |
+| 3.1 | Separate extraction, retrieval, and reading stages; oracle-evidence replay; retrieval-miss attribution distinct from reader failure; exact supporting-span/byte citation checks; unknown labels unscored | `interpretation::{StageStatus, evaluate_case}`; `evaluation/harness` cases `scorer-self-test-retrieval-miss-attribution`, `scorer-self-test-reader-failure-attribution`, `scorer-self-test-citation-span-failure`, `scorer-self-test-citation-byte-failure`, `scorer-self-test-unknown-label-unscored`, `scorer-self-test-extraction-evidence-failure` | passed |
+| 3.2 | Read-only checkpoint resume; plan and unknown attempts never count as success; resume changes no action invocation; independent postcondition required for completion; failed postcondition overrides self-report | `work::evaluate_task`; `evaluation/continuation` cases `plan-only-not-success`, `unobserved-attempt-not-success`, `postcondition-check-establishes-success`, `observed-attempt-without-postcondition-not-success`, `failed-postcondition-overrides-observation` | passed |
+| 3.3 | Controlled baseline and ablation comparisons under identical reader/context conditions; held-out-only runs; explicit missing baselines; pinned optional LongMemEval/V2 adapter declarations with data-use constraints | `comparisons::compare_baselines`; `evaluation/baselines` cases `comparator-self-test-identical-condition`, `comparator-self-test-missing-baseline`, `comparator-self-test-reader-or-context-groups`, `comparator-self-test-ablation-condition`, `comparator-self-test-non-held-out-rejected`, the `comparator-self-test-external-*` cases, and `executed-baseline-measured-comparison` | passed; the comparator cases are self-tests over fixture-authored metrics, while the executed case measures production recall |
+| 3.4 | Machine-readable and human reports retain correctness gates, per-case failures, quality metrics, budgets/costs, and sampled latency; exceeded budgets fail satisfaction; incomplete or unimplemented runs render incomplete and never a benchmark win | `summary::{Report::with_metrics, render_human, LatencySummary}`; `evaluation/reporting` cases `complete-run-satisfied`, `failing-case-is-incomplete`, `measured-budget-and-latency-reach-the-report`, `over-budget-measurement-blocks-satisfaction`, `latency-and-quality-rendering` | passed |
 
-All `add-memory-evaluation` tasks are checked, the capability passes its four
-required evaluation suites, and the change is archived as
+All `add-memory-evaluation` tasks are checked, the capability has four required
+evaluation suites (`evaluation/harness`, `evaluation/continuation`,
+`evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All nineteen planned changes are archived.
+`openspec/specs/memory-evaluation/`. All twenty changes are archived; there is
+no active change.
 
 ## Incomplete capabilities
 
-No capability remains incomplete. Every capability listed in
+All sixteen product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-has a passing required suite set. The
-typed-records, workspace-transactions, evidence-memory, memory-retention,
-datalog-views, memory-retrieval, agent-memory-api, document-authoring,
-workspace-interface, notes-vault, note-management, desktop-visual-system,
-desktop-launcher, octet-lint-gate, octet-workspace-gate, octet-all-lint-ratchet,
-memory-evaluation, memory-consolidation, and prolog-reasoning capabilities are
-archived.
+have a registered required suite set, all twenty changes are implemented and
+archived, and there is no active change. The final gate result for this tree is
+recorded in [the progress log](implementation-progress.md). The open items below
+are limitations of the shipped implementation, not unfinished capabilities.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
+| `add-verified-decision-kernel` | `verified-decision-kernel` (tooling) | none: tooling carries no acceptance suites | implemented and archived as `openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; baseline [`openspec/specs/verified-decision-kernel/spec.md`](../openspec/specs/verified-decision-kernel/spec.md) |
+
+Open rows in this file, with the reason each is not a pass:
+
+| Capability | Open item | Reason |
+| --- | --- | --- |
+| memory-retention, workspace-transactions | commit and snapshot cost per operation | still grows linearly with retained records (about 8 µs per record for a snapshot and 20 µs for a commit at 4,000 records); the [implementation decisions](implementation-decisions.md#current-mismatches-and-limits) record the measurement |
+| memory-retention, workspace-transactions | history entries per view | a view holds at most 1,000,000 history entries; `Workspace::revision_sequences()` refuses more than 1,000,000 revisions |
+| workspace-interface | desktop operations still synchronous | the note-list reload, revalidation's single snapshot, saves and other single commands, search, and inspectors opened by a click run on the UI thread; note loading and panel reloads are background tasks |
+| workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |
+| verified-decision-kernel | proof trusted base | the proofs cover the translation of the kernel only; the [README](../README.md#trusted-base-and-non-claims) lists the trusted base and non-claims |
 
 ## Verification log (2026-11-11)
+
+These logs record the observed runs on their dates and are historical. The final
+gate result for the current tree is in
+[the progress log](implementation-progress.md).
 
 | Command | Observed result |
 | --- | --- |
@@ -737,9 +778,10 @@ archived.
 | `nix flake check --no-write-lock-file` | passed: documentation, loop-control, rust-format, and locked 238-test Rust checks |
 | `cargo fmt --all -- --check` (with the private vendor symlink temporarily absent) | passed |
 
-The Nix package build is desktop build evidence only. It does not make strict
-acceptance pass, does not exercise the full workspace UI, and does not replace
-the unimplemented `ui/*` acceptance suites.
+That Nix package build was desktop build evidence only. It did not make strict
+acceptance pass, did not exercise the full workspace UI, and did not replace the
+`ui/*` acceptance suites, which did not exist at that point in the slice; the
+later `ui/*` suites are recorded above.
 
 ## Verification log (2026-11-11 UI revision/scope invalidation)
 
@@ -966,15 +1008,15 @@ the unimplemented `ui/*` acceptance suites.
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
 | 1.1 | Consolidation-specific memory-ir reuse/license assessment maps epoch/authority context, bounded completeness, summary admission, and proposal semantics to Mneme-owned implementation boundaries | [reuse assessment](reuse.md#consolidation-reuse-assessment-2026-11-11) at memory-ir `5c1ee96c47aa574a4375af07ce91d59aa7d8b70c` | passed |
-| 1.2 | Job/batch coverage, exact input units, typed proposals, support review, disposition, accepted-assertion references, and acceptance preconditions; fixtures distinguish observations, model-proposed claims, accepted assertions, and procedural suggestions | `mneme-consolidation::{fixture, ConsolidationFixture, ...}`; 6 crate tests; `disabled_capability_leaves_baseline_workspace_usable` covering class separation, unsupported acceptance refusal, complete coverage, accepted lifecycle, and partial coverage | passed |
+| 1.2 | Job/batch coverage, exact input units, typed proposals, support review, disposition, accepted-assertion references, and acceptance preconditions; fixtures distinguish observations, model-proposed claims, accepted assertions, and procedural suggestions | `mneme_consolidation::fixture() -> Fixture`; 6 crate tests; `disabled_capability_leaves_baseline_workspace_usable` covering class separation, unsupported acceptance refusal, complete coverage, accepted lifecycle, and partial coverage | passed |
 | 2.1 | Pinned authorized recall-batch construction retains scope, requested/served revisions, eligibility generation, mode coverage, omissions, truncation, and unpinned candidates; absence/cleanup proposals are refused unless complete declared coverage permits them | `InputBatch::from_recall`, `allows_absence_or_cleanup`, `validate_proposal_against_batch`; `ranked_recall_batch_retains_limitations_and_blocks_cleanup`, `cleanup_requires_complete_coverage` | passed |
 | 2.2 | Deterministic extractive summaries and optional extractor proposals validate reviewed input identity, span bounds, and exact quoted bytes; generated proposals stay unsupported hypotheses until a separate attributed semantic-support review, and unsupported detail cannot be accepted through a valid citation | `DeterministicGenerator`, `Extractor`, `generate_extracted`, `record_support_review`; 3 generator tests | passed |
 | 2.3 | Premises carry distinct ancestry roots and authority; repeated summaries deduplicate to one independent root; proposals record recorded time separately from valid time; disputes remain pending; supersession by later ingestion alone is refused for authored facts while explicit correction is allowed | `ConsolidationProposal::independent_support_count`, `ProposalPremise::{ancestry_roots,authority}`, `ConsolidationProposal::recorded_at`, `SupersessionBasis`; tests `copied_summaries_share_one_independent_root`, `later_ingestion_cannot_supersede_authored_fact`, `dispute_remains_pending_and_does_not_rewrite_accepted_assertion`, `valid_and_recorded_times_are_separate` | passed |
 | 2.4 | Durable file-backed job progress resumes without replaying completed inputs or duplicate proposal IDs; cancellation and time limits stop before marking the current unit; retry identity distinguishes policy/extractor changes; interruption between units preserves completed progress | `JobRunner`, `JobProgress`, `ProgressStore`, `JobControl`, `classify_retry`; tests `retry_resumes_without_duplicate_proposals`, `cancellation_keeps_completed_units_and_does_not_advance`, `time_limit_blocks_completion`, `policy_change_is_a_new_run_identity`, `progress_store_roundtrips_and_resumes` | passed |
-| 3.1 | Read-only proposal inspection plus separate acceptance/rejection commands recheck proposal revision, base revision, target revisions, source digests, support review, and terminal disposition; stale, changed, altered, repeated, and already-decided commands return explicit conflicts or prior outcomes | `ProposalRegistry`, `AcceptanceCommand`, `RejectionCommand`, `CommandOutcome`; tests `inspection_is_read_only`, `stale_base_changed_target_and_altered_source_conflict`, `repeated_acceptance_returns_prior_outcome_without_duplication`, `different_key_after_acceptance_conflicts`, `rejection_is_separate_and_idempotent` | passed |
-| 3.2 | Generation rejects forgotten inputs and pruned-byte quotations while allowing retained claim envelopes; acceptance checks scope, eligibility generation, forgotten evidence, source digests, and pruned-byte requirements, returning explicit conflicts | `InputAvailability::{Forgotten,Pruned}`, generator validation, `AcceptanceState`, `SourceState`, `ConflictKind`; tests `forgotten_or_quoted_pruned_inputs_are_rejected`, `forgotten_evidence_blocks_acceptance_and_replay`, `pruned_bytes_block_quotation_but_allow_claim_envelope`, `generation_and_scope_changes_conflict` | passed |
-| 3.3 | Procedural proposals require a separate typed validator and acceptance command; normal assertion acceptance refuses them; validators inspect content as data, cannot claim execution, and do not change worker privileges or canonical procedure content | `ProcedureValidator`, `validate_procedure`, `ProcedureAcceptanceCommand`, `ProposalRegistry::accept_procedure`; tests `normal_acceptance_requires_the_procedure_validator`, `procedure_validation_does_not_execute_or_change_privileges`, `rejected_or_executing_validators_cannot_accept_procedure` | passed |
-| 4.1 | Real consolidation suites cover supported/unsupported extraction, evidence preservation, partial-run retry, promotion/stale/idempotent acceptance, later-ingestion supersession refusal, forget, and pruning boundaries; evaluation reports stage usefulness separately with downstream usefulness unscored | `consolidation/summary` 3, `consolidation/promotion` 4, `consolidation/invalidation` 2; [evaluation note](consolidation-evaluation.md) | passed |
+| 3.1 | Read-only proposal inspection plus separate acceptance/rejection commands recheck proposal revision, base revision, target revisions, source digests, support review, and terminal disposition; stale, changed, altered, repeated, and already-decided commands return explicit conflicts or prior outcomes | `ProposalRegistry`, `AcceptanceCommand`, `RejectionCommand`, `CommandOutcome`; tests `inspection_is_read_only`, `stale_base_changed_target_and_altered_source_conflict`, `repeated_acceptance_returns_the_recorded_outcome`, `different_key_after_acceptance_conflicts`, `rejection_is_separate_and_idempotent` | passed |
+| 3.2 | Generation rejects forgotten inputs and pruned-byte quotations while allowing retained claim envelopes; acceptance checks scope, eligibility generation, forgotten evidence, source digests, and pruned-byte requirements, returning explicit conflicts | `InputAvailability::{Forgotten,Pruned}`, generator validation, `AcceptanceState`, `SourceState`, `ConflictKind`, `RegistrationRefusal`; tests `registration_refuses_premises_that_are_not_quotable`, `forgotten_evidence_blocks_acceptance_and_replay`, `pruned_bytes_block_quotation_but_allow_claim_envelope`, `generation_scope_and_policy_changes_conflict`; evaluation cases `explicit-forget-blocks-acceptance`, `pruned-bytes-preserve-claim-envelope` | passed |
+| 3.3 | Procedural proposals require a separate typed validator and acceptance command; normal assertion acceptance refuses them; validators inspect content as data, cannot claim execution, and do not change worker privileges or canonical procedure content | `ProcedureValidator`, `validate_procedure`, `ProcedureAcceptanceCommand`, `ProposalRegistry::accept_procedure`; tests `normal_acceptance_requires_the_procedure_validator`, `procedure_validation_cannot_execute_or_change_privileges`, `rejected_or_executing_validators_cannot_accept_procedure` | passed |
+| 4.1 | Consolidation suites cover supported/unsupported extraction, evidence preservation, partial-run retry, promotion/stale/idempotent acceptance, later-ingestion supersession refusal, forget, and pruning boundaries; evaluation reports stage usefulness separately with downstream usefulness unscored | `consolidation/summary` 3, `consolidation/promotion` 4, `consolidation/invalidation` 2 cases; the suites drive the deterministic in-memory generator, and the support gate is covered by the crate tests rather than by an acceptance case; [evaluation note](consolidation-evaluation.md) | passed with the in-memory-model limitation |
 
 ## Prolog reasoning (`add-prolog-reasoning`, task 1.1)
 
@@ -987,11 +1029,11 @@ the unimplemented `ui/*` acceptance suites.
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
 | 1.2 | Scryer 0.10.0 and SWI 10.0.2 conformance probes for bounded positive queries, cancellation, cyclic terms, and clause provenance; Scryer selected only for a minimal uncertified positive profile with host isolation, finite-term codec, allowlists, and no negation/effects | `scripts/prolog-engine-conformance.mjs`; [engine evaluation](prolog-evaluation.md) | passed |
-| 1.3 | Disabled-by-default capability metadata, exact engine/profile identity, advertised features, finite term profile, engine-neutral goals/rules/assumptions/limits, qualified result envelopes, premises/assumptions/certification, and reviewable plan/fact proposals; unadvertised features and oversized/non-finite terms are refused | `mneme-prolog::{CapabilityMetadata, PrologRequest, PrologResult, PrologProposal, Term}`; 6 crate tests; `disabled_capability_leaves_baseline_workspace_usable` | passed |
-| 2.1 | Immutable input-image construction from one memory view and selected Datalog results; verifies view/revision, scope, eligibility generation, rule context, derivation scope/revision, and every canonical premise; rejects mixed revisions, stale barriers, hidden-scope premises, missing premises, and mixed rule contexts | `mneme_prolog::image::{build_input_image, InputImage}`; tests `builds_one_immutable_image_with_context_and_coverage`, `mixed_revision_and_stale_generation_are_rejected`, `hidden_scope_premise_is_rejected` | passed |
+| 1.3 | Disabled-by-default capability metadata, exact engine/profile identity, advertised features, finite term profile, engine-neutral goals/rules/assumptions/limits, qualified result envelopes, premises/assumptions/certification, and reviewable plan/fact proposals; unadvertised features and oversized/non-finite terms are refused | `mneme_prolog::{CapabilityMetadata, Request, Outcome, ExecutionStatus, PlanProposal, FactChangeProposal, Term}`; 6 crate tests; `disabled_capability_leaves_baseline_workspace_usable` | passed |
+| 2.1 | Immutable input-image construction from one memory view and selected Datalog results; verifies view/revision, scope, eligibility generation, rule context, derivation scope/revision, and every canonical premise; rejects mixed revisions, stale barriers, hidden-scope premises, missing premises, and mixed rule contexts | `mneme_prolog::snapshot::{build_input_image, InputImage}`; tests `builds_one_immutable_image_with_context_and_coverage`, `mixed_revision_and_stale_generation_are_rejected`, `hidden_scope_premise_is_rejected` | passed |
 | 2.2 | Advertised predicate allowlists plus explicit forbidden effect/dynamic/meta predicates; finite typed encoding and solution serialization enforce depth, collection, and output budgets; unadvertised/effectful goals and oversized output fail before host effects | `CapabilityMetadata::ensure_request`, `is_forbidden_predicate`, `encode_term`, `encode_atom`, `serialize_solution`; tests `effectful_and_unadvertised_predicates_are_refused`, `finite_encoding_and_output_budgets_are_enforced` | passed |
-| 2.3 | Per-request external Prolog worker with temporary script/output files, host wall-clock and output budgets, cooperative cancellation, process termination/reaping, and fresh reset; outcomes distinguish complete, partial, timeout, cancelled, and failed; timeout tests leave workspace operations usable | `mneme_prolog::worker::{run_worker, WorkerControl, WorkerLimits, WorkerOutcome}`; fake-engine tests plus real Scryer when `MNEME_SCRYER_PROLOG` is set | passed |
+| 2.3 | Per-request external Prolog worker with temporary script/output files, host wall-clock and output budgets, cooperative cancellation, process termination/reaping, and fresh reset; outcomes distinguish complete, partial, timeout, cancelled, and failed; timeout tests leave workspace operations usable | `mneme_prolog::process::{run_worker, WorkerControl, WorkerLimits, WorkerOutcome}`; the product entry point is `mneme_prolog::run_query` behind `mneme memory prove`; fake-engine tests run always, and the real-engine tests in `crates/mneme-prolog/tests/prolog.rs` (for example `real_engine_worker_status_reflects_the_process`) fail loudly when `MNEME_SCRYER_PROLOG` is unset instead of passing without an engine (the dev shell and `rust-checks` set it) | passed; the real-engine result depends on the environment variable being set |
 | 2.4 | Premise ancestry roots and independent-support counting; certified solutions require complete premise chains and no assumptions; request-local assumptions must be declared and keep solutions uncertified; pruned sources with spans are rejected, pruned no-span envelopes are disclosed as unavailable; uncertified fallback requires a reason and cannot claim certification | `Solution::{independent_support_count, unavailable_premises, validate}`, `PrologResult::validate_for_request`; tests `copied_premises_share_one_independent_root`, `certified_solution_needs_a_complete_premise_chain`, `hypothetical_assumptions_remain_uncertified_and_must_be_declared`, `pruned_premises_disclose_unavailable_bytes_without_quotes`, `uncertified_fallback_requires_a_reason` | passed |
 | 3.1 | Guarded negation and aggregation are explicitly disabled in the initial profile; any advertised or requested feature is rejected; the negative-condition evaluator returns Established only for complete, ground, completed, unpruned, within-limit searches and Unknown otherwise | `evaluate_negative_guard`, `NegativeConditions`, `Feature::{GuardedNegation,Aggregation}` validation; tests `guarded_negation_and_aggregation_are_disabled`, `incomplete_or_pruned_conditions_never_establish_negative` | passed |
-| 3.2 | Plan proposals carry pinned base/scope/evidence and are accepted only through a separate compare-and-swap command; acceptance rechecks plan revision, base, preconditions, source digests, forgotten/pruned support, and idempotency; acceptance records a decision and never executes actions or applies effects | `mneme_prolog::plan::{PlanRegistry, PlanAcceptanceCommand, PlanOutcome}`; tests `acceptance_records_decision_without_executing_action`, `stale_base_and_changed_preconditions_conflict`, `erased_source_is_a_conflict`, `repeated_acceptance_returns_prior_outcome` | passed |
-| 4.1 | Conformance suites cover disabled capability while baseline workspace remains usable, allowlists/finite terms, mixed-revision images, denied cross-engine callbacks, timeout/cancellation with baseline responsiveness, plan conflicts/idempotency/no effects, transient output not reinserted, and rollback to baseline | `prolog/bounds` 4, `prolog/cancellation` 3, `prolog/proposals` 6 cases | passed |
+| 3.2 | Plan proposals carry pinned base/scope/evidence and are accepted only through a separate compare-and-swap command; acceptance rechecks plan revision, base, preconditions, source digests, forgotten/pruned support, and idempotency; acceptance records a decision and never executes actions or applies effects | `mneme_prolog::execution::{PlanRegistry, PlanAcceptanceCommand, PlanOutcome}`; tests `acceptance_records_decision_without_executing_action`, `stale_base_and_changed_preconditions_conflict`, `erased_source_is_a_conflict`, `repeated_acceptance_returns_prior_outcome` | passed |
+| 4.1 | Conformance suites cover disabled capability while baseline workspace remains usable, allowlists/finite terms, mixed-revision images, denied cross-engine callbacks, timeout/cancellation with baseline responsiveness, plan conflicts/idempotency/no effects, transient output not reinserted, and rollback to baseline | `prolog/bounds` 4, `prolog/cancellation` 3, `prolog/proposals` 6 cases | passed for the adapter boundary; the cross-engine denial is the adapter's allowlist, not an engine sandbox, and certified proofs remain unavailable |

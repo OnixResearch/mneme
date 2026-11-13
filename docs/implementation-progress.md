@@ -2275,10 +2275,162 @@ Final pass: removed the last structural allow tokens. All `path_segment_repetiti
 
 Sixteenth pass: completed module/item renames and explicit-stack rewrites; strict and all-lint report 0 findings with 0 structural allow tokens. Boundary allowances remain for `no_unwrap`, `ambient_clock`, `usize_in_public_api`, `ignored_result`, and similar non-structural lints.
 
-This is no longer a partial burn-down., not a claim that all 72 lints are clean. The
-remaining families require further import qualification, constructor changes,
-reservations, function/file splits, and recursion rewrites. The ratchet keeps
-new findings out while those are completed.
+The zero-finding result above held for the lints that profile registered. The
+pinned runner has 77 lints and 18 of them are allow-by-default, so that profile
+never ran them; the audit remediation entry below registers them and records
+their findings as baseline debt.
+
+## Audit remediation and verified decision kernel: 2026-11-12
+
+An adversarial audit of commit `a348b5a` (reports in
+`~/.cache/mneme-audit-2026-11-12/`, not part of the repository) reproduced
+defects in every crate and in the gates. This entry records the remediation on
+branch `fix/audit-remediation`: 268 files changed against `main`, Rust tests
+363 → 795, required acceptance cases 192 → 215.
+
+What changed, by area:
+
+- **Decision kernel and proofs** (`add-verified-decision-kernel`, archived
+  2026-11-12): `crates/mneme-kernel` (`no_std`, no dependencies) holds commit
+  admission and idempotent replay, publication, purge, cleanup accounting,
+  restore gating, scope isolation, claim lifecycle, completeness and absence,
+  budgets, excerpt windows, boundary syntax and acceptance status; the shells
+  take those decisions from it. `proofs/kernel` holds its Charon/Aeneas Lean
+  translation and 13 proof files; `just proofs` regenerates the translation,
+  requires it byte-identical, refuses escape hatches, pins every inventoried
+  statement, and audits axioms.
+- **Store**: advisory workspace lock (commits shared, sweeps exclusive) with
+  in-transaction blob checks; idempotency keys bound to a request fingerprint;
+  quarantine publication and purge; persisted restore marker and ledger bound
+  to the genesis revision; membership stored as intervals with a verified
+  reconstructed manifest and a one-time migration; verified-record and
+  verified-source facts with file-identity checks, shareable across handles
+  (`SharedRecordCache`); one read transaction and set-based statements per
+  snapshot; `record_histories` and `revision_sequences_for` for view
+  construction; streamed recovery walk.
+- **Memory, retention, documents**: `Access` allowlists for sessions; lifecycle
+  and decision binding from the kernel; evidence pins its source revision;
+  corroboration roots follow declared ancestry; conflicts honour the view
+  instant; forget covers every revision's bytes, document copies, publications,
+  candidates, working copies and registered participants; pruning keeps
+  policy-permitted assertions; bounded includes and previews; canonical paths.
+- **Datalog, recall, consolidation, Prolog**: stance and withdrawn evidence
+  respected; coverage decides absence; stale answers disclose requested and
+  served revisions; recall reports claim status, support limits, the evaluation
+  instant and budget use; consolidation refuses non-quotable premises at
+  registration and drops suppressed content; the Prolog bridge runs the real
+  pinned engine with strict line parsing, bounded output and a cleared
+  environment, and kills the worker's process group with a system call. The
+  earlier shell-based group signal (`kill -KILL -- -PID` through `/bin/sh`)
+  reported failure in the Nix check sandbox: the busybox 1.37.0 shell there
+  answers `invalid number '--'` and exits 2.
+- **API, CLI, desktop**: structured diagnostics on every refusal; deterministic
+  result documents; bounded and resynchronising MCP framing; one shared record
+  cache per MCP server and desktop workspace; `workspace export-ledger`,
+  `workspace restore`, `memory query`, `memory consolidate` and
+  `memory prove`; desktop note loading and panel reloads off the UI thread with
+  superseding load generations; drafts registered as retention participants;
+  bold, italic and monospaced faces requested only when the font database has
+  one. The Nix check sandbox has no system fonts and exposed that the renderer
+  drew no bold or monospaced text there and stopped on italic text.
+- **Evaluation and gates**: every suite takes expectations from fixtures and
+  pins its case set; the acceptance manifest lists the case identifiers of each
+  required suite and the harness fails on a missing or undeclared case; the
+  evaluation suites execute production recall over a committed synthetic
+  history with a deterministic reader, replay with oracle evidence and attach
+  measured comparisons; nothing aggregates to passed from an empty set; the
+  completion controller checks the acceptance manifest, the Rats pin and the
+  proof gate; the format gate is package-scoped; release builds check overflow.
+
+Executed evidence (commands run on this tree; the proof and Prolog tools come
+from the flake's dev shell):
+
+- `cargo fmt -p … -- --check` over the 14 workspace members: clean.
+- `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`:
+  clean.
+- `cargo test --locked --workspace --all-targets --all-features`: 795 passed,
+  0 failed, 0 ignored; the workspace has no doctests. The same run in a mount
+  namespace that hides the system font configuration also passes 795, and
+  acceptance is satisfied there. The `rust-checks` flake check passes the same
+  795 tests inside the Nix sandbox.
+- `mneme eval run --fixtures fixtures/evaluation --required
+  acceptance/required-capabilities.json`: `result: satisfied`, 215 cases passed
+  in 53 required suites for 16 capabilities, with
+  `MNEME_SCRYER_PROLOG` naming Scryer Prolog 0.10.0. Without the engine the
+  run exits 1 with `prolog-reasoning` skipped. Negative controls on scratch
+  copies: dropping `ensure-refuses-non-empty` from `ui/launcher` and
+  `plan-only-not-success` from `evaluation/continuation` fails with
+  `required case is missing from the fixture`; corrupting `expect` in
+  `ui/render` and `ui/visual` fails the three affected cases.
+- `node scripts/verify-kernel-proofs.mjs`: `KERNEL-PROOFS: 128 theorems over 47
+  kernel functions; translation identical; standard axioms only` (Aeneas and
+  Charon `505b6ca3`, Aeneas Lean library `1238879f`, Lean 4.35.0). Earlier
+  negative controls: a stale translation, a mutated kernel function, a `sorry`,
+  a weakened statement and an uninventoried theorem each fail the gate.
+- `npm run check`: 20 specifications valid, documentation checks pass, 35
+  tooling tests pass.
+- Strict Octet profile (`cargo octet check --workspace -- --all-targets
+  --all-features --ignore-rust-version --offline`): 0 findings.
+- All-lint profile (`dylint-all.toml` as `dylint.toml`, with
+  `--baseline octet-baseline.json`): 2,252 findings, 2,130 accepted
+  identities, 0 new, 0 stale. Every finding is in one of the 18 lints the
+  previous profile never registered (`assertion_density` 1,200,
+  `raw_arithmetic_overflow` 357, `fragile_exhaustive_enum_match` 209,
+  `ambiguous_params` 143, `allocation_in_loop` 97, `numeric_units` 90,
+  `foreign_enum_catch_all` 53, `unjustified_allow` 39, `type_accumulation` 33,
+  `compound_condition` 31). The same profile reports 1,393 findings on the
+  audited tree, whose Rust sources were 74,877 lines against 136,906 now. The
+  59 lints the previous profile enforced report 0 findings again: the
+  findings the remediation had introduced in them (424 at the first
+  measurement) were removed by source changes. The 18 newly registered lints
+  are recorded debt: several of them contradict lints the strict profile
+  enforces.
+- The audit's preserved command-line reproductions were re-run against the
+  remediated binary by an independent agent (table kept with the audit as
+  `reports/ReproRerun.md`): every filed finding that has a preserved script no
+  longer reproduces; two fixture mutations it reported as undetected selected
+  case identifiers that no longer exist, and the corruption of the current
+  identifiers is detected (negative control above).
+
+Measurements (tmpfs, one entity record per commit):
+
+| 2,000 commits | audited tree, debug | now, debug | now, release |
+| --- | --- | --- | --- |
+| membership rows | 2,001,000 | 2,000 | 2,000 |
+| ledger size | 779.7 MB | 1.96 MB | 1.97 MB |
+| average commit at 2,000 records | 491 ms | 164 ms | 51 ms |
+| snapshot at 2,000 records | 358 ms | 79 ms | 18 ms |
+
+Warm handle at 4,000 records (release): snapshot 57 ms before the set-based
+read path and 33 ms after; single-record commit 135 ms before and 80 ms after;
+`strace -c` counts about 1 `statx` per served record per snapshot and no
+per-record SQL statement. A recovery sweep running in a second handle during
+400 commits: 400 commits succeeded, none unreadable afterwards.
+
+Remaining limits:
+
+- Snapshot and commit cost stay linear in retained records (about 8 µs and
+  20 µs per record on a warm handle in a release build); a freshly opened
+  handle verifies every record blob once.
+- A view refuses above 1,000,000 history entries.
+- The desktop still runs the note-list reload, revalidation's snapshot, saves,
+  search and click-opened inspectors on the UI thread; each is one bounded
+  read or one command.
+- `mneme memory beliefs --include-hypothetical` lists every hypothesis scope
+  for the local operator, who is authorized for every scope; API sessions see
+  only the scopes in their allowlist.
+- The kernel proofs cover the translation of the kernel only. Rustc, Charon,
+  Aeneas, the Aeneas Lean library, Lean's kernel, Mathlib, the digest
+  conversion and the shells that gather facts are trusted, not proved.
+- The all-lint baseline above is debt.
+- The pinned proof tools, the Prolog engine and the Octet runner are removed
+  by a Nix garbage collection unless the dev shell is rooted
+  (`nix build .#devShells.x86_64-linux.default --out-link <path>`).
+
+Archived:
+`openspec/changes/archive/2026-11-12-add-verified-decision-kernel` with the
+`verified-decision-kernel` baseline; the same change brought the
+`octet-lint-gate` baseline in line with the workspace-wide gate.
 
 ## Evidence and handoff
 

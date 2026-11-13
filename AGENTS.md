@@ -2,15 +2,29 @@
 
 ## Current state
 
-This repository contains specifications plus the implemented Rust runtime so far:
-the versioned `typed-records` contract, the SQLite/immutable-blob
-`workspace-transactions` coordinator, attributed `evidence-memory` policy, and
-scoped `memory-retention` barriers/cleanup and source-first
-`document-authoring` adapter (all archived baselines), plus the
-evaluation-harness scaffold. Retrieval, reasoning, API, MCP, and UI capabilities
-remain intended behavior; active OpenSpec changes are not evidence that those
-features, performance targets, or formal properties already hold. The repository
-also supplies the pinned Nix development environment and the
+This repository contains specifications plus an implemented Rust workspace of
+fourteen crates. [`docs/plan.json`](docs/plan.json) lists twenty changes:
+sixteen product capabilities and four tooling capabilities; all twenty are
+implemented and archived with populated baselines in `openspec/specs/`, and
+there is no active change. The baselines are typed records, workspace
+transactions, evidence memory, memory retention, Datalog views, memory
+retrieval, document authoring, the agent memory API and stdio MCP, the native
+desktop workspace (notes vault, note management, visual system, launcher),
+memory consolidation, the optional Prolog adapter, memory evaluation, the three
+Octet lint gates, and the verified decision kernel. `crates/mneme-kernel` holds
+the pure decision functions, the shells take their decisions from it, and
+`proofs/kernel` holds the Charon/Aeneas Lean translation with its theorems. An
+archived baseline records implemented baseline behavior; open items are listed
+in [README.md](README.md) and where the affected capability is described.
+
+**Kernel rule.** Every decision listed in the kernel table of
+[README.md](README.md#the-decision-kernel) is taken from `mneme-kernel`: a shell
+gathers the facts and calls the decision function instead of re-deriving the
+rule inline. A change to `crates/mneme-kernel` is not complete until the
+translation is regenerated with `node scripts/verify-kernel-proofs.mjs --update`
+and `just proofs` passes.
+
+The repository also supplies the pinned Nix development environment and the
 [implementation loop](docs/implementation-loop.md).
 
 ## Read first
@@ -19,7 +33,8 @@ also supplies the pinned Nix development environment and the
 - [Architecture](docs/architecture.md)
 - [Roadmap and dependency order](docs/roadmap.md)
 - [OnixResearch reuse boundaries](docs/reuse.md)
-- The proposal, design, tasks, and scenarios for the change being implemented.
+- The archived proposal, design, tasks, and scenarios for a change before
+  modifying its behavior.
 
 ## Workflow
 
@@ -68,10 +83,11 @@ remains a language/semantics/editor reference; evaluate Rust-compatible engines
 or a small native Rust rule profile against the same contract.
 
 Use the toolchain in rust-toolchain.toml through flake.nix. Commit Cargo.lock when
-the real Cargo workspace is created. Build the application with the same pinned
-toolchain in Nix; add packages.<system>.default and meaningful application checks
-as part of the first implemented slice. A docs check or an empty skeleton is not
-an application build. Do not silently replace Nix with host-installed tools.
+the dependency set changes. Build the application with the same pinned toolchain
+in Nix: `packages.<system>.default` builds the CLI and desktop binaries, and
+`checks` covers documentation, loop control, Octet, formatting, the locked Rust
+tests and the desktop help path. A docs check or an empty skeleton is not an
+application build. Do not silently replace Nix with host-installed tools.
 
 ## Implementation guidance
 

@@ -1,13 +1,12 @@
 # Implementation decisions
 
-Status: phase 1 of the twelve-change plan. The typed-record contract, canonical
-workspace coordinator, evidence memory policy, memory retention policy, and
-source-first document authoring are implemented, verified, and archived; the
-evaluation harness scaffold is implemented. Every other capability remains open.
-This file records decisions and their rationale, not evidence that a capability
-is complete. Executable results live in
-[implementation-coverage.md](implementation-coverage.md) and the recurring
-[progress log](implementation-progress.md).
+Status: 2026-11-12. Every product capability and every tooling capability is
+implemented and archived; there is no active change. The decisions below hold
+for the current tree. This file records decisions and their rationale, not
+evidence that a capability is complete; open items are listed in
+[the coverage map](implementation-coverage.md#incomplete-capabilities) and the
+recurring [progress log](implementation-progress.md). Executable results live in
+[implementation-coverage.md](implementation-coverage.md).
 
 ## Reuse assessment
 
@@ -61,16 +60,20 @@ duplicating a richer protocol.
 
 The user-selected UI foundation remains `brittonr/rats` Ratcore and
 `iced-widgets` at the pinned revision in [rats-integration.md](rats-integration.md).
-Rats is a private, authorized Git dependency and has not been added to the Cargo
-workspace yet. The UI phase must add it through that pinned source, preserve its
-Iced dependency family, and record the actual dependency licenses. No Rats source
-is copied into this repository, and no substitute toolkit is introduced.
+Rats is a private, authorized source dependency: Nix fetches it at the pinned
+revision into `vendor/rats` for each build, and local Cargo work uses a checkout
+at the same revision (see [development.md](../development.md#the-pinned-rats-source)).
+The dependency keeps Rats' Iced family and records the actual dependency
+licenses. No Rats source is copied into this repository, and no substitute
+toolkit is introduced.
 
 ### Evaluation references
 
 LongMemEval and LongMemEval-V2 remain referenced benchmarks, not data or results.
-No dataset, harness, reader model, embedding model or paid API is used. The
-harness reports unavailable capability instead of inventing a baseline.
+No external dataset, reader model, embedding model or paid API is used. Where a
+case declares execution, the local harness runs the product and reports measured
+values; a missing adapter is reported unavailable instead of an invented
+baseline.
 
 ## Typed-record profile decisions
 
@@ -78,8 +81,12 @@ harness reports unavailable capability instead of inventing a baseline.
    specification's tag-byte layout, shortest varints, minimal two's-complement
    integers, and canonical set/dictionary ordering by encoded representation.
    The decoder rejects non-minimal integers and varints, duplicate set elements
-   or dictionary keys, reserved tags, trailing bytes, and excessive nesting
-   (`MAX_DEPTH = 256`, `MAX_ANNOTATIONS = 10_000`).
+   or dictionary keys, reserved tags, trailing bytes, integers longer than
+   `binary::MAX_INTEGER_BYTES = 4096`, and excessive nesting
+   (`binary::MAX_DEPTH = 40`, `MAX_ANNOTATIONS = 10_000`). Both codecs share the
+   same depth and integer bounds so a value accepted by one cannot be refused by
+   the other; the JSON transport additionally caps an integer's decimal form at
+   `transport::MAX_INTEGER_DIGITS = 9864`.
 2. **Annotations are presentation-only.** The decoder skips annotations without
    exposing them in the value model; the encoder never emits them. No
    authoritative field, lifecycle state, scope or evidence reference can depend
@@ -160,7 +167,25 @@ fail before any domain mutation.
   `unimplemented`. Records are never synthesized for unrun cases.
 - `just acceptance` is strict: it exits non-zero while a required capability has
   no registered runner, no fixture files, a failed case, or a skipped required
-  case. `just acceptance-dev` reports the same gaps but exits zero.
+  case. `just acceptance-dev` passes `--allow-incomplete`, which tolerates only
+  unimplemented or skipped work: a failed case still fails the run, and the
+  gaps stay in the report.
+- The required-capability file declares a `cases` map from each required suite to
+  the case identifiers its fixture must contain. The harness fails a required
+  suite when a declared identifier is absent from the fixture or a fixture case
+  is not declared, and `scripts/loop-state.mjs` validates the member before
+  completion is accepted. The committed file lists 215 case identifiers in 53
+  required suites for 16 capabilities.
+- `evaluation/harness` and `evaluation/baselines` execute the system under test.
+  `crates/mneme-eval/src/execution.rs` commits a synthetic history through the
+  production store and memory APIs, runs production recall per question and
+  mode, answers with the deterministic reader in `src/reader.rs`
+  (`mneme-exact-pattern-reader`, revision `1`), scores the answer, replays the
+  reader on the labelled oracle evidence, and writes measured baseline runs with
+  real manifests. The `scorer-self-test-*` and `comparator-self-test-*` cases
+  remain self-tests over fixture-authored values. The
+  [evaluation schema](evaluation-schema.md#executed-evaluation-runs) records the
+  executed path.
 - Fixture support files are transport documents. Case files may reference a
   single record file, a list of record files, or inline tagged values; schema and
   identity suites validate raw values so envelope diagnostics keep their batch
@@ -183,7 +208,11 @@ than duplicating or overriding them.
 ### Storage layout and authority
 
 - One workspace directory contains `ledger.sqlite3`, immutable
-  `blobs/sha256/<first-two-hex>/<hex>` files, `staging/`, and `working/`.
+  `blobs/sha256/<first-two-hex>/<hex>` files, `staging/`, and `working/`. The
+  coordinator source is a module directory (`mod.rs`, `commit.rs`, `history.rs`,
+  `publishing.rs`, `recovery.rs`, `sweep.rs`, `validation.rs`); the
+  [architecture](architecture.md#commit-and-recovery-protocol) records each
+  module's role.
 - SQLite is the transaction ledger and manifest authority. Content bytes never
   live in SQLite rows: record envelopes, source bytes, import candidates, and
   desired publication payloads are content-addressed blobs. The ledger stores
@@ -197,17 +226,45 @@ than duplicating or overriding them.
   retained source-byte digest currently required, and publication payloads
   introduced by that revision. Canonical manifest bytes are stored and verified;
   the digest uses the `payload` boundary.
-- `revision_records` is the current record set for each revision, so a historical
-  snapshot is one complete manifest rather than a mixture of live files and
-  newer records.
+- Membership is stored as intervals in `record_membership`
+  (`first_sequence`, `last_sequence`, nullable while the record is current), so
+  the store does not grow one row per revision per record. A one-time in-place
+  migration guarded by `meta.membership_format = 2` rewrites an older ledger.
+  The manifest for a revision is rebuilt from membership intervals and verified
+  against the recorded `manifest_digest`; a historical snapshot is therefore one
+  complete manifest rather than a mixture of live files and newer records.
+- The workspace root holds an advisory `workspace.lock`; commits take it shared
+  and retention sweeps take it exclusive.
+- Verified facts live in `mneme_store::SharedRecordCache`. A handle opened with
+  `Workspace::open_with_cache` shares verified-record and verified-source facts
+  with every other handle a process opens on that workspace, bound to the
+  workspace's genesis revision; a plain `open` keeps a private cache. The
+  desktop opens one cache per workspace and `mneme agent mcp` keeps one for the
+  server's lifetime. A fact is served only while the blob file still has the
+  identity recorded when its bytes were verified (length, modification time,
+  device, inode); a deleted or rewritten blob fails on a warm handle. In-place
+  corruption that preserves length and modification time is found by a handle
+  without the fact, by any read that returns the bytes (they are re-hashed), and
+  by `recover`. An eligibility-generation advance drops every fact in the cache,
+  so a barrier cannot leave a pre-barrier payload served.
+- A snapshot or pinned-view load uses set-based reads instead of one query per
+  record. `Workspace::record_histories(&snapshot)` returns every history row a
+  view needs from one ordered scan in one transaction,
+  `Workspace::revision_sequences_for(&set)` reads only the named revisions in
+  one transaction, and `Workspace::revision_at_sequence` answers one sequence.
+  The same functions replace the per-record history loop and whole-ledger
+  revision map in `mneme_memory::view_context`. Recovery's orphan-blob walk is
+  streamed and has no file-count bound.
 
 ### Commit protocol
 
 1. Validate command basics, actor/key shape, record scopes, duplicate publication
    paths, and record scopes against the command scope.
-2. Resolve an existing scoped idempotency key first. An identical normalized
-   request returns its recorded revision and current publication outcomes; a
-   different digest is an idempotency conflict.
+2. Resolve an existing scoped idempotency key first. `Workspace::replay_outcome`
+   returns the recorded outcome only when the stored request fingerprint equals
+   the caller's; any other fingerprint (including a row stored without one) is
+   an idempotency conflict. Adapters call it before building the command and
+   then commit with `commit_bound`, which stores the fingerprint.
 3. Check the base revision against the current revision. A stale base fails
    before any record or file mutation.
 4. Assign recorded time from the coordinator clock. Every record in a commit
@@ -221,9 +278,11 @@ than duplicating or overriding them.
 7. Verify every blob the new manifest requires. Missing or corrupt blobs fail the
    commit before visibility.
 8. In one immediate SQLite transaction, recheck base revision and eligibility
-   generation, recheck idempotency, insert revisions, records, blob metadata,
-   manifest membership, publication intents, and the durable command outcome,
-   then advance the current revision. A partial manifest is never visible.
+   generation, recheck idempotency, write the blobs the new revision needs
+   (restoring any that the prepared bytes can recreate), insert revisions,
+   records, blob metadata, membership intervals, publication intents, and the
+   durable command outcome, then advance the current revision and verify the
+   manifest digest. A partial manifest is never visible.
 9. Return commitment separately from publication. Publish new working-file
    intents afterward; publication failures are recorded, not reported as
    commitment failures. Injected fault points simulate a stop after staging,
@@ -232,10 +291,11 @@ than duplicating or overriding them.
 
 ### Idempotency and concurrency
 
-- Idempotency keys are primary-keyed by `(actor, scope, key)`. The normalized
-  request digest covers base revision, actor, scope, draft record identities and
-  payloads, source blob digests, publication path/expected/desired identities,
-  and import candidate path/digest. Recorded time is excluded because the
+- Idempotency keys are primary-keyed by `(actor, scope, key)` and bound to a
+  request fingerprint (`mneme_core::request_fingerprint` over a named request
+  record). The fingerprint covers every input that changes the outcome: the
+  operation, target ids and paths, supplied byte digests, options and flags, and
+  the base revision when the caller has one. Stored time is excluded because the
   coordinator assigns it.
 - One mutable `Workspace` handle is the serialized writer; commits use SQLite
   `BEGIN IMMEDIATE`, a five-second busy timeout, and compare-and-swap on the
@@ -250,10 +310,16 @@ than duplicating or overriding them.
   intent is marked published. If the expected previous digest does not match, it
   is marked diverged and the user bytes are preserved. A missing file when a
   previous digest was expected is also divergence.
-- Replacement writes a temporary file in the same directory, flushes it, renames
-  it over the target, and flushes the directory. Paths must be relative, contain
-  only normal components, and canonicalize inside `working/`; symlinked parents
-  or targets that escape the workspace are refused.
+- Replacement and purge work through a quarantine rename: the target is renamed
+  to a unique sibling, hashed, and decided by `mneme_kernel::publish` or
+  `purge`; the new bytes are then installed with `std::fs::hard_link`, which
+  fails if a file appeared at the target, and the old file is removed. A
+  quarantined file whose content was not the expected one is always restored,
+  never deleted. Paths must be canonical, relative, and resolve inside
+  `working/`; parent segments are created one at a time and must be real
+  directories. Reads refuse FIFOs, sockets, devices, directories and symbolic
+  links without opening them and are bounded by
+  `payload::MAX_WORKING_FILE_BYTES` (64 MiB).
 - Recovery removes staging temporaries, blob files without ledger rows, and
   `working/.mneme-tmp-*` files; verifies the current snapshot; and resumes
   pending intents. An intent is suppressed when it belongs to a non-current
@@ -330,6 +396,11 @@ used by typed-record tests remains a distinct fixture-only version 2.
   validity does not answer a known-time view, future-effective claims are
   excluded today, and hypothetical-scope claims stay outside ordinary project
   memory unless a separate accepted revision promotes them into that scope.
+  A view that asks for hypothetical claims admits a hypothesis scope only when
+  the caller's access authorizes that scope: the scope list of an API session,
+  or every scope for the local operator (`mneme memory beliefs
+  --include-hypothetical` therefore lists accepted claims of every hypothesis
+  scope, each labelled with its scope).
 - Recorded time/order come from the store; prior assertion revisions remain in
   the ledger and are returned by `record_revisions`.
 
@@ -346,6 +417,9 @@ used by typed-record tests remains a distinct fixture-only version 2.
 - Corroboration roots are `(source record, source revision)` identities. Copies
   and summaries that share one root count once; three summaries of one source are
   not three independent observations.
+- Evidence declares ancestry roots at its ancestors' roots only. Evidence whose
+  declared ancestry cannot be resolved is not eligible, is not independent
+  support, and marks the explanation truncated.
 
 ### Derivations and conflicts
 
@@ -362,6 +436,10 @@ used by typed-record tests remains a distinct fixture-only version 2.
   functional values differ. Resolution is an explicit `conflict-resolution`
   decision and disputed assertion revisions; incompatible claims remain visible
   rather than being deleted or last-write-won.
+- `View::conflicts` honours the requested instant with the same rule as beliefs:
+  both interval bounds are inclusive. `mneme memory conflicts --at` reads that
+  view, so a conflict that starts or ends exactly at the instant is included or
+  excluded by the same rule as the belief it belongs to.
 
 ### Actions, explanation, and interfaces
 
@@ -434,7 +512,12 @@ source was copied.
   evidence, and suppresses unsupported assertions, derivations, checkpoints, and
   proposals. A revised assertion's prior revisions are suppressed so historical
   reads cannot expose the forgotten citation. Unregistered semantic copies are a
-  declared limitation, not guessed at by text matching.
+  declared limitation, not guessed at by text matching; a copy held by a
+  registered participant (such as the desktop draft store) is purged through
+  that participant's `participant-file` locations, and a top-level workspace
+  entry that is neither store-owned nor a registered participant directory is
+  inventoried as `unregistered-store` and reported `Unavailable` rather than
+  overlooked.
 - Physical cleanup is separated from logical withdrawal. Source and record blobs
   are removed only when no unsuppressed live/historical record or pending
   publication requires the digest. Shared content-addressed bytes are reported
@@ -508,38 +591,102 @@ projection and is excluded from extraction.
   occurrences; rendered metadata and HTML are not extracted. Candidates remain
   proposals and do not become accepted assertions automatically.
 
+## Consolidation decisions
+
+- Registration refuses a proposal whose premise is forgotten, pruned or corrupt
+  where it quotes bytes, or altered, using `RegistrationRefusal` with the same
+  conflict kinds acceptance uses. A derived summary therefore cannot be created
+  from content that a current barrier no longer serves.
+- Suppression drops the derived content and keeps the proposal identity and the
+  reason, so a forgotten or pruned premise leaves an inspectable refusal rather
+  than a completed summary.
+- A workspace receipt lists the sources of the scope that were not usable, each
+  as `source is <availability>`, so a job's output never hides skipped inputs.
+
+## Decision kernel decisions
+
+`crates/mneme-kernel` holds the decisions that used to be re-derived in more than
+one shell. It is `no_std`, has no dependencies, performs no I/O, reads no clock
+and allocates nothing; a shell reads the facts and calls the function.
+
+- Moved decisions: admission and replay, publication and its retry condition,
+  blob and working-file purge, cleanup settlement and resume, restore serving
+  and ledger application, isolation (scope visibility and reference
+  admissibility), claim lifecycle transitions and decision backing, verdict
+  aggregation and acceptance, completeness and negative-absence rules, budget
+  charging, extent arithmetic, digest equality, and text validation (lowercase
+  hex, canonical relative paths, safe atoms). The module names are `admission`,
+  `publish`, `purge`, `cleanup`, `restore`, `isolation`, `claim`, `verdict`,
+  `completeness`, `budget`, `extent`, `hashing`, and `text`.
+- Each crate keeps its own public enums for `Debug`, serialization and stable
+  names, and converts to and from the kernel enums with exhaustive `match`es.
+  `mneme-core` supplies the conversions (`ScopeClass::to_kernel`,
+  `Lifecycle::to_kernel`, `ContentDigest::to_kernel`, `kernel_digest`, and
+  `request_fingerprint` for idempotency fingerprints).
+- Extraction constraints are part of the crate's contract: no `for` loops,
+  iterators, closures or formatting, and no `return`/`break`/`continue`/`?`
+  inside a loop body, so Charon and Aeneas translate it.
+- Verification: `node scripts/verify-kernel-proofs.mjs` re-runs the extraction
+  and requires byte identity with `proofs/kernel/MnemeKernel.lean`, refuses
+  escape hatches, builds the proofs with the pinned Lean toolchain, checks the
+  inventory against the sources, and requires every theorem to depend only on
+  Lean's three standard axioms. `just proofs` runs it, and the completion
+  controller runs it as the `kernel-proofs` gate. The proofs cover the
+  translation only; see [the README](../README.md#trusted-base-and-non-claims).
+
 ## Current mismatches and limits
 
 - Evidence policy is a bounded local implementation, not a universal ontology or
   calibrated truth model. Confidence values are retained but not combined into a
   belief score; conflict cardinality is a simple functional-value rule.
-- Retention covers direct records, source/record blobs, publication intents, and
-  declared inventory. Indexes, caches, vectors, summaries, and external backups
-  do not exist yet; their adapters must satisfy the registered participation
-  contract before persisting content. No forensic media-erasure claim is made.
-- Retrieval, Datalog, consolidation, API/MCP, and the UI are not implemented.
-  `mneme memory` and `mneme document` inspect one committed snapshot; they are
-  not the bounded context packer or agent transport. The AsciiDoc preview is a
-  documented safe subset, not general Asciidoctor compatibility or a lossless
-  AST round trip.
+- Retention covers direct records, source/record blobs, publication intents,
+  declared inventory, and every registered participant location (the desktop's
+  `.mneme-ui/drafts` is registered as `document-keyed-files`). External backups
+  and copies on other media are not reachable adapters; their owners must
+  register the same participation contract before persisting content. No
+  forensic media-erasure claim is made.
+- The commit and snapshot cost per operation still grows linearly with the number
+  of retained records. Measured on a release build over tmpfs, with 4,000
+  single-entity records and a warm handle: a snapshot took 57 ms before this work
+  and 33 ms after; a single-record commit took 135 ms before and 80 ms after.
+  Per operation the cost is about 8 µs per retained record for a snapshot and
+  20 µs per record for a commit. Storage now grows with commits rather than with
+  revisions times records: 2,000 commits leave 2,000 membership rows and a 2 MB
+  ledger, where the audited tree wrote 2,001,000 rows and 780 MB. The
+  [progress log](implementation-progress.md) records the run.
+- Remaining explicit bounds: a view holds at most 1,000,000 history entries
+  (`mneme_memory::view_context` and the consumers' own checks), and
+  `Workspace::revision_sequences()` (audit and tests only) refuses more than
+  1,000,000 revisions.
+- The AsciiDoc preview is a documented safe subset, not general Asciidoctor
+  compatibility or a lossless AST round trip. `document preview` enforces the
+  render deadline and expanded-byte bound but takes no scope or retention policy:
+  it re-applies current source availability, not caller authorization.
 - The human Preserves text writer is diagnostic-only. There is no text parser, so
   `examples/memory.pr` remains illustrative and is not a supported schema.
 - The store is a local filesystem/SQLite prototype. It claims no atomicity across
-  the filesystem and SQLite beyond the tested staging/rename/commit order, no
-  backup or replica recovery, and no multi-process coordinator beyond SQLite
-  locking plus the base-revision CAS. `Workspace::open` does not auto-recover;
-  recovery is an explicit operation whose report is the evidence.
-- Retention barriers now own current eligibility for snapshots, direct revision
+  the filesystem and SQLite beyond the tested quarantine/staging/commit order, no
+  backup or replica recovery, and no multi-process coordinator beyond the
+  advisory workspace lock, SQLite locking and the base-revision CAS.
+  `Workspace::open` does not auto-recover; recovery is an explicit operation, and
+  the long-lived processes (desktop on workspace open, `mneme agent mcp` before
+  serving) run it at startup and report, but do not abort on, a failure.
+- Retention barriers own current eligibility for snapshots, direct revision
   reads, explanation, and pending publication intents. In-memory query results
   already materialized before a barrier are outside the guarantee; service calls
   revalidate the generation, and published results are not cached.
-- Projection registration records revision/scope/generation envelopes but does
-  not build lexical, vector, or Datalog indexes. Resolution returns explicit
-  compatibility outcomes, and canonical record reads work with no projection.
-- The Nix application package now contains the CLI with the SQLite-backed store
-  and evidence policy. The desktop UI and MCP service are not implemented, and no
-  claim is made that the UI foundation compiles under this toolchain until the UI
-  phase adds it.
+- Datalog registers a projection with its revision, scope, eligibility
+  generation, schema/rule/index versions and build identity; recall builds its
+  index per request and publishes no durable lexical or vector index. Resolution
+  returns explicit compatibility outcomes, and canonical record reads work with
+  no projection.
+- The Prolog adapter is optional and uncertified: solutions carry no premise
+  certificate, guarded negation and aggregation are disabled in the profile, and
+  `mneme memory prove` fails with an explicit message when `MNEME_SCRYER_PROLOG`
+  is unset rather than falling back to another engine.
+- The Nix application package contains both the CLI and the desktop shell. The
+  shell needs a display server for the GUI; `--render-shell DIR` renders it
+  headlessly for checks.
 - A restore must apply the current suppression ledger; the ledger's provenance
   and authenticity are supplied by the restoring application. Shared payloads,
   working files, inaccessible copies, and storage-media deletion remain explicit

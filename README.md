@@ -2,45 +2,62 @@
 
 **A shared knowledge workspace for people and durable external memory for agents.**
 
-Mneme is an OnixResearch design project for combining editable documents, typed
-knowledge, evidence, relational views, and bounded reasoning in one local
-workspace. A person can read and correct the same memory that an agent recalls,
-with each claim linked to its sources, time, scope, and revision.
+Mneme is an OnixResearch project combining editable documents, typed knowledge,
+evidence, relational views, and bounded reasoning in one local workspace. A
+person can read and correct the same memory that an agent recalls, with each
+claim linked to its sources, time, scope, and revision.
 
-**Status: typed records, durable workspace, evidence memory, retention, Datalog,
-recall, agent API, document authoring, and the native Rats/Iced desktop workspace
-implemented.** The versioned record contract, SQLite/blob
-workspace coordinator, attributed evidence/belief policy, scoped retention
-barriers and cleanup, source-first document adapter with safe preview, bounded
-Datalog projections, recall, local agent API/stdio MCP, and evaluation-harness
-scaffold exist in Rust. The `mneme` CLI records and inspects a
-durable workspace, explains claims, plans/executes retention, imports and
-previews documents, and runs the evaluation suites. The `typed-records`,
-`canonical-workspace`, `evidence-memory`, `memory-retention`, `datalog-views`,
-`memory-retrieval`, `agent-memory-api`, `document-authoring`,
-`add-workspace-ui`, `add-memory-evaluation`, `add-memory-consolidation`, and
-`add-prolog-reasoning` changes are implemented and archived; all twelve planned
-capabilities are complete.
-`just acceptance` fails honestly while their required suites are absent. See the
-[coverage map](docs/implementation-coverage.md) for the exact verified
-obligations and [progress log](docs/implementation-progress.md) for the current
-slice.
+**Status: complete.** [`docs/plan.json`](docs/plan.json) lists twenty changes:
+sixteen product capabilities and four assurance-tooling capabilities. All 16
+planned capabilities are complete, and the four tooling capabilities are
+archived with them, each with a populated baseline. There is no active change.
+The last one,
+`add-verified-decision-kernel` (tooling, capability
+`verified-decision-kernel`), is archived as
+`openspec/changes/archive/2026-11-12-add-verified-decision-kernel`; the pure
+decision kernel it introduced is what the shells call at [the decision points
+below](#the-decision-kernel).
+
+The workspace is fourteen Rust crates: `mneme-kernel` (pure, `no_std` decisions),
+`mneme-core`, `mneme-store`, `mneme-memory`, `mneme-retention`,
+`mneme-consolidation`, `mneme-prolog`, `mneme-doc`, `mneme-datalog`,
+`mneme-recall`, `mneme-api`, `mneme-desktop`, `mneme-eval` and `mneme-cli`. They
+implement the versioned record contract, the SQLite/blob workspace coordinator,
+attributed evidence and belief policy, scoped retention with resumable cleanup,
+source-first document authoring with bounded preview, Datalog projections,
+hybrid recall, consolidation, an optional Prolog adapter, the local agent
+API/stdio MCP, the native Rats/Iced desktop shell, and the evaluation harness.
+The `mneme` CLI records and inspects a durable workspace, explains claims,
+plans and executes retention, imports and previews documents, runs bounded
+Datalog, consolidation and Prolog queries, and runs the evaluation suites. See
+the [coverage map](docs/implementation-coverage.md) for the obligations with
+their current evidence, and the [progress log](docs/implementation-progress.md)
+for the verification record and the open items listed below.
+
+Open items are stated where the affected capability is described, and collected
+here: commit and snapshot cost per operation still grows linearly with retained
+records; a view holds at most 1,000,000 history entries; the desktop still runs
+the note-list reload, the revalidation snapshot, saves and other single
+commands, search, and click-opened inspectors synchronously; native
+screen-reader support is unavailable in the pinned Iced fork; and the kernel
+proofs cover the translation of the kernel only, as
+[the trusted base](#trusted-base-and-non-claims) records.
 
 The product is implemented in **Rust**, including the desktop UI, CLI, MCP
 service, storage, and reasoning adapters. The UI uses
 [brittonr/rats](https://github.com/brittonr/rats), with Ratcore and its native Iced
 widgets. Node is development tooling only.
 
-## Proposed architecture
+## Design overview
 
-| Layer | Responsibility | Initial direction |
+| Layer | Responsibility | Direction |
 | --- | --- | --- |
-| Documents | Human-authored prose, stable anchors, source references | AsciiDoc source editor and preview |
+| Documents | Human-authored prose, stable anchors, source references | AsciiDoc source editor and bounded preview |
 | Typed records | Entities, relations, episodes, assertions, evidence, checkpoints | Versioned Preserves application schema |
 | Workspace | Commit revisions, coordinate writes, recover, export | Rust core; SQLite manifests and immutable blobs |
 | Relational views | Backlinks, tables, graph traversal, derived relations | Rust Datalog adapter; Cozo candidate and Lion semantics reference |
 | Recall | Find eligible evidence and build bounded context | Lexical plus structured retrieval; optional vectors |
-| Reasoning | Explore bounded queries and produce explicit proposals | Optional Prolog adapter after the core is stable |
+| Reasoning | Explore bounded queries and produce explicit proposals | Optional bounded Prolog adapter over one pinned snapshot |
 | Interfaces | Read and change one consistent workspace | Rust CLI, local stdio MCP, and Rats/Iced desktop UI |
 
 One committed workspace revision is the authority for queries. Search indexes,
@@ -69,10 +86,9 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The `typed-records`, `canonical-workspace`,
-`evidence-memory`, `memory-retention`, and `document-authoring` changes are
-archived with populated baselines and executable evidence; the others remain
-open.
+and an implementation task list. All twenty changes are archived with populated
+baselines under [`openspec/specs/`](openspec/specs/README.md); there is no
+active change.
 
 | Change | Capability |
 | --- | --- |
@@ -91,6 +107,11 @@ open.
 | [add-note-management](openspec/changes/archive/2026-11-11-add-note-management/proposal.md) | Rename, reversible archive/restore, bounded content search |
 | [add-desktop-visual-system](openspec/changes/archive/2026-11-11-add-desktop-visual-system/proposal.md) | Themes, component styles, layered shell, reading typography |
 | [add-memory-evaluation](openspec/changes/archive/2026-11-11-add-memory-evaluation/proposal.md) | Correctness fixtures and controlled memory evaluation |
+| [add-desktop-launcher](openspec/changes/archive/2026-11-11-add-desktop-launcher/proposal.md) | Zero-configuration startup, default workspace/scope, early help |
+| [add-octet-lint-gate](openspec/changes/archive/2026-11-11-add-octet-lint-gate/proposal.md) | Pinned consumer lint gate over the core crate |
+| [expand-octet-full-workspace](openspec/changes/archive/2026-11-11-expand-octet-full-workspace/proposal.md) | Required lint gate over the whole workspace |
+| [add-octet-all-lint-ratchet](openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet/proposal.md) | Full-catalog lint profile with a committed baseline |
+| [add-verified-decision-kernel](openspec/changes/archive/2026-11-12-add-verified-decision-kernel/proposal.md) | Pure decision functions extracted to Lean with Aeneas and proved there |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -106,8 +127,14 @@ Implemented baselines are
 [`openspec/specs/prolog-reasoning`](openspec/specs/prolog-reasoning/spec.md),
 [`openspec/specs/workspace-interface`](openspec/specs/workspace-interface/spec.md),
 [`openspec/specs/notes-vault`](openspec/specs/notes-vault/spec.md),
-[`openspec/specs/note-management`](openspec/specs/note-management/spec.md), and
-[`openspec/specs/desktop-visual-system`](openspec/specs/desktop-visual-system/spec.md);
+[`openspec/specs/note-management`](openspec/specs/note-management/spec.md),
+[`openspec/specs/desktop-visual-system`](openspec/specs/desktop-visual-system/spec.md),
+[`openspec/specs/desktop-launcher`](openspec/specs/desktop-launcher/spec.md),
+[`openspec/specs/octet-lint-gate`](openspec/specs/octet-lint-gate/spec.md),
+[`openspec/specs/octet-workspace-gate`](openspec/specs/octet-workspace-gate/spec.md),
+[`openspec/specs/octet-all-lint-ratchet`](openspec/specs/octet-all-lint-ratchet/spec.md),
+and
+[`openspec/specs/verified-decision-kernel`](openspec/specs/verified-decision-kernel/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Run the desktop
@@ -137,20 +164,31 @@ The pinned [Octet](https://github.com/OnixResearch/octet) flake supplies
 `cargo-octet` in the shell; it is a development/CI tool, not an application
 dependency.
 
+A Nix garbage collection removes the shell's pinned tools unless a root points
+at them; [the development guide](development.md#keep-the-shells-tools-rooted)
+shows the `nix build .#devShells.x86_64-linux.default --out-link <path>` command
+that keeps them.
+
 ```bash
 nix develop
 just setup
 just check
 just rust-test
 just acceptance-dev
+just proofs
 just specs
 ```
 
 `just check` keeps the planning checks and adds Rust formatting and Clippy.
-`just rust-test` runs the locked workspace tests and doctests. `just
-acceptance-dev` runs the evaluation harness and reports passing, failing,
-skipped and unimplemented capabilities without claiming completion; strict
-`just acceptance` exits non-zero until every required suite exists.
+`just rust-test` runs the locked workspace tests and doctests. `just proofs`
+runs the kernel proof gate (`node scripts/verify-kernel-proofs.mjs`).
+`just acceptance` is the strict behavioral gate: it runs every registered suite
+against `acceptance/required-capabilities.json` and exits non-zero unless every
+required product capability passes, so a failed, skipped, unimplemented or
+missing required case fails the run. `just acceptance-dev` runs the same
+harness with `--allow-incomplete`, which tolerates only unimplemented or
+skipped suites: it still exits non-zero on a failing case and records the gaps
+in the report.
 
 ### Octet lint gate
 
@@ -166,10 +204,20 @@ Octet is pinned by revision in `flake.lock` and provides two required
 `--all-targets --all-features`:
 
 - `octet` runs the consumer deny profile in `dylint.toml` and must stay clean.
-- `octet-all` registers all 72 lints (`dylint-all.toml`) and compares against
-  the committed `octet-baseline.json`. New findings fail; the current baseline
-  accepts 0 findings (0 identities; scoped structural exceptions). That baseline is explicit
-  debt, not a clean result.
+- `octet-all` registers the full lint catalog (`dylint-all.toml`, 77 lints; the
+  runner declares 18 of them allow-by-default, and the profile raises them) and
+  compares the run against the committed `octet-baseline.json`. Findings are
+  matched by stable identity: a finding absent from the baseline fails the
+  check. The profile also raises `excessive_file_length_max` from the 300-line
+  default to 5000, so long cohesive modules are not reported there.
+
+`octet-baseline.json` is the ratchet's accepted-debt ledger, not a statement
+that the catalog is clean; the recorded counts are updated by the integration
+owner and are reported in the [progress log](docs/implementation-progress.md)
+rather than duplicated here. Individual source sites also carry reasoned
+`#[allow(...)]` attributes for a named lint; those waivers sit outside the
+baseline. The gate standard is the one in
+`openspec/specs/octet-all-lint-ratchet/spec.md`.
 
 Octet is AGPL-3.0-or-later tooling used only as an external lint runner; its
 source is not copied into Mneme.
@@ -181,28 +229,50 @@ cargo run -p mneme-cli -- transport check fixtures/evaluation/typed-records/reco
 cargo run -p mneme-cli -- record validate fixtures/evaluation/typed-records/records/entity.json
 cargo run -p mneme-cli -- record digest fixtures/evaluation/typed-records/records/assertion-proposed.json
 cargo run -p mneme-cli -- workspace init /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace status /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace commit /tmp/mneme-workspace command.json
 cargo run -p mneme-cli -- workspace snapshot /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace recover /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace publish /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace barrier /tmp/mneme-workspace
+cargo run -p mneme-cli -- workspace export-ledger /tmp/mneme-workspace --out ledger.pr
+cargo run -p mneme-cli -- workspace restore /tmp/mneme-workspace --ledger ledger.pr
 cargo run -p mneme-cli -- memory explain /tmp/mneme-workspace <assertion-id>
 cargo run -p mneme-cli -- memory beliefs /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
+cargo run -p mneme-cli -- memory query /tmp/mneme-workspace --scope project:cedar --rules rules.json --relation derived
+cargo run -p mneme-cli -- memory consolidate /tmp/mneme-workspace --scope project:cedar --job-key job-1
+cargo run -p mneme-cli -- memory prove /tmp/mneme-workspace --scope project:cedar --goal 'path(a, b)' --rules rules.json
 cargo run -p mneme-cli -- memory retain /tmp/mneme-workspace prune --scope project:cedar --actor author --idempotency-key prune-1 --source <source-id> --dry-run
-cargo run -p mneme-cli -- document import /tmp/mneme-workspace docs/notes.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
+cargo run -p mneme-cli -- memory audit /tmp/mneme-workspace <operation-id>
+cargo run -p mneme-cli -- document import /tmp/mneme-workspace examples/project.adoc --scope project:cedar --actor author --idempotency-key doc-1 --dry-run
 cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
+cargo run -p mneme-cli -- document bind /tmp/mneme-workspace <document-id> --entity <entity-id> --scope project:cedar --actor author --idempotency-key bind-1
+cargo run -p mneme-cli -- eval list
 cargo run -p mneme-cli -- eval run --allow-incomplete
-cargo run -p mneme-desktop -- [--workspace DIR] [--scope user:default] [--document <document-id>]
+cargo run -p mneme-desktop -- [--workspace DIR] [--scope user:default] [--document <document-id>] [--render-shell DIR]
 ```
 
 These commands implement typed-record transport/validation/content identity, the
 durable commit/read/recovery path, attributed evidence/belief explanation,
-scoped retention planning/cleanup, and source-first document import/preview.
+scoped retention planning/cleanup and ledger export/restore, bounded Datalog
+queries, consolidation jobs that commit proposals, bounded Prolog queries
+against the engine named by `MNEME_SCRYER_PROLOG`, and source-first document
+import/binding/preview.
 The desktop command opens the native notes shell: a vault sidebar with note
 creation and quick filter, a source editor with a rendered AsciiDoc-subset
 preview, `[[wiki-link]]` resolution with committed backlinks, and a context
 panel with properties plus bounded tables, graphs, claim/evidence inspection,
 proposal decisions, checkpoint/resume context, and cancellable recall. Without
-`--document`, the first note in the scope opens. Prolog reasoning remains
-active.
+`--document`, the first note in the scope opens. `--render-shell DIR` renders
+the shell headlessly, prints the region evidence and exits, which is how the
+shell is checked without a display server.
+
+The Prolog command requires a configured engine: without `MNEME_SCRYER_PROLOG`
+it fails with an explicit message instead of running, so Prolog support is
+optional and never silently absent. Its profile is positive, allowlisted and
+uncertified; [the Prolog evaluation](docs/prolog-evaluation.md) records what
+that means. Consolidation commits proposed assertions only; nothing on that
+path accepts one.
 
 Optional direnv integration is supplied by `.envrc`; enable it with `direnv allow`
 if you use direnv. See the [development guide](development.md) for checks,
@@ -218,7 +288,7 @@ Read [the loop guide](docs/implementation-loop.md), then launch your installed
 /loop 100 --until 'bash scripts/loop-stop.sh' Read and execute prompts/implement-mneme.md. Resume the next dependency-ready implementation slice from repository state.
 ```
 
-The [full prompt](prompts/implement-mneme.md) covers all twelve capabilities,
+The [full prompt](prompts/implement-mneme.md) covers the implemented capabilities,
 Rust/Nix builds, acceptance evidence, and recovery between iterations. The stop
 condition distinguishes verified completion from a recorded blocker. A repeat
 budget ending does not imply completion.
@@ -233,20 +303,72 @@ and dependency checks. It validates the design artifacts, not a running system.
 The wrapper uses the pinned local CLI with usage telemetry disabled. No global
 OpenSpec installation or generated assistant skill is required.
 
-## First implementation milestone
+## The decision kernel
 
-Build a small vertical slice: import one synthetic AsciiDoc document, commit its
-exact source and typed evidence, query a simple derived view, recall with source
-citations, correct the assertion, and forget the source without resurrection on
-restart. The same operations should work through the core API and CLI before
-adding MCP or a desktop shell.
+`crates/mneme-kernel` is a pure, total decision core: `no_std`, no
+dependencies, no I/O, no clock and no ambient state. Shells gather facts and
+take the decision from the kernel at these points instead of re-deriving it
+inline:
 
-Start with the record model, workspace, evidence, retention, and evaluation
-scaffold. Add the minimum Datalog and lexical recall paths needed for the slice.
-Prolog, embeddings, rich block editing, network collaboration, and model weight
-training are outside that first milestone.
+| Decision | Kernel items | Shell caller |
+| --- | --- | --- |
+| Commit and replay | `admission::decide_commit`, `admission::decide_replay`, `admission::same_request` | store commit transaction, `Workspace::replay_outcome` |
+| Publication | `publish::decide_publication`, `publish::should_attempt` | store publication, recovery, `publish_pending` |
+| Purge | `purge::decide_working`, `purge::decide_blob` | store retention purge |
+| Cleanup accounting | `cleanup::is_settled`, `needs_attempt`, `physically_complete`, `summarize` | store location states, retention receipts and resume |
+| Restore | `restore::may_serve`, `restore::decide_ledger` | store open, read, commit, publish, export, ledger application |
+| Scope | `isolation::reference_allowed`, `content_readable`, `revision_scope_allowed`, `record_visible`, `revision_scope_structural`, `blob_claim_allowed` | memory validation and views, recall, Datalog, store record validation |
+| Lifecycle | `claim::transition_allowed`, `required_decision`, `kind_eq`, `decision_backs`, `revision_admissible` | memory validation and belief computation |
+| Report aggregation | `verdict::severity`, `merge`, `case_status`, `aggregate`, `acceptance_satisfied` | evaluation report aggregation |
+| Completeness | `completeness::answer_complete`, `absence_established`, `combine_coverage` | Datalog results, recall, Prolog negative guard |
+| Budgets | `budget::charge`, `remaining`, `within` | Datalog, recall, document include and preview limits |
+| Spans | `extent::excerpt_window`, `span_length`, `span_in_text`, `is_continuation`, `floor_boundary` | span arithmetic, memory explanations, recall quotes |
+| Digests | `hashing::digest_eq`, `optional_digest_eq` | record, source and manifest digest equality |
+| Text | `text::is_lower_hex`, `is_canonical_relative_path`, `is_safe_atom`, `path_step` | identifier and digest parsing, working paths, Prolog term rendering and request validation |
+
+A kernel change is not complete until the translation is regenerated and the
+proofs are re-checked:
+
+```bash
+node scripts/verify-kernel-proofs.mjs --update   # rewrite proofs/kernel/MnemeKernel.lean
+just proofs                                      # verify translation, inventory and axioms
+```
+
+`proofs/kernel` holds the Charon/Aeneas Lean translation
+(`MnemeKernel.lean`, generated and never edited), thirteen proof files under
+`MnemeKernelProofs/`, `inventory.json`, `lakefile.toml`, `lake-manifest.json`
+and `lean-toolchain`. The gate re-runs the extraction from
+`crates/mneme-kernel`, requires the result to be byte-identical to the committed
+translation, refuses escape hatches, builds the proofs with the pinned Lean
+toolchain, and requires every inventoried theorem to exist with exactly its
+inventoried statement, every public kernel function to be the subject of a
+theorem, and every theorem to depend only on Lean's three standard axioms. Its
+last recorded result is `KERNEL-PROOFS: 128 theorems over 47 kernel functions;
+translation identical; standard axioms only`.
+
+Pins: Charon and Aeneas at revision `505b6ca35217e7be5c96c3e2f8045edfbdf47291`
+(flake input `aeneas`), the Aeneas Lean library at
+`1238879f9ea550512096e9bf8bd6fe7407b3eaef`, Lean 4.35.0, and the Mathlib
+revision that library pins (`proofs/kernel/lake-manifest.json`). The dev shell
+provides `charon`, `aeneas`, `lean` and `lake`, and sets
+`MNEME_EXTRACTION_TOOLCHAIN_BIN` for Charon's own nightly. The first use in a
+checkout needs Lake to fetch packages (`cd proofs/kernel && lake update && lake
+exe cache get`), which needs network access.
+
+### Trusted base and non-claims
+
+The proofs cover the translation of the kernel only. They trust rustc's meaning
+of the kernel source, Charon and Aeneas, the Aeneas Lean library's model of
+scalars, slices and loops, Lean's kernel, the Mathlib lemmas used, and the
+32-byte-digest to two-word conversion in `mneme-core`. They do **not** prove
+that a shell passes true facts to the kernel or performs the effect the kernel
+decided; that remains the responsibility of the shell's own tests.
+
+## Boundaries
 
 Before implementing overlapping memory policy, assess the existing OnixResearch
 cores described in [reuse](docs/reuse.md). This repository introduces the
 workspace and application boundary; it does not assume those cores are already
-compatible or copy their source.
+compatible or copy their source. Network collaboration, CRDT editing, a
+lossless rich block editor and learned embeddings remain outside the current
+implementation.
