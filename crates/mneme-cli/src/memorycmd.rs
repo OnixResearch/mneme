@@ -1,7 +1,6 @@
 //! Engine inspection commands: explanations, beliefs, conflicts, and lineage.
 
 /// Execute one memory inspection command.
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
         crate::MemoryCmd::Explain {
@@ -34,9 +33,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             scope,
             actor,
             idempotency_key,
-            source,
-            assertion,
-            digest,
+            selector,
             effective,
             dry_run,
         } => run_retain(RetentionArgs {
@@ -45,22 +42,33 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             scope,
             actor,
             idempotency_key,
-            source,
-            assertion,
-            digest,
+            source: selector.source,
+            assertion: selector.assertion,
+            digest: selector.digest,
             effective,
             dry_run,
         }),
-        crate::MemoryCmd::RetentionStatus { root, operation } => {
-            run_retention_status(root, operation)
-        }
-        crate::MemoryCmd::RetentionResume { root, operation } => {
-            run_retention_resume(root, operation)
-        }
-        crate::MemoryCmd::RetentionCancel { root, operation } => {
-            run_retention_cancel(root, operation)
-        }
-        crate::MemoryCmd::Audit { root, operation } => run_retention_audit(root, operation),
+        crate::MemoryCmd::RetentionStatus { root, operation } => run_status(root, operation),
+        crate::MemoryCmd::RetentionResume { root, operation } => run_resume(root, operation),
+        crate::MemoryCmd::RetentionCancel { root, operation } => run_cancel(root, operation),
+        crate::MemoryCmd::Audit { root, operation } => run_audit(root, operation),
+        crate::MemoryCmd::Query {
+            root,
+            options,
+            limits,
+        } => crate::datalogcmd::run(root, options, &limits),
+        crate::MemoryCmd::Consolidate {
+            root,
+            options,
+            limits,
+        } => crate::consolidatecmd::run(root, options, &limits),
+        crate::MemoryCmd::Prove {
+            root,
+            scope,
+            goal,
+            rules,
+            limits,
+        } => crate::prologcmd::run(root, scope, goal, rules, &limits),
     }
 }
 
@@ -71,7 +79,7 @@ fn run_explain(
     max_excerpt_bytes: usize,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let memory = mneme_memory::Engine::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let assertion = parse_record(&assertion)?;
     let explanation = memory
         .explain(
@@ -104,6 +112,8 @@ fn run_explain(
         })).collect::<Vec<_>>(),
         "corroboration": corroboration_json(&explanation.corroboration),
         "truncated": explanation.truncated,
+        "visitedNodes": explanation.visited_nodes,
+        "inaccessibleDecisions": explanation.inaccessible_decisions,
     }))
 }
 
@@ -120,7 +130,7 @@ fn run_beliefs(
     include: BeliefInclude,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let view = belief_view(
+    let belief = belief_view(
         &scope,
         &at,
         BeliefFilter {
@@ -128,12 +138,16 @@ fn run_beliefs(
             include_disputed: include.disputed,
         },
     )?;
-    let memory = mneme_memory::Engine::new(&mut workspace);
-    let beliefs = memory.beliefs(&view).map_err(memory_error)?;
+    // One view produces both the beliefs and the revision they are labelled
+    // with, so a commit landing mid-command cannot pair old beliefs with the
+    // newer revision.
+    let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    let view = memory.view().map_err(memory_error)?;
+    let beliefs = view.current_beliefs(&belief).map_err(memory_error)?;
     print(&serde_json::json!({
-        "revision": view_revision(&memory)?,
-        "scope": view.scope.to_string(),
-        "at": view.at.to_rfc3339(),
+        "revision": view.revision().to_hex(),
+        "scope": belief.scope.to_string(),
+        "at": belief.at.to_rfc3339(),
         "beliefs": beliefs.iter().map(assertion_json).collect::<Vec<_>>(),
     }))
 }
@@ -144,7 +158,7 @@ fn run_conflicts(
     at: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
-    let view = belief_view(
+    let belief = belief_view(
         &scope,
         &at,
         BeliefFilter {
@@ -152,9 +166,13 @@ fn run_conflicts(
             include_disputed: true,
         },
     )?;
-    let memory = mneme_memory::Engine::new(&mut workspace);
-    let conflicts = memory.conflicts(&view).map_err(memory_error)?;
+    let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    let view = memory.view().map_err(memory_error)?;
+    let conflicts = view.conflicts(&belief).map_err(memory_error)?;
     print(&serde_json::json!({
+        "revision": view.revision().to_hex(),
+        "scope": belief.scope.to_string(),
+        "at": belief.at.to_rfc3339(),
         "conflicts": conflicts.iter().map(|conflict| serde_json::json!({
             "subject": conflict.subject.to_hex(),
             "predicate": conflict.predicate,
@@ -169,13 +187,17 @@ fn run_corroboration(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
     let assertion = parse_record(&assertion)?;
-    let memory = mneme_memory::Engine::new(&mut workspace);
-    let corroboration = memory
-        .view()
-        .map_err(memory_error)?
-        .corroboration(assertion)
-        .map_err(memory_error)?;
-    print(&corroboration_json(&corroboration))
+    let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+    let view = memory.view().map_err(memory_error)?;
+    let corroboration = view.corroboration(assertion).map_err(memory_error)?;
+    let mut value = corroboration_json(&corroboration);
+    if let Some(entries) = value.as_object_mut() {
+        entries.insert(
+            "revision".to_owned(),
+            serde_json::Value::String(view.revision().to_hex()),
+        );
+    }
+    print(&value)
 }
 
 fn run_revisions(
@@ -184,7 +206,7 @@ fn run_revisions(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let mut workspace = open(&root)?;
     let record = parse_record(&record)?;
-    let memory = mneme_memory::Engine::new(&mut workspace);
+    let memory = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
     let revisions = memory.revisions(record).map_err(memory_error)?;
     let mut entries = Vec::with_capacity(revisions.len());
     for envelope in revisions {
@@ -237,10 +259,7 @@ fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliE
     let operation = parse_operation(&operation)?;
     let scope = parse_scope(&scope)?;
     let selector = parse_selector(operation, source, assertion, digest)?;
-    let effective = effective
-        .map(|text| mneme_core::Timestamp::parse(&text))
-        .transpose()
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let effective = parse_effective(operation, effective)?;
     let request = mneme_retention::Request {
         actor,
         scope,
@@ -266,7 +285,7 @@ fn run_retain(args: RetentionArgs) -> Result<std::process::ExitCode, crate::CliE
     }
 }
 
-fn run_retention_status(
+fn run_status(
     root: std::path::PathBuf,
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
@@ -289,7 +308,7 @@ fn run_retention_status(
     }))
 }
 
-fn run_retention_resume(
+fn run_resume(
     root: std::path::PathBuf,
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
@@ -299,7 +318,7 @@ fn run_retention_resume(
     print(&result_json(&result))
 }
 
-fn run_retention_cancel(
+fn run_cancel(
     root: std::path::PathBuf,
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
@@ -309,7 +328,7 @@ fn run_retention_cancel(
     print(&result_json(&result))
 }
 
-fn run_retention_audit(
+fn run_audit(
     root: std::path::PathBuf,
     operation: String,
 ) -> Result<std::process::ExitCode, crate::CliError> {
@@ -332,13 +351,7 @@ fn parse_operation(text: &str) -> Result<mneme_retention::OperationKind, crate::
 }
 
 fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, crate::CliError> {
-    let (class, local) = text
-        .split_once(':')
-        .ok_or_else(|| crate::CliError::Message("scope must be class:local".to_owned()))?;
-    let class = mneme_core::ScopeClass::parse(class)
-        .ok_or_else(|| crate::CliError::Message(format!("unknown scope class {class}")))?;
-    mneme_core::ScopeId::new(class, local)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))
+    crate::parse_scope_id(text)
 }
 
 fn parse_selector(
@@ -347,40 +360,93 @@ fn parse_selector(
     assertion: Option<String>,
     digest: Option<String>,
 ) -> Result<mneme_retention::Selector, crate::CliError> {
-    match operation {
-        mneme_retention::OperationKind::ValidTimeExpiry => Ok(
-            mneme_retention::Selector::Assertion(parse_record(assertion.as_deref().ok_or_else(
-                || crate::CliError::Message("expiry requires --assertion".to_owned()),
-            )?)?),
+    // Every selector the chosen operation does not read is refused rather than
+    // dropped, so an operator never believes content was erased that was not.
+    let choice = SelectorChoice::parse(source, assertion, digest)?;
+    match (operation, choice) {
+        (mneme_retention::OperationKind::ValidTimeExpiry, SelectorChoice::Assertion(text))
+        | (mneme_retention::OperationKind::AssertionRetraction, SelectorChoice::Assertion(text)) => {
+            Ok(mneme_retention::Selector::Assertion(parse_record(&text)?))
+        }
+        (mneme_retention::OperationKind::AssertionRetraction, SelectorChoice::Source(text)) => Ok(
+            mneme_retention::Selector::SourceSupport(parse_record(&text)?),
         ),
-        mneme_retention::OperationKind::AssertionRetraction => {
-            if let Some(assertion) = assertion {
-                Ok(mneme_retention::Selector::Assertion(parse_record(
-                    &assertion,
-                )?))
-            } else if let Some(source) = source {
-                Ok(mneme_retention::Selector::SourceSupport(parse_record(
-                    &source,
-                )?))
-            } else {
-                Err(crate::CliError::Message(
-                    "retraction requires --assertion or --source".to_owned(),
-                ))
-            }
+        (
+            mneme_retention::OperationKind::SourcePruning | mneme_retention::OperationKind::Forget,
+            SelectorChoice::Source(text),
+        ) => Ok(mneme_retention::Selector::Source(parse_record(&text)?)),
+        (
+            mneme_retention::OperationKind::SourcePruning | mneme_retention::OperationKind::Forget,
+            SelectorChoice::Digest(text),
+        ) => Ok(mneme_retention::Selector::Content(parse_content_digest(
+            &text,
+        )?)),
+        (other, choice) => Err(crate::CliError::Message(format!(
+            "{} does not read {}; see --help for the selector it accepts",
+            other.name(),
+            choice.name()
+        ))),
+    }
+}
+
+/// The single selector an operator supplied.
+enum SelectorChoice {
+    Source(String),
+    Assertion(String),
+    Digest(String),
+}
+
+impl SelectorChoice {
+    /// Take exactly one selector from the three flags.
+    fn parse(
+        source: Option<String>,
+        assertion: Option<String>,
+        digest: Option<String>,
+    ) -> Result<SelectorChoice, crate::CliError> {
+        match (source, assertion, digest) {
+            (Some(source), None, None) => Ok(SelectorChoice::Source(source)),
+            (None, Some(assertion), None) => Ok(SelectorChoice::Assertion(assertion)),
+            (None, None, Some(digest)) => Ok(SelectorChoice::Digest(digest)),
+            (None, None, None) => Err(crate::CliError::Message(
+                "a retention operation requires exactly one of --source, --assertion or --digest"
+                    .to_owned(),
+            )),
+            _ => Err(crate::CliError::Message(
+                "a retention operation takes exactly one selector, but more than one was given"
+                    .to_owned(),
+            )),
         }
-        mneme_retention::OperationKind::SourcePruning | mneme_retention::OperationKind::Forget => {
-            if let Some(source) = source {
-                Ok(mneme_retention::Selector::Source(parse_record(&source)?))
-            } else if let Some(digest) = digest {
-                Ok(mneme_retention::Selector::Content(parse_content_digest(
-                    &digest,
-                )?))
-            } else {
-                Err(crate::CliError::Message(
-                    "source operation requires --source or --digest".to_owned(),
-                ))
-            }
+    }
+
+    /// The flag this choice came from.
+    fn name(&self) -> &'static str {
+        match self {
+            SelectorChoice::Source(_) => "--source",
+            SelectorChoice::Assertion(_) => "--assertion",
+            SelectorChoice::Digest(_) => "--digest",
         }
+    }
+}
+
+/// The effective instant, accepted only by the operation that reads it.
+fn parse_effective(
+    operation: mneme_retention::OperationKind,
+    effective: Option<String>,
+) -> Result<Option<mneme_core::Timestamp>, crate::CliError> {
+    match (operation, effective) {
+        (mneme_retention::OperationKind::ValidTimeExpiry, None) => Err(crate::CliError::Message(
+            "valid-time expiry requires --effective".to_owned(),
+        )),
+        (mneme_retention::OperationKind::ValidTimeExpiry, Some(text)) => {
+            mneme_core::Timestamp::parse(&text)
+                .map(Some)
+                .map_err(|message| crate::CliError::Message(message.to_owned()))
+        }
+        (other, Some(_)) => Err(crate::CliError::Message(format!(
+            "{} does not read --effective; it is accepted only by valid-time expiry",
+            other.name()
+        ))),
+        (_, None) => Ok(None),
     }
 }
 
@@ -510,14 +576,7 @@ fn audit_json(audit: &mneme_retention::Audit) -> serde_json::Value {
 }
 
 fn open(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
-    mneme_store::Workspace::open(
-        root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(store_error)
+    crate::open_workspace(root)
 }
 
 fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
@@ -536,13 +595,7 @@ fn belief_view(
     at: &str,
     filter: BeliefFilter,
 ) -> Result<mneme_memory::BeliefView, crate::CliError> {
-    let (class, local) = scope
-        .split_once(':')
-        .ok_or_else(|| crate::CliError::Message("scope must be class:local".to_owned()))?;
-    let class = mneme_core::ScopeClass::parse(class)
-        .ok_or_else(|| crate::CliError::Message(format!("unknown scope class {class}")))?;
-    let scope = mneme_core::ScopeId::new(class, local)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))?;
+    let scope = crate::parse_scope_id(scope)?;
     let at = mneme_core::Timestamp::parse(at)
         .map_err(|message| crate::CliError::Message(message.to_owned()))?;
     Ok(mneme_memory::BeliefView {
@@ -551,10 +604,6 @@ fn belief_view(
         include_hypothetical: filter.include_hypothetical,
         include_disputed: filter.include_disputed,
     })
-}
-
-fn view_revision(memory: &mneme_memory::Engine<'_>) -> Result<String, crate::CliError> {
-    Ok(memory.view().map_err(memory_error)?.revision().to_hex())
 }
 
 fn assertion_json(assertion: &mneme_memory::AssertionView) -> serde_json::Value {
@@ -592,11 +641,23 @@ fn valid_time_json(valid_time: mneme_core::ValidTime) -> serde_json::Value {
 }
 
 fn evidence_json(evidence: &mneme_memory::EvidenceExplanation) -> serde_json::Value {
+    // An item outside the readable scopes reports no identity, span, excerpt or
+    // ancestry root: only its status is visible to this caller.
+    if evidence.inaccessible {
+        return serde_json::json!({
+            "inaccessible": true,
+            "withdrawn": evidence.withdrawn,
+            "eligible": false,
+        });
+    }
     serde_json::json!({
+        "inaccessible": false,
         "recordId": evidence.evidence.to_hex(),
         "source": evidence.source.to_hex(),
         "sourceRevision": evidence.source_revision.to_hex(),
         "availability": evidence.availability.name(),
+        "withdrawn": evidence.withdrawn,
+        "eligible": evidence.eligible,
         "spanStart": evidence.span_start,
         "spanEnd": evidence.span_end,
         "excerptBase64": evidence.excerpt.as_ref().map(|excerpt| mneme_core::base64::encode(&excerpt.bytes)),
@@ -632,8 +693,6 @@ fn retention_error(error: mneme_retention::PolicyError) -> crate::CliError {
 }
 
 fn print(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
-    let rendered = serde_json::to_string_pretty(value)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    println!("{rendered}");
+    crate::print_json(value)?;
     Ok(std::process::ExitCode::SUCCESS)
 }

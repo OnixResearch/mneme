@@ -10,7 +10,6 @@ name = "mneme-desktop"
 path = "src/main.rs"
 
 [dependencies]
-mneme-api.workspace = true
 mneme-core.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
@@ -18,6 +17,13 @@ mneme-recall.workspace = true
 mneme-store.workspace = true
 num-bigint.workspace = true
 iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "fira-sans", "tiny-skia", "thread-pool", "tokio", "wayland", "x11"] }
+# Local builds resolve `iced-widgets` and `ratcore` through the gitignored
+# `vendor/rats` symlink, while the flake builds the same sources from
+# `fetchTree` with the rev and narHash pinned in flake.nix. The two must name
+# the same checkout: the verification script compares the symlink target's HEAD
+# with that pinned rev and requires `ratcore`, `iced/crates/iced-widgets` and the
+# Rats `Cargo.toml`/`Cargo.lock` to be clean, so a drifted sibling checkout
+# cannot silently change what local tests exercise (DesktopAudit-20).
 iced-widgets = { path = "../../vendor/rats/iced/crates/iced-widgets" }
 ratcore = { path = "../../vendor/rats/ratcore" }
 serde.workspace = true
@@ -27,3 +33,6 @@ tempfile.workspace = true
 [dev-dependencies]
 mneme-retention.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,5 +1,5 @@
 = Cedar Notes
-:entity-id: example_entity_cedar
+:entity-id: 0102030405060708090a0b0c0d0e0f10
 
 This is a synthetic workspace document for the Mneme design.
 

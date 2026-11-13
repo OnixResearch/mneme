@@ -5,15 +5,18 @@
 //! transports goes through the same versioned contracts that later storage,
 //! MCP, and UI adapters use. Diagnostics go to stderr; machine data goes to
 //! stdout.
-#![allow(unknown_lints)] // Octet structural exception: domain-qualified names and macro-only imports are intentional
+#![allow(unknown_lints, module_file_count)] // one module per command family keeps the dispatch table readable
 
-use std::io::Read;
+use std::io::{Read, Write};
 
 use clap::{Parser, Subcommand};
 
 mod agentcmd;
+mod consolidatecmd;
+mod datalogcmd;
 mod documentcmd;
 mod memorycmd;
+mod prologcmd;
 mod workspacecmd;
 
 #[derive(Parser)]
@@ -129,6 +132,10 @@ pub(crate) enum MemoryCmd {
         record: String,
     },
     /// Review or execute a scoped retention operation.
+    ///
+    /// Exactly one selector is accepted, and the operation decides which one
+    /// it accepts: expiry takes `--assertion`, retraction takes `--assertion`
+    /// or `--source`, and pruning or forgetting takes `--source` or `--digest`.
     Retain {
         root: std::path::PathBuf,
         /// expire, retract, prune, or forget.
@@ -139,13 +146,8 @@ pub(crate) enum MemoryCmd {
         actor: String,
         #[arg(long)]
         idempotency_key: String,
-        #[arg(long)]
-        source: Option<String>,
-        #[arg(long)]
-        assertion: Option<String>,
-        /// Raw source-content digest in hexadecimal.
-        #[arg(long)]
-        digest: Option<String>,
+        #[command(flatten)]
+        selector: RetentionSelector,
         /// Effective instant for valid-time expiry.
         #[arg(long)]
         effective: Option<String>,
@@ -169,10 +171,184 @@ pub(crate) enum MemoryCmd {
         operation: String,
     },
     /// Print minimal retention audit metadata.
+    #[command(visible_alias = "retention-audit")]
     Audit {
         root: std::path::PathBuf,
         operation: String,
     },
+    /// Print records reached by one bounded Datalog rule query.
+    ///
+    /// The rule file is a tagged JSON document holding the versioned rule
+    /// bundle (`id`, `version`, `schema-version`, `base-predicates`,
+    /// `complete-predicates`, `rules`).
+    Query {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: QueryOptions,
+        #[command(flatten)]
+        limits: DatalogLimits,
+    },
+    /// Run one consolidation job and commit its proposals as proposed
+    /// assertions.
+    ///
+    /// Nothing on this path accepts an assertion or rewrites an accepted one.
+    Consolidate {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: JobOptions,
+        #[command(flatten)]
+        limits: ConsolidationLimits,
+    },
+    /// Run one bounded Prolog query through the engine named by
+    /// `MNEME_SCRYER_PROLOG`.
+    ///
+    /// The goal is either `predicate(term, ...)` text or a tagged JSON atom,
+    /// and the rule file is a tagged JSON dictionary with `rules`,
+    /// optional `features` and optional `allowed-predicates`.
+    Prove {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        scope: String,
+        /// Goal atom, as text or as a tagged JSON atom document.
+        #[arg(long)]
+        goal: String,
+        /// Tagged JSON Prolog program document.
+        #[arg(long)]
+        rules: std::path::PathBuf,
+        #[command(flatten)]
+        limits: ProveLimits,
+    },
+}
+
+/// The exactly-one target selector of a retention operation.
+///
+/// The group is refused before dispatch when no selector, or more than one, is
+/// supplied, so an ignored flag can never be mistaken for an applied one.
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct RetentionSelector {
+    /// Source record identity.
+    #[arg(long)]
+    pub(crate) source: Option<String>,
+    /// Assertion record identity.
+    #[arg(long)]
+    pub(crate) assertion: Option<String>,
+    /// Raw source-content digest in hexadecimal.
+    #[arg(long)]
+    pub(crate) digest: Option<String>,
+}
+
+/// What one bounded Datalog query asks of the workspace.
+#[derive(clap::Args)]
+pub(crate) struct QueryOptions {
+    #[arg(long)]
+    pub(crate) scope: String,
+    /// Tagged JSON rule bundle document.
+    #[arg(long)]
+    pub(crate) rules: std::path::PathBuf,
+    /// Relation the query names.
+    #[arg(long)]
+    pub(crate) relation: String,
+    /// Workspace revision to pin; defaults to the current head.
+    #[arg(long)]
+    pub(crate) at: Option<String>,
+    /// Row limit for this query.
+    #[arg(long, default_value_t = 100)]
+    pub(crate) limit: usize,
+}
+
+/// Evaluation bounds for a Datalog build and query.
+#[derive(clap::Args)]
+pub(crate) struct DatalogLimits {
+    #[arg(long)]
+    max_work: Option<u64>,
+    #[arg(long)]
+    max_time_ms: Option<u128>,
+    #[arg(long)]
+    max_result_rows: Option<usize>,
+    #[arg(long)]
+    max_supports_per_fact: Option<usize>,
+    #[arg(long)]
+    max_recursion_depth: Option<usize>,
+}
+
+impl DatalogLimits {
+    /// The bounds this request uses, defaulting to the Datalog profile.
+    ///
+    /// The unset bounds carry the Datalog profile values, spelled out because
+    /// `mneme_datalog::Limits` is defined outside this crate.
+    pub(crate) fn limits(&self) -> mneme_datalog::Limits {
+        mneme_datalog::Limits {
+            max_work: self.max_work.unwrap_or(100_000),
+            max_time_ms: self.max_time_ms.unwrap_or(2_000),
+            max_result_rows: self.max_result_rows.unwrap_or(1_000),
+            max_supports_per_fact: self.max_supports_per_fact.unwrap_or(8),
+            max_recursion_depth: self.max_recursion_depth.unwrap_or(32),
+        }
+    }
+}
+
+/// What one consolidation job asks of the workspace.
+#[derive(clap::Args)]
+pub(crate) struct JobOptions {
+    #[arg(long)]
+    pub(crate) scope: String,
+    /// Job identity, also used as the idempotency key.
+    #[arg(long)]
+    pub(crate) job_key: String,
+    /// Recall query that selects the reviewed extent.
+    #[arg(long, default_value = "")]
+    pub(crate) query: String,
+    /// Principal recorded as the committer.
+    #[arg(long, default_value = "local-operator")]
+    pub(crate) actor: String,
+}
+
+/// Evaluation bounds for one consolidation job.
+#[derive(clap::Args)]
+pub(crate) struct ConsolidationLimits {
+    #[arg(long)]
+    max_inputs: Option<usize>,
+    #[arg(long)]
+    max_proposals: Option<usize>,
+    #[arg(long)]
+    max_time_ms: Option<u64>,
+    #[arg(long)]
+    max_model_calls: Option<u32>,
+}
+
+impl ConsolidationLimits {
+    /// The bounds this job uses, defaulting to the conservative job profile.
+    pub(crate) fn limits(&self) -> mneme_consolidation::JobLimits {
+        mneme_consolidation::JobLimits {
+            max_inputs: self.max_inputs.unwrap_or(8),
+            max_proposals: self.max_proposals.unwrap_or(8),
+            max_time_ms: self.max_time_ms.unwrap_or(1_000),
+            max_model_calls: self.max_model_calls.unwrap_or(0),
+        }
+    }
+}
+
+/// Evaluation bounds for one Prolog request.
+#[derive(clap::Args)]
+pub(crate) struct ProveLimits {
+    #[arg(long)]
+    max_time_ms: Option<u64>,
+    #[arg(long)]
+    max_solutions: Option<usize>,
+    #[arg(long)]
+    max_output_bytes: Option<usize>,
+}
+
+impl ProveLimits {
+    /// The bounds this request uses, defaulting to a conservative query.
+    pub(crate) fn limits(&self) -> mneme_prolog::RequestLimits {
+        mneme_prolog::RequestLimits {
+            max_time_ms: self.max_time_ms.unwrap_or(1_000),
+            max_solutions: self.max_solutions.unwrap_or(8),
+            max_output_bytes: self.max_output_bytes.unwrap_or(8_192),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -195,6 +371,20 @@ pub(crate) enum WorkspaceCmd {
     Publish { root: std::path::PathBuf },
     /// Advance the eligibility/erasure generation.
     Barrier { root: std::path::PathBuf },
+    /// Export the retention suppression ledger for a restore.
+    ExportLedger {
+        root: std::path::PathBuf,
+        /// Destination file for the canonical Preserves ledger bytes.
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Apply a retention suppression ledger to a restored workspace copy.
+    Restore {
+        root: std::path::PathBuf,
+        /// Ledger file produced by `workspace export-ledger`.
+        #[arg(long)]
+        ledger: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -344,11 +534,82 @@ fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
+        // A reader that closed the pipe is not an error worth a message, but it
+        // is still not a successful run.
+        Err(CliError::ClosedPipe) => std::process::ExitCode::from(1),
         Err(error) => {
-            eprintln!("error: {error}");
+            report_error(&error);
             std::process::ExitCode::from(2)
         }
     }
+}
+
+/// Report a failure on stderr without turning a closed stderr into a panic.
+#[allow(unknown_lints, ignored_result)] // the exit status is already decided; a closed stderr must not change it
+fn report_error(error: &CliError) {
+    let _ = write_stderr(&format!("error: {error}\n"));
+}
+
+/// Write text to stderr.
+pub(crate) fn write_stderr(text: &str) -> std::io::Result<()> {
+    let stderr = std::io::stderr();
+    let mut locked = stderr.lock();
+    locked.write_all(text.as_bytes())
+}
+
+/// Write text to stdout, treating a closed pipe as a quiet failure.
+pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
+    let stdout = std::io::stdout();
+    let mut locked = stdout.lock();
+    match locked
+        .write_all(text.as_bytes())
+        .and_then(|()| locked.flush())
+    {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Err(CliError::ClosedPipe),
+        Err(error) => Err(CliError::Message(format!("stdout: {error}"))),
+    }
+}
+
+/// Print one JSON value on stdout.
+pub(crate) fn print_json(value: &serde_json::Value) -> Result<(), CliError> {
+    let rendered = serde_json::to_string_pretty(value)
+        .map_err(|error| CliError::Message(error.to_string()))?;
+    write_stdout(&format!("{rendered}\n"))
+}
+
+/// Open one workspace through the store's recovery-eligible entry point.
+pub(crate) fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, CliError> {
+    mneme_store::Workspace::open(root, workspace_config()).map_err(|error| match error {
+        mneme_store::Failure::Validation(diagnostics) => CliError::Diagnostics(diagnostics),
+        other => CliError::Message(other.to_string()),
+    })
+}
+
+/// The store configuration every CLI workspace handle uses.
+pub(crate) fn workspace_config() -> mneme_store::WorkspaceConfig {
+    mneme_store::WorkspaceConfig::new(
+        Box::new(mneme_store::SystemClock),
+        Box::new(mneme_store::NoFaults),
+    )
+}
+
+/// Parse one `class:local` scope label.
+pub(crate) fn parse_scope_id(text: &str) -> Result<mneme_core::ScopeId, CliError> {
+    let (class, local) = text
+        .split_once(':')
+        .ok_or_else(|| CliError::Message("scope must be class:local".to_owned()))?;
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| CliError::Message(format!("unknown scope class {class}")))?;
+    mneme_core::ScopeId::new(class, local).map_err(|message| CliError::Message(message.to_owned()))
+}
+
+/// The current wall-clock instant, recorded through the one ambient-clock
+/// boundary the CLI owns.
+pub(crate) fn now_timestamp() -> Result<mneme_core::Timestamp, CliError> {
+    let text = now_rfc3339()
+        .ok_or_else(|| CliError::Message("system clock is before the Unix epoch".to_owned()))?;
+    mneme_core::Timestamp::parse(&text).map_err(|message| CliError::Message(message.to_owned()))
 }
 
 fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
@@ -369,7 +630,7 @@ fn transport(command: TransportCommand) -> Result<std::process::ExitCode, CliErr
             let text = read_input(input.as_deref())?;
             let value = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
             let bytes = mneme_core::encode(&value);
-            println!("{}", hex_encode(&bytes));
+            write_stdout(&format!("{}\n", hex_encode(&bytes)))?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         TransportCommand::Decode { hex, input } => {
@@ -382,9 +643,7 @@ fn transport(command: TransportCommand) -> Result<std::process::ExitCode, CliErr
             let value = mneme_core::decode_canonical(&bytes)
                 .map_err(|diagnostic| CliError::Diagnostics(vec![diagnostic]))?;
             let document = mneme_core::encode_document(&value);
-            let rendered = serde_json::to_string_pretty(&document)
-                .map_err(|error| CliError::Message(error.to_string()))?;
-            println!("{rendered}");
+            print_json(&document)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
         TransportCommand::Check { input } => {
@@ -398,7 +657,7 @@ fn transport(command: TransportCommand) -> Result<std::process::ExitCode, CliErr
                     "canonical encoding is not value-preserving".to_owned(),
                 ));
             }
-            println!("canonical ({} bytes) ok", bytes.len());
+            write_stdout(&format!("canonical ({} bytes) ok\n", bytes.len()))?;
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
@@ -407,34 +666,7 @@ fn transport(command: TransportCommand) -> Result<std::process::ExitCode, CliErr
 fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         RecordCommand::Validate { files } => {
-            let mut is_failed = false;
-            for file in &files {
-                let text = read_input(Some(file))?;
-                let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
-                let value = singles_or_batch(document)
-                    .map_err(|message| CliError::Message(format!("{file}: {message}")))?;
-                let values = match value {
-                    Batch::Single(single) => vec![single],
-                    Batch::Many(many) => many,
-                };
-                match mneme_core::validate_batch(
-                    &values,
-                    &mneme_core::SchemaRegistry::production(),
-                    None,
-                ) {
-                    Ok(validated) => {
-                        for envelope in &validated.records {
-                            println!("{}", describe(envelope));
-                        }
-                    }
-                    Err(diagnostics) => {
-                        is_failed = true;
-                        eprintln!("{file}: validation failed");
-                        eprintln!("{}", mneme_core::render_diagnostics(&diagnostics));
-                    }
-                }
-            }
-            if is_failed {
+            if validate_files(&files)? {
                 Ok(std::process::ExitCode::from(2))
             } else {
                 Ok(std::process::ExitCode::SUCCESS)
@@ -458,19 +690,51 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
                 records.push(digest_json(&envelope));
             }
             let document = serde_json::json!({ "records": records });
-            let rendered = serde_json::to_string_pretty(&document)
-                .map_err(|error| CliError::Message(error.to_string()))?;
-            println!("{rendered}");
+            print_json(&document)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
     }
+}
+
+/// Validate every named file in turn, reporting each failure, and say whether
+/// any of them failed.
+#[allow(unknown_lints, ignored_result)] // the verdict is already decided; a closed stderr must not hide it
+fn validate_files(files: &[String]) -> Result<bool, CliError> {
+    let mut is_failed = false;
+    for file in files {
+        let text = read_input(Some(file))?;
+        let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
+        let value = singles_or_batch(document)
+            .map_err(|message| CliError::Message(format!("{file}: {message}")))?;
+        let values = match value {
+            Batch::Single(single) => vec![single],
+            Batch::Many(many) => many,
+        };
+        match mneme_core::validate_batch(&values, &mneme_core::SchemaRegistry::production(), None) {
+            Ok(validated) => {
+                for envelope in &validated.records {
+                    write_stdout(&format!("{}\n", describe(envelope)))?;
+                }
+            }
+            Err(diagnostics) => {
+                is_failed = true;
+                let rendered = format!(
+                    "{file}: validation failed\n{}\n",
+                    mneme_core::render_diagnostics(&diagnostics)
+                );
+                // A closed stderr must not hide the exit status.
+                let _ = write_stderr(&rendered);
+            }
+        }
+    }
+    Ok(is_failed)
 }
 
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         EvalCommand::List => {
             for (suite, _) in mneme_eval::suites::REGISTERED {
-                println!("{suite}");
+                write_stdout(&format!("{suite}\n"))?;
             }
             Ok(std::process::ExitCode::SUCCESS)
         }
@@ -485,21 +749,57 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
                 mneme_eval::load_required(&required)
                     .map_err(|error| CliError::Message(error.to_string()))?;
             let generated_at = match generated_at {
-                Some(value) => Some(value),
+                Some(value) if mneme_eval::is_rfc3339(&value) => Some(value),
+                Some(value) => {
+                    return Err(CliError::Message(format!(
+                        "--generated-at {value:?} is not an RFC 3339 timestamp"
+                    )));
+                }
                 None => now_rfc3339(),
             };
+            // A run that aborts must never leave the previous satisfying report
+            // in place, so the destination is removed before the harness runs.
+            mneme_eval::invalidate_report(&report).map_err(|error| {
+                CliError::Message(format!("cannot remove {}: {error}", report.display()))
+            })?;
             let outcome = mneme_eval::run(&fixtures, &required, generated_at)
                 .map_err(|error| CliError::Message(error.to_string()))?;
-            write_report(&report, &outcome)?;
-            print!("{}", outcome.render_human());
-            println!("report: {}", report.display());
-            if outcome.is_satisfied() || allow_incomplete {
-                Ok(std::process::ExitCode::SUCCESS)
-            } else {
-                Ok(std::process::ExitCode::FAILURE)
-            }
+            outcome.write_atomic(&report).map_err(|error| {
+                CliError::Message(format!("cannot write {}: {error}", report.display()))
+            })?;
+            write_stdout(&outcome.render_human())?;
+            write_stdout(&format!("report: {}\n", report.display()))?;
+            eval_exit(&outcome, allow_incomplete)
         }
     }
+}
+
+/// The exit status of one run.
+///
+/// `--allow-incomplete` tolerates work that is unimplemented or skipped; it
+/// never tolerates a failed case, because that is a regression rather than a
+/// gap, and a report that says otherwise would be untruthful.
+fn eval_exit(
+    outcome: &mneme_eval::Report,
+    allow_incomplete: bool,
+) -> Result<std::process::ExitCode, CliError> {
+    if outcome.totals.failed > 0 {
+        write_stdout(&format!(
+            "result: failed — {} case(s) failed; --allow-incomplete tolerates only unimplemented or skipped work\n",
+            outcome.totals.failed
+        ))?;
+        return Ok(std::process::ExitCode::FAILURE);
+    }
+    if outcome.is_satisfied() {
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    if allow_incomplete {
+        write_stdout(
+            "result: incomplete (allowed by --allow-incomplete: unimplemented or skipped work remains)\n",
+        )?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    Ok(std::process::ExitCode::FAILURE)
 }
 
 /// A decoded record document is either one envelope or a sequence of them.
@@ -564,18 +864,6 @@ fn digest_json(envelope: &mneme_core::RecordEnvelope) -> serde_json::Value {
     })
 }
 
-fn write_report(path: &std::path::Path, report: &mneme_eval::Report) -> Result<(), CliError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| {
-            CliError::Message(format!("cannot create {}: {error}", parent.display()))
-        })?;
-    }
-    let rendered = serde_json::to_string_pretty(report)
-        .map_err(|error| CliError::Message(error.to_string()))?;
-    std::fs::write(path, format!("{rendered}\n"))
-        .map_err(|error| CliError::Message(format!("cannot write {}: {error}", path.display())))
-}
-
 pub(crate) fn read_input(path: Option<&str>) -> Result<String, CliError> {
     match path {
         None | Some("-") => {
@@ -636,6 +924,9 @@ fn now_rfc3339() -> Option<String> {
 pub(crate) enum CliError {
     Message(String),
     Diagnostics(Vec<mneme_core::Diagnostic>),
+    /// stdout was closed by the reader; the run ends quietly with a non-zero
+    /// status instead of panicking on a failed print.
+    ClosedPipe,
 }
 
 impl std::fmt::Display for CliError {
@@ -645,12 +936,26 @@ impl std::fmt::Display for CliError {
             CliError::Diagnostics(diagnostics) => {
                 formatter.write_str(&mneme_core::render_diagnostics(diagnostics))
             }
+            CliError::ClosedPipe => formatter.write_str("stdout was closed"),
         }
     }
 }
 
 pub(crate) fn diagnostic_error(diagnostic: mneme_core::Diagnostic) -> CliError {
     CliError::Diagnostics(vec![diagnostic])
+}
+
+/// Render one API failure with its field diagnostics.
+///
+/// The fixed summary alone ("field-addressed validation failed") tells an
+/// operator nothing actionable, so the code, path and message of every
+/// diagnostic travel with it.
+pub(crate) fn api_error_text(error: &mneme_api::ApiError) -> String {
+    let mut text = error.to_string();
+    for diagnostic in &error.diagnostics {
+        text.push_str(&format!("\n  {diagnostic}"));
+    }
+    text
 }
 
 #[cfg(test)]

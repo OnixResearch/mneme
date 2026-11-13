@@ -60,6 +60,8 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::Recover { root } => run_recover(root),
         crate::WorkspaceCmd::Publish { root } => run_publish(root),
         crate::WorkspaceCmd::Barrier { root } => run_barrier(root),
+        crate::WorkspaceCmd::ExportLedger { root, out } => run_export_ledger(root, out),
+        crate::WorkspaceCmd::Restore { root, ledger } => run_restore(root, ledger),
     }
 }
 
@@ -70,7 +72,9 @@ fn run_init(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::C
 }
 
 fn run_status(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate::CliError> {
-    let workspace = mneme_store::Workspace::open(&root, workspace_config()).map_err(store_error)?;
+    // `Workspace::status` reads the revision, sequence, counts and generation
+    // in one transaction, so the reported fields always describe one commit.
+    let workspace = crate::open_workspace(&root)?;
     print_json(&status_json(&workspace)?)
 }
 
@@ -128,11 +132,118 @@ fn run_barrier(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate
     print_json(&serde_json::json!({ "eligibilityGeneration": generation }))
 }
 
+/// Export the current suppression ledger so a restored copy can be completed.
+fn run_export_ledger(
+    root: std::path::PathBuf,
+    out: std::path::PathBuf,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let workspace = crate::open_workspace(&root)?;
+    let ledger = workspace.export_suppression_ledger().map_err(store_error)?;
+    std::fs::write(&out, &ledger).map_err(|error| {
+        crate::CliError::Message(format!("cannot write {}: {error}", out.display()))
+    })?;
+    print_json(&serde_json::json!({
+        "ledger": out.display().to_string(),
+        "bytes": ledger.len(),
+        "generation": workspace.eligibility_generation().map_err(store_error)?,
+    }))
+}
+
+/// Apply one suppression ledger to a restored copy and report its cleanup.
+///
+/// The copy is opened through the restore entry point, which persists the
+/// pending marker before anything is read, so an interruption cannot leave a
+/// copy that silently serves pre-restore content.
+fn run_restore(
+    root: std::path::PathBuf,
+    ledger: std::path::PathBuf,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    // The marker is persisted before the ledger is even read: a missing,
+    // malformed or foreign ledger must leave the copy refusing reads, not
+    // serving the pre-restore content it was copied with.
+    let mut workspace =
+        mneme_store::Workspace::open_restored(&root, workspace_config()).map_err(store_error)?;
+    let bytes = std::fs::read(&ledger).map_err(|error| {
+        crate::CliError::Message(format!("cannot read {}: {error}", ledger.display()))
+    })?;
+    let described = describe_ledger(&bytes)?;
+    workspace
+        .apply_restore_suppression_ledger(&bytes)
+        .map_err(store_error)?;
+    let operation_id = format!(
+        "restore-{}-{}",
+        described.genesis.to_hex(),
+        described.generation
+    );
+    let locations = workspace
+        .retention_locations(&operation_id)
+        .map_err(store_error)?;
+    print_json(&serde_json::json!({
+        "operationId": operation_id,
+        "ledgerGeneration": described.generation,
+        "generation": workspace.eligibility_generation().map_err(store_error)?,
+        "tracked": locations.len(),
+        "purged": locations.iter().filter(|location| {
+            location.state == mneme_store::RetentionLocationState::Purged
+        }).count(),
+        "locations": locations.iter().map(restore_location_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// The identity a ledger names, read before the store validates it.
+struct LedgerIdentity {
+    generation: u64,
+    genesis: mneme_core::WorkspaceRevisionId,
+}
+
+/// Read the generation and genesis revision a ledger names.
+fn describe_ledger(bytes: &[u8]) -> Result<LedgerIdentity, crate::CliError> {
+    let value = mneme_core::binary::decode(bytes).map_err(|diagnostic| {
+        crate::CliError::Message(format!(
+            "retention ledger is not canonical Preserves: {diagnostic}"
+        ))
+    })?;
+    let record = value
+        .as_record()
+        .ok_or_else(|| crate::CliError::Message("retention ledger is not a record".to_owned()))?;
+    let fields = record.fields();
+    if record.label() != &mneme_core::Value::symbol("retention-state") || fields.len() < 3 {
+        return Err(crate::CliError::Message(
+            "retention ledger has an unsupported envelope".to_owned(),
+        ));
+    }
+    let generation = fields[1]
+        .as_integer()
+        .and_then(mneme_core::SignedInteger::to_i64)
+        .and_then(|generation| u64::try_from(generation).ok())
+        .ok_or_else(|| {
+            crate::CliError::Message("retention ledger generation is not a u64".to_owned())
+        })?;
+    let genesis =
+        mneme_core::WorkspaceRevisionId::from_value(&fields[2], &mneme_core::Path::root().index(2))
+            .map_err(crate::diagnostic_error)?;
+    Ok(LedgerIdentity {
+        generation,
+        genesis,
+    })
+}
+
+fn restore_location_json(
+    location: &mneme_store::RetentionLocationStateRecord,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": location.location_id,
+        "kind": location.location_kind,
+        "locator": location.locator,
+        "state": location.state.as_str(),
+        "attempts": location.attempts,
+        "verified": location.verified,
+        "detail": location.detail_code,
+    })
+}
+
 fn workspace_config() -> mneme_store::WorkspaceConfig {
-    mneme_store::WorkspaceConfig::new(
-        Box::new(mneme_store::SystemClock),
-        Box::new(mneme_store::NoFaults),
-    )
+    crate::workspace_config()
 }
 fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliError> {
     let document: CommandDocument =
@@ -289,8 +400,6 @@ fn publication_json(outcome: &mneme_store::PublicationOutcome) -> serde_json::Va
     })
 }
 fn print_json(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
-    let rendered = serde_json::to_string_pretty(value)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    println!("{rendered}");
+    crate::print_json(value)?;
     Ok(std::process::ExitCode::SUCCESS)
 }

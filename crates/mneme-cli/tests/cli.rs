@@ -369,6 +369,10 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
         .and_then(|record| record["recordId"].as_str())
         .expect("source id")
         .to_owned();
+    let before_plan = run(&["workspace", "status", root_text]);
+    assert!(before_plan.status.success(), "{}", stderr(&before_plan));
+    let before_plan: serde_json::Value =
+        serde_json::from_str(&stdout(&before_plan)).expect("status JSON");
     let planned = run(&[
         "memory",
         "retain",
@@ -379,7 +383,7 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
         "--actor",
         "cli-author",
         "--idempotency-key",
-        "cli-prune",
+        "cli-prune-plan",
         "--source",
         &source_id,
         "--dry-run",
@@ -391,6 +395,19 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
         planned["survivingAssertions"]
             .as_array()
             .is_some_and(|assertions| !assertions.is_empty())
+    );
+    // A plan alone must not advance the workspace; the dry run has its own key,
+    // so a mutation would also be visible as a new sequence.
+    let after_plan = run(&["workspace", "status", root_text]);
+    assert!(after_plan.status.success(), "{}", stderr(&after_plan));
+    let after_plan: serde_json::Value =
+        serde_json::from_str(&stdout(&after_plan)).expect("status JSON");
+    assert_eq!(after_plan["revision"], before_plan["revision"]);
+    assert_eq!(after_plan["sequence"], before_plan["sequence"]);
+    assert_eq!(after_plan["recordCount"], before_plan["recordCount"]);
+    assert_eq!(
+        after_plan["eligibilityGeneration"],
+        before_plan["eligibilityGeneration"]
     );
 
     let pruned = run(&[
@@ -428,4 +445,671 @@ fn workspace_cli_commits_reads_and_retries_idempotently() {
         serde_json::from_str(&stdout(&explained)).expect("post-prune explanation");
     assert_eq!(explained["evidence"][0]["availability"], "pruned");
     assert!(explained["evidence"][0]["excerptBase64"].is_null());
+}
+
+fn seed_workspace() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8 root");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let genesis = initialized["revision"]
+        .as_str()
+        .expect("revision")
+        .to_owned();
+    let command_path = temp.path().join("seed.json");
+    std::fs::write(
+        &command_path,
+        serde_json::to_string_pretty(&workspace_command(&genesis, "seed-commit")).expect("json"),
+    )
+    .expect("seed command");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        command_path.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    (temp, root)
+}
+
+fn seed_record_id(kind: &str) -> String {
+    mneme_core::fixtures::fixture_batch()
+        .iter()
+        .find(|record| record.kind.symbol() == kind)
+        .map(|record| record.record_id.to_hex())
+        .expect("fixture record")
+}
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((source, target)) = pending.pop() {
+        std::fs::create_dir_all(&target).expect("copy directory");
+        let entries: Vec<_> = std::fs::read_dir(&source)
+            .expect("read directory")
+            .map(|entry| entry.expect("directory entry"))
+            .collect();
+        // The loop below pushes at most one entry per child, so reserve that
+        // room up front instead of growing the stack one directory at a time.
+        pending.reserve(entries.len());
+        for entry in entries {
+            let destination = target.join(entry.file_name());
+            if entry.file_type().expect("file type").is_dir() {
+                pending.push((entry.path(), destination));
+            } else {
+                std::fs::copy(entry.path(), &destination).expect("copy file");
+            }
+        }
+    }
+}
+
+fn value_dictionary(entries: Vec<(&str, mneme_core::Value)>) -> mneme_core::Value {
+    mneme_core::Value::symbol_dictionary(
+        entries
+            .into_iter()
+            .map(|(name, value)| (mneme_core::Symbol::from(name), value)),
+    )
+}
+
+/// A rule bundle deriving `named(Subject, Label)` from `entity` facts.
+fn query_rule_bundle() -> serde_json::Value {
+    let variable = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("variable")),
+            ("name", mneme_core::Value::string(name)),
+        ])
+    };
+    let atom = |predicate: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("predicate", mneme_core::Value::string(predicate)),
+            ("terms", mneme_core::Value::sequence(terms)),
+        ])
+    };
+    let rule = value_dictionary(vec![
+        ("id", mneme_core::Value::string("named")),
+        ("head", atom("named", vec![variable("X"), variable("L")])),
+        (
+            "body",
+            mneme_core::Value::sequence(vec![value_dictionary(vec![
+                ("kind", mneme_core::Value::symbol("positive")),
+                (
+                    "atom",
+                    atom("entity", vec![variable("X"), variable("T"), variable("L")]),
+                ),
+            ])]),
+        ),
+    ]);
+    let bundle = value_dictionary(vec![
+        ("id", mneme_core::Value::string("cli-query")),
+        ("version", mneme_core::Value::string("1")),
+        ("schema-version", mneme_core::Value::integer(3)),
+        (
+            "base-predicates",
+            value_dictionary(vec![("entity", mneme_core::Value::integer(3))]),
+        ),
+        (
+            "complete-predicates",
+            mneme_core::Value::sequence(vec![mneme_core::Value::string("entity")]),
+        ),
+        ("rules", mneme_core::Value::sequence(vec![rule])),
+    ]);
+    mneme_core::encode_document(&bundle)
+}
+
+#[test]
+fn record_digest_recomputes_both_boundaries() {
+    let assertion = fixture("typed-records/records/assertion-proposed.json");
+    let text = std::fs::read_to_string(&assertion).expect("fixture document");
+    let value = mneme_core::decode_document(&text).expect("tagged document");
+    let envelope =
+        mneme_core::validate_record_value(&value, &mneme_core::SchemaRegistry::production(), None)
+            .expect("valid envelope");
+    let output = run(&["record", "digest", assertion.to_str().expect("utf8 path")]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let digest: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("digest JSON");
+    let record = &digest["records"][0];
+    assert_eq!(record["fullDigest"]["hex"], envelope.full_digest().to_hex());
+    assert_eq!(
+        record["payloadDigest"]["hex"],
+        envelope.payload_digest().to_hex()
+    );
+    assert_ne!(
+        record["fullDigest"]["hex"], record["payloadDigest"]["hex"],
+        "the two boundaries must digest different byte sets"
+    );
+}
+
+#[test]
+fn memory_retain_refuses_selectors_and_flags_it_would_ignore() {
+    let (_temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let source = seed_record_id("source-revision");
+    let assertion = seed_record_id("assertion");
+    let source = source.as_str();
+    let assertion = assertion.as_str();
+    let digest =
+        mneme_core::ContentDigest::of_source_bytes(mneme_core::fixtures::SOURCE_TEXT.as_bytes())
+            .to_hex();
+    let digest = digest.as_str();
+
+    let both = run(&[
+        "memory",
+        "retain",
+        root_text,
+        "prune",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-author",
+        "--idempotency-key",
+        "both-selectors",
+        "--source",
+        source,
+        "--digest",
+        digest,
+        "--dry-run",
+    ]);
+    assert_eq!(both.status.code(), Some(2), "{}", stdout(&both));
+
+    let wrong_selector = run(&[
+        "memory",
+        "retain",
+        root_text,
+        "prune",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-author",
+        "--idempotency-key",
+        "assertion-on-prune",
+        "--assertion",
+        assertion,
+        "--dry-run",
+    ]);
+    assert_eq!(wrong_selector.status.code(), Some(2));
+    assert!(stderr(&wrong_selector).contains("does not read --assertion"));
+
+    let ignored_effective = run(&[
+        "memory",
+        "retain",
+        root_text,
+        "forget",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-author",
+        "--idempotency-key",
+        "effective-on-forget",
+        "--source",
+        source,
+        "--effective",
+        "2026-01-01T00:00:00Z",
+        "--dry-run",
+    ]);
+    assert_eq!(ignored_effective.status.code(), Some(2));
+    assert!(stderr(&ignored_effective).contains("does not read --effective"));
+
+    let expired = run(&[
+        "memory",
+        "retain",
+        root_text,
+        "expire",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-author",
+        "--idempotency-key",
+        "expiry-without-instant",
+        "--assertion",
+        assertion,
+        "--dry-run",
+    ]);
+    assert_eq!(expired.status.code(), Some(2));
+    assert!(stderr(&expired).contains("--effective"));
+}
+
+#[test]
+fn document_import_dry_run_fails_for_an_invalid_document() {
+    let (_temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    std::fs::create_dir_all(root.join("working/docs")).expect("working docs");
+    std::fs::write(root.join("working/docs/bad.adoc"), [0xff_u8, 0xfe]).expect("invalid source");
+    let output = run(&[
+        "document",
+        "import",
+        root_text,
+        "docs/bad.adoc",
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "cli-doc-author",
+        "--idempotency-key",
+        "invalid-dry-run",
+        "--dry-run",
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let validated: serde_json::Value =
+        serde_json::from_str(&stdout(&output)).expect("validation JSON");
+    assert_eq!(validated["valid"], false);
+}
+
+#[test]
+fn workspace_restore_refuses_reads_until_the_ledger_applies() {
+    let (temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let ledger = temp.path().join("ledger.bin");
+    let exported = run(&[
+        "workspace",
+        "export-ledger",
+        root_text,
+        "--out",
+        ledger.to_str().expect("ledger path"),
+    ]);
+    assert!(exported.status.success(), "{}", stderr(&exported));
+
+    let copy = temp.path().join("copy");
+    copy_tree(&root, &copy);
+    let copy_text = copy.to_str().expect("copy root");
+
+    // A restore that cannot apply its ledger leaves the copy pending, and a
+    // read must refuse rather than serve pre-restore content.
+    let broken = temp.path().join("broken.bin");
+    std::fs::write(&broken, b"not-a-ledger").expect("broken ledger");
+    let failed = run(&[
+        "workspace",
+        "restore",
+        copy_text,
+        "--ledger",
+        broken.to_str().expect("broken path"),
+    ]);
+    assert_eq!(failed.status.code(), Some(2), "{}", stdout(&failed));
+    let blocked = run(&["workspace", "snapshot", copy_text]);
+    assert_eq!(blocked.status.code(), Some(2));
+    assert!(stderr(&blocked).contains("restored"));
+
+    let restored = run(&[
+        "workspace",
+        "restore",
+        copy_text,
+        "--ledger",
+        ledger.to_str().expect("ledger path"),
+    ]);
+    assert!(restored.status.success(), "{}", stderr(&restored));
+    let receipt: serde_json::Value =
+        serde_json::from_str(&stdout(&restored)).expect("restore receipt");
+    assert!(receipt["generation"].as_u64().unwrap_or(0) >= 1);
+    let readable = run(&["workspace", "snapshot", copy_text]);
+    assert!(readable.status.success(), "{}", stderr(&readable));
+}
+
+#[test]
+fn memory_query_reports_rows_and_coverage() {
+    let (temp, root) = seed_workspace();
+    let rules = temp.path().join("rules.json");
+    std::fs::write(
+        &rules,
+        serde_json::to_string_pretty(&query_rule_bundle()).expect("rule JSON"),
+    )
+    .expect("rule file");
+    let output = run(&[
+        "memory",
+        "query",
+        root.to_str().expect("utf8 root"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rule path"),
+        "--relation",
+        "named",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("query JSON");
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["absenceEstablished"], false);
+    assert!(
+        result["coverage"]
+            .as_array()
+            .is_some_and(|coverage| coverage
+                .iter()
+                .any(|entry| entry["predicate"] == "entity" && entry["status"] == "complete")),
+        "coverage must report the base extent: {result}"
+    );
+    let rows = result["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{result}");
+    assert_eq!(rows[0]["values"][1]["v"], "Cedar Notes");
+}
+
+#[test]
+fn memory_consolidate_commits_proposed_assertions_only() {
+    let (_temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let job = [
+        "memory",
+        "consolidate",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--job-key",
+        "cli-consolidate",
+        "--query",
+        "SQLite",
+    ];
+    let output = run(&job);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let receipt: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("receipt JSON");
+    assert_eq!(receipt["accepted"], false);
+    let committed = receipt["committed"]
+        .as_array()
+        .expect("committed proposals");
+    assert!(
+        !committed.is_empty(),
+        "no proposal was committed: {receipt}"
+    );
+    for proposal in committed {
+        assert_eq!(proposal["lifecycle"], "proposed");
+    }
+    let snapshot = run(&["workspace", "snapshot", root_text]);
+    assert!(snapshot.status.success(), "{}", stderr(&snapshot));
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&stdout(&snapshot)).expect("snapshot JSON");
+    let records = snapshot["records"].as_array().expect("records");
+    for proposal in committed {
+        let id = proposal["assertion"].as_str().expect("assertion id");
+        let stored = records
+            .iter()
+            .find(|record| record["recordId"] == id)
+            .expect("committed assertion record");
+        assert_eq!(stored["lifecycle"], "proposed");
+    }
+}
+
+/// The pinned engine the check environment names, or a loud failure.
+///
+/// The development shell and the Nix check set `MNEME_SCRYER_PROLOG`; a run
+/// without it fails instead of passing without an engine.
+#[allow(unknown_lints, ambient_env)] // the check environment names the pinned engine
+fn real_engine() -> std::path::PathBuf {
+    let value = std::env::var("MNEME_SCRYER_PROLOG").unwrap_or_default();
+    assert!(
+        !value.trim().is_empty(),
+        "MNEME_SCRYER_PROLOG is not set: this test needs the pinned Scryer Prolog 0.10.0 \
+         executable, which the development shell and the Nix check provide. It must not pass \
+         without running a real engine."
+    );
+    let path = std::path::PathBuf::from(value);
+    assert!(
+        path.is_file(),
+        "MNEME_SCRYER_PROLOG does not name a file; it must be the pinned Scryer Prolog 0.10.0 \
+         executable"
+    );
+    path
+}
+
+/// Write one executable shell script that answers as a Prolog engine.
+///
+/// The worker starts an engine as `engine -f --no-add-history <script>` with a
+/// cleared environment, so the script must be a real executable that only uses
+/// shell builtins: `printf` is enough to reproduce the restricted output
+/// protocol, a solution line `Name=Term,Name=Term…` per solution followed by
+/// the completion marker.
+fn fake_engine(directory: &std::path::Path, name: &str, lines: &[String]) -> std::path::PathBuf {
+    let path = directory.join(name);
+    // Each line becomes one `printf '%s\n' '<line>'` command.
+    let size = lines.iter().map(|line| line.len() + 20).sum::<usize>() + 10;
+    let mut script = String::with_capacity(size);
+    script.push_str("#!/bin/sh\n");
+    for line in lines {
+        assert!(
+            !line.contains('\''),
+            "an engine output line cannot be quoted this way: {line}"
+        );
+        script.push_str(&format!("printf '%s\\n' '{line}'\n"));
+    }
+    std::fs::write(&path, script).expect("engine script");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("script metadata")
+        .permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+    std::fs::set_permissions(&path, permissions).expect("script permissions");
+    path
+}
+
+/// A Prolog program document with no request-local rules.
+fn empty_program() -> serde_json::Value {
+    let rules = mneme_core::Value::sequence(Vec::new());
+    mneme_core::encode_document(&value_dictionary(vec![("rules", rules)]))
+}
+
+/// Run the CLI with the engine variable set for this child only.
+fn run_with_engine(args: &[&str], engine: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+        .args(args)
+        .env("MNEME_SCRYER_PROLOG", engine)
+        .current_dir(repository())
+        .output()
+        .expect("command runs")
+}
+
+/// Write one program document and return its path.
+fn write_program(
+    directory: &std::path::Path,
+    name: &str,
+    program: &serde_json::Value,
+) -> std::path::PathBuf {
+    let path = directory.join(name);
+    let text = serde_json::to_string_pretty(program).expect("program JSON");
+    std::fs::write(&path, text).expect("program document");
+    path
+}
+
+/// The current revision label of one workspace.
+fn workspace_revision(root: &str) -> String {
+    let status = run(&["workspace", "status", root]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status: serde_json::Value = serde_json::from_str(&stdout(&status)).expect("status JSON");
+    status["revision"]
+        .as_str()
+        .expect("revision label")
+        .to_owned()
+}
+
+#[test]
+fn memory_prove_reports_a_fake_engine_answer_and_its_pinned_revision() {
+    let (temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let revision = workspace_revision(root_text);
+    let engine = fake_engine(
+        temp.path(),
+        "engine-alpha.sh",
+        &["X=\"alpha\",N=7".to_owned(), "!mneme-complete".to_owned()],
+    );
+    let program = write_program(temp.path(), "program.json", &empty_program());
+    let output = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            root_text,
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "path(\"a\", X, N)",
+            "--rules",
+            program.to_str().expect("utf8 program"),
+        ],
+        &engine,
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("prove JSON");
+    assert_eq!(document["status"], "complete");
+    assert_eq!(document["exhaustive"], true);
+    assert_eq!(document["context"]["revision"], revision);
+    assert_eq!(document["context"]["scope"], "project:cedar");
+    let solutions = document["solutions"].as_array().expect("solutions");
+    assert_eq!(solutions.len(), 1);
+    assert_eq!(
+        solutions[0]["bindings"]["X"],
+        serde_json::json!({"kind": "string", "value": "alpha"})
+    );
+    assert_eq!(
+        solutions[0]["bindings"]["N"],
+        serde_json::json!({"kind": "integer", "value": "7"})
+    );
+    assert_eq!(solutions[0]["premises"], 0);
+    assert_eq!(solutions[0]["certification"]["kind"], "uncertified");
+    assert_eq!(
+        solutions[0]["certification"]["reason"],
+        "engine returned no premise certificate"
+    );
+}
+
+#[test]
+fn memory_prove_reports_partial_when_engine_output_exceeds_the_budget() {
+    let (temp, root) = seed_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let mut lines = vec!["X=1".to_owned(); 40];
+    lines.push("!mneme-complete".to_owned());
+    let engine = fake_engine(temp.path(), "engine-chatty.sh", &lines);
+    let program = write_program(temp.path(), "program.json", &empty_program());
+    let output = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            root_text,
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "path(\"a\", X)",
+            "--rules",
+            program.to_str().expect("utf8 program"),
+            "--max-output-bytes",
+            "32",
+            "--max-solutions",
+            "100",
+        ],
+        &engine,
+    );
+    // A bounded answer that hit its byte budget is reported, not hidden: the
+    // status is partial, the reason names the budget, and only the complete
+    // lines inside the budget are solutions.
+    assert!(output.status.success(), "{}", stderr(&output));
+    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("prove JSON");
+    assert_eq!(document["status"], "partial");
+    assert_eq!(document["exhaustive"], false);
+    let reason = document["reason"].as_str().expect("partial reason");
+    assert!(
+        reason.contains("byte budget"),
+        "the reason must name the budget it hit: {reason}"
+    );
+    let solutions = document["solutions"].as_array().expect("solutions");
+    assert_eq!(solutions.len(), 8, "32 bytes hold eight complete lines");
+    let expected = serde_json::json!({"kind": "integer", "value": "1"});
+    for solution in solutions {
+        assert_eq!(solution["bindings"]["X"], expected);
+    }
+}
+
+/// A workspace command that promotes the fixture assertion to accepted.
+fn accepted_command(base: &str) -> serde_json::Value {
+    let record = mneme_core::encode_value(&mneme_core::fixtures::accepted_assertion().to_value());
+    serde_json::json!({
+        "format": "mneme.workspace-command",
+        "version": 1,
+        "baseRevision": base,
+        "actor": "cli-author",
+        "scope": { "class": "project", "local": "cedar" },
+        "idempotencyKey": "seed-accept",
+        "records": [record],
+        "sourceBlobs": [],
+        "publications": [],
+        "importCandidates": []
+    })
+}
+
+/// Seed a workspace whose fixture assertion has reached the accepted lifecycle.
+fn seed_accepted_workspace() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8 root");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let genesis = initialized["revision"]
+        .as_str()
+        .expect("revision")
+        .to_owned();
+    let proposal = temp.path().join("seed.json");
+    std::fs::write(
+        &proposal,
+        serde_json::to_string_pretty(&workspace_command(&genesis, "seed-commit")).expect("json"),
+    )
+    .expect("seed command");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        proposal.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    let outcome: serde_json::Value =
+        serde_json::from_str(&stdout(&committed)).expect("commit JSON");
+    let base = outcome["revision"].as_str().expect("revision").to_owned();
+    let acceptance = temp.path().join("accept.json");
+    std::fs::write(
+        &acceptance,
+        serde_json::to_string_pretty(&accepted_command(&base)).expect("json"),
+    )
+    .expect("acceptance command");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        acceptance.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    (temp, root)
+}
+
+#[test]
+fn memory_prove_answers_through_the_configured_real_engine() {
+    let engine = real_engine();
+    let (temp, root) = seed_accepted_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let revision = workspace_revision(root_text);
+    let program = write_program(temp.path(), "program.json", &empty_program());
+    let output = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            root_text,
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "assertion(\"storage-engine\", X, V)",
+            "--rules",
+            program.to_str().expect("utf8 program"),
+        ],
+        &engine,
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("prove JSON");
+    assert_eq!(document["status"], "complete");
+    assert_eq!(document["exhaustive"], true);
+    assert_eq!(document["context"]["revision"], revision);
+    let solutions = document["solutions"].as_array().expect("solutions");
+    assert_eq!(
+        solutions.len(),
+        1,
+        "the workspace holds one accepted assertion"
+    );
+    let subject = mneme_core::fixtures::entity_id().to_hex();
+    assert_eq!(
+        solutions[0]["bindings"]["X"],
+        serde_json::json!({"kind": "string", "value": subject})
+    );
+    assert_eq!(
+        solutions[0]["bindings"]["V"],
+        serde_json::json!({"kind": "string", "value": "SQLite"})
+    );
+    assert_eq!(solutions[0]["certification"]["kind"], "uncertified");
 }

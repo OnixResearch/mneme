@@ -86,9 +86,14 @@ pub struct NoteSearch {
     pub metadata: crate::model::ViewMetadata,
     pub query: String,
     pub hits: Vec<NoteSearchHit>,
+    /// In-scope notes examined, whether the match was decided by title, path or
+    /// source bytes.
     pub scanned: usize,
+    /// In-scope notes whose source could not be read or exceeded the byte bound.
     pub skipped: Vec<String>,
+    /// Set when the scan bound or the result limit ended the scan early.
     pub truncated: bool,
+    /// Set when every in-scope note was examined and no source was skipped.
     pub exhaustive: bool,
 }
 
@@ -114,20 +119,47 @@ pub struct NoteLinks {
     pub metadata: crate::model::ViewMetadata,
     pub outgoing: Vec<NoteLink>,
     pub backlinks: Vec<NoteSummary>,
+    /// Why this note's own source produced no outgoing links, when it has none.
+    ///
+    /// An unavailable or non-UTF-8 source is a failure to read, never evidence
+    /// that the note contains no links.
+    pub outgoing_unavailable: Option<String>,
     /// Number of in-scope notes whose source was scanned.
     pub scanned: usize,
+    /// Number of notes in the authorized scope at the scanned revision.
+    pub total_in_scope: usize,
     /// Notes that could not be read or exceeded the byte bound.
     pub skipped: Vec<String>,
     /// Set when the scan-limit bound excluded notes.
     pub truncated: bool,
+    /// Set when the scan covered every in-scope note that could be read.
+    pub exhaustive: bool,
 }
 
 /// A workspace-level notes controller.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Vault {
     root: std::path::PathBuf,
     actor: String,
     scope: mneme_core::ScopeId,
+    /// Startup recovery failure, when `ensure` could not recover the workspace.
+    recovery: Option<String>,
+    /// Verified-record facts every handle this vault opens shares, so a note
+    /// reopened through the same vault does not verify the workspace again
+    /// (DesktopAudit-10).
+    cache: mneme_store::SharedRecordCache,
+}
+
+impl std::fmt::Debug for Vault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Vault")
+            .field("root", &self.root)
+            .field("actor", &self.actor)
+            .field("scope", &self.scope)
+            .field("recovery", &self.recovery)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Resolve the desktop's default workspace root.
@@ -148,13 +180,25 @@ pub fn workspace_path_for(
     xdg_data_home: Option<std::path::PathBuf>,
     home: Option<std::path::PathBuf>,
 ) -> std::path::PathBuf {
-    if let Some(path) = explicit {
+    // An empty variable is an unset variable, and a relative data directory is
+    // not a data directory: both fall through to the next documented choice
+    // instead of resolving to a path relative to whatever the cwd happens to be.
+    if let Some(path) = explicit.filter(|path| !path.as_os_str().is_empty()) {
         return path;
     }
-    xdg_data_home
-        .or_else(|| home.map(|home| home.join(".local/share")))
+    let data_home = xdg_data_home
+        .filter(|path| is_usable_base(path))
+        .or_else(|| {
+            home.filter(|path| is_usable_base(path))
+                .map(|home| home.join(".local/share"))
+        });
+    data_home
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("mneme")
+}
+
+fn is_usable_base(path: &std::path::Path) -> bool {
+    !path.as_os_str().is_empty() && path.is_absolute()
 }
 
 impl Vault {
@@ -167,6 +211,16 @@ impl Vault {
         root: impl AsRef<std::path::Path>,
         actor: impl Into<String>,
         scope: mneme_core::ScopeId,
+    ) -> Result<Self, crate::model::UiError> {
+        Self::ensure_with_cache(root, actor, scope, mneme_store::SharedRecordCache::new())
+    }
+
+    /// Like [`Vault::ensure`], but every handle this vault opens shares `cache`.
+    pub fn ensure_with_cache(
+        root: impl AsRef<std::path::Path>,
+        actor: impl Into<String>,
+        scope: mneme_core::ScopeId,
+        cache: mneme_store::SharedRecordCache,
     ) -> Result<Self, crate::model::UiError> {
         let root = root.as_ref();
         if !root.join(mneme_store::LEDGER_FILE).exists() {
@@ -187,7 +241,15 @@ impl Vault {
                 Err(error) => return Err(error.into()),
             }
         }
-        Ok(Self::open(root, actor, scope))
+        let mut workspace = crate::model::open_workspace(root, &cache)?;
+        let recovery = crate::model::recover_workspace(&mut workspace);
+        Ok(Vault {
+            root: root.to_path_buf(),
+            actor: actor.into(),
+            scope,
+            recovery,
+            cache,
+        })
     }
 
     /// Bind a vault to one workspace root and authorized scope.
@@ -196,10 +258,22 @@ impl Vault {
         actor: impl Into<String>,
         scope: mneme_core::ScopeId,
     ) -> Self {
+        Self::open_with_cache(root, actor, scope, mneme_store::SharedRecordCache::new())
+    }
+
+    /// Like [`Vault::open`], but every handle this vault opens shares `cache`.
+    pub fn open_with_cache(
+        root: impl AsRef<std::path::Path>,
+        actor: impl Into<String>,
+        scope: mneme_core::ScopeId,
+        cache: mneme_store::SharedRecordCache,
+    ) -> Self {
         Vault {
             root: root.as_ref().to_path_buf(),
             actor: actor.into(),
             scope,
+            recovery: None,
+            cache,
         }
     }
 
@@ -208,33 +282,40 @@ impl Vault {
         &self.root
     }
 
+    /// The startup recovery failure reported by [`Vault::ensure`], if any.
+    pub fn recovery(&self) -> Option<&str> {
+        self.recovery.as_deref()
+    }
+
     /// The authorized scope.
     pub fn scope(&self) -> &mneme_core::ScopeId {
         &self.scope
     }
 
     /// List committed notes in the authorized scope.
+    ///
+    /// A note whose retained source is forgotten is absent from the committed
+    /// snapshot and is never listed, so an erased note leaves the vault.
     pub fn notes(&self) -> Result<NoteListing, crate::model::UiError> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let summaries = mneme_doc::Documents::new(&mut workspace).list_documents()?;
-        self.listing(summaries)
+        let suppressions = workspace.active_suppressions()?;
+        Ok(self.listing(summaries, &suppressions))
     }
 
     fn listing(
         &self,
         summaries: Vec<mneme_doc::DocumentSummary>,
-    ) -> Result<NoteListing, crate::model::UiError> {
+        suppressions: &[mneme_store::RetentionSuppression],
+    ) -> NoteListing {
         let drafts = crate::model::DraftStore::new(&self.root);
         let mut total = 0;
         let mut notes = Vec::new();
         for summary in summaries {
             if summary.scope != self.scope {
+                continue;
+            }
+            if is_forgotten(suppressions, summary.document_id) {
                 continue;
             }
             total += 1;
@@ -254,11 +335,11 @@ impl Vault {
                 pending_draft: is_pending_draft,
             });
         }
-        Ok(NoteListing {
+        NoteListing {
             truncated: total > notes.len(),
             total,
             notes,
-        })
+        }
     }
 
     /// Open one committed note with the shared document controller.
@@ -266,11 +347,12 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
     ) -> Result<crate::model::WorkspaceController, crate::model::UiError> {
-        crate::model::WorkspaceController::open(
+        crate::model::WorkspaceController::open_shared(
             &self.root,
             &self.actor,
             self.scope.clone(),
             document,
+            self.cache.clone(),
         )
     }
 
@@ -279,20 +361,21 @@ impl Vault {
     /// The working file is the source of truth for the import. A pre-existing
     /// working file is reused only when it is byte-identical to the initial
     /// source, so an interrupted creation can be retried without overwriting
-    /// someone else's file.
+    /// someone else's file. The command identity covers the path, the revision
+    /// the attempt was based on and the initial bytes, so creating a title that
+    /// an earlier, since-moved note used is a new command; a working file this
+    /// attempt created is removed when the import fails.
     pub fn create_note(&self, title: &str) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
         let path = format!("{}.adoc", slug(&title));
         let initial = format!("= {title}\n\n");
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         ensure_available(&path, &mut workspace)?;
+        let base = workspace.current_revision()?;
+        let digest = mneme_core::ContentDigest::of_source_bytes(initial.as_bytes());
+        let idempotency_key = format!("ui-create-{}-{}-{}", path, base.to_hex(), digest.to_hex());
         let working = self.root.join("working").join(&path);
+        let mut needs_working_file_cleanup = false;
         match std::fs::read(&working) {
             Ok(bytes) if bytes == initial.as_bytes() => {}
             Ok(_) => {
@@ -303,46 +386,53 @@ impl Vault {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 mneme_store::payload::publish_working_file(&self.root, &path, initial.as_bytes())
                     .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
+                needs_working_file_cleanup = true;
             }
             Err(error) => return Err(crate::model::UiError::Io(error.to_string())),
         }
-        let base = workspace.current_revision()?;
-        let idempotency_key = format!("ui-create-{path}");
-        let result = mneme_doc::Documents::new(&mut workspace).import_working_file(
-            mneme_doc::ImportRequest {
-                actor: self.actor.clone(),
-                scope: self.scope.clone(),
-                base_revision: base,
-                idempotency_key: idempotency_key.clone(),
-                document_id: None,
-                path: path.clone(),
-                title: Some(title),
-                policy: mneme_doc::DocumentPolicy {
-                    allowed_roots: vec![String::new()],
-                    max_depth: 8,
-                    max_inputs: 64,
-                    max_total_source_bytes: 4 * 1024 * 1024,
-                    max_expanded_bytes: 8 * 1024 * 1024,
-                    max_time_ms: 1_000,
-                },
-                render_config: mneme_doc::RenderConfig {
-                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                    include_entity_metadata: true,
-                    max_output_bytes: 8 * 1024 * 1024,
-                    max_time_ms: 1_000,
-                },
+        let request = mneme_doc::ImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: base,
+            idempotency_key,
+            document_id: None,
+            path: path.clone(),
+            title: Some(title),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
             },
-        );
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+        };
+        let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request.clone());
+        let result = match result {
+            Err(error) if crate::model::may_have_committed(&error) => {
+                mneme_doc::Documents::new(&mut workspace).import_working_file(request)
+            }
+            other => other,
+        };
         match result {
-            Ok(revision) => Ok(revision.document_id),
+            Ok(revision) if revision.path == path => Ok(revision.document_id),
+            Ok(_) => Err(crate::model::UiError::Conflict(
+                "the created note was not committed at its own path".to_owned(),
+            )),
             Err(error) => {
-                if workspace
-                    .command_outcome_by_key(&self.actor, &self.scope, &idempotency_key)?
-                    .is_some()
-                    && let Some(document) =
-                        mneme_doc::Documents::new(&mut workspace).document_by_path(&path)?
-                {
-                    return Ok(document.record.record_id);
+                if needs_working_file_cleanup {
+                    // The import failure is the outcome the caller acts on;
+                    // removing the working file this attempt created is
+                    // best-effort cleanup.
+                    #[allow(unknown_lints, ignored_result)]
+                    // best-effort cleanup after the reported import failure
+                    let _ = std::fs::remove_file(&working);
                 }
                 Err(error.into())
             }
@@ -399,13 +489,7 @@ impl Vault {
         &self,
         document: mneme_core::RecordId,
     ) -> Result<mneme_doc::DocumentView, crate::model::UiError> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let view = mneme_doc::Documents::new(&mut workspace).document(document)?;
         if view.record.scope != self.scope {
             return Err(crate::model::UiError::Denied);
@@ -419,27 +503,9 @@ impl Vault {
         path: &str,
         title: Option<String>,
     ) -> Result<NoteChange, crate::model::UiError> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
-        let (current_path, current_title, source) = {
-            let documents = mneme_doc::Documents::new(&mut workspace);
-            let view = documents.document(document)?;
-            if view.record.scope != self.scope {
-                return Err(crate::model::UiError::Denied);
-            }
-            (
-                view.path.ok_or_else(|| {
-                    crate::model::UiError::State("note has no logical path".to_owned())
-                })?,
-                view.title.clone(),
-                documents.source_bytes(document)?,
-            )
-        };
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let (current_path, current_title, source) =
+            self.current_note_state(&mut workspace, document)?;
         let is_title_changed = title.as_deref().is_some_and(|title| title != current_title);
         if path == current_path && !is_title_changed {
             return Err(crate::model::UiError::State(
@@ -457,26 +523,82 @@ impl Vault {
                 )));
             }
         }
+        // The command identity names the move this view intended, so archiving,
+        // restoring and archiving again are three distinct commands instead of
+        // a replay of the first one.
         let base = workspace.current_revision()?;
         let digest = mneme_core::ContentDigest::of_source_bytes(
-            format!("{}\u{0}{path}", title.clone().unwrap_or_default()).as_bytes(),
+            format!(
+                "{current_path}\u{0}{}\u{0}{path}",
+                title.clone().unwrap_or_default()
+            )
+            .as_bytes(),
         );
         let request = mneme_doc::MoveRequest {
             actor: self.actor.clone(),
             scope: self.scope.clone(),
             base_revision: base,
-            idempotency_key: format!("ui-move-{document}-{}", digest.to_hex()),
+            idempotency_key: format!(
+                "ui-move-{}-{}-{}",
+                document.to_hex(),
+                base.to_hex(),
+                digest.to_hex()
+            ),
             document_id: document,
             path: path.to_owned(),
             title: title.clone(),
         };
         let revision = mneme_doc::Documents::new(&mut workspace).move_document(request)?;
-        mneme_store::payload::publish_working_file(&self.root, path, &source)
-            .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
-        let old = working_root.join(&current_path);
-        if old != destination
+        if revision.path != path {
+            return Err(crate::model::UiError::Conflict(
+                "the committed move did not reach the requested path".to_owned(),
+            ));
+        }
+        self.publish_moved_working_file(&working_root, path, &current_path, &source)?;
+        note_change(document, path, title, current_title, revision)
+    }
+
+    /// Read one note's current path, title and source, refusing a foreign scope.
+    fn current_note_state(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        document: mneme_core::RecordId,
+    ) -> Result<(String, String, Vec<u8>), crate::model::UiError> {
+        let documents = mneme_doc::Documents::new(workspace);
+        let view = documents.document(document)?;
+        if view.record.scope != self.scope {
+            return Err(crate::model::UiError::Denied);
+        }
+        let path = view
+            .path
+            .ok_or_else(|| crate::model::UiError::State("note has no logical path".to_owned()))?;
+        let title = view.title.clone();
+        let source = documents.source_bytes(document)?;
+        Ok((path, title, source))
+    }
+
+    /// Publish a committed move's working file and drop the old one when equal.
+    ///
+    /// Only the working copy is published here, after the move committed. A
+    /// failure is reported as the committed-but-unpublished state instead of an
+    /// I/O error that reads like a rejected move, and the old working file is
+    /// kept so the note still has a readable copy at its old path.
+    fn publish_moved_working_file(
+        &self,
+        working_root: &std::path::Path,
+        path: &str,
+        current_path: &str,
+        source: &[u8],
+    ) -> Result<(), crate::model::UiError> {
+        if let Err(error) = mneme_store::payload::publish_working_file(&self.root, path, source) {
+            return Err(crate::model::UiError::State(format!(
+                "the move to {path} was committed but its working file was not published: {error}"
+            )));
+        }
+        let old = working_root.join(current_path);
+        if old != working_root.join(path)
             && old.exists()
-            && std::fs::read(&old).ok().as_deref() == Some(source.as_slice())
+            && std::fs::read(&old).ok().as_deref() == Some(source)
         {
             match std::fs::remove_file(&old) {
                 Ok(()) => {}
@@ -484,7 +606,7 @@ impl Vault {
                 Err(error) => return Err(crate::model::UiError::Io(error.to_string())),
             }
         }
-        note_change(document, path, title, current_title, revision)
+        Ok(())
     }
 
     /// Search titles, paths, and committed sources under explicit bounds.
@@ -500,17 +622,13 @@ impl Vault {
     ) -> Result<NoteSearch, crate::model::UiError> {
         let query = validated_search_query(query)?;
         let limit = limit.clamp(1, SEARCH_RESULT_LIMIT);
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
-        let metadata = crate::model::ViewMetadata::capture(&workspace, &self.scope)?;
-        let sources = mneme_doc::Documents::new(&mut workspace).list_sources()?;
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        // The scope filter runs before any source byte is read, and the labels
+        // come from the same pinned window as the results they describe.
+        let (summaries, metadata) = pinned_in_scope_summaries(&mut workspace, &self.scope)?;
+        let documents = mneme_doc::Documents::new(&mut workspace);
         let needle = query.to_lowercase();
-        let scan = scan_note_sources(sources, &self.scope, &needle, &query, limit);
+        let scan = scan_note_sources(&documents, &summaries, &needle, &query, limit);
         Ok(NoteSearch {
             metadata,
             query,
@@ -523,39 +641,55 @@ impl Vault {
     }
 
     /// Derive outgoing links and backlinks for one committed note.
-    #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
     pub fn links_for(
         &self,
         document: mneme_core::RecordId,
     ) -> Result<NoteLinks, crate::model::UiError> {
-        let mut workspace = mneme_store::Workspace::open(
-            &self.root,
-            mneme_store::WorkspaceConfig::new(
-                Box::new(mneme_store::SystemClock),
-                Box::new(mneme_store::NoFaults),
-            ),
-        )?;
-        let metadata = crate::model::ViewMetadata::capture(&workspace, &self.scope)?;
-        let documents = mneme_doc::Documents::new(&mut workspace);
-        let sources = documents.list_sources()?;
-        let in_scope: Vec<mneme_doc::DocumentSource> = sources
-            .into_iter()
-            .filter(|source| source.scope == self.scope)
-            .collect();
-        let index = resolution_index(&in_scope);
-        let current = in_scope
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let (summaries, metadata) = pinned_in_scope_summaries(&mut workspace, &self.scope)?;
+        let index = summary_resolution_index(&summaries);
+        let current = summaries
             .iter()
-            .find(|source| source.document_id == document)
+            .find(|summary| summary.document_id == document)
             .ok_or(crate::model::UiError::Denied)?;
-        let outgoing = outgoing_links(current, &index);
-        let backlinks = collect_note_backlinks(&in_scope, document, &index);
+        let documents = mneme_doc::Documents::new(&mut workspace);
+        let (outgoing, outgoing_unavailable) = match read_source_text(&documents, current) {
+            Ok(text) => (outgoing_links(&text, &index), None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
+        let backlinks = collect_note_backlinks(&documents, &summaries, document, &index);
+        let total_in_scope = summaries.len();
+        let is_exhaustive = !backlinks.truncated && backlinks.skipped.is_empty();
         Ok(NoteLinks {
             metadata,
             outgoing,
             backlinks: backlinks.notes,
+            outgoing_unavailable,
             scanned: backlinks.scanned,
+            total_in_scope,
             skipped: backlinks.skipped,
             truncated: backlinks.truncated,
+            exhaustive: is_exhaustive,
+        })
+    }
+
+    /// Resolve a link target from unsaved draft text against the whole vault.
+    ///
+    /// The sidebar listing is capped, so resolving against it would report a
+    /// duplicate title beyond the cap as unique and a target beyond the cap as
+    /// unresolved. This reads the full committed inventory of the authorized
+    /// scope instead.
+    pub fn resolve_draft_link(
+        &self,
+        target: &str,
+    ) -> Result<LinkResolution, crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let (summaries, _metadata) = pinned_in_scope_summaries(&mut workspace, &self.scope)?;
+        let index = summary_resolution_index(&summaries);
+        Ok(match resolve(&index, target) {
+            Resolution::Resolved(id) => LinkResolution::Resolved(id),
+            Resolution::Unresolved => LinkResolution::Unresolved,
+            Resolution::Ambiguous => LinkResolution::Ambiguous,
         })
     }
 }
@@ -567,78 +701,79 @@ struct NoteBacklinks {
     truncated: bool,
 }
 
-fn outgoing_links(
-    current: &mneme_doc::DocumentSource,
-    index: &std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
-) -> Vec<NoteLink> {
-    match current
-        .source
-        .as_deref()
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-    {
-        Some(text) => wiki_links(text)
-            .into_iter()
-            .map(|link| {
-                let resolution = resolve(index, &link.target);
-                NoteLink {
-                    label: link.label,
-                    target: link.target,
-                    resolved: match resolution {
-                        Resolution::Resolved(id) => Some(id),
-                        Resolution::Unresolved | Resolution::Ambiguous => None,
-                    },
-                    problem: match resolution {
-                        Resolution::Resolved(_) => None,
-                        Resolution::Unresolved => Some(LinkProblem::Unresolved),
-                        Resolution::Ambiguous => Some(LinkProblem::Ambiguous),
-                    },
-                }
-            })
-            .collect(),
-        None => Vec::new(),
-    }
+/// The outcome of resolving a link target against the committed vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkResolution {
+    /// Exactly one authorized note matches the target.
+    Resolved(mneme_core::RecordId),
+    /// No authorized note matches the target.
+    Unresolved,
+    /// More than one authorized note matches the target.
+    Ambiguous,
+}
+
+fn outgoing_links(text: &str, index: &ResolutionIndex) -> Vec<NoteLink> {
+    wiki_links(text)
+        .into_iter()
+        .map(|link| {
+            let resolution = resolve(index, &link.target);
+            NoteLink {
+                label: link.label,
+                target: link.target,
+                resolved: match resolution {
+                    Resolution::Resolved(id) => Some(id),
+                    Resolution::Unresolved | Resolution::Ambiguous => None,
+                },
+                problem: match resolution {
+                    Resolution::Resolved(_) => None,
+                    Resolution::Unresolved => Some(LinkProblem::Unresolved),
+                    Resolution::Ambiguous => Some(LinkProblem::Ambiguous),
+                },
+            }
+        })
+        .collect()
 }
 
 fn collect_note_backlinks(
-    sources: &[mneme_doc::DocumentSource],
+    documents: &mneme_doc::Documents<'_>,
+    summaries: &[mneme_doc::DocumentSummary],
     document: mneme_core::RecordId,
-    index: &std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
+    index: &ResolutionIndex,
 ) -> NoteBacklinks {
-    let mut notes = Vec::with_capacity(sources.len());
-    let mut skipped = Vec::with_capacity(sources.len());
+    let mut notes = Vec::with_capacity(summaries.len());
+    let mut skipped = Vec::with_capacity(summaries.len());
     let mut scanned = 0;
     let mut is_truncated = false;
-    for source in sources {
-        if source.document_id == document {
+    for summary in summaries {
+        if summary.document_id == document {
             continue;
         }
         if scanned >= LINK_SCAN_LIMIT {
             is_truncated = true;
             break;
         }
-        let Some(bytes) = source.source.as_deref() else {
-            skipped.push(format!("{}: source unavailable", source.title));
-            continue;
+        let text = match read_source_text(documents, summary) {
+            Ok(text) => text,
+            Err(reason) => {
+                skipped.push(reason);
+                continue;
+            }
         };
-        if bytes.len() > LINK_SOURCE_LIMIT {
-            skipped.push(format!("{}: exceeds link scan bound", source.title));
+        if text.len() > LINK_SOURCE_LIMIT {
+            skipped.push(format!("{}: exceeds link scan bound", summary.title));
             continue;
         }
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            skipped.push(format!("{}: source is not UTF-8", source.title));
-            continue;
-        };
         scanned += 1;
-        if wiki_links(text).iter().any(|link| {
+        if wiki_links(&text).iter().any(|link| {
             matches!(resolve(index, &link.target), Resolution::Resolved(id) if id == document)
         }) {
             notes.push(NoteSummary {
-                document: source.document_id,
-                title: source.title.clone(),
-                path: source
+                document: summary.document_id,
+                title: summary.title.clone(),
+                path: summary
                     .path
                     .clone()
-                    .unwrap_or_else(|| format!("<{}>", source.document_id)),
+                    .unwrap_or_else(|| format!("<{}>", summary.document_id)),
                 pending_draft: false,
             });
         }
@@ -654,6 +789,56 @@ fn collect_note_backlinks(
         skipped,
         truncated: is_truncated,
     }
+}
+
+/// The in-scope document inventory and the labels of the revision it came from.
+///
+/// A workspace revision only moves forward, so equal labels before and after
+/// the read prove that every document in the result was read at that one
+/// revision; a read that straddles a commit is refused instead of being
+/// reported under either label.
+fn pinned_in_scope_summaries(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<(Vec<mneme_doc::DocumentSummary>, crate::model::ViewMetadata), crate::model::UiError> {
+    let before = crate::model::ViewMetadata::capture(workspace, scope)?;
+    let summaries = mneme_doc::Documents::new(workspace).list_documents()?;
+    let after = crate::model::ViewMetadata::capture(workspace, scope)?;
+    if before != after {
+        return Err(crate::model::UiError::Conflict(
+            "the workspace changed while the notes were read; retry the query".to_owned(),
+        ));
+    }
+    let in_scope = summaries
+        .into_iter()
+        .filter(|summary| summary.scope == *scope)
+        .collect();
+    Ok((in_scope, before))
+}
+
+/// Read one note's committed source as text, or the reason it is unavailable.
+fn read_source_text(
+    documents: &mneme_doc::Documents<'_>,
+    summary: &mneme_doc::DocumentSummary,
+) -> Result<String, String> {
+    match documents.source_bytes(summary.document_id) {
+        Ok(bytes) => {
+            String::from_utf8(bytes).map_err(|_| format!("{}: source is not UTF-8", summary.title))
+        }
+        Err(_) => Err(format!("{}: source unavailable", summary.title)),
+    }
+}
+
+/// Whether retention has forgotten one document identity.
+fn is_forgotten(
+    suppressions: &[mneme_store::RetentionSuppression],
+    document: mneme_core::RecordId,
+) -> bool {
+    suppressions.iter().any(|suppression| {
+        suppression.target == document
+            && suppression.revision.is_none()
+            && suppression.mode == mneme_store::SuppressionMode::Forgotten
+    })
 }
 
 fn ensure_available(
@@ -712,7 +897,10 @@ pub fn wiki_links(source: &str) -> Vec<WikiLink> {
         if is_in_comment {
             continue;
         }
-        if trimmed.len() >= 4 && trimmed.chars().all(|character| character == '-') {
+        // A listing (`----`) or literal (`....`) block renders as code, so its
+        // delimiters open and close verbatim regions exactly as the preview
+        // reads them; a `[[...]]` inside is text, never a link.
+        if is_block_delimiter(trimmed, '-') || is_block_delimiter(trimmed, '.') {
             is_in_code = !is_in_code;
             continue;
         }
@@ -748,6 +936,11 @@ pub fn wiki_links(source: &str) -> Vec<WikiLink> {
         }
     }
     links
+}
+
+/// Whether one line is a block delimiter of at least four identical characters.
+fn is_block_delimiter(line: &str, character: char) -> bool {
+    line.len() >= 4 && line.chars().all(|candidate| candidate == character)
 }
 
 fn strip_monospace(line: &str) -> String {
@@ -823,31 +1016,25 @@ fn validated_search_query(query: &str) -> Result<String, crate::model::UiError> 
 }
 
 fn scan_note_sources(
-    sources: Vec<mneme_doc::DocumentSource>,
-    scope: &mneme_core::ScopeId,
+    documents: &mneme_doc::Documents<'_>,
+    summaries: &[mneme_doc::DocumentSummary],
     needle: &str,
     query: &str,
     limit: usize,
 ) -> NoteSearchScan {
-    let in_scope = sources
-        .iter()
-        .filter(|source| source.scope == *scope)
-        .count();
-    let mut hits = Vec::with_capacity(sources.len());
-    let mut skipped = Vec::with_capacity(sources.len());
+    let mut hits = Vec::with_capacity(summaries.len());
+    let mut skipped = Vec::with_capacity(summaries.len());
     let mut scanned = 0;
     let mut is_truncated = false;
     let mut is_exhaustive = true;
-    for source in sources.into_iter().filter(|source| source.scope == *scope) {
+    for summary in summaries {
         if scanned >= SEARCH_SCAN_LIMIT {
             is_truncated = true;
             is_exhaustive = false;
             break;
         }
-        let (hit, skip, did_scan) = scan_note_source(source, needle, query);
-        if did_scan {
-            scanned += 1;
-        }
+        let (hit, skip) = scan_note_source(documents, summary, needle, query);
+        scanned += 1;
         if let Some(skip) = skip {
             skipped.push(skip);
             is_exhaustive = false;
@@ -863,9 +1050,6 @@ fn scan_note_sources(
     }
     sort_note_hits(&mut hits);
     hits.truncate(limit);
-    if scanned < in_scope && skipped.is_empty() && !is_truncated {
-        is_exhaustive = false;
-    }
     NoteSearchScan {
         hits,
         skipped,
@@ -876,65 +1060,65 @@ fn scan_note_sources(
 }
 
 fn scan_note_source(
-    source: mneme_doc::DocumentSource,
+    documents: &mneme_doc::Documents<'_>,
+    summary: &mneme_doc::DocumentSummary,
     needle: &str,
     query: &str,
-) -> (Option<NoteSearchHit>, Option<String>, bool) {
-    let path = source
+) -> (Option<NoteSearchHit>, Option<String>) {
+    let path = summary
         .path
         .clone()
-        .unwrap_or_else(|| format!("<{}>", source.document_id));
-    let Some(bytes) = source.source.as_deref() else {
+        .unwrap_or_else(|| format!("<{}>", summary.document_id));
+    let title_matches = summary.title.to_lowercase().match_indices(needle).count();
+    let path_matches = path.to_lowercase().match_indices(needle).count();
+    if title_matches > 0 || path_matches > 0 {
+        let (kind, matches) = if title_matches > 0 {
+            (MatchKind::Title, title_matches)
+        } else {
+            (MatchKind::Path, path_matches)
+        };
         return (
+            Some(NoteSearchHit {
+                note: NoteSummary {
+                    document: summary.document_id,
+                    title: summary.title.clone(),
+                    path,
+                    pending_draft: false,
+                },
+                kind,
+                matches,
+                snippet: None,
+            }),
             None,
-            Some(format!("{}: source unavailable", source.title)),
-            false,
-        );
-    };
-    if bytes.len() > LINK_SOURCE_LIMIT {
-        return (
-            None,
-            Some(format!("{}: exceeds search byte bound", source.title)),
-            false,
         );
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let text = match read_source_text(documents, summary) {
+        Ok(text) => text,
+        Err(reason) => return (None, Some(reason)),
+    };
+    if text.len() > LINK_SOURCE_LIMIT {
         return (
             None,
-            Some(format!("{}: source is not UTF-8", source.title)),
-            false,
+            Some(format!("{}: exceeds search byte bound", summary.title)),
         );
-    };
-    let title_matches = source.title.to_lowercase().match_indices(needle).count();
-    let path_matches = path.to_lowercase().match_indices(needle).count();
+    }
     let source_matches = text.to_lowercase().match_indices(needle).count();
-    let (kind, matches) = if title_matches > 0 {
-        (MatchKind::Title, title_matches)
-    } else if path_matches > 0 {
-        (MatchKind::Path, path_matches)
-    } else if source_matches > 0 {
-        (MatchKind::Source, source_matches)
-    } else {
-        return (None, None, true);
-    };
-    let snippet = match kind {
-        MatchKind::Source => snippet_for(text, needle, query),
-        MatchKind::Title | MatchKind::Path => None,
-    };
+    if source_matches == 0 {
+        return (None, None);
+    }
     (
         Some(NoteSearchHit {
             note: NoteSummary {
-                document: source.document_id,
-                title: source.title,
+                document: summary.document_id,
+                title: summary.title.clone(),
                 path,
                 pending_draft: false,
             },
-            kind,
-            matches,
-            snippet,
+            kind: MatchKind::Source,
+            matches: source_matches,
+            snippet: snippet_for(&text, needle, query),
         }),
         None,
-        true,
     )
 }
 
@@ -953,16 +1137,15 @@ fn sort_note_hits(hits: &mut [NoteSearchHit]) {
     });
 }
 
-fn resolution_index(
-    sources: &[mneme_doc::DocumentSource],
-) -> std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>> {
-    let mut index: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeSet<mneme_core::RecordId>,
-    > = std::collections::BTreeMap::new();
-    for source in sources {
-        let mut keys = vec![normalize(&source.title)];
-        if let Some(path) = &source.path {
+/// Link targets resolved to the document identities that match them.
+type ResolutionIndex =
+    std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>;
+
+fn summary_resolution_index(summaries: &[mneme_doc::DocumentSummary]) -> ResolutionIndex {
+    let mut index = ResolutionIndex::new();
+    for summary in summaries {
+        let mut keys = vec![normalize(&summary.title)];
+        if let Some(path) = &summary.path {
             keys.push(normalize(path));
             if let Some((stem, _)) = path.rsplit_once('.') {
                 keys.push(normalize(stem));
@@ -972,16 +1155,13 @@ fn resolution_index(
             if key.is_empty() {
                 continue;
             }
-            index.entry(key).or_default().insert(source.document_id);
+            index.entry(key).or_default().insert(summary.document_id);
         }
     }
     index
 }
 
-fn resolve(
-    index: &std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
-    target: &str,
-) -> Resolution {
+fn resolve(index: &ResolutionIndex, target: &str) -> Resolution {
     match index.get(&normalize(target)) {
         Some(ids) if ids.len() == 1 => match ids.iter().next() {
             Some(id) => Resolution::Resolved(*id),
@@ -1004,9 +1184,13 @@ pub fn normalize_link_target(text: &str) -> String {
     normalize(text)
 }
 
-/// Resolve a link target against a note inventory by title, full path, or path
-/// stem. This is the navigation resolver for unsaved draft text; committed
-/// backlinks still use the committed-source scan.
+/// Resolve a link target against a supplied note listing by title, full path, or
+/// path stem.
+///
+/// The listing may be the bounded sidebar inventory, so a duplicate title beyond
+/// its cap is invisible here and a target beyond it looks unresolved. Use
+/// [`Vault::resolve_draft_link`] to navigate unsaved draft text, because it
+/// resolves against every committed note in the authorized scope.
 pub fn resolve_note(
     notes: &[NoteSummary],
     target: &str,
@@ -1197,6 +1381,33 @@ mod tests {
     }
 
     #[test]
+    fn wiki_links_skip_literal_and_listing_blocks() {
+        let source = "\
+[[Visible]]
+....
+[[InLiteral]]
+....
+----
+[[InListing]]
+----
+A quoted line still links [[InParagraph]]
+";
+        assert_eq!(
+            wiki_links(source),
+            vec![
+                WikiLink {
+                    label: "Visible".to_owned(),
+                    target: "Visible".to_owned()
+                },
+                WikiLink {
+                    label: "InParagraph".to_owned(),
+                    target: "InParagraph".to_owned()
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn titles_reject_empty_long_and_control_input() {
         assert!(validate_title("  ").is_err());
         assert!(validate_title(&"x".repeat(NOTE_TITLE_LIMIT + 1)).is_err());
@@ -1233,6 +1444,58 @@ mod tests {
             workspace_path_for(None, None, None),
             std::path::PathBuf::from("./mneme")
         );
+    }
+
+    #[test]
+    fn workspace_path_resolution_ignores_empty_and_relative_values() {
+        assert_eq!(
+            workspace_path_for(
+                Some(std::path::PathBuf::from("")),
+                Some(std::path::PathBuf::from("relative/data")),
+                Some(std::path::PathBuf::from("/home/user")),
+            ),
+            std::path::PathBuf::from("/home/user/.local/share/mneme")
+        );
+        assert_eq!(
+            workspace_path_for(
+                Some(std::path::PathBuf::from("")),
+                Some(std::path::PathBuf::from("")),
+                Some(std::path::PathBuf::from("")),
+            ),
+            std::path::PathBuf::from("./mneme")
+        );
+        assert_eq!(
+            workspace_path_for(None, Some(std::path::PathBuf::from("/xdg")), None),
+            std::path::PathBuf::from("/xdg/mneme")
+        );
+    }
+
+    #[test]
+    fn link_resolution_is_not_bounded_by_the_listing_cap() {
+        fn summary(index: usize, title: &str) -> mneme_doc::DocumentSummary {
+            let mut bytes = [0_u8; 16];
+            bytes[0] = u8::try_from(index % 256).unwrap_or(0);
+            bytes[1] = u8::try_from(index / 256).unwrap_or(0);
+            mneme_doc::DocumentSummary {
+                document_id: mneme_core::RecordId::from_bytes(bytes),
+                revision: mneme_core::RevisionId::from_bytes([1; 16]),
+                scope: scope(),
+                title: title.to_owned(),
+                path: Some(format!("note-{index}.adoc")),
+                entity: None,
+            }
+        }
+        let mut summaries = (0..=VAULT_NOTE_LIMIT)
+            .map(|index| summary(index, &format!("Note {index}")))
+            .collect::<Vec<_>>();
+        summaries.push(summary(10_000, "Duplicate"));
+        summaries.push(summary(10_001, "Duplicate"));
+        let index = summary_resolution_index(&summaries);
+        assert_eq!(resolve(&index, "Duplicate"), Resolution::Ambiguous);
+        assert!(matches!(
+            resolve(&index, "Note 500"),
+            Resolution::Resolved(_)
+        ));
     }
 
     #[test]

@@ -47,7 +47,9 @@ fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cra
         let validated = documents
             .validate_working_file(request)
             .map_err(document_error)?;
-        print(&validated_json(&validated))
+        // A dry run of a document the real import would reject must not exit
+        // successfully, or an operator reads "validation succeeded".
+        print_invalid(&validated)
     } else {
         let revision = documents
             .import_working_file(request)
@@ -269,24 +271,11 @@ fn render_config() -> mneme_doc::RenderConfig {
 }
 
 fn open(root: &std::path::Path) -> Result<mneme_store::Workspace, crate::CliError> {
-    mneme_store::Workspace::open(
-        root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .map_err(store_error)
+    crate::open_workspace(root)
 }
 
 fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, crate::CliError> {
-    let (class, local) = text
-        .split_once(':')
-        .ok_or_else(|| crate::CliError::Message("scope must be class:local".to_owned()))?;
-    let class = mneme_core::ScopeClass::parse(class)
-        .ok_or_else(|| crate::CliError::Message(format!("unknown scope class {class}")))?;
-    mneme_core::ScopeId::new(class, local)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))
+    crate::parse_scope_id(text)
 }
 
 fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
@@ -395,6 +384,7 @@ fn preview_json(preview: &mneme_doc::PreviewArtifact) -> serde_json::Value {
         "configVersion": preview.config_version,
         "configFingerprint": preview.config_fingerprint,
         "processorVersion": preview.processor_version,
+        "truncated": preview.truncated,
         "html": preview.html,
         "included": preview.included.iter().map(|included| serde_json::json!({
             "path": included.path,
@@ -429,8 +419,19 @@ fn diagnostics_json(diagnostics: &[mneme_doc::Diagnostic]) -> Vec<serde_json::Va
 }
 
 fn print(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
-    let rendered = serde_json::to_string_pretty(value)
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    println!("{rendered}");
+    crate::print_json(value)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Report a validation result, failing the command when the document is not
+/// importable.
+fn print_invalid(
+    validated: &mneme_doc::ValidatedDocument,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    crate::print_json(&validated_json(validated))?;
+    if validated.valid {
+        Ok(std::process::ExitCode::SUCCESS)
+    } else {
+        Ok(std::process::ExitCode::from(2))
+    }
 }

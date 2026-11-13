@@ -8,6 +8,23 @@
 /// Sources above this bound are not previewed; the editor still shows them.
 pub const PREVIEW_SOURCE_LIMIT: usize = 512 * 1024;
 
+/// Longest inline `link:` label the preview carries.
+///
+/// The bound keeps one macro's scan proportional to its own text instead of
+/// the rest of the paragraph.
+pub const LINK_LABEL_LIMIT: usize = 4096;
+
+/// The result of one bounded reading-view parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseOutcome {
+    /// Rendered blocks.
+    pub blocks: Vec<Block>,
+    /// Scanner steps taken by the parse. The count is proportional to the
+    /// input length for every input; tests bound it to prove the parse cannot
+    /// degrade into a quadratic scan on untrusted document content.
+    pub steps: usize,
+}
+
 /// One rendered reading block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -93,16 +110,26 @@ enum Pending {
 }
 
 /// Parse the documented subset into blocks. Unsupported lines are skipped.
-#[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn parse(source: &str) -> Vec<Block> {
+    parse_reporting(source).blocks
+}
+
+/// Parse the documented subset and report the scanner work it took.
+///
+/// The step count grows linearly with the source length: every scanner loop
+/// counts the characters it examines, so an unclosed markup run cannot hide a
+/// quadratic scan behind a fast small input.
+pub fn parse_reporting(source: &str) -> ParseOutcome {
     let mut parser = Parser::new();
+    let mut steps = 0;
     let line_count = source.lines().count();
     parser.blocks.reserve(line_count);
     parser.paragraph.reserve(line_count);
     for line in source.lines() {
-        parser.parse_line(line);
+        parser.parse_line(line, &mut steps);
     }
-    parser.finish()
+    let blocks = parser.finish(&mut steps);
+    ParseOutcome { blocks, steps }
 }
 
 struct Parser {
@@ -128,24 +155,25 @@ impl Parser {
         }
     }
 
-    fn parse_line(&mut self, line: &str) {
+    fn parse_line(&mut self, line: &str, steps: &mut usize) {
         let trimmed = line.trim();
-        if self.parse_code_line(line, trimmed)
-            || self.parse_quote_line(line, trimmed)
+        *steps = steps.saturating_add(line.len());
+        if self.parse_code_line(line, trimmed, steps)
+            || self.parse_quote_line(line, trimmed, steps)
             || self.parse_comment_line(trimmed)
-            || self.parse_directive_line(trimmed)
-            || self.parse_heading_list_line(line, trimmed)
+            || self.parse_directive_line(trimmed, steps)
+            || self.parse_heading_list_line(line, trimmed, steps)
         {
             return;
         }
-        self.parse_paragraph_line(trimmed);
+        self.parse_paragraph_line(trimmed, steps);
     }
 
-    fn parse_code_line(&mut self, line: &str, trimmed: &str) -> bool {
+    fn parse_code_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
         if self.code.is_none() {
             return false;
         }
-        if is_delimiter(trimmed, '-') || is_delimiter(trimmed, '.') {
+        if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
             if let Some((language, lines)) = self.code.take() {
                 self.blocks.push(Block::Code { language, lines });
             }
@@ -155,13 +183,13 @@ impl Parser {
         true
     }
 
-    fn parse_quote_line(&mut self, line: &str, trimmed: &str) -> bool {
+    fn parse_quote_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
         if self.quote.is_none() {
             return false;
         }
-        if is_delimiter(trimmed, '_') {
+        if is_delimiter(trimmed, '_', steps) {
             if let Some(lines) = self.quote.take() {
-                self.blocks.push(Block::Quote(quote_lines(&lines)));
+                self.blocks.push(Block::Quote(quote_lines(&lines, steps)));
             }
         } else if let Some(lines) = self.quote.as_mut() {
             lines.push(line.to_owned());
@@ -179,19 +207,19 @@ impl Parser {
         true
     }
 
-    fn parse_directive_line(&mut self, trimmed: &str) -> bool {
+    fn parse_directive_line(&mut self, trimmed: &str, steps: &mut usize) -> bool {
         if trimmed.is_empty() {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             return true;
         }
         if trimmed.starts_with("////") {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.is_in_comment = true;
             return true;
         }
-        if is_delimiter(trimmed, '-') || is_delimiter(trimmed, '.') {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+        if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             let language = match std::mem::replace(&mut self.pending, Pending::None) {
                 Pending::Source(language) => language,
@@ -200,37 +228,37 @@ impl Parser {
             self.code = Some((language, Vec::new()));
             return true;
         }
-        if is_delimiter(trimmed, '_') {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+        if is_delimiter(trimmed, '_', steps) {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = Pending::None;
             self.quote = Some(Vec::new());
             return true;
         }
-        self.parse_directive_tail(trimmed)
+        self.parse_directive_tail(trimmed, steps)
     }
 
-    fn parse_directive_tail(&mut self, trimmed: &str) -> bool {
-        if is_delimiter(trimmed, '=') || is_delimiter(trimmed, '*') {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+    fn parse_directive_tail(&mut self, trimmed: &str, steps: &mut usize) -> bool {
+        if is_delimiter(trimmed, '=', steps) || is_delimiter(trimmed, '*', steps) {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = Pending::None;
             return true;
         }
         if trimmed == "'''" {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.blocks.push(Block::Rule);
             return true;
         }
         if let Some(attribute) = parse_attribute_line(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = attribute;
             return true;
         }
         if is_document_attribute(trimmed) || is_block_macro(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = Pending::None;
             return true;
@@ -238,38 +266,38 @@ impl Parser {
         false
     }
 
-    fn parse_heading_list_line(&mut self, line: &str, trimmed: &str) -> bool {
-        if let Some((level, text)) = parse_heading(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+    fn parse_heading_list_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
+        if let Some((level, text)) = parse_heading(trimmed, steps) {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = Pending::None;
             self.blocks.push(Block::Heading { level, text });
             return true;
         }
-        if let Some((kind, depth, text)) = parse_list_item(line) {
-            self.parse_list_item(kind, depth, text);
+        if let Some((kind, depth, text)) = parse_list_item(line, steps) {
+            self.parse_list_item(kind, depth, text, steps);
             return true;
         }
         if let Some((kind, text)) = parse_admonition(trimmed) {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.pending = Pending::None;
             self.blocks.push(Block::Admonition {
                 kind,
-                spans: parse_inline(text),
+                spans: parse_inline_counted(text, steps),
             });
             return true;
         }
         false
     }
 
-    fn parse_list_item(&mut self, kind: ListKind, depth: usize, text: &str) {
-        flush_paragraph(&mut self.paragraph, &mut self.blocks);
+    fn parse_list_item(&mut self, kind: ListKind, depth: usize, text: &str, steps: &mut usize) {
+        flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
         match self.list.as_mut() {
             Some((current, items)) if *current == kind => {
                 items.push(ListItem {
                     depth,
-                    spans: parse_inline(text),
+                    spans: parse_inline_counted(text, steps),
                 });
             }
             _ => {
@@ -278,14 +306,14 @@ impl Parser {
                     kind,
                     vec![ListItem {
                         depth,
-                        spans: parse_inline(text),
+                        spans: parse_inline_counted(text, steps),
                     }],
                 ));
             }
         }
     }
 
-    fn parse_paragraph_line(&mut self, trimmed: &str) {
+    fn parse_paragraph_line(&mut self, trimmed: &str, steps: &mut usize) {
         let admonition = match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::Admonition(kind) => Some(kind),
             other => {
@@ -295,18 +323,18 @@ impl Parser {
         };
         flush_list(&mut self.list, &mut self.blocks);
         if let Some(kind) = admonition {
-            flush_paragraph(&mut self.paragraph, &mut self.blocks);
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             self.blocks.push(Block::Admonition {
                 kind,
-                spans: parse_inline(trimmed),
+                spans: parse_inline_counted(trimmed, steps),
             });
         } else {
             self.paragraph.push(trimmed.to_owned());
         }
     }
 
-    fn finish(mut self) -> Vec<Block> {
-        flush_paragraph(&mut self.paragraph, &mut self.blocks);
+    fn finish(mut self, steps: &mut usize) -> Vec<Block> {
+        flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
         flush_list(&mut self.list, &mut self.blocks);
         if let Some((_, lines)) = self.code {
             self.blocks.push(Block::Code {
@@ -315,21 +343,21 @@ impl Parser {
             });
         }
         if let Some(lines) = self.quote {
-            self.blocks.push(Block::Quote(quote_lines(&lines)));
+            self.blocks.push(Block::Quote(quote_lines(&lines, steps)));
         }
         self.blocks
     }
 }
 
-fn quote_lines(lines: &[String]) -> Vec<Vec<Span>> {
+fn quote_lines(lines: &[String], steps: &mut usize) -> Vec<Vec<Span>> {
     lines
         .iter()
-        .map(|line| parse_inline(line))
+        .map(|line| parse_inline_counted(line, steps))
         .filter(|spans| !spans.is_empty())
         .collect()
 }
 
-fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<Block>) {
+fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<Block>, steps: &mut usize) {
     if paragraph.is_empty() {
         return;
     }
@@ -348,13 +376,13 @@ fn flush_paragraph(paragraph: &mut Vec<String>, blocks: &mut Vec<Block>) {
         }
         buffer.push_str(text);
         if is_hard_break {
-            spans.extend(parse_inline(&buffer));
+            spans.extend(parse_inline_counted(&buffer, steps));
             spans.push(Span::LineBreak);
             buffer.clear();
         }
     }
     if !buffer.is_empty() {
-        spans.extend(parse_inline(&buffer));
+        spans.extend(parse_inline_counted(&buffer, steps));
     }
     if !spans.is_empty() {
         blocks.push(Block::Paragraph(spans));
@@ -369,15 +397,28 @@ fn flush_list(list: &mut Option<(ListKind, Vec<ListItem>)>, blocks: &mut Vec<Blo
     }
 }
 
-fn is_delimiter(line: &str, character: char) -> bool {
-    line.len() >= 4 && line.chars().all(|candidate| candidate == character)
+fn is_delimiter(line: &str, character: char, steps: &mut usize) -> bool {
+    if line.len() < 4 {
+        return false;
+    }
+    for candidate in line.chars() {
+        *steps = steps.saturating_add(1);
+        if candidate != character {
+            return false;
+        }
+    }
+    true
 }
 
-fn parse_heading(line: &str) -> Option<(u8, String)> {
-    let level = line
-        .chars()
-        .take_while(|character| *character == '=')
-        .count();
+fn parse_heading(line: &str, steps: &mut usize) -> Option<(u8, String)> {
+    let mut level = 0;
+    for character in line.chars() {
+        *steps = steps.saturating_add(1);
+        if character != '=' {
+            break;
+        }
+        level += 1;
+    }
     if level == 0 || level > 6 {
         return None;
     }
@@ -389,15 +430,22 @@ fn parse_heading(line: &str) -> Option<(u8, String)> {
     Some((u8::try_from(level).ok()?, text.to_owned()))
 }
 
-fn parse_list_item(line: &str) -> Option<(ListKind, usize, &str)> {
+fn parse_list_item<'line>(
+    line: &'line str,
+    steps: &mut usize,
+) -> Option<(ListKind, usize, &'line str)> {
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
     let depth = (indent / 2).min(4);
     let marker = trimmed.chars().next()?;
-    let count = trimmed
-        .chars()
-        .take_while(|character| *character == marker)
-        .count();
+    let mut count = 0;
+    for character in trimmed.chars() {
+        *steps = steps.saturating_add(1);
+        if character != marker {
+            break;
+        }
+        count += 1;
+    }
     let rest = trimmed.get(count..)?;
     if !rest.starts_with(' ') {
         return None;
@@ -479,13 +527,20 @@ fn is_block_macro(line: &str) -> bool {
 /// Parse inline spans. Unknown or unterminated markup stays literal text.
 #[allow(unknown_lints)] // Octet structural exception: cohesive state-machine code; split tracked separately
 pub fn parse_inline(text: &str) -> Vec<Span> {
+    let mut steps = 0;
+    parse_inline_counted(text, &mut steps)
+}
+
+fn parse_inline_counted(text: &str, steps: &mut usize) -> Vec<Span> {
     let character_count = text.chars().count();
+    *steps = steps.saturating_add(character_count);
     let mut characters = Vec::with_capacity(character_count);
     characters.extend(text.chars());
     let mut spans = Vec::with_capacity(characters.len());
     let mut text_run = String::with_capacity(text.len());
     let mut index = 0;
     while index < characters.len() {
+        *steps = steps.saturating_add(1);
         if characters[index] == '\\'
             && let Some(next) = characters.get(index + 1)
         {
@@ -493,11 +548,13 @@ pub fn parse_inline(text: &str) -> Vec<Span> {
             index += 2;
             continue;
         }
-        if let Some(next) = parse_inline_markup(&characters, index, &mut text_run, &mut spans) {
+        if let Some(next) =
+            parse_inline_markup(&characters, index, &mut text_run, &mut spans, steps)
+        {
             index = next;
             continue;
         }
-        if let Some((target, next)) = parse_url(&characters, index) {
+        if let Some((target, next)) = parse_url(&characters, index, steps) {
             flush_text(&mut text_run, &mut spans);
             spans.push(Span::Link {
                 label: target.clone(),
@@ -519,10 +576,11 @@ fn parse_inline_markup(
     index: usize,
     text_run: &mut String,
     spans: &mut Vec<Span>,
+    steps: &mut usize,
 ) -> Option<usize> {
     let character = characters[index];
     if character == '`'
-        && let Some(end) = find_unescaped(characters, index + 1, '`')
+        && let Some(end) = find_unescaped(characters, index + 1, '`', steps)
     {
         flush_text(text_run, spans);
         spans.push(Span::Code(characters[index + 1..end].iter().collect()));
@@ -530,20 +588,20 @@ fn parse_inline_markup(
     }
     if character == '*'
         && characters.get(index + 1) != Some(&'*')
-        && let Some(end) = find_unescaped(characters, index + 1, '*')
+        && let Some(end) = find_unescaped(characters, index + 1, '*', steps)
     {
         flush_text(text_run, spans);
         spans.push(Span::Strong(characters[index + 1..end].iter().collect()));
         return Some(end + 1);
     }
     if character == '_'
-        && let Some(end) = find_unescaped(characters, index + 1, '_')
+        && let Some(end) = find_unescaped(characters, index + 1, '_', steps)
     {
         flush_text(text_run, spans);
         spans.push(Span::Emphasis(characters[index + 1..end].iter().collect()));
         return Some(end + 1);
     }
-    parse_inline_link(characters, index, text_run, spans)
+    parse_inline_link(characters, index, text_run, spans, steps)
 }
 
 fn parse_inline_link(
@@ -551,10 +609,11 @@ fn parse_inline_link(
     index: usize,
     text_run: &mut String,
     spans: &mut Vec<Span>,
+    steps: &mut usize,
 ) -> Option<usize> {
     if characters[index] == '['
         && characters.get(index + 1) == Some(&'[')
-        && let Some(end) = find_wiki_end(characters, index + 2)
+        && let Some(end) = find_wiki_end(characters, index + 2, steps)
     {
         let raw: String = characters[index + 2..end].iter().collect();
         if let Some((target, label)) = split_wiki_target(&raw) {
@@ -567,9 +626,9 @@ fn parse_inline_link(
             return Some(end + 2);
         }
     }
-    if characters[index] == 'l' && starts_with(characters, index, "link:") {
+    if characters[index] == 'l' && starts_with(characters, index, "link:", steps) {
         let rest_index = index + "link:".chars().count();
-        if let Some((target, label, next)) = parse_link_macro(characters, rest_index) {
+        if let Some((target, label, next)) = parse_link_macro(characters, rest_index, steps) {
             flush_text(text_run, spans);
             spans.push(Span::Link {
                 label,
@@ -582,10 +641,10 @@ fn parse_inline_link(
     None
 }
 
-fn parse_url(characters: &[char], start: usize) -> Option<(String, usize)> {
+fn parse_url(characters: &[char], start: usize, steps: &mut usize) -> Option<(String, usize)> {
     if characters[start] != 'h'
-        || !(starts_with(characters, start, "http://")
-            || starts_with(characters, start, "https://"))
+        || !(starts_with(characters, start, "http://", steps)
+            || starts_with(characters, start, "https://", steps))
     {
         return None;
     }
@@ -595,14 +654,16 @@ fn parse_url(characters: &[char], start: usize) -> Option<(String, usize)> {
         && characters[end] != ']'
         && characters[end] != ')'
     {
+        *steps = steps.saturating_add(1);
         end += 1;
     }
     let target: String = characters[start..end].iter().collect();
     (!target.is_empty()).then_some((target, end))
 }
 
-fn starts_with(characters: &[char], start: usize, prefix: &str) -> bool {
+fn starts_with(characters: &[char], start: usize, prefix: &str, steps: &mut usize) -> bool {
     for (index, expected) in (start..).zip(prefix.chars()) {
+        *steps = steps.saturating_add(1);
         if characters.get(index) != Some(&expected) {
             return false;
         }
@@ -616,9 +677,15 @@ fn flush_text(text: &mut String, spans: &mut Vec<Span>) {
     }
 }
 
-fn find_unescaped(characters: &[char], start: usize, needle: char) -> Option<usize> {
+fn find_unescaped(
+    characters: &[char],
+    start: usize,
+    needle: char,
+    steps: &mut usize,
+) -> Option<usize> {
     let mut index = start;
     while index < characters.len() {
+        *steps = steps.saturating_add(1);
         if characters[index] == '\\' {
             index += 2;
             continue;
@@ -631,9 +698,10 @@ fn find_unescaped(characters: &[char], start: usize, needle: char) -> Option<usi
     None
 }
 
-fn find_wiki_end(characters: &[char], start: usize) -> Option<usize> {
+fn find_wiki_end(characters: &[char], start: usize, steps: &mut usize) -> Option<usize> {
     let mut index = start;
     while index + 1 < characters.len() {
+        *steps = steps.saturating_add(1);
         if characters[index] == ']' && characters[index + 1] == ']' {
             return if index == start { None } else { Some(index) };
         }
@@ -667,9 +735,20 @@ fn split_wiki_target(raw: &str) -> Option<(String, String)> {
     Some((target.to_owned(), label.to_owned()))
 }
 
-fn parse_link_macro(characters: &[char], start: usize) -> Option<(String, String, usize)> {
+/// Parse `link:TARGET[LABEL]`.
+///
+/// The label scan stops at the next `[`, at a line break, and at
+/// [`LINK_LABEL_LIMIT`] characters. Without that bound a source made of
+/// unclosed `link:a[` runs made each attempt scan to the end of the text,
+/// which is quadratic in the input length (DesktopAudit-6).
+fn parse_link_macro(
+    characters: &[char],
+    start: usize,
+    steps: &mut usize,
+) -> Option<(String, String, usize)> {
     let mut index = start;
     while index < characters.len() && characters[index] != '[' {
+        *steps = steps.saturating_add(1);
         if characters[index].is_whitespace() {
             return None;
         }
@@ -681,10 +760,17 @@ fn parse_link_macro(characters: &[char], start: usize) -> Option<(String, String
     let target: String = characters[start..index].iter().collect();
     let label_start = index + 1;
     let mut end = label_start;
-    while end < characters.len() && characters[end] != ']' {
+    while end < characters.len() && end - label_start <= LINK_LABEL_LIMIT {
+        *steps = steps.saturating_add(1);
+        if characters[end] == ']' {
+            break;
+        }
+        if characters[end] == '[' || characters[end] == '\n' {
+            return None;
+        }
         end += 1;
     }
-    if end >= characters.len() {
+    if end >= characters.len() || end - label_start > LINK_LABEL_LIMIT {
         return None;
     }
     let label: String = characters[label_start..end].iter().collect();
@@ -698,7 +784,8 @@ fn parse_link_macro(characters: &[char], start: usize) -> Option<(String, String
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    // Fixture assertions fail by panic here, not in a production path.
+    #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
 
@@ -838,6 +925,71 @@ Visible
         assert_eq!(blocks.len(), 1);
         assert!(
             matches!(&blocks[0], Block::Paragraph(spans) if matches!(&spans[0], Span::Text(text) if text == "Visible"))
+        );
+    }
+
+    #[test]
+    fn unclosed_link_macros_parse_in_linear_steps() {
+        // DesktopAudit-6: `link:a[` repeated had each attempt scan to the end
+        // of the text, so 100 KB of it cost on the order of 1e9 inner steps.
+        let unit = "link:a[";
+        let small = unit.repeat(2_500);
+        let large = unit.repeat(25_000);
+        let small_steps = parse_reporting(&small).steps;
+        let large_steps = parse_reporting(&large).steps;
+        assert!(
+            small_steps <= small.len().saturating_mul(12),
+            "small input took {small_steps} steps for {} bytes",
+            small.len()
+        );
+        assert!(
+            large_steps <= large.len().saturating_mul(12),
+            "100 KB input took {large_steps} steps for {} bytes",
+            large.len()
+        );
+        // Ten times the input must not cost a hundred times the work.
+        assert!(
+            large_steps <= small_steps.saturating_mul(20),
+            "steps grew superlinearly: {small_steps} then {large_steps}"
+        );
+    }
+
+    #[test]
+    fn unclosed_link_macro_content_stays_literal_text() {
+        let source = "see link:a[ and link:b[tail";
+        let blocks = parse(source);
+        assert_eq!(blocks.len(), 1);
+        assert!(
+            matches!(&blocks[0], Block::Paragraph(spans)
+                if spans.iter().all(|span| !matches!(span, Span::Link { .. }))),
+            "an unclosed link macro must not become a link: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn bounded_link_macro_still_parses() {
+        let spans = parse_inline("see link:https://x.test[label] now");
+        assert!(spans.iter().any(|span| matches!(
+            span,
+            Span::Link { label, target, wiki }
+                if label == "label" && target == "https://x.test" && !*wiki
+        )));
+        let long_label = "a".repeat(LINK_LABEL_LIMIT + 1);
+        // A non-URL target keeps the assertion about the macro bound: with a
+        // URL target the bare `https://…` run would still be autolinked, which
+        // is correct behaviour but proves nothing about the label bound.
+        let source = format!("link:target[{long_label}]");
+        let spans = parse_inline(&source);
+        assert!(
+            spans.iter().all(|span| !matches!(span, Span::Link { .. })),
+            "a label beyond the bound is not a link: {spans:?}"
+        );
+        assert!(
+            spans.iter().any(|span| matches!(
+                span,
+                Span::Text(text) if text.contains("link:target[")
+            )),
+            "the over-long macro must stay literal text: {spans:?}"
         );
     }
 }

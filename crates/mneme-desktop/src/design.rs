@@ -105,12 +105,16 @@ fn darken(color: iced::Color, amount: f32) -> iced::Color {
 
 /// Muted secondary text that stays readable on the base surface.
 pub fn muted(theme: &iced::Theme) -> iced::Color {
-    mix(theme.palette().text, theme.palette().background, 0.42)
+    mix(theme.palette().text, theme.palette().background, 0.28)
 }
 
-/// Faint tertiary text for counts and hints.
+/// Faint tertiary text for counts, hints and caveats.
+///
+/// The mix is chosen so the tier still reaches 4.5:1 against both the canvas
+/// and a card surface in each theme: caveat text such as "showing 5 of 8" or
+/// "results may be incomplete" carries meaning and is never decorative.
 pub fn faint(theme: &iced::Theme) -> iced::Color {
-    mix(theme.palette().text, theme.palette().background, 0.58)
+    mix(theme.palette().text, theme.palette().background, 0.35)
 }
 
 /// Muted text style for secondary labels.
@@ -167,14 +171,14 @@ pub fn border_color(theme: &iced::Theme) -> iced::Color {
             r: 1.0,
             g: 1.0,
             b: 1.0,
-            a: 0.10,
+            a: 0.18,
         }
     } else {
         iced::Color {
             r: 0.0,
             g: 0.0,
             b: 0.0,
-            a: 0.10,
+            a: 0.16,
         }
     }
 }
@@ -388,31 +392,48 @@ pub fn selectable(
     let is_active = selection == Selected::Yes;
     move |theme, status| {
         let accent = theme.palette().primary;
-        let (background, text_color) = if is_active {
+        let (background, text_color, accent_border) = if is_active {
             match status {
-                iced::widget::button::Status::Hovered => (Some(accent_soft(theme)), accent),
-                iced::widget::button::Status::Pressed => (
+                iced::widget::button::Status::Hovered => (
                     Some(mix(accent, theme.palette().background, 0.72)),
                     theme.palette().text,
+                    true,
                 ),
-                _ => (Some(accent_soft(theme)), accent),
+                iced::widget::button::Status::Pressed => (
+                    Some(mix(accent, theme.palette().background, 0.62)),
+                    theme.palette().text,
+                    true,
+                ),
+                iced::widget::button::Status::Disabled => (None, faint(theme), false),
+                iced::widget::button::Status::Active => {
+                    (Some(accent_soft(theme)), theme.palette().text, true)
+                }
             }
         } else {
             match status {
-                iced::widget::button::Status::Active => (None, muted(theme)),
+                iced::widget::button::Status::Active => (None, muted(theme), false),
                 iced::widget::button::Status::Hovered => {
-                    (Some(raised(theme)), theme.palette().text)
+                    (Some(raised(theme)), theme.palette().text, false)
                 }
                 iced::widget::button::Status::Pressed => {
-                    (Some(raised(theme)), theme.palette().text)
+                    let pressed = theme.extended_palette().background.strong.color;
+                    (
+                        Some(mix(pressed, theme.palette().background, 0.55)),
+                        theme.palette().text,
+                        false,
+                    )
                 }
-                iced::widget::button::Status::Disabled => (None, faint(theme)),
+                iced::widget::button::Status::Disabled => (None, faint(theme), false),
             }
         };
         iced::widget::button::Style {
             background: background.map(Into::into),
             text_color,
-            border: border(0.0, iced::Color::TRANSPARENT, RADIUS_SM),
+            border: if accent_border {
+                border(1.0, accent, RADIUS_SM)
+            } else {
+                border(0.0, iced::Color::TRANSPARENT, RADIUS_SM)
+            },
             shadow: iced::Shadow::default(),
             snap: true,
         }
@@ -464,6 +485,18 @@ pub fn text_input_style(
     status: iced::widget::text_input::Status,
 ) -> iced::widget::text_input::Style {
     let accent = theme.palette().primary;
+    if matches!(status, iced::widget::text_input::Status::Disabled) {
+        // A disabled input must not look editable: flatter surface, fainter
+        // value, and a dimmer border than any interactive state.
+        return iced::widget::text_input::Style {
+            background: mix(input_surface(theme), theme.palette().background, 0.55).into(),
+            border: border(1.0, border_color(theme).scale_alpha(0.5), RADIUS_SM),
+            icon: faint(theme),
+            placeholder: faint(theme),
+            value: faint(theme),
+            selection: theme.extended_palette().background.strong.color,
+        };
+    }
     let border_color = match status {
         iced::widget::text_input::Status::Focused { .. } => accent,
         iced::widget::text_input::Status::Hovered => mix(accent, theme.palette().background, 0.65),
@@ -486,6 +519,15 @@ pub fn editor_style(
     status: iced::widget::text_editor::Status,
 ) -> iced::widget::text_editor::Style {
     let accent = theme.palette().primary;
+    if matches!(status, iced::widget::text_editor::Status::Disabled) {
+        return iced::widget::text_editor::Style {
+            background: mix(surface(theme), theme.palette().background, 0.55).into(),
+            border: border(1.0, border_color(theme).scale_alpha(0.5), RADIUS_SM),
+            placeholder: faint(theme),
+            value: faint(theme),
+            selection: theme.extended_palette().background.strong.color,
+        };
+    }
     let border_color = match status {
         iced::widget::text_editor::Status::Focused { .. } => accent,
         iced::widget::text_editor::Status::Hovered => mix(accent, theme.palette().background, 0.65),
@@ -545,63 +587,427 @@ pub fn scrollable_style(
 
 /// Validate the visual tokens without panicking, for the acceptance harness.
 pub fn token_self_check() -> Result<(), String> {
-    for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
-        let theme = theme(mode);
-        let palette = theme.palette();
-        if !palette.text.is_readable_on(palette.background) {
-            return Err(format!(
-                "{label}: primary text is not readable on the canvas"
-            ));
-        }
-        if palette.text.relative_contrast(palette.background) < 4.5 {
-            return Err(format!("{label}: primary text contrast is below 4.5"));
-        }
-        if muted(&theme).relative_contrast(palette.background) < 3.0 {
-            return Err(format!("{label}: muted text contrast is below 3.0"));
-        }
-        if !palette.text.is_readable_on(surface(&theme)) {
-            return Err(format!("{label}: primary text is not readable on a card"));
+    check_palette(ThemeMode::Dark, "dark")?;
+    check_palette(ThemeMode::Light, "light")?;
+    let theme = theme(ThemeMode::Dark);
+    check_button_states(&theme)?;
+    check_selectable_states(&theme)?;
+    check_input_states(&theme)?;
+    check_editor_states(&theme)
+}
+
+/// Check one mode's text contrast and surface separation.
+fn check_palette(mode: ThemeMode, label: &str) -> Result<(), String> {
+    let theme = theme(mode);
+    let palette = theme.palette();
+    if !palette.text.is_readable_on(palette.background) {
+        return Err(format!(
+            "{label}: primary text is not readable on the canvas"
+        ));
+    }
+    if palette.text.relative_contrast(palette.background) < 4.5 {
+        return Err(format!("{label}: primary text contrast is below 4.5"));
+    }
+    if muted(&theme).relative_contrast(palette.background) < 3.0 {
+        return Err(format!("{label}: muted text contrast is below 3.0"));
+    }
+    if !palette.text.is_readable_on(surface(&theme)) {
+        return Err(format!("{label}: primary text is not readable on a card"));
+    }
+    // Caveat text ("showing 5 of 8", "results may be incomplete") carries
+    // meaning, so every text tier reaches 4.5:1 on canvas and card.
+    for (tier, color) in [("muted", muted(&theme)), ("faint", faint(&theme))] {
+        for (name, background) in [
+            ("canvas", palette.background),
+            ("card", surface(&theme)),
+            ("raised", raised(&theme)),
+        ] {
+            if color.relative_contrast(background) < 4.5 {
+                return Err(format!(
+                    "{label}: {tier} text contrast is below 4.5 on the {name}"
+                ));
+            }
         }
     }
-    let theme = theme(ThemeMode::Dark);
-    let active = primary_button(&theme, iced::widget::button::Status::Active).background;
-    let hovered = primary_button(&theme, iced::widget::button::Status::Hovered).background;
-    let pressed = primary_button(&theme, iced::widget::button::Status::Pressed).background;
-    if active == hovered || hovered == pressed {
+    // Layered surfaces need a visible separation: either the fill or the
+    // border must differ from the canvas.
+    if surface(&theme) == palette.background {
+        return Err(format!("{label}: card and canvas share one fill"));
+    }
+    if border_color(&theme).a < 0.12 {
+        return Err(format!("{label}: the card border is invisible"));
+    }
+    Ok(())
+}
+
+/// Check that the button tiers distinguish their states.
+fn check_button_states(theme: &iced::Theme) -> Result<(), String> {
+    let active = primary_button(theme, iced::widget::button::Status::Active).background;
+    let hovered = primary_button(theme, iced::widget::button::Status::Hovered).background;
+    let pressed = primary_button(theme, iced::widget::button::Status::Pressed).background;
+    let disabled = primary_button(theme, iced::widget::button::Status::Disabled).background;
+    if active == hovered || hovered == pressed || pressed == disabled {
         return Err("primary button states do not differ".to_owned());
     }
-    if ghost_button(&theme, iced::widget::button::Status::Active)
+    if ghost_button(theme, iced::widget::button::Status::Active)
         .background
         .is_some()
-        || ghost_button(&theme, iced::widget::button::Status::Hovered)
+        || ghost_button(theme, iced::widget::button::Status::Hovered)
             .background
             .is_none()
     {
         return Err("ghost button hover state is wrong".to_owned());
     }
-    if selectable(Selected::Yes)(&theme, iced::widget::button::Status::Active)
+    let secondary_active = secondary_button(theme, iced::widget::button::Status::Active);
+    let secondary_disabled = secondary_button(theme, iced::widget::button::Status::Disabled);
+    if secondary_active == secondary_disabled {
+        return Err("secondary button disabled state does not differ".to_owned());
+    }
+    Ok(())
+}
+
+/// Check that a selectable row distinguishes every button state.
+fn check_selectable_states(theme: &iced::Theme) -> Result<(), String> {
+    let states = [
+        iced::widget::button::Status::Active,
+        iced::widget::button::Status::Hovered,
+        iced::widget::button::Status::Pressed,
+        iced::widget::button::Status::Disabled,
+    ];
+    for (index, first) in states.iter().enumerate() {
+        for second in &states[index + 1..] {
+            if selectable(Selected::Yes)(theme, *first) == selectable(Selected::Yes)(theme, *second)
+            {
+                return Err(format!(
+                    "selected row states {first:?} and {second:?} are identical"
+                ));
+            }
+            if selectable(Selected::No)(theme, *first) == selectable(Selected::No)(theme, *second) {
+                return Err(format!(
+                    "unselected row states {first:?} and {second:?} are identical"
+                ));
+            }
+        }
+    }
+    if selectable(Selected::Yes)(theme, iced::widget::button::Status::Active)
         .background
         .is_none()
     {
         return Err("selected rows have no accent surface".to_owned());
     }
-    let active_input = text_input_style(&theme, iced::widget::text_input::Status::Active);
+    Ok(())
+}
+
+/// Check that the text input tiers distinguish their states.
+fn check_input_states(theme: &iced::Theme) -> Result<(), String> {
+    let active_input = text_input_style(theme, iced::widget::text_input::Status::Active);
     let focused_input = text_input_style(
-        &theme,
+        theme,
         iced::widget::text_input::Status::Focused { is_hovered: false },
     );
     if active_input.border.color == focused_input.border.color {
         return Err("text input focus border does not differ".to_owned());
     }
-    let active_editor = editor_style(&theme, iced::widget::text_editor::Status::Active);
+    let disabled_input = text_input_style(theme, iced::widget::text_input::Status::Disabled);
+    if disabled_input == active_input
+        || disabled_input.value == active_input.value
+        || disabled_input.background == active_input.background
+    {
+        return Err("text input disabled style does not differ".to_owned());
+    }
+    Ok(())
+}
+
+/// Check that the source editor tiers distinguish their states.
+fn check_editor_states(theme: &iced::Theme) -> Result<(), String> {
+    let active_editor = editor_style(theme, iced::widget::text_editor::Status::Active);
     let focused_editor = editor_style(
-        &theme,
+        theme,
         iced::widget::text_editor::Status::Focused { is_hovered: false },
     );
     if active_editor.border.color == focused_editor.border.color {
         return Err("editor focus border does not differ".to_owned());
     }
+    let disabled_editor = editor_style(theme, iced::widget::text_editor::Status::Disabled);
+    if disabled_editor == active_editor
+        || disabled_editor.value == active_editor.value
+        || disabled_editor.background == active_editor.background
+    {
+        return Err("source editor disabled style does not differ".to_owned());
+    }
     Ok(())
+}
+
+/// Width of the notes sidebar pane, in logical pixels.
+pub const SIDEBAR_WIDTH: f32 = 264.0;
+/// Width of the context pane, in logical pixels.
+pub const CONTEXT_WIDTH: f32 = 380.0;
+/// Header bar height, in logical pixels, used to place the pane row.
+pub const HEADER_HEIGHT: f32 = 44.0;
+/// Smallest ink count a rendered shell region must show.
+///
+/// Ink is the number of pixels that differ from the region's dominant colour,
+/// so a region whose content is missing (title, editor, preview, links tab)
+/// collapses to canvas colour and falls below this floor.
+pub const SHELL_MIN_REGION_INK: usize = 200;
+
+/// A named pane of the three-pane shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellRegion {
+    /// The header bar with the workspace, status and theme control.
+    Header,
+    /// The notes sidebar.
+    Sidebar,
+    /// The writing or Engine pane.
+    Main,
+    /// The context pane holding Links, Properties and Engine tabs.
+    Context,
+}
+
+impl ShellRegion {
+    /// Stable label used by evidence and tests.
+    pub fn label(self) -> &'static str {
+        match self {
+            ShellRegion::Header => "header",
+            ShellRegion::Sidebar => "sidebar",
+            ShellRegion::Main => "main",
+            ShellRegion::Context => "context",
+        }
+    }
+}
+
+/// Ink counts for every shell region of one capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellInk {
+    /// Ink pixels in the header.
+    pub header: usize,
+    /// Ink pixels in the sidebar.
+    pub sidebar: usize,
+    /// Ink pixels in the main pane.
+    pub main: usize,
+    /// Ink pixels in the context pane.
+    pub context: usize,
+}
+
+impl ShellInk {
+    /// Ink pixels in one region.
+    #[allow(unknown_lints, usize_in_public_api)] // ink pixel counts mirror the capture surface's pixel count
+    pub fn get(&self, region: ShellRegion) -> usize {
+        match region {
+            ShellRegion::Header => self.header,
+            ShellRegion::Sidebar => self.sidebar,
+            ShellRegion::Main => self.main,
+            ShellRegion::Context => self.context,
+        }
+    }
+}
+
+/// The three-pane shell frame: header above a row of sidebar, main and context.
+///
+/// Every render of the application shell goes through this function so the
+/// acceptance render and the running window share one layout, and so
+/// [`shell_ink`] can name the regions it measures.
+pub fn shell_frame<'a, Message: 'a>(
+    header: iced::Element<'a, Message>,
+    sidebar: iced::Element<'a, Message>,
+    main: iced::Element<'a, Message>,
+    context: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
+    iced::widget::container(
+        iced::widget::column![
+            header,
+            iced::widget::row![sidebar, main, context]
+                .spacing(SPACE_MD)
+                .height(iced::Length::Fill),
+        ]
+        .spacing(SPACE_MD)
+        .padding(SPACE_MD),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(canvas)
+    .into()
+}
+
+/// A rendered pair of shell captures with the ink measured in each region.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellRender {
+    /// Content digest of the dark capture.
+    pub dark_digest: String,
+    /// Content digest of the light capture.
+    pub light_digest: String,
+    /// Region ink for the dark capture.
+    pub dark_ink: ShellInk,
+    /// Region ink for the light capture.
+    pub light_ink: ShellInk,
+}
+
+/// Render the shell in both themes and fail when a region carries no content.
+///
+/// `build` is called once per theme because an Iced element is consumed by
+/// rendering. Our own content is data-only, so both builds render the same
+/// model state in a different palette.
+pub fn render_shell<'a, Message: 'a>(
+    width: u32,
+    height: u32,
+    build: impl Fn() -> iced::Element<'a, Message>,
+) -> Result<ShellRender, String> {
+    let mut digests = Vec::with_capacity(2);
+    let mut inks = Vec::with_capacity(2);
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let mut surface = iced_widgets::headless::HeadlessSurface::new(width, height, {
+            theme(mode).palette().background
+        })
+        .map_err(|error| format!("headless surface: {error:?}"))?;
+        let capture = surface.render::<Message>(build(), &theme(mode));
+        let ink = shell_ink(&capture)?;
+        verify_shell_ink(mode, &ink)?;
+        inks.push(ink);
+        digests.push(capture.blake3());
+    }
+    if digests[0] == digests[1] {
+        return Err("dark and light shell captures are identical".to_owned());
+    }
+    let light_ink = inks.pop().ok_or_else(|| "missing light ink".to_owned())?;
+    let dark_ink = inks.pop().ok_or_else(|| "missing dark ink".to_owned())?;
+    let light_digest = digests
+        .pop()
+        .ok_or_else(|| "missing light digest".to_owned())?;
+    let dark_digest = digests
+        .pop()
+        .ok_or_else(|| "missing dark digest".to_owned())?;
+    Ok(ShellRender {
+        dark_digest,
+        light_digest,
+        dark_ink,
+        light_ink,
+    })
+}
+
+/// Fail when any shell region carries less ink than [`SHELL_MIN_REGION_INK`].
+pub fn verify_shell_ink(mode: ThemeMode, ink: &ShellInk) -> Result<(), String> {
+    for region in [
+        ShellRegion::Header,
+        ShellRegion::Sidebar,
+        ShellRegion::Main,
+        ShellRegion::Context,
+    ] {
+        let count = ink.get(region);
+        if count < SHELL_MIN_REGION_INK {
+            return Err(format!(
+                "{mode:?} shell {} region has {count} ink pixels, below {SHELL_MIN_REGION_INK}",
+                region.label()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Ink pixels per shell region: pixels that differ from the region's dominant colour.
+pub fn shell_ink(capture: &iced_widgets::headless::Capture) -> Result<ShellInk, String> {
+    let (width, height) = (capture.width(), capture.height());
+    let pad = SPACE_MD;
+    let body_top = pad + HEADER_HEIGHT + SPACE_MD;
+    let right = width as f32 - pad;
+    let main_left = pad + SIDEBAR_WIDTH + SPACE_MD;
+    let main_right = right - CONTEXT_WIDTH - SPACE_MD;
+    if main_right <= main_left {
+        return Err(format!("shell is too narrow for three panes: {width} px"));
+    }
+    let regions = [
+        (
+            ShellRegion::Header,
+            pad + 2.0,
+            pad + 2.0,
+            right - 2.0,
+            pad + HEADER_HEIGHT - 2.0,
+        ),
+        (
+            ShellRegion::Sidebar,
+            pad + 2.0,
+            body_top + 2.0,
+            pad + SIDEBAR_WIDTH - 2.0,
+            height as f32 - pad - 2.0,
+        ),
+        (
+            ShellRegion::Main,
+            main_left + 2.0,
+            body_top + 2.0,
+            main_right - 2.0,
+            height as f32 - pad - 2.0,
+        ),
+        (
+            ShellRegion::Context,
+            right - CONTEXT_WIDTH + 2.0,
+            body_top + 2.0,
+            right - 2.0,
+            height as f32 - pad - 2.0,
+        ),
+    ];
+    let mut ink = ShellInk {
+        header: 0,
+        sidebar: 0,
+        main: 0,
+        context: 0,
+    };
+    for (region, left, top, region_right, bottom) in regions {
+        let count = region_ink(capture, left, top, region_right, bottom)?;
+        match region {
+            ShellRegion::Header => ink.header = count,
+            ShellRegion::Sidebar => ink.sidebar = count,
+            ShellRegion::Main => ink.main = count,
+            ShellRegion::Context => ink.context = count,
+        }
+    }
+    Ok(ink)
+}
+
+/// Count pixels in one rectangle that differ from the rectangle's modal colour.
+fn region_ink(
+    capture: &iced_widgets::headless::Capture,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+) -> Result<usize, String> {
+    let to_index = |value: f32| -> u32 { value.max(0.0).round() as u32 };
+    let (left, top) = (to_index(left), to_index(top));
+    let (right, bottom) = (to_index(right), to_index(bottom));
+    if right <= left || bottom <= top {
+        return Ok(0);
+    }
+    // Five bits per channel keeps the histogram small while still separating
+    // text, borders and fills; the exact count is taken in the second pass.
+    let mut histogram = std::collections::HashMap::new();
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = capture
+                .pixel(x, y)
+                .ok_or_else(|| format!("pixel {x},{y} is outside the capture"))?;
+            *histogram.entry(bucket(pixel)).or_insert(0usize) += 1;
+        }
+    }
+    let dominant = histogram
+        .iter()
+        .max_by_key(|(key, count)| (**count, **key))
+        .map(|(key, _)| *key)
+        .ok_or_else(|| "empty shell region".to_owned())?;
+    let mut ink = 0;
+    for y in top..bottom {
+        for x in left..right {
+            let pixel = capture
+                .pixel(x, y)
+                .ok_or_else(|| format!("pixel {x},{y} is outside the capture"))?;
+            if bucket(pixel) != dominant {
+                ink += 1;
+            }
+        }
+    }
+    Ok(ink)
+}
+
+fn bucket(pixel: [u8; 4]) -> u32 {
+    (u32::from(pixel[0] >> 3) << 10) | (u32::from(pixel[1] >> 3) << 5) | u32::from(pixel[2] >> 3)
 }
 
 #[cfg(test)]
@@ -662,7 +1068,17 @@ mod tests {
         let resting = selectable(Selected::No)(&theme, iced::widget::button::Status::Active);
         assert!(selected.background.is_some());
         assert!(resting.background.is_none());
-        assert_eq!(selected.text_color, theme.palette().primary);
+        // A selected row is marked by an accent-tinted surface and an accent
+        // border, while its text keeps readable contrast. The previous
+        // accent-on-accent text was 3.27:1 and failed the readability tier
+        // (DesktopAudit-18); the visible marker beside the style is the row
+        // prefix, so selection is still not colour-only.
+        assert_eq!(selected.border.width, 1.0);
+        assert_eq!(selected.border.color, theme.palette().primary);
+        assert!(
+            selected.text_color.relative_contrast(accent_soft(&theme)) >= 4.5,
+            "selected row text is not readable on its accent surface"
+        );
     }
 
     #[test]
@@ -680,5 +1096,126 @@ mod tests {
             iced::widget::text_editor::Status::Focused { is_hovered: false },
         );
         assert_ne!(editor_active.border.color, editor_focused.border.color);
+    }
+
+    #[test]
+    fn disabled_inputs_and_editor_look_disabled() {
+        // EvalSuitesAudit-15: the disabled variant must not look editable.
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = theme(mode);
+            let active = text_input_style(&theme, iced::widget::text_input::Status::Active);
+            let disabled = text_input_style(&theme, iced::widget::text_input::Status::Disabled);
+            assert_ne!(
+                active.background, disabled.background,
+                "{mode:?} input fill"
+            );
+            assert_ne!(active.value, disabled.value, "{mode:?} input value");
+            assert_ne!(
+                active.border.color, disabled.border.color,
+                "{mode:?} input border"
+            );
+            let editor_active = editor_style(&theme, iced::widget::text_editor::Status::Active);
+            let editor_disabled = editor_style(&theme, iced::widget::text_editor::Status::Disabled);
+            assert_ne!(
+                editor_active.background, editor_disabled.background,
+                "{mode:?} editor fill"
+            );
+            assert_ne!(
+                editor_active.value, editor_disabled.value,
+                "{mode:?} editor value"
+            );
+        }
+    }
+
+    #[test]
+    fn caveat_text_reaches_readable_contrast() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let theme = theme(mode);
+            let palette = theme.palette();
+            for (name, color) in [("muted", muted(&theme)), ("faint", faint(&theme))] {
+                for (surface_name, background) in
+                    [("canvas", palette.background), ("card", surface(&theme))]
+                {
+                    assert!(
+                        color.relative_contrast(background) >= 4.5,
+                        "{name} text is below 4.5:1 on the {surface_name} ({mode:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn selectable_rows_have_distinct_states() {
+        let theme = theme(ThemeMode::Light);
+        let resting = selectable(Selected::Yes)(&theme, iced::widget::button::Status::Active);
+        let hovered = selectable(Selected::Yes)(&theme, iced::widget::button::Status::Hovered);
+        let pressed = selectable(Selected::Yes)(&theme, iced::widget::button::Status::Pressed);
+        assert_ne!(resting.background, hovered.background);
+        assert_ne!(hovered.background, pressed.background);
+        assert_ne!(resting.background, pressed.background);
+        let row_resting = selectable(Selected::No)(&theme, iced::widget::button::Status::Active);
+        let row_hovered = selectable(Selected::No)(&theme, iced::widget::button::Status::Hovered);
+        let row_pressed = selectable(Selected::No)(&theme, iced::widget::button::Status::Pressed);
+        assert_ne!(row_hovered.background, row_pressed.background);
+        assert_ne!(row_resting.background, row_hovered.background);
+    }
+
+    fn labelled_shell(with_content: bool) -> iced::Element<'static, ()> {
+        let pane = |width: f32, label: &'static str| -> iced::Element<'static, ()> {
+            let body: iced::Element<'static, ()> = if with_content {
+                iced::widget::text(label).size(TEXT_BODY).into()
+            } else {
+                iced::widget::space().into()
+            };
+            iced::widget::container(body)
+                .width(if width > 0.0 {
+                    iced::Length::Fixed(width)
+                } else {
+                    iced::Length::Fill
+                })
+                .height(iced::Length::Fill)
+                .style(card)
+                .into()
+        };
+        shell_frame(
+            iced::widget::container(iced::widget::text("Mneme · project:cedar · committed"))
+                .height(HEADER_HEIGHT)
+                .width(iced::Length::Fill)
+                .style(header)
+                .into(),
+            pane(SIDEBAR_WIDTH, "Notes"),
+            pane(0.0, "Source"),
+            pane(CONTEXT_WIDTH, "Outgoing links"),
+        )
+    }
+
+    #[test]
+    fn shell_render_reports_ink_for_every_region() {
+        let render = render_shell(1200, 800, || labelled_shell(true)).expect("shell render");
+        for region in [
+            ShellRegion::Header,
+            ShellRegion::Sidebar,
+            ShellRegion::Main,
+            ShellRegion::Context,
+        ] {
+            assert!(
+                render.dark_ink.get(region) >= SHELL_MIN_REGION_INK,
+                "{:?} region has {} ink pixels",
+                region,
+                render.dark_ink.get(region)
+            );
+            assert!(render.light_ink.get(region) >= SHELL_MIN_REGION_INK);
+        }
+        assert_ne!(render.dark_digest, render.light_digest);
+    }
+
+    #[test]
+    fn shell_render_fails_when_a_pane_has_no_content() {
+        // DesktopAudit-8 / EvalSuitesAudit-11: a shell whose panes render
+        // nothing must be rejected, not accepted on background pixels.
+        let error = render_shell(1200, 800, || labelled_shell(false))
+            .expect_err("an empty shell has no ink to verify");
+        assert!(error.contains("ink pixels"), "unexpected error: {error}");
     }
 }

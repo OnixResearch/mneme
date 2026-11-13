@@ -1,5 +1,5 @@
 //! Draft, property, projection, and revalidation behavior over a real workspace.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by assertion, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -304,7 +304,7 @@ fn add_checkpoint(root: &std::path::Path) -> CheckpointFixture {
         outcome: mneme_core::RecordId::from_bytes([0x64; 16]),
         checkpoint: mneme_core::RecordId::from_bytes([0x65; 16]),
     };
-    mneme_memory::Engine::new(&mut workspace)
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
         .commit(mneme_memory::Batch {
             actor: "ui-test".to_owned(),
             scope: scope(),
@@ -415,7 +415,7 @@ fn add_claim(root: &std::path::Path, document: mneme_core::RecordId) -> ClaimFix
     let evidence_two = mneme_core::RecordId::from_bytes([0x43; 16]);
     let span = mneme_core::SourceSpan::new(0, 6).expect("span");
     let records = claim_fixture_records(&source, span, assertion, evidence_one, evidence_two);
-    mneme_memory::Engine::new(&mut workspace)
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
         .commit(mneme_memory::Batch {
             actor: "ui-test".to_owned(),
             scope: scope(),
@@ -504,8 +504,11 @@ fn recall_response(status: mneme_recall::Execution) -> mneme_recall::Response {
             scope: scope(),
             requested_revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
             served_revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            current_revision: mneme_core::WorkspaceRevisionId::from_bytes([1; 16]),
+            stale: false,
             eligibility_generation: 1,
             temporal: mneme_recall::TemporalMode::Current,
+            at: mneme_core::Timestamp::from_nanos(0),
             index_versions: std::collections::BTreeMap::new(),
             fusion_policy: "synthetic".to_owned(),
         },
@@ -515,6 +518,20 @@ fn recall_response(status: mneme_recall::Execution) -> mneme_recall::Response {
         exhaustive: false,
         absence_established: false,
         truncated: !matches!(status, mneme_recall::Execution::Complete),
+        // The fixture never runs the engine: it returns no candidate and spends
+        // nothing against the lexical request's limits.
+        budget: mneme_recall::BudgetUse {
+            items_used: 0,
+            items_allowed: 8,
+            text_bytes_used: 0,
+            text_bytes_allowed: 4096,
+            excerpt_bytes_used: 0,
+            excerpt_bytes_allowed: 1024,
+            elapsed_ms_used: 0,
+            elapsed_ms_allowed: 500,
+            work_used: 0,
+            work_allowed: 20_000_000,
+        },
         omissions: Vec::new(),
         reason: Some(format!("synthetic {}", status.name())),
         boundary: mneme_recall::DataBoundary {
@@ -524,6 +541,105 @@ fn recall_response(status: mneme_recall::Execution) -> mneme_recall::Response {
             may_execute_code: false,
             may_register_rules: false,
         },
+    }
+}
+
+fn test_workspace(root: &std::path::Path) -> mneme_store::Workspace {
+    mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace")
+}
+
+fn document_source(root: &std::path::Path, document: mneme_core::RecordId) -> mneme_core::RecordId {
+    let mut workspace = test_workspace(root);
+    mneme_doc::Documents::new(&mut workspace)
+        .document(document)
+        .expect("document")
+        .source
+        .source
+}
+
+fn forget_source(root: &std::path::Path, source: mneme_core::RecordId, key: &str) {
+    let mut workspace = test_workspace(root);
+    let base = workspace.current_revision().expect("base");
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: key.to_owned(),
+            operation: mneme_retention::OperationKind::Forget,
+            selector: mneme_retention::Selector::Source(source),
+            effective: None,
+            policy: mneme_retention::Policy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
+        })
+        .expect("forget source");
+}
+
+fn selection_for(
+    controller: &mneme_desktop::model::WorkspaceController,
+    canonical: mneme_core::RecordId,
+) -> mneme_desktop::model::Selection {
+    let projection = controller.projection().expect("projection");
+    let entity = projection
+        .entities
+        .iter()
+        .find(|entity| entity.canonical == canonical)
+        .expect("entity");
+    mneme_desktop::model::Selection {
+        projection: entity.projection.clone(),
+        canonical: entity.canonical,
+        revision: projection.revision,
+        generation: projection.generation,
+    }
+}
+
+struct AvailableClaim {
+    metadata: mneme_desktop::model::ViewMetadata,
+    explanation: Box<mneme_memory::Explanation>,
+    evidence: Vec<mneme_desktop::model::ClaimEvidence>,
+    ancestry_roots: Vec<(mneme_core::RecordId, mneme_core::RevisionId)>,
+}
+
+fn available_claim(inspector: mneme_desktop::model::ClaimInspector) -> Option<AvailableClaim> {
+    match inspector {
+        mneme_desktop::model::ClaimInspector::Available {
+            metadata,
+            explanation,
+            evidence,
+            ancestry_roots,
+        } => Some(AvailableClaim {
+            metadata,
+            explanation,
+            evidence,
+            ancestry_roots,
+        }),
+        mneme_desktop::model::ClaimInspector::Unavailable { .. } => None,
+    }
+}
+
+fn unavailable_reason(inspector: mneme_desktop::model::ClaimInspector) -> Option<String> {
+    match inspector {
+        mneme_desktop::model::ClaimInspector::Available { .. } => None,
+        mneme_desktop::model::ClaimInspector::Unavailable { reason, .. } => Some(reason),
+    }
+}
+
+fn conflict_message(error: mneme_desktop::model::UiError) -> Option<String> {
+    if let mneme_desktop::model::UiError::Conflict(message) = error {
+        Some(message)
+    } else {
+        None
     }
 }
 
@@ -559,43 +675,37 @@ fn save_is_idempotent_for_the_same_draft_intent_and_conflicts_on_external_edit()
         "= Cedar Notes\n:entity-id: {}\n\nChanged body.\n",
         mneme_core::fixtures::entity_id().to_hex()
     );
-    controller.set_draft(&changed).expect("draft");
+    controller.set_draft(changed.as_str()).expect("draft");
     let draft = controller.state().draft.clone().expect("draft");
     // Simulate a lost response: a first commit happened but the UI still holds the draft.
-    let mut workspace = mneme_store::Workspace::open(
-        &harness.root,
-        mneme_store::WorkspaceConfig::new(
-            Box::new(mneme_store::SystemClock),
-            Box::new(mneme_store::NoFaults),
-        ),
-    )
-    .expect("workspace");
-    mneme_store::payload::publish_working_file(&harness.root, &draft.path, draft.source.as_bytes())
-        .expect("write");
+    let mut workspace = test_workspace(&harness.root);
     let committed = mneme_doc::Documents::new(&mut workspace)
-        .import_working_file(mneme_doc::ImportRequest {
-            actor: "ui-test".to_owned(),
-            scope: scope(),
-            base_revision: draft.base_revision,
-            idempotency_key: draft.idempotency_key.clone(),
-            document_id: Some(harness.document),
-            path: draft.path.clone(),
-            title: draft.title.clone(),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
+        .save_source(
+            mneme_doc::ImportRequest {
+                actor: "ui-test".to_owned(),
+                scope: scope(),
+                base_revision: draft.base_revision,
+                idempotency_key: draft.idempotency_key.clone(),
+                document_id: Some(harness.document),
+                path: draft.path.clone(),
+                title: draft.title.clone(),
+                policy: mneme_doc::DocumentPolicy {
+                    allowed_roots: vec![String::new()],
+                    max_depth: 8,
+                    max_inputs: 64,
+                    max_total_source_bytes: 4 * 1024 * 1024,
+                    max_expanded_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
+                render_config: mneme_doc::RenderConfig {
+                    version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                    include_entity_metadata: true,
+                    max_output_bytes: 8 * 1024 * 1024,
+                    max_time_ms: 1_000,
+                },
             },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-        })
+            draft.source.as_bytes(),
+        )
         .expect("first commit");
     let first_revision = committed.workspace_revision;
     let outcome = controller.save_draft().expect("retry");
@@ -619,10 +729,18 @@ fn accepted_revision_survives_post_commit_fault() {
         "= Cedar Notes\n:entity-id: {}\n\nCommitted before publication failed.\n",
         mneme_core::fixtures::entity_id().to_hex()
     );
-    controller.set_draft(&changed).expect("draft");
+    controller.set_draft(changed.as_str()).expect("draft");
     let outcome = controller
         .save_draft()
         .expect("accepted revision is recovered from its idempotency key");
+    // The fault is injected into the controller's own commit, so this test
+    // exercises the lost-response branch instead of a fault-free first attempt.
+    assert_eq!(controller.recovered_saves().len(), 1);
+    assert!(
+        controller.recovered_saves()[0].contains("fault injected at AfterCommit"),
+        "{:?}",
+        controller.recovered_saves()
+    );
     assert!(outcome.status.starts_with("committed"), "{outcome:?}");
     assert_eq!(controller.state().revision, outcome.revision);
     assert_eq!(controller.state().source, changed);
@@ -789,14 +907,14 @@ fn opening_a_document_outside_the_view_scope_is_denied() {
     let harness = Harness::new();
     let other_scope =
         mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "other").expect("scope");
-    let Err(error) = mneme_desktop::model::WorkspaceController::open(
+    let error = mneme_desktop::model::WorkspaceController::open(
         &harness.root,
         "ui-test",
         other_scope,
         harness.document,
-    ) else {
-        panic!("cross-scope document must not load");
-    };
+    )
+    .err()
+    .expect("cross-scope document must not load");
     assert!(matches!(error, mneme_desktop::model::UiError::Denied));
 }
 
@@ -879,7 +997,16 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
     assert!(after.source.is_empty());
     assert!(after.cached_rows.is_empty());
     assert!(after.cached_snippets.is_empty());
-    assert!(after.generation > before.generation);
+    // A failed reload keeps the previous labels, so the poll retries instead of
+    // treating the unavailable content as current.
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.generation, before.generation);
+    let head = controller.view_metadata().expect("head");
+    assert!(head.generation > before.generation);
+    assert_ne!(
+        (head.revision, head.generation),
+        (after.revision, after.generation)
+    );
     let preview = mneme_desktop::model::preview_label(after);
     assert!(preview.contains("UNAVAILABLE"));
     assert!(!preview.contains("Exact source bytes."));
@@ -891,7 +1018,7 @@ fn erasure_invalidates_cached_preview_rows_and_snippets() {
 }
 
 #[test]
-fn table_pages_sorts_and_labels_loaded_order_as_page_local() {
+fn table_pages_sort_the_full_result_and_label_that_coverage() {
     let harness = Harness::new();
     let beta = add_entity(&harness.root, 0x21, "Beta", "bob", 2);
     let alpha = add_entity(&harness.root, 0x22, "Alpha", "alice", 10);
@@ -911,12 +1038,12 @@ fn table_pages_sorts_and_labels_loaded_order_as_page_local() {
     assert_eq!(first.limit, 2);
     assert_eq!(
         first.ordering,
-        mneme_desktop::model::OrderingCoverage::LoadedPage
+        mneme_desktop::model::OrderingCoverage::FullResult
     );
     assert!(
         first
             .coverage_label()
-            .contains("ordering covers loaded page only")
+            .contains("ordering covers the full query result")
     );
     assert!(
         first
@@ -949,7 +1076,7 @@ fn table_pages_sorts_and_labels_loaded_order_as_page_local() {
     assert!(
         sorted
             .coverage_label()
-            .contains("ordering covers loaded page only")
+            .contains("ordering covers the full query result")
     );
 
     let numeric = controller
@@ -1182,17 +1309,15 @@ fn claim_inspector_reports_times_spans_and_deduplicated_ancestry() {
     let harness = Harness::new();
     let claim = add_claim(&harness.root, harness.document);
     let controller = harness.open();
-    let mneme_desktop::model::ClaimInspector::Available {
-        explanation,
-        evidence,
-        ancestry_roots,
-        ..
-    } = controller
-        .claim_inspector(claim.assertion)
-        .expect("claim inspector")
-    else {
-        panic!("claim should be available");
-    };
+    let available = available_claim(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("claim inspector"),
+    )
+    .expect("claim should be available");
+    let explanation = available.explanation;
+    let evidence = available.evidence;
+    let ancestry_roots = available.ancestry_roots;
     assert_eq!(
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Proposed
@@ -1269,12 +1394,13 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
         })
         .expect("source pruning");
 
-    let mneme_desktop::model::ClaimInspector::Available { evidence, .. } = controller
-        .claim_inspector(claim.assertion)
-        .expect("pruned claim remains inspectable")
-    else {
-        panic!("pruned source keeps its claim");
-    };
+    let evidence = available_claim(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("pruned claim remains inspectable"),
+    )
+    .expect("pruned source keeps its claim")
+    .evidence;
     assert_eq!(evidence[0].explanation.availability.name(), "pruned");
     assert!(evidence[0].explanation.excerpt.is_none());
     assert_eq!(evidence[0].explanation.span_start, Some(0));
@@ -1305,16 +1431,12 @@ fn claim_inspector_distinguishes_source_pruning_and_explicit_forget() {
             },
         })
         .expect("forget claim");
-    let unavailable = controller
-        .claim_inspector(claim.assertion)
-        .expect("forgotten claim has an explicit state");
-    assert!(matches!(
-        unavailable,
-        mneme_desktop::model::ClaimInspector::Unavailable { .. }
-    ));
-    let mneme_desktop::model::ClaimInspector::Unavailable { reason, .. } = unavailable else {
-        panic!("forgotten claim must be unavailable");
-    };
+    let reason = unavailable_reason(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("forgotten claim has an explicit state"),
+    )
+    .expect("forgotten claim must be unavailable");
     assert!(reason.contains("forgotten"));
 }
 
@@ -1349,16 +1471,14 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
             },
         })
         .expect("retract claim");
-    let mneme_desktop::model::ClaimInspector::Available {
-        explanation,
-        evidence,
-        ..
-    } = controller
-        .claim_inspector(claim.assertion)
-        .expect("retracted claim remains inspectable")
-    else {
-        panic!("retraction does not forget the claim");
-    };
+    let available = available_claim(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("retracted claim remains inspectable"),
+    )
+    .expect("retraction does not forget the claim");
+    let explanation = available.explanation;
+    let evidence = available.evidence;
     assert_eq!(
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Retracted
@@ -1376,14 +1496,9 @@ fn proposal_inspection_does_not_mutate_and_accept_is_explicit() {
     let inspector = controller
         .claim_inspector(claim.assertion)
         .expect("proposal inspector");
-    let mneme_desktop::model::ClaimInspector::Available {
-        metadata,
-        explanation,
-        ..
-    } = &inspector
-    else {
-        panic!("proposal should be available");
-    };
+    let available = available_claim(inspector.clone()).expect("proposal should be available");
+    let metadata = available.metadata;
+    let explanation = available.explanation;
     assert_eq!(
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Proposed
@@ -1394,12 +1509,13 @@ fn proposal_inspection_does_not_mutate_and_accept_is_explicit() {
         .accept_proposal(&inspector, "accepted after review")
         .expect("explicit accept");
     assert!(outcome.revision != before);
-    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = controller
-        .claim_inspector(claim.assertion)
-        .expect("accepted claim")
-    else {
-        panic!("accepted claim should be inspectable");
-    };
+    let explanation = available_claim(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("accepted claim"),
+    )
+    .expect("accepted claim should be inspectable")
+    .explanation;
     assert_eq!(
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Accepted
@@ -1424,12 +1540,13 @@ fn proposal_reject_is_explicit_and_retains_the_retracted_claim() {
         .reject_proposal(&inspector, "insufficient evidence")
         .expect("explicit reject");
     assert!(outcome.revision != inspector.metadata().revision);
-    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = controller
-        .claim_inspector(claim.assertion)
-        .expect("retracted claim")
-    else {
-        panic!("rejected claim should remain inspectable");
-    };
+    let explanation = available_claim(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("retracted claim"),
+    )
+    .expect("rejected claim should remain inspectable")
+    .explanation;
     assert_eq!(
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Retracted
@@ -1456,17 +1573,16 @@ fn stale_proposal_inspection_returns_an_actionable_conflict_without_mutation() {
     let error = controller
         .accept_proposal(&inspector, "stale attempt")
         .expect_err("stale proposal must conflict");
-    match error {
-        mneme_desktop::model::UiError::Conflict(message) => assert!(message.contains("stale")),
-        other => panic!("expected conflict, got {other}"),
-    }
+    let message = conflict_message(error).expect("expected conflict, got a different error");
+    assert!(message.contains("stale"));
     assert_eq!(controller.state().revision, inspected_revision);
-    let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = controller
-        .claim_inspector(claim.assertion)
-        .expect("proposal remains")
-    else {
-        panic!("proposal should remain inspectable");
-    };
+    let explanation = available_claim(
+        controller
+            .claim_inspector(claim.assertion)
+            .expect("proposal remains"),
+    )
+    .expect("proposal should remain inspectable")
+    .explanation;
     assert_eq!(
         explanation.assertion.lifecycle,
         mneme_core::Lifecycle::Proposed
@@ -1562,5 +1678,447 @@ fn recall_session_suppresses_stale_responses_and_cancels_active_work() {
     assert_eq!(
         session.current().expect("newer current").query,
         "newer query"
+    );
+}
+
+#[test]
+fn unrelated_commit_never_reopens_an_erased_note() {
+    let harness = Harness::new();
+    let beta = add_entity(&harness.root, 0x21, "Beta", "bob", 2);
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\nExact source bytes. edited\n")
+        .expect("draft");
+    let source = document_source(&harness.root, harness.document);
+    forget_source(&harness.root, source, "ui-forget-reopen");
+    controller
+        .refresh()
+        .expect_err("suppressed view is unavailable");
+    assert!(controller.state().unavailable.is_some());
+    assert_eq!(controller.draft_source(), "");
+    assert!(
+        controller
+            .state()
+            .diagnostics
+            .iter()
+            .chain(controller.state().cached_snippets.iter())
+            .all(|line| !line.contains("edited")),
+        "{:?}",
+        controller.state()
+    );
+    assert!(controller.state().cached_snippets.is_empty());
+
+    // An unrelated commit in the same scope must not clear the erasure gate.
+    let page = controller
+        .table(&mneme_desktop::model::TableQuery {
+            offset: 0,
+            limit: 10,
+            filter: Some(mneme_desktop::model::TableFilter {
+                text: "Beta".to_owned(),
+            }),
+            sort: None,
+        })
+        .expect("beta page");
+    controller
+        .edit_table_cell(
+            &page,
+            beta,
+            "property:owner",
+            mneme_core::Value::string("carol"),
+        )
+        .expect("unrelated table commit");
+    assert!(controller.state().unavailable.is_some());
+    assert_eq!(controller.draft_source(), "");
+    assert!(
+        !mneme_desktop::model::preview_label(controller.state()).contains("edited"),
+        "{}",
+        mneme_desktop::model::preview_label(controller.state())
+    );
+    assert!(matches!(
+        controller.set_draft("must not become visible"),
+        Err(mneme_desktop::model::UiError::Denied)
+    ));
+}
+
+#[test]
+fn forget_drops_the_retained_draft_and_every_snippet() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\nsecret words\n")
+        .expect("draft");
+    let drafts = mneme_desktop::model::DraftStore::new(&harness.root);
+    assert!(drafts.load(harness.document).expect("load").is_some());
+    let source = document_source(&harness.root, harness.document);
+    forget_source(&harness.root, source, "ui-forget-draft");
+    controller.refresh().expect_err("suppressed view");
+    assert!(controller.state().draft.is_none());
+    assert!(
+        drafts.load(harness.document).expect("load").is_none(),
+        "the retained draft must not outlive its source"
+    );
+    assert!(controller.state().cached_snippets.is_empty());
+    assert!(controller.state().cached_rows.is_empty());
+}
+
+#[test]
+fn a_failed_save_leaves_the_working_file_at_the_committed_source() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let committed = controller.state().source.clone();
+    controller
+        .set_draft("= Cedar Notes\n:entity-id!:\n")
+        .expect("invalid draft persists");
+    controller
+        .save_draft()
+        .expect_err("invalid draft is refused");
+    let working = std::fs::read_to_string(harness.root.join("working/docs/notes.adoc"))
+        .expect("working file");
+    assert_eq!(working, committed);
+
+    // The rejected text is not reported as an external edit of the note.
+    let fixed = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nfixed body\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    controller.set_draft(fixed.as_str()).expect("fixed draft");
+    let outcome = controller
+        .save_draft()
+        .expect("save after a rejected draft");
+    assert!(outcome.status.starts_with("committed"), "{outcome:?}");
+    assert_eq!(
+        std::fs::read_to_string(harness.root.join("working/docs/notes.adoc"))
+            .expect("working file"),
+        fixed
+    );
+}
+
+#[test]
+fn saving_earlier_content_again_is_a_new_command() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let first = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nfirst body\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    let second = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nsecond body\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    controller.set_draft(first.as_str()).expect("first draft");
+    controller.save_draft().expect("save first");
+    controller.set_draft(second.as_str()).expect("second draft");
+    controller.save_draft().expect("save second");
+    controller
+        .set_draft(first.as_str())
+        .expect("reverted draft");
+    let outcome = controller
+        .save_draft()
+        .expect("save the earlier text again");
+    assert!(outcome.status.starts_with("committed"), "{outcome:?}");
+    assert_eq!(
+        harness.open().state().source,
+        first,
+        "the committed source is the text that was saved last"
+    );
+}
+
+#[test]
+fn a_typed_property_keeps_its_type_and_read_only_values_are_refused() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let selection = selection_for(&controller, mneme_core::fixtures::entity_id());
+    let error = controller
+        .edit_property(&selection, "nested", mneme_core::Value::string("[1]"))
+        .expect_err("a read-only typed property cannot become a string");
+    assert!(matches!(error, mneme_desktop::model::UiError::State(_)));
+    let control = controller
+        .projection()
+        .expect("projection")
+        .entities
+        .into_iter()
+        .flat_map(|entity| entity.editable_properties)
+        .find(|control| control.name == "nested")
+        .expect("nested control");
+    assert!(!control.editable);
+    assert_eq!(
+        control.value,
+        mneme_core::Value::sequence(vec![mneme_core::Value::integer(1)])
+    );
+
+    // An existing scalar property keeps its own type too.
+    let selection = selection_for(&controller, mneme_core::fixtures::entity_id());
+    controller
+        .edit_property(&selection, "owner", mneme_core::Value::string("alice"))
+        .expect("add a string property");
+    let selection = selection_for(&controller, mneme_core::fixtures::entity_id());
+    let error = controller
+        .edit_property(&selection, "owner", mneme_core::Value::Boolean(true))
+        .expect_err("a string property cannot become a boolean");
+    assert!(matches!(error, mneme_desktop::model::UiError::State(_)));
+    let owner = controller
+        .projection()
+        .expect("projection")
+        .entities
+        .into_iter()
+        .flat_map(|entity| entity.editable_properties)
+        .find(|control| control.name == "owner")
+        .expect("owner control");
+    assert_eq!(owner.value, mneme_core::Value::string("alice"));
+}
+
+#[test]
+fn edits_reload_the_committed_source_they_relabel() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let external = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nExternal body.\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    let mut other = harness.open();
+    other.set_draft(external.as_str()).expect("external draft");
+    other.save_draft().expect("external save");
+
+    let selection = selection_for(&controller, mneme_core::fixtures::entity_id());
+    let outcome = controller
+        .edit_property(&selection, "owner", mneme_core::Value::string("carol"))
+        .expect("property edit at the head");
+    assert_eq!(controller.state().source, external);
+    assert_eq!(controller.state().revision, outcome.revision);
+
+    let page = controller
+        .table(&mneme_desktop::model::TableQuery {
+            offset: 0,
+            limit: 10,
+            filter: None,
+            sort: None,
+        })
+        .expect("table");
+    controller
+        .edit_table_cell(
+            &page,
+            mneme_core::fixtures::entity_id(),
+            "property:owner",
+            mneme_core::Value::string("dana"),
+        )
+        .expect("table edit");
+    assert_eq!(
+        controller
+            .table(&mneme_desktop::model::TableQuery {
+                offset: 0,
+                limit: 10,
+                filter: None,
+                sort: None,
+            })
+            .expect("page")
+            .cell(mneme_core::fixtures::entity_id(), "property:owner")
+            .expect("owner cell")
+            .display,
+        "dana"
+    );
+    assert_eq!(controller.state().source, external);
+    assert!(
+        controller.panel_is_current(
+            &mneme_desktop::model::ViewMetadata::capture(&test_workspace(&harness.root), &scope())
+                .expect("metadata")
+        ),
+        "a reloaded document is labelled with its own revision"
+    );
+}
+
+#[test]
+fn a_stale_component_selection_is_refused_without_a_mutation() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let stale = selection_for(&controller, mneme_core::fixtures::entity_id());
+    let external = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nExternal body.\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    let mut other = harness.open();
+    other.set_draft(external.as_str()).expect("external draft");
+    other.save_draft().expect("external save");
+
+    let error = controller
+        .edit_property(&stale, "owner", mneme_core::Value::string("dave"))
+        .expect_err("a stale selection is refused");
+    assert!(matches!(error, mneme_desktop::model::UiError::Conflict(_)));
+    let owner = controller
+        .projection()
+        .expect("projection")
+        .entities
+        .into_iter()
+        .flat_map(|entity| entity.editable_properties)
+        .find(|control| control.name == "owner");
+    assert!(owner.is_none_or(|control| control.value != mneme_core::Value::string("dave")));
+}
+
+#[test]
+fn a_draft_behind_an_unrelated_commit_rebases_instead_of_stranding() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    let rebased = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nnew words\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    controller.set_draft(rebased.as_str()).expect("draft");
+    assert!(controller.draft_behind().expect("head").is_none());
+    add_entity(&harness.root, 0x31, "Unrelated", "erin", 4);
+    let behind = controller.draft_behind().expect("behind");
+    assert!(behind.is_some(), "an unrelated commit moves the base");
+    let outcome = controller.save_draft().expect("save after a rebase");
+    assert!(outcome.status.starts_with("committed"), "{outcome:?}");
+    assert_eq!(controller.state().source, rebased);
+}
+
+#[test]
+fn a_torn_draft_is_quarantined_and_reported() {
+    let harness = Harness::new();
+    let drafts = mneme_desktop::model::DraftStore::new(&harness.root);
+    let directory = harness.root.join(".mneme-ui").join("drafts");
+    std::fs::create_dir_all(&directory).expect("draft directory");
+    let path = directory.join(format!("{}.json", harness.document.to_hex()));
+    std::fs::write(&path, b"{").expect("torn draft");
+
+    let controller = harness.open();
+    assert!(controller.state().draft.is_none());
+    assert!(
+        controller
+            .state()
+            .diagnostics
+            .iter()
+            .any(|line| line.contains("quarantined")),
+        "{:?}",
+        controller.state().diagnostics
+    );
+    assert!(!path.exists());
+    assert!(
+        directory
+            .join(format!("{}.json.corrupt", harness.document.to_hex()))
+            .exists()
+    );
+    assert!(drafts.load(harness.document).expect("load").is_none());
+}
+
+#[test]
+fn a_draft_that_conflicts_can_be_discarded_or_saved_as_a_copy() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\nlocal words\n")
+        .expect("draft");
+    let external = format!(
+        "= Cedar Notes\n:entity-id: {}\n\nExternal body.\n",
+        mneme_core::fixtures::entity_id().to_hex()
+    );
+    let mut other = harness.open();
+    other.set_draft(external.as_str()).expect("external draft");
+    other.save_draft().expect("external save");
+
+    let error = controller
+        .rebase_draft()
+        .expect_err("the committed source changed");
+    assert!(matches!(error, mneme_desktop::model::UiError::Conflict(_)));
+    let copy = controller
+        .save_draft_as_copy()
+        .expect("conflict copy is committed");
+    assert_ne!(copy, harness.document);
+    assert!(controller.state().draft.is_none());
+    assert_eq!(
+        harness.open().state().source,
+        external,
+        "the conflict copy never overwrites the committed note"
+    );
+    let copy_source =
+        mneme_desktop::model::WorkspaceController::open(&harness.root, "ui-test", scope(), copy)
+            .expect("open copy")
+            .state()
+            .source
+            .clone();
+    assert_eq!(copy_source, "= Cedar Notes\n\nlocal words\n");
+
+    controller
+        .set_draft("= Cedar Notes\n\ndiscard me\n")
+        .expect("draft");
+    controller.discard_draft().expect("discard");
+    assert!(controller.state().draft.is_none());
+}
+
+#[test]
+fn startup_recovery_runs_when_the_controller_opens_the_workspace() {
+    let harness = Harness::new();
+    let staging = harness.root.join(mneme_store::payload::STAGING_DIRECTORY);
+    std::fs::create_dir_all(&staging).expect("staging");
+    let orphan = staging.join(".mneme-tmp-orphan");
+    std::fs::write(&orphan, b"partial").expect("orphan");
+    let controller = harness.open();
+    assert!(
+        !orphan.exists(),
+        "opening the controller recovers the workspace"
+    );
+    assert!(controller.state().recovery.is_none());
+    assert_eq!(controller.state().status, "ready");
+}
+
+#[test]
+fn controllers_sharing_one_record_cache_read_and_share_committed_writes() {
+    let harness = Harness::new();
+    let cache = mneme_store::SharedRecordCache::new();
+    let mut first = mneme_desktop::model::WorkspaceController::open_shared(
+        &harness.root,
+        "ui-test",
+        scope(),
+        harness.document,
+        cache.clone(),
+    )
+    .expect("first controller");
+    let mut second = mneme_desktop::model::WorkspaceController::open_shared(
+        &harness.root,
+        "ui-test",
+        scope(),
+        harness.document,
+        cache.clone(),
+    )
+    .expect("second controller");
+    assert_eq!(first.state().source, second.state().source);
+    assert_eq!(first.state().revision, second.state().revision);
+    assert_eq!(first.state().title, second.state().title);
+    assert_eq!(
+        first.state().cached_rows.len(),
+        second.state().cached_rows.len()
+    );
+
+    // A draft written through one controller is on disk, so a controller opened
+    // later through the same cache sees it.
+    let draft = "= Cedar Notes\n\nWritten through the first controller.\n";
+    first.set_draft(draft).expect("draft");
+    let mut reopened = mneme_desktop::model::WorkspaceController::open_shared(
+        &harness.root,
+        "ui-test",
+        scope(),
+        harness.document,
+        cache.clone(),
+    )
+    .expect("reopened controller");
+    assert_eq!(reopened.draft_source(), draft);
+
+    // A commit made through the shared cache is visible to the other
+    // controller: a shared verified-record fact must never hide a later commit.
+    let outcome = reopened.save_draft().expect("save through the cache");
+    second.refresh().expect("refresh");
+    assert_eq!(second.state().source, draft);
+    assert_eq!(second.state().revision, outcome.revision);
+    assert_eq!(
+        mneme_desktop::model::WorkspaceController::open_shared(
+            &harness.root,
+            "ui-test",
+            scope(),
+            harness.document,
+            cache,
+        )
+        .expect("third controller")
+        .state()
+        .source,
+        draft
     );
 }

@@ -1,6 +1,6 @@
 //! Vault navigation, note creation, and derived link behavior over real
 //! workspaces, working files, and committed sources.
-#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by panic, not a production path
+#![allow(unknown_lints, no_unwrap)] // test/fixture code fails by assertion, not a production path
 #![allow(clippy::expect_used)]
 
 fn scope() -> mneme_core::ScopeId {
@@ -31,6 +31,48 @@ fn vault(root: &std::path::Path) -> mneme_desktop::notes::Vault {
 fn write_note(root: &std::path::Path, path: &str, source: &str) {
     mneme_store::payload::publish_working_file(root, path, source.as_bytes())
         .expect("working file");
+}
+
+fn test_workspace(root: &std::path::Path) -> mneme_store::Workspace {
+    mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace")
+}
+
+fn document_source(root: &std::path::Path, document: mneme_core::RecordId) -> mneme_core::RecordId {
+    let mut workspace = test_workspace(root);
+    mneme_doc::Documents::new(&mut workspace)
+        .document(document)
+        .expect("document")
+        .source
+        .source
+}
+
+fn forget_source(root: &std::path::Path, scope: mneme_core::ScopeId, source: mneme_core::RecordId) {
+    let mut workspace = test_workspace(root);
+    let base = workspace.current_revision().expect("base");
+    mneme_retention::Engine::new(&mut workspace)
+        .execute(mneme_retention::Request {
+            actor: "ui-test".to_owned(),
+            scope,
+            base_revision: base,
+            idempotency_key: format!("notes-forget-{}", source.to_hex()),
+            operation: mneme_retention::OperationKind::Forget,
+            selector: mneme_retention::Selector::Source(source),
+            effective: None,
+            policy: mneme_retention::Policy {
+                version: mneme_retention::POLICY_VERSION.to_owned(),
+                retain_assertion_after_prune: true,
+                block_content_replay: true,
+                retain_withdrawn_evidence_metadata: true,
+            },
+        })
+        .expect("forget source");
 }
 
 #[test]
@@ -555,4 +597,181 @@ fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
     assert_eq!(search.hits.len(), 2);
     assert!(search.skipped.iter().any(|line| line.contains("Huge")));
     assert!(!search.exhaustive);
+}
+
+#[test]
+fn a_draft_behind_an_unrelated_commit_can_still_be_saved() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    let mut controller = vault.open_note(alpha).expect("open alpha");
+    let unchanged = controller.state().source.clone();
+    controller
+        .set_draft(unchanged)
+        .expect("unchanged text creates no draft");
+    assert!(
+        controller.state().draft.is_none(),
+        "a click that does not change the text must not create a draft"
+    );
+    vault.create_note("Beta").expect("beta");
+    controller
+        .set_draft("= Alpha\n\nnew words\n")
+        .expect("draft");
+    assert!(controller.draft_behind().expect("head").is_some());
+    let outcome = controller.save_draft().expect("save after a rebase");
+    assert!(outcome.status.starts_with("committed"), "{outcome:?}");
+    assert_eq!(
+        vault.open_note(alpha).expect("reopen").state().source,
+        "= Alpha\n\nnew words\n"
+    );
+}
+
+#[test]
+fn a_second_archive_moves_the_committed_path() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    assert_eq!(
+        vault.archive_note(alpha).expect("archive").path,
+        "archive/alpha.adoc"
+    );
+    assert_eq!(
+        vault.restore_note(alpha).expect("restore").path,
+        "alpha.adoc"
+    );
+    let second = vault.archive_note(alpha).expect("second archive");
+    assert_eq!(second.path, "archive/alpha.adoc");
+    assert_eq!(
+        vault.open_note(alpha).expect("archived view").state().path,
+        "archive/alpha.adoc",
+        "a repeated archive is a new command, not a replay"
+    );
+    assert!(!temp.path().join("working/alpha.adoc").exists());
+    assert!(temp.path().join("working/archive/alpha.adoc").exists());
+}
+
+#[test]
+fn a_title_can_be_created_again_after_its_note_moved() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Gamma").expect("gamma");
+    vault.archive_note(alpha).expect("archive gamma");
+    let recreated = vault.create_note("Gamma").expect("re-create gamma");
+    assert_ne!(recreated, alpha);
+    assert_eq!(
+        vault.open_note(recreated).expect("open").state().path,
+        "gamma.adoc"
+    );
+    assert_eq!(
+        vault.open_note(alpha).expect("archived view").state().path,
+        "archive/gamma.adoc"
+    );
+    assert_eq!(vault.notes().expect("notes").total, 2);
+}
+
+#[test]
+fn a_forgotten_note_leaves_the_vault() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    vault.create_note("Beta").expect("beta");
+    assert_eq!(vault.notes().expect("notes").total, 2);
+    let source = document_source(temp.path(), alpha);
+    forget_source(temp.path(), scope(), source);
+    let listing = vault.notes().expect("notes after forget");
+    assert_eq!(listing.total, 1);
+    assert!(listing.notes.iter().all(|note| note.document != alpha));
+    assert!(vault.open_note(alpha).is_err());
+}
+
+#[test]
+fn scans_never_read_out_of_scope_sources() {
+    let temp = workspace();
+    let cedar = vault(temp.path());
+    let alpha = cedar.create_note("Alpha").expect("alpha");
+    let birch = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", other_scope());
+    let beta = birch.create_note("Beta").expect("beta");
+    let source = document_source(temp.path(), beta);
+    forget_source(temp.path(), other_scope(), source);
+
+    let links = cedar.links_for(alpha).expect("alpha links");
+    assert_eq!(links.total_in_scope, 1);
+    assert!(links.skipped.is_empty(), "{:?}", links.skipped);
+    assert!(links.exhaustive);
+    let search = cedar.search_notes("Alpha", 20).expect("search");
+    assert_eq!(search.scanned, 1);
+    assert!(search.skipped.is_empty(), "{:?}", search.skipped);
+    assert!(search.exhaustive);
+}
+
+#[test]
+fn draft_link_resolution_uses_the_whole_committed_scope() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault.create_note("Alpha").expect("alpha");
+    assert_eq!(
+        vault.resolve_draft_link(" ALPHA ").expect("resolved title"),
+        mneme_desktop::notes::LinkResolution::Resolved(alpha)
+    );
+    assert_eq!(
+        vault
+            .resolve_draft_link("alpha.adoc")
+            .expect("resolved path"),
+        mneme_desktop::notes::LinkResolution::Resolved(alpha)
+    );
+    assert_eq!(
+        vault
+            .resolve_draft_link("missing note")
+            .expect("unresolved"),
+        mneme_desktop::notes::LinkResolution::Unresolved
+    );
+    write_note(temp.path(), "notes/second.adoc", "= Alpha\n\nsecond body\n");
+    let base = test_workspace(temp.path())
+        .current_revision()
+        .expect("base");
+    let mut workspace = test_workspace(temp.path());
+    mneme_doc::Documents::new(&mut workspace)
+        .import_working_file(mneme_doc::ImportRequest {
+            actor: "ui-test".to_owned(),
+            scope: scope(),
+            base_revision: base,
+            idempotency_key: "second-alpha".to_owned(),
+            document_id: None,
+            path: "notes/second.adoc".to_owned(),
+            title: Some("Alpha".to_owned()),
+            policy: mneme_doc::DocumentPolicy {
+                allowed_roots: vec![String::new()],
+                max_depth: 8,
+                max_inputs: 64,
+                max_total_source_bytes: 4 * 1024 * 1024,
+                max_expanded_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+            render_config: mneme_doc::RenderConfig {
+                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+                include_entity_metadata: true,
+                max_output_bytes: 8 * 1024 * 1024,
+                max_time_ms: 1_000,
+            },
+        })
+        .expect("second document");
+    assert_eq!(
+        vault.resolve_draft_link("alpha").expect("ambiguous"),
+        mneme_desktop::notes::LinkResolution::Ambiguous
+    );
+    assert_eq!(
+        vault
+            .resolve_draft_link("notes/second")
+            .expect("resolved path"),
+        mneme_desktop::notes::LinkResolution::Resolved(
+            vault
+                .notes()
+                .expect("notes")
+                .notes
+                .iter()
+                .find(|note| note.path == "notes/second.adoc")
+                .expect("second note")
+                .document
+        )
+    );
 }
