@@ -351,10 +351,16 @@ not provide network cancellation semantics.
 
 ## Keyboard navigation, labels, and focus return (task 3.4)
 
-The application subscribes to physical keyboard events and maps explicit
-shortcuts to focusable controls and actions. Text editor, property name, property
-value, table filter, graph filter, and recall query have stable widget IDs.
-Shortcuts focus those controls or drive panel actions:
+The shell wraps its whole view in a key layer (`mneme_desktop::keys::KeyLayer`)
+that is offered every key press before any widget and claims the chords below.
+A keyboard subscription is not enough: it only sees presses no widget captured,
+and the pinned Iced text widgets capture every press that carries text, whatever
+modifiers are held. Before the layer, `Alt+1` typed `1` into the focused filter
+field and `Ctrl+2` typed `2` into the note, and neither shortcut ran. Escape is
+shared, so the shell cancels or returns and a focused widget still releases its
+focus. Text editor, property name, property value, table filter, graph filter,
+and recall query have stable widget IDs. Shortcuts focus those controls or drive
+panel actions:
 
 - `Ctrl+1` editor, `Ctrl+2` property name, `Ctrl+3` property value,
   `Ctrl+4` table filter, `Ctrl+5` graph filter, `Ctrl+6` recall query;
@@ -381,11 +387,12 @@ The app does not claim OS screen-reader support.
 
 | Task | Implemented behavior | Executable evidence | Result |
 | --- | --- | --- | --- |
-| 3.4 | Stable focus targets and shortcuts, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`; `return_to_result_clears_evidence_and_sets_focus_target`; existing headless panel render tests | passed |
+| 3.4 | Stable focus targets and shortcuts that work while a text field has focus, textual focus/status cues, labeled controls, graph/table keyboard selection, evidence return focus | `keyboard_shortcuts_cover_focus_save_recall_and_return`; `return_to_result_clears_evidence_and_sets_focus_target`; on the real widget tree: `an_alt_chord_is_a_shortcut_and_is_not_typed_into_a_focused_field`, `a_control_digit_chord_is_a_shortcut_and_is_not_typed_into_the_editor`, `a_plain_character_is_still_typed_and_is_not_a_shortcut`; existing headless panel render tests | passed |
 
 Known limits: OS screen-reader/accessibility-tree support remains unsupported by
 the pinned Iced release; keyboard operation is verified by shortcut mapping,
-state transitions, and rendering tests rather than a native accessibility API.
+state transitions, key presses dispatched to the real widget tree, and rendering
+tests rather than a native accessibility API.
 
 ## Notes vault shell (`add-notes-vault`)
 
@@ -526,19 +533,90 @@ another scope need an explicit `--scope`.
 
 ## Background loading
 
-Note loading and panel reloads run off the UI thread in background tasks. Each
-load carries a generation: a newer load, a changed filter, or Escape supersedes
-a running one, and a result whose generation no longer matches is dropped, so an
-outdated result cannot replace the newer note or its draft. Unit tests and
-`--render-shell` run the same load functions inline.
-`background_note_load_stages_the_screen_until_its_result_arrives`,
-`stale_background_result_keeps_the_newer_note_and_its_draft`,
-`failed_background_load_reports_the_error_and_keeps_the_draft`, and
-`background_refresh_preserves_editor_text_and_cursor` pin the behaviour.
+Every workspace read and every command of the running window runs in a
+background task, including opening the workspace at startup, which may run
+recovery over all of it: the window shows its first frame with
+"opening workspace …" and adopts the workspace when the task returns. Unit
+tests and `--render-shell` run the same functions inline.
 
-Still synchronous and bounded: the note-list reload, revalidation's single
-snapshot, saves and other single commands, search, and inspectors opened by a
-click. DesktopAudit-10 is closed except for those operations.
+Reads (`reads.rs`) are the note listing, search, the revalidation probe, the
+claim and evidence inspectors, the checkpoint inspector, and the resolution of
+a draft link that the loaded links do not already answer. Each read carries a
+generation. A newer request for the same panel, opening another note, Escape,
+or a cache invalidation supersedes a running read, and a superseded result is
+dropped. The claim and evidence inspectors fill one panel and share one
+generation. While a read is pending, its panel says so in text
+("searching …", "loading the claim inspector …"); the revalidation probe runs
+every two seconds and shows nothing.
+
+Commands (`commands.rs`) are the draft save, refresh, draft discard, rebase
+and save-as-copy, property, binding, table-cell and proposal commits, and note
+creation, rename, archive and restore. A command runs on a detached copy of the
+open note's controller. At most one command is in flight; a commit cannot be
+cancelled, so a second command is refused with a message and nothing is queued.
+The footer shows the running command ("saving the draft …").
+
+When a command finishes:
+
+- its outcome, success or failure, is reported in the panel that started it:
+  the header, the note settings and draft controls, the table panel, or the
+  proposal controls;
+- the shell adopts the controller the command returns, including after a
+  failure, so an erased note leaves the screen;
+- text typed while the command ran stays in the editor and becomes the draft
+  over the new revision; the decision is an edit counter, not a text comparison;
+- a result for a note that is no longer open is only reported and does not
+  replace the open note or its draft;
+- a title that could not be created stays in the new-note field.
+
+Cached panes are cleared whenever the shell learns of another erasure
+generation, whichever path learns first: the revalidation probe, a command that
+returns a controller at the new generation, or a note load. A refresh that fails
+clears them too, because the current state could not be established.
+
+One storage write stays on the UI thread: each edit persists the edited note's
+own draft, which is bounded by that note and not by workspace size.
+
+Tests: `background_note_load_stages_the_screen_until_its_result_arrives`,
+`stale_background_result_keeps_the_newer_note_and_its_draft`,
+`failed_background_load_reports_the_error_and_keeps_the_draft`,
+`background_refresh_preserves_editor_text_and_cursor`,
+`background_save_stages_the_pending_state_then_applies_the_new_revision`,
+`text_typed_during_a_background_save_stays_a_draft`,
+`typing_during_a_background_revalidation_refresh_stays`,
+`a_second_command_is_refused_while_one_is_in_flight`,
+`failed_background_save_reports_the_error_and_keeps_the_draft`,
+`save_result_for_another_note_does_not_replace_the_open_note`,
+`failed_command_for_another_note_reports_the_failure`,
+`background_search_supersedes_an_older_query_and_escape_drops_a_pending_one`,
+`a_superseded_inspector_read_is_ignored`,
+`an_evidence_read_supersedes_a_pending_claim_read`,
+`a_cancelled_note_list_read_is_dropped`,
+`revalidation_without_changes_dispatches_nothing`,
+`revalidation_while_a_command_runs_dispatches_nothing`,
+`erased_open_note_leaves_the_screen_inline`,
+`erased_open_note_leaves_the_screen_in_the_background`,
+`a_read_in_flight_does_not_repopulate_a_pane_after_an_erasure_generation_change`,
+`a_command_that_crosses_an_erasure_generation_clears_cached_content`,
+`opening_a_note_across_an_erasure_generation_clears_recall_responses`,
+`a_failed_refresh_clears_the_cached_panels_and_keeps_the_note`,
+`refresh_reports_why_it_ran`,
+`a_table_cell_commit_is_reported_in_the_table_panel`,
+`a_failed_table_cell_commit_is_reported_in_the_table_panel`,
+`a_failed_draft_action_is_reported_beside_the_draft_controls`,
+`a_failed_rename_is_reported_in_the_note_settings`,
+`a_failed_create_keeps_the_typed_title_and_a_created_title_is_cleared`,
+`a_title_typed_during_a_background_create_is_not_cleared`,
+`the_periodic_poll_is_silent_without_an_open_note`,
+`the_window_starts_before_the_workspace_is_opened`, and
+`a_workspace_that_cannot_be_opened_is_reported_after_a_background_start`.
+
+The same paths were exercised in the native window under Xvfb with a release
+build: a new workspace opened, a note was created from a typed title, text was
+typed and saved, a second note was created, a content search returned the first
+note, and a manual refresh ran. A save reached its final screen state within
+0.7 s of the key press. An unoptimized build renders each frame in software in
+about a second, so it is not a measure of this.
 
 ## Known limitations and next work
 
@@ -548,8 +626,9 @@ click. DesktopAudit-10 is closed except for those operations.
   source editor, keyboard shortcuts, text fields, typed controls, and textual
   status cues work, but OS screen-reader support remains unsupported and is not
   claimed.
-- The synchronous operations above can stall the shell briefly on a large
-  workspace; note loading and panel reloads are no longer among them.
+- A command cannot be cancelled once dispatched, and commands are refused
+  rather than queued while one runs. Until the workspace has opened, the
+  window accepts no workspace action.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault
   boundary without an external publication intent because this slice has no
   publication-facing control. The desktop save path asks `replay_outcome` for

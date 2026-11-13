@@ -2284,9 +2284,9 @@ their findings as baseline debt.
 
 An adversarial audit of commit `a348b5a` (reports in
 `~/.cache/mneme-audit-2026-11-12/`, not part of the repository) reproduced
-defects in every crate and in the gates. This entry records the remediation on
-branch `fix/audit-remediation`: 268 files changed against `main`, Rust tests
-363 → 795, required acceptance cases 192 → 215.
+defects in every crate and in the gates. This entry records the remediation,
+developed on branch `fix/audit-remediation`: 272 files changed since
+`a348b5a`, Rust tests 363 → 827, required acceptance cases 192 → 215.
 
 What changed, by area:
 
@@ -2328,11 +2328,22 @@ What changed, by area:
   result documents; bounded and resynchronising MCP framing; one shared record
   cache per MCP server and desktop workspace; `workspace export-ledger`,
   `workspace restore`, `memory query`, `memory consolidate` and
-  `memory prove`; desktop note loading and panel reloads off the UI thread with
-  superseding load generations; drafts registered as retention participants;
-  bold, italic and monospaced faces requested only when the font database has
-  one. The Nix check sandbox has no system fonts and exposed that the renderer
-  drew no bold or monospaced text there and stopped on italic text.
+  `memory prove`; drafts registered as retention participants; bold, italic
+  and monospaced faces requested only when the font database has one. The Nix
+  check sandbox has no system fonts and exposed that the renderer drew no bold
+  or monospaced text there and stopped on italic text.
+- **Desktop background work and keys**: every workspace read and command of
+  the running window, including opening the workspace at startup, runs in a
+  background task; reads are matched by generation and one command runs at a
+  time on a detached copy of the controller; outcomes are reported in the
+  panel that started them; text typed while a command runs stays as the draft;
+  cached panes are cleared whenever a controller arrives at another erasure
+  generation, not only by the periodic poll, and after a failed refresh. A key
+  layer offers every key press to the shell before the widgets: the pinned
+  Iced text widgets insert the text of any key press, so `Alt+1` and `Ctrl+2`
+  were typed into the focused field or the note and never ran as shortcuts.
+  The native window under Xvfb found that; the earlier shortcut tests called
+  the handler directly and could not.
 - **Evaluation and gates**: every suite takes expectations from fixtures and
   pins its case set; the acceptance manifest lists the case identifiers of each
   required suite and the harness fails on a missing or undeclared case; the
@@ -2348,11 +2359,15 @@ from the flake's dev shell):
 - `cargo fmt -p … -- --check` over the 14 workspace members: clean.
 - `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`:
   clean.
-- `cargo test --locked --workspace --all-targets --all-features`: 795 passed,
+- `cargo test --locked --workspace --all-targets --all-features`: 827 passed,
   0 failed, 0 ignored; the workspace has no doctests. The same run in a mount
-  namespace that hides the system font configuration also passes 795, and
-  acceptance is satisfied there. The `rust-checks` flake check passes the same
-  795 tests inside the Nix sandbox.
+  namespace that hides the system font configuration also passes 827. The
+  `rust-checks` flake check passes the same 827 tests inside the Nix sandbox.
+- Native window (release build, Xvfb, driven with xdotool): a new workspace
+  opened, a note was created from a typed title, typed text was saved, a
+  content search found it, and a manual refresh ran; chords pressed while the
+  editor and the filter field had focus switched tabs and moved focus and left
+  `bodyX= Keys` as the committed text, with no digit in it.
 - `mneme eval run --fixtures fixtures/evaluation --required
   acceptance/required-capabilities.json`: `result: satisfied`, 215 cases passed
   in 53 required suites for 16 capabilities, with
@@ -2372,14 +2387,14 @@ from the flake's dev shell):
 - Strict Octet profile (`cargo octet check --workspace -- --all-targets
   --all-features --ignore-rust-version --offline`): 0 findings.
 - All-lint profile (`dylint-all.toml` as `dylint.toml`, with
-  `--baseline octet-baseline.json`): 2,252 findings, 2,130 accepted
+  `--baseline octet-baseline.json`): 2,282 findings, 2,160 accepted
   identities, 0 new, 0 stale. Every finding is in one of the 18 lints the
-  previous profile never registered (`assertion_density` 1,200,
-  `raw_arithmetic_overflow` 357, `fragile_exhaustive_enum_match` 209,
+  previous profile never registered (`assertion_density` 1,204,
+  `raw_arithmetic_overflow` 357, `fragile_exhaustive_enum_match` 235,
   `ambiguous_params` 143, `allocation_in_loop` 97, `numeric_units` 90,
   `foreign_enum_catch_all` 53, `unjustified_allow` 39, `type_accumulation` 33,
   `compound_condition` 31). The same profile reports 1,393 findings on the
-  audited tree, whose Rust sources were 74,877 lines against 136,906 now. The
+  audited tree, whose Rust sources were 74,877 lines against 139,831 now. The
   59 lints the previous profile enforced report 0 findings again: the
   findings the remediation had introduced in them (424 at the first
   measurement) were removed by source changes. The 18 newly registered lints
@@ -2413,9 +2428,9 @@ Remaining limits:
   20 µs per record on a warm handle in a release build); a freshly opened
   handle verifies every record blob once.
 - A view refuses above 1,000,000 history entries.
-- The desktop still runs the note-list reload, revalidation's snapshot, saves,
-  search and click-opened inspectors on the UI thread; each is one bounded
-  read or one command.
+- A desktop command cannot be cancelled once dispatched, and a second command
+  is refused while one runs. Each edit persists the edited note's own draft
+  on the UI thread.
 - `mneme memory beliefs --include-hypothetical` lists every hypothesis scope
   for the local operator, who is authorized for every scope; API sessions see
   only the scopes in their allowlist.

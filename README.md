@@ -36,9 +36,8 @@ for the verification record and the open items listed below.
 
 Open items are stated where the affected capability is described, and collected
 here: commit and snapshot cost per operation still grows linearly with retained
-records; a view holds at most 1,000,000 history entries; the desktop still runs
-the note-list reload, the revalidation snapshot, saves and other single
-commands, search, and click-opened inspectors synchronously; native
+records; a view holds at most 1,000,000 history entries; the desktop refuses a
+second command while one runs and cannot cancel a dispatched one; native
 screen-reader support is unavailable in the pinned Iced fork; and the kernel
 proofs cover the translation of the kernel only, as
 [the trusted base](#trusted-base-and-non-claims) records.
