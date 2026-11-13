@@ -1539,7 +1539,7 @@ fn a_baseline_run_is_bound_to_the_loaded_fixture_manifest() {
 }
 
 #[test]
-fn external_adapters_require_a_pinned_reader_configuration() {
+fn external_adapters_pin_a_reader_exactly_for_answer_runs() {
     type Adapter = mneme_eval::comparisons::ExternalBenchmarkAdapter;
     let without_reader = serde_json::json!({
         "format": "mneme.external-benchmark-adapter",
@@ -1551,10 +1551,21 @@ fn external_adapters_require_a_pinned_reader_configuration() {
         "dataUseConstraints": ["no redistribution"],
         "availability": { "state": "available" }
     });
-    assert!(
-        serde_json::from_value::<Adapter>(without_reader).is_err(),
-        "an adapter without reader configuration must not deserialize"
-    );
+    let unpinned: Adapter =
+        serde_json::from_value(without_reader.clone()).expect("declaration parses");
+    let refusal = unpinned
+        .validate()
+        .expect_err("an answer adapter without a reader is refused");
+    assert!(refusal.contains("reader"), "{refusal}");
+
+    let mut retrieval = without_reader;
+    retrieval["benchmark"] = serde_json::json!("lmeb");
+    retrieval["protocol"] = serde_json::json!("retrieval");
+    let retrieval: Adapter =
+        serde_json::from_value(retrieval).expect("retrieval declaration parses");
+    retrieval
+        .validate()
+        .expect("a retrieval run pins no reader");
 
     let mut with_reader = serde_json::json!({
         "format": "mneme.external-benchmark-adapter",
@@ -1576,6 +1587,15 @@ fn external_adapters_require_a_pinned_reader_configuration() {
     let adapter: Adapter =
         serde_json::from_value(with_reader.clone()).expect("adapter with reader");
     adapter.validate().expect("valid adapter");
+
+    let mut retrieval_with_reader = with_reader.clone();
+    retrieval_with_reader["protocol"] = serde_json::json!("retrieval");
+    let retrieval_with_reader: Adapter =
+        serde_json::from_value(retrieval_with_reader).expect("declaration parses");
+    let refusal = retrieval_with_reader
+        .validate()
+        .expect_err("a retrieval run that names a reader is refused");
+    assert!(refusal.contains("no reader"), "{refusal}");
 
     with_reader["modelConfiguration"] = serde_json::json!("unpinned");
     assert!(

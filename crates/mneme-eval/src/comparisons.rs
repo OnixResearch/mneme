@@ -367,6 +367,20 @@ pub enum ExternalBenchmark {
     LongMemEval,
     #[serde(rename = "longmemeval-v2")]
     LongMemEvalV2,
+    #[serde(rename = "lmeb")]
+    Lmeb,
+}
+/// What an external run measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BenchmarkProtocol {
+    /// A reader answers from retrieved context; the reader is part of the run.
+    Answer,
+    /// Rankings are scored against labelled evidence; no reader takes part.
+    Retrieval,
+}
+fn answer_protocol() -> BenchmarkProtocol {
+    BenchmarkProtocol::Answer
 }
 /// A pinned external benchmark adapter declaration. It records data-use
 /// constraints; it never downloads a dataset or invokes a model by itself.
@@ -376,12 +390,17 @@ pub struct ExternalBenchmarkAdapter {
     pub format: String,
     pub version: u32,
     pub benchmark: ExternalBenchmark,
+    /// Declarations written before retrieval runs existed are answer runs.
+    #[serde(default = "answer_protocol")]
+    pub protocol: BenchmarkProtocol,
     pub dataset_revision: String,
     pub harness_revision: String,
     pub preprocessing: String,
     /// Reader identity, revision, instructions digest and context limit the
-    /// benchmark is run under. A result without it cannot be reproduced.
-    pub reader: crate::runmanifest::ReaderDescriptor,
+    /// benchmark is run under. An answer result without it cannot be
+    /// reproduced; a retrieval run has no reader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader: Option<crate::runmanifest::ReaderDescriptor>,
     pub data_use_constraints: Vec<String>,
     pub availability: crate::runmanifest::BackendAvailability,
 }
@@ -419,7 +438,16 @@ impl ExternalBenchmarkAdapter {
         {
             return Err("external benchmark data-use constraints are required".to_owned());
         }
-        self.reader.validate()?;
+        match (self.protocol, &self.reader) {
+            (BenchmarkProtocol::Answer, Some(reader)) => reader.validate()?,
+            (BenchmarkProtocol::Answer, None) => {
+                return Err("an answer-protocol adapter must pin its reader".to_owned());
+            }
+            (BenchmarkProtocol::Retrieval, Some(_)) => {
+                return Err("a retrieval-protocol adapter has no reader".to_owned());
+            }
+            (BenchmarkProtocol::Retrieval, None) => {}
+        }
         if let crate::runmanifest::BackendAvailability::Unavailable { reason }
         | crate::runmanifest::BackendAvailability::Unlicensed { reason } = &self.availability
             && reason.trim().is_empty()

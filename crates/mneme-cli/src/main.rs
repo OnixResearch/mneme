@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use clap::{Parser, Subcommand};
 
 mod agentcmd;
+mod benchmarkcmd;
 mod consolidatecmd;
 mod datalogcmd;
 mod documentcmd;
@@ -443,6 +444,56 @@ enum EvalCommand {
     },
     /// List registered evaluation suites.
     List,
+    /// Score recall on a public retrieval benchmark read from a local copy.
+    Benchmark {
+        #[command(subcommand)]
+        command: BenchmarkCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum BenchmarkCmd {
+    /// LongMemEval: rank every question's haystack and score the evidence.
+    Longmemeval {
+        /// LongMemEval JSON file (for example longmemeval_s_cleaned.json).
+        #[arg(long)]
+        data: std::path::PathBuf,
+        /// `session` or `turn`.
+        #[arg(long)]
+        granularity: String,
+        #[command(flatten)]
+        common: BenchmarkArgs,
+    },
+    /// LMEB: rank every query over its scene's candidates and score the labels.
+    Lmeb {
+        /// One task directory, for example Dialogue/LoCoMo.
+        #[arg(long)]
+        task_dir: std::path::PathBuf,
+        #[command(flatten)]
+        common: BenchmarkArgs,
+    },
+}
+
+#[derive(clap::Args)]
+pub(crate) struct BenchmarkArgs {
+    /// The dataset revision the local copy was taken from.
+    #[arg(long)]
+    pub(crate) dataset_revision: String,
+    /// Comma-separated retriever identifiers; all of them by default.
+    #[arg(long)]
+    pub(crate) retrievers: Option<String>,
+    /// Rank only the first this-many queries (the run is then incomplete).
+    #[arg(long)]
+    pub(crate) limit: Option<usize>,
+    /// Ranked identifiers kept per result; 0 keeps the whole ranking.
+    #[arg(long, default_value_t = 50)]
+    pub(crate) ranked_depth: usize,
+    /// Destination for the machine-readable report.
+    #[arg(long)]
+    pub(crate) report: std::path::PathBuf,
+    /// Report gaps but exit successfully.
+    #[arg(long)]
+    pub(crate) allow_incomplete: bool,
 }
 
 #[derive(Subcommand)]
@@ -771,6 +822,7 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             write_stdout(&format!("report: {}\n", report.display()))?;
             eval_exit(&outcome, allow_incomplete)
         }
+        EvalCommand::Benchmark { command } => benchmarkcmd::run(command),
     }
 }
 

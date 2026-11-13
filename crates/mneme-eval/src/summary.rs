@@ -380,7 +380,7 @@ impl Latency {
     }
 }
 
-fn nearest_rank(sorted: &[u64], percentile: usize) -> u64 {
+pub(crate) fn nearest_rank(sorted: &[u64], percentile: usize) -> u64 {
     let rank = (percentile * sorted.len()).div_ceil(100).max(1);
     sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
 }
