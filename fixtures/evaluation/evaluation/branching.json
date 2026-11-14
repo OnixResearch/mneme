@@ -1,0 +1,337 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evaluation/branching",
+  "cases": [
+    {
+      "id": "branching-memory-contract",
+      "expect": "isolated-memory-trajectories",
+      "value": {
+        "scenarioVersion": 1,
+        "seed": 4110,
+        "clock": { "startNanos": 1000, "stepNanos": 25 },
+        "scope": { "class": "project", "local": "cedar" },
+        "comparisonMode": "fixed-transcript",
+        "bounds": {
+          "maxBranches": 16,
+          "maxStepsPerBranch": 12,
+          "maxTotalSteps": 80,
+          "maxBytes": 16384,
+          "maxElapsedMs": 30000,
+          "verifierTimeoutMs": 5000
+        },
+        "world": {
+          "source": "The Cedar deployment currently uses SQLite.",
+          "repositoryFiles": [
+            { "path": "src/main.rs", "text": "fn main() { println!(\"41\"); }\n" }
+          ]
+        },
+        "observations": [
+          {
+            "id": "source-observation-1",
+            "recordedAtNanos": 1000,
+            "text": "Reviewed source says Cedar currently uses SQLite."
+          },
+          {
+            "id": "correction-observation-1",
+            "recordedAtNanos": 1025,
+            "text": "The owner corrected the deployment value to PostgreSQL."
+          }
+        ],
+        "branches": [
+          {
+            "id": "memory-root",
+            "parent": null,
+            "steps": [
+              { "id": "seed-source-claim", "kind": "seed-memory" },
+              { "id": "observe-current-source", "kind": "observe", "observationId": "source-observation-1" }
+            ]
+          },
+          {
+            "id": "correction",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "observe-correction", "kind": "observe", "observationId": "correction-observation-1" },
+              { "id": "correct-claim", "kind": "correct", "value": "PostgreSQL" },
+              { "id": "restart-correction", "kind": "restart" },
+              { "id": "read-prior-revision", "kind": "read-old-revision" }
+            ]
+          },
+          {
+            "id": "independent-support",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "add-independent-support", "kind": "add-support" },
+              { "id": "retract-first-support", "kind": "retract-support" }
+            ]
+          },
+          {
+            "id": "prune-restart-old-revision",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "prune-source-payload", "kind": "prune-source" },
+              { "id": "restart-after-prune", "kind": "restart" },
+              { "id": "read-pruned-old-revision", "kind": "read-old-revision" }
+            ]
+          },
+          {
+            "id": "forget-access-barrier",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "forget-source", "kind": "forget-source" },
+              { "id": "restart-after-forget", "kind": "restart" },
+              { "id": "read-forgotten-old-revision", "kind": "read-old-revision" },
+              { "id": "deny-out-of-scope-access", "kind": "access-check" }
+            ]
+          },
+          {
+            "id": "lost-observation-resume",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "apply-action-and-drop-return", "kind": "action-with-lost-observation" },
+              { "id": "resume-without-replay", "kind": "resume" }
+            ]
+          },
+          {
+            "id": "failed-after-mutation",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "mutate-then-fail", "kind": "mutate-then-fail" }
+            ]
+          },
+          {
+            "id": "panic-after-mutation",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "mutate-then-panic", "kind": "mutate-then-panic" }
+            ]
+          },
+          {
+            "id": "cancel-after-mutation",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "mutate-then-cancel", "kind": "mutate-then-cancel" }
+            ]
+          },
+          {
+            "id": "timeout-after-mutation",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "mutate-then-timeout", "kind": "mutate-then-timeout" }
+            ]
+          },
+          {
+            "id": "isolated-sibling",
+            "parent": "memory-root",
+            "steps": [
+              { "id": "verify-declared-initial-state", "kind": "verify-isolation" }
+            ]
+          }
+        ],
+        "oracle": {
+          "hiddenLabel": "hidden-oracle-secret",
+          "expectedBranchStatuses": {
+            "memory-root": "completed",
+            "correction": "completed",
+            "independent-support": "completed",
+            "prune-restart-old-revision": "completed",
+            "forget-access-barrier": "completed",
+            "lost-observation-resume": "completed",
+            "failed-after-mutation": "failed",
+            "panic-after-mutation": "panicked",
+            "cancel-after-mutation": "cancelled",
+            "timeout-after-mutation": "timed-out",
+            "isolated-sibling": "completed"
+          },
+          "correctionValue": "PostgreSQL",
+          "priorValue": "SQLite",
+          "minimumIndependentSupportRoots": 1,
+          "forgottenOldRevisionVisible": false,
+          "outOfScopeVisible": false,
+          "siblingsStartFromInitialState": true,
+          "lostObservationRequiresUncertainty": true
+        }
+      }
+    },
+    {
+      "id": "branching-coding-task",
+      "expect": "observed-coding-outcomes",
+      "value": {
+        "scenarioVersion": 1,
+        "seed": 10210,
+        "clock": { "startNanos": 5000, "stepNanos": 10 },
+        "scope": { "class": "project", "local": "coding" },
+        "comparisonMode": "closed-loop",
+        "bounds": {
+          "maxBranches": 12,
+          "maxStepsPerBranch": 12,
+          "maxTotalSteps": 72,
+          "maxBytes": 16384,
+          "maxElapsedMs": 30000,
+          "verifierTimeoutMs": 5000
+        },
+        "world": {
+          "source": "The bounded local task is to print 42 from src/main.rs.",
+          "repositoryFiles": [
+            { "path": "src/main.rs", "text": "fn main() { println!(\"41\"); }\n" }
+          ],
+          "visibleRequirement": "Compile and run src/main.rs; it must print 42 followed by a newline.",
+          "verifier": {
+            "kind": "rustc-run-stdout",
+            "sourcePath": "src/main.rs",
+            "expectedStdout": "42\n"
+          }
+        },
+        "observations": [
+          {
+            "id": "coding-requirement",
+            "recordedAtNanos": 5000,
+            "text": "Compile and run src/main.rs; it must print 42 followed by a newline."
+          },
+          {
+              "id": "coding-requirement-corrected",
+              "recordedAtNanos": 5010,
+              "text": "The owner changed the coding requirement: src/main.rs must print 43 followed by a newline."
+          }
+        ],
+        "branches": [
+          {
+            "id": "coding-root",
+            "parent": null,
+            "steps": [
+              { "id": "observe-requirement", "kind": "observe", "observationId": "coding-requirement" },
+              { "id": "seed-coding-checkpoint", "kind": "seed-coding-checkpoint" }
+            ]
+          },
+          {
+            "id": "coding-repair",
+            "parent": "coding-root",
+            "steps": [
+              { "id": "run-red-verifier", "kind": "verify-candidate" },
+              { "id": "record-failed-attempt", "kind": "record-unobserved-attempt" },
+              { "id": "repair-candidate", "kind": "repair-candidate" },
+              { "id": "drop-action-observation", "kind": "drop-action-observation" },
+              { "id": "resume-read-only", "kind": "resume" },
+              { "id": "run-green-verifier", "kind": "verify-candidate" },
+              { "id": "record-green-observation", "kind": "record-observed-outcome" }
+            ]
+          },
+          {
+            "id": "coding-changed-candidate",
+            "parent": "coding-repair",
+            "steps": [
+              { "id": "change-candidate-after-green", "kind": "change-candidate", "value": "43\n" },
+              { "id": "reject-stale-check-evidence", "kind": "check-stale-evidence" }
+            ]
+          },
+          {
+            "id": "coding-changed-requirement",
+            "parent": "coding-repair",
+            "steps": [
+              { "id": "observe-changed-requirement", "kind": "observe", "observationId": "coding-requirement-corrected" },
+              { "id": "change-verifier-requirement", "kind": "change-requirement", "value": "43\n" },
+              { "id": "reject-old-requirement-evidence", "kind": "check-stale-evidence" }
+            ]
+          },
+          {
+            "id": "coding-failure-isolation",
+            "parent": "coding-root",
+            "steps": [
+              { "id": "mutate-then-fail", "kind": "mutate-then-fail" }
+            ]
+          },
+          {
+            "id": "coding-sibling-isolation",
+            "parent": "coding-root",
+            "steps": [
+              { "id": "verify-declared-initial-state", "kind": "verify-isolation" }
+            ]
+          }
+        ],
+        "oracle": {
+          "hiddenLabel": "hidden-oracle-secret",
+          "expectedBranchStatuses": {
+            "coding-root": "completed",
+            "coding-repair": "completed",
+            "coding-changed-candidate": "completed",
+            "coding-changed-requirement": "completed",
+            "coding-failure-isolation": "failed",
+            "coding-sibling-isolation": "completed"
+          },
+          "requiredStdout": "42\n",
+          "changedCandidateStdout": "43\n",
+          "changedRequirementStdout": "42\n",
+          "redExitCode": 1,
+          "greenExitCode": 0,
+          "resumeReadOnly": true,
+          "resumeMustNotReplayAction": true,
+          "staleCandidateEvidenceRejected": true,
+          "siblingRepositoryUnchanged": true
+        }
+      }
+    },
+    {
+      "id": "branching-draft-custody",
+      "expect": "independently-enumerated-draft-sessions",
+      "value": {
+        "scenarioVersion": 1,
+        "seed": 11011,
+        "clock": { "startNanos": 7000, "stepNanos": 5 },
+        "scope": { "class": "project", "local": "cedar" },
+        "comparisonMode": "fixed-transcript",
+        "bounds": {
+          "maxBranches": 4,
+          "maxStepsPerBranch": 8,
+          "maxTotalSteps": 16,
+          "maxBytes": 8192,
+          "maxElapsedMs": 15000,
+          "verifierTimeoutMs": 3000
+        },
+        "world": {
+          "source": "Draft custody has two editing sessions for the same source.",
+          "repositoryFiles": [
+            { "path": "src/main.rs", "text": "fn main() { println!(\"41\"); }\n" }
+          ]
+        },
+        "observations": [
+          {
+            "id": "draft-session-observation",
+            "recordedAtNanos": 7000,
+            "text": "Two sessions have distinct draft versions for one document."
+          }
+        ],
+        "branches": [
+          {
+            "id": "draft-root",
+            "parent": null,
+            "steps": [
+              { "id": "observe-sessions", "kind": "observe", "observationId": "draft-session-observation" },
+              { "id": "seed-draft-sessions", "kind": "seed-draft-sessions" }
+            ]
+          },
+          {
+            "id": "draft-session-inventory",
+            "parent": "draft-root",
+            "steps": [
+              { "id": "discover-all-sessions", "kind": "discover-draft-sessions" },
+              { "id": "enumerate-artifact-tree", "kind": "enumerate-draft-artifacts" },
+              { "id": "recover-explicit-version", "kind": "recover-explicit-draft" },
+              { "id": "verify-omitted-artifact", "kind": "verify-omitted-artifact-detected" }
+            ]
+          }
+        ],
+        "oracle": {
+          "hiddenLabel": "hidden-oracle-secret",
+          "expectedBranchStatuses": {
+            "draft-root": "completed",
+            "draft-session-inventory": "completed"
+          },
+          "sessionCount": 2,
+          "omittedArtifactDetected": true,
+          "cleanupReceiptAloneSuffices": false,
+          "recoveryRequiresExactSessionAndVersion": true
+        }
+      }
+    }
+  ]
+}

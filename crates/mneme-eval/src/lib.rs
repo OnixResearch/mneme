@@ -16,6 +16,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod benchmark;
+pub mod branching;
 pub mod cases;
 pub mod comparisons;
 pub mod execution;

@@ -102,8 +102,32 @@ pub struct ReaderDescriptor {
     pub identity: String,
     pub source_revision: String,
     pub instructions_digest: String,
+    /// Exact configured model-worker identity for model-backed readers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_configuration_digest: Option<String>,
     pub context_budget_bytes: usize,
     pub temperature: String,
+}
+
+/// Which ingestion/evaluation path produced one executed run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunKind {
+    /// The established executed-history harness writes fixture-authored claims.
+    #[default]
+    AuthoredIngestion,
+    /// An experiment invokes a bounded reader/extractor adapter on visible inputs.
+    ModelExperiment,
+}
+
+impl RunKind {
+    /// Stable report identity.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RunKind::AuthoredIngestion => "authored-ingestion",
+            RunKind::ModelExperiment => "model-experiment",
+        }
+    }
 }
 
 impl ReaderDescriptor {
@@ -117,6 +141,11 @@ impl ReaderDescriptor {
             return Err(
                 "reader identity, revision, and instructions digest are required".to_owned(),
             );
+        }
+        if let Some(digest) = &self.model_configuration_digest
+            && !is_sha256_digest(digest)
+        {
+            return Err("reader model configuration digest must be canonical SHA-256".to_owned());
         }
         if self.context_budget_bytes == 0 {
             return Err("reader context budget must be positive".to_owned());
@@ -134,6 +163,9 @@ pub struct RunManifest {
     pub format: String,
     pub version: u32,
     pub run_id: String,
+    /// Separates fixture-authored ingestion from executed model experiments.
+    #[serde(default)]
+    pub run_kind: RunKind,
     pub fixture_manifest_digest: String,
     pub backend: BackendAdapterDescriptor,
     pub reader: ReaderDescriptor,
@@ -218,12 +250,14 @@ mod tests {
             format: RUN_MANIFEST_FORMAT.to_owned(),
             version: RUN_SCHEMA_VERSION,
             run_id: "run-1".to_owned(),
+            run_kind: RunKind::AuthoredIngestion,
             fixture_manifest_digest: format!("sha256:{}", "ab".repeat(32)),
             backend: adapter(availability),
             reader: ReaderDescriptor {
                 identity: "reader".to_owned(),
                 source_revision: "reader-rev".to_owned(),
                 instructions_digest: "sha256:instructions".to_owned(),
+                model_configuration_digest: None,
                 context_budget_bytes: 4096,
                 temperature: "0".to_owned(),
             },

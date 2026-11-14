@@ -3,8 +3,10 @@
 // intentional suite module layout
 
 pub mod api;
+pub mod authimport;
 pub mod auxiliary;
 pub mod baselines;
+pub mod branching;
 pub mod consolidation;
 pub mod continuation;
 pub mod datalog;
@@ -12,11 +14,13 @@ pub mod documents;
 pub mod evaluation;
 pub mod evidence;
 pub mod images;
+pub mod modelconsolidation;
 pub mod prolog;
 pub mod ranking;
 pub mod recall;
 pub mod reporting;
 pub mod retention;
+pub mod semanticrecall;
 pub mod typedrecords;
 pub mod ui;
 pub mod workspace;
@@ -45,6 +49,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("evidence/time", evidence::time),
     ("evidence/support", evidence::support),
     ("evidence/explanation", evidence::explanation),
+    ("authenticated-import/transactions", authimport::execute),
     ("retention/pruning", retention::pruning),
     ("retention/retraction", retention::retraction),
     ("retention/forget", retention::forget),
@@ -58,11 +63,17 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("consolidation/summary", consolidation::summary),
     ("consolidation/promotion", consolidation::promotion),
     ("consolidation/invalidation", consolidation::invalidation),
+    (
+        "consolidation/model-extraction",
+        modelconsolidation::bounded_model_extraction,
+    ),
     ("prolog/bounds", prolog::bounds),
     ("prolog/cancellation", prolog::cancellation),
     ("prolog/proposals", prolog::proposals),
+    ("prolog/modes", prolog::modes),
     ("evaluation/harness", evaluation::harness),
     ("evaluation/continuation", continuation::execute),
+    ("evaluation/branching", branching::execute),
     ("evaluation/baselines", baselines::baselines),
     ("evaluation/reporting", reporting::render),
     ("datalog/rules", datalog::rules),
@@ -74,11 +85,14 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("recall/scope", recall::scope_suite),
     ("recall/ranking", ranking::relevance),
     ("recall/auxiliary", auxiliary::recall),
+    (semanticrecall::SUITE_ID, semanticrecall::EXECUTOR),
     ("api/cli", api::cli),
     ("api/mcp", api::mcp),
+    ("api/typed-tools", api::typed_tools),
     ("api/errors", api::errors),
     ("ui/snapshot", ui::snapshot),
     ("ui/edit", ui::edit),
+    ("ui/draft-custody", ui::draft_custody),
     ("ui/evidence", ui::evidence),
     ("ui/render", ui::render),
     ("ui/notes", ui::notes),

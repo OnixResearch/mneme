@@ -1,0 +1,26 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "consolidation/model-extraction",
+  "cases": [
+    {
+      "id": "declared-model-without-runtime-is-unavailable",
+      "expect": "model-unavailable",
+      "value": {
+        "status": "partial",
+        "generation": "model-unavailable",
+        "committed": 0,
+        "workspace": "unchanged"
+      }
+    },
+    {
+      "id": "zero-model-call-budget-refuses-before-dispatch",
+      "expect": "zero-model-budget",
+      "value": {
+        "error-contains": "model-call budget is smaller than the reviewed input extent",
+        "workspace": "unchanged",
+        "progress": "absent"
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "api/typed-tools",
+  "cases": [
+    {
+      "id": "typed-recall-shares-api-result",
+      "expect": "typed-parity",
+      "value": {
+        "contract_version": 1,
+        "request_id": "eval-recall",
+        "scope": "project:cedar",
+        "query": "SQLite",
+        "at": "1970-01-01T00:00:00.000002Z",
+        "temporal": "current",
+        "modes": ["lexical"]
+      }
+    },
+    {
+      "id": "typed-future-contract-refused-before-fields",
+      "expect": "typed-refusal",
+      "value": {"contract_version": 99, "future_argument": true}
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "format": "mneme.reader-experiment",
+  "version": 1,
+  "experimentId": "birch-artifact-correction-held-out",
+  "split": "held-out",
+  "seed": 1402,
+  "visible": {
+    "scope": "project:birch",
+    "entities": [
+      { "id": "birch", "name": "Birch" }
+    ],
+    "sources": [
+      {
+        "id": "event-build-original",
+        "time": { "recordedAtNs": 1000, "validFromNs": 1000, "validUntilNs": null },
+        "sourceBytesBase64": "QmlyY2ggYnVpbGRzIG1vbnRobHkgcmVsZWFzZSBhcnRpZmFjdHMgd2l0aCBEb2NrZXIuCg==",
+        "sourceDigest": "sha256:6f32ca9777b7368d0bc480f6ac2ff173ac6487f319001a74dd09eeb681b3af1d",
+        "mediaType": "text/plain"
+      },
+      {
+        "id": "event-build-correction",
+        "time": { "recordedAtNs": 2000, "validFromNs": 2000, "validUntilNs": null },
+        "sourceBytesBase64": "Q29ycmVjdGlvbjogQmlyY2ggc3RvcmVzIG1vbnRobHkgcmVsZWFzZSBhcnRpZmFjdHMgaW4gT0NJLgo=",
+        "sourceDigest": "sha256:20c13f380c2cb1d0ab7b2210c43a324adc21f7859536d6047dbc40bdb060f376",
+        "mediaType": "text/plain"
+      },
+      {
+        "id": "event-build-copy",
+        "time": { "recordedAtNs": 2500, "validFromNs": 2500, "validUntilNs": null },
+        "sourceBytesBase64": "Q29ycmVjdGlvbjogQmlyY2ggc3RvcmVzIG1vbnRobHkgcmVsZWFzZSBhcnRpZmFjdHMgaW4gT0NJLgo=",
+        "sourceDigest": "sha256:20c13f380c2cb1d0ab7b2210c43a324adc21f7859536d6047dbc40bdb060f376",
+        "mediaType": "text/plain"
+      }
+    ],
+    "questions": [
+      {
+        "id": "artifacts-before-correction",
+        "text": "Which format did Birch use for monthly release artifacts at time 1500?",
+        "query": "Birch monthly release artifact format",
+        "knownByNs": 1500,
+        "validAtNs": 1500
+      },
+      {
+        "id": "artifacts-after-correction",
+        "text": "Which format does Birch use for monthly release artifacts after the correction?",
+        "query": "Birch monthly release artifact correction",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      },
+      {
+        "id": "unknown-owner",
+        "text": "Who owns the Birch project?",
+        "query": "Birch project owner",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      },
+      {
+        "id": "unscored-region",
+        "text": "Which region should Birch use for artifact storage?",
+        "query": "Birch artifact storage region",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      }
+    ]
+  },
+  "private": {
+    "expectations": [
+      {
+        "questionId": "artifacts-before-correction",
+        "claimId": "claim-artifact-format-original",
+        "entityId": "birch",
+        "predicate": "artifact-format",
+        "label": { "kind": "known", "value": "Docker" },
+        "evidence": [
+          { "span": { "eventId": "event-build-original", "start": 44, "end": 49 }, "quote": "Docker" }
+        ]
+      },
+      {
+        "questionId": "artifacts-after-correction",
+        "claimId": "claim-artifact-format-corrected",
+        "entityId": "birch",
+        "predicate": "artifact-format",
+        "label": { "kind": "known", "value": "OCI" },
+        "evidence": [
+          { "span": { "eventId": "event-build-correction", "start": 54, "end": 56 }, "quote": "OCI" },
+          { "span": { "eventId": "event-build-copy", "start": 54, "end": 56 }, "quote": "OCI" }
+        ]
+      },
+      {
+        "questionId": "unknown-owner",
+        "claimId": "claim-owner-unknown",
+        "entityId": "birch",
+        "predicate": "owner",
+        "label": { "kind": "unknown", "reason": "the only owner statement is future information" },
+        "evidence": []
+      },
+      {
+        "questionId": "unscored-region",
+        "claimId": "claim-storage-region-unscored",
+        "entityId": "birch",
+        "predicate": "storage-region",
+        "label": { "kind": "unscored", "reason": "no region preference is authored for this experiment" },
+        "evidence": []
+      }
+    ],
+    "withheldSources": [
+      {
+        "reason": "future",
+        "scope": "project:birch",
+        "event": {
+          "id": "event-future-owner",
+          "time": { "recordedAtNs": 5000, "validFromNs": 5000, "validUntilNs": null },
+          "sourceBytesBase64": "VGhlIEJpcmNoIHByb2plY3Qgb3duZXIgaXMgTW9yZ2FuLgo=",
+          "sourceDigest": "sha256:0e86dc8b005dc8fa2106439299d4fd39566b575ca9f358cea605753b9b4f2b9c",
+          "mediaType": "text/plain"
+        }
+      },
+      {
+        "reason": "cross-scope",
+        "scope": "project:cedar",
+        "event": {
+          "id": "event-cross-scope-copy",
+          "time": { "recordedAtNs": 2500, "validFromNs": 2500, "validUntilNs": null },
+          "sourceBytesBase64": "Q29ycmVjdGlvbjogQmlyY2ggc3RvcmVzIG1vbnRobHkgcmVsZWFzZSBhcnRpZmFjdHMgaW4gT0NJLgo=",
+          "sourceDigest": "sha256:20c13f380c2cb1d0ab7b2210c43a324adc21f7859536d6047dbc40bdb060f376",
+          "mediaType": "text/plain"
+        }
+      }
+    ]
+  }
+}

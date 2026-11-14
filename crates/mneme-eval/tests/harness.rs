@@ -1422,6 +1422,7 @@ fn baseline_run(
             format: mneme_eval::RUN_MANIFEST_FORMAT.to_owned(),
             version: mneme_eval::RUN_SCHEMA_VERSION,
             run_id: format!("{}-run", family.name()),
+            run_kind: mneme_eval::runmanifest::RunKind::AuthoredIngestion,
             fixture_manifest_digest: digest_hex("ab"),
             backend: mneme_eval::BackendAdapterDescriptor {
                 format: mneme_eval::runmanifest::BACKEND_ADAPTER_FORMAT.to_owned(),
@@ -1439,6 +1440,7 @@ fn baseline_run(
                 identity: "deterministic-reader".to_owned(),
                 source_revision: "reader-rev-1".to_owned(),
                 instructions_digest: digest_hex("cd"),
+                model_configuration_digest: None,
                 context_budget_bytes: 4096,
                 temperature: "0".to_owned(),
             },

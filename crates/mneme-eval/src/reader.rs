@@ -1,10 +1,9 @@
-//! The deterministic reader the executed evaluation runs.
+//! The known-pattern contract reader used by authored-ingestion evaluation.
 //!
-//! The reader is the only reading component in the harness. It receives one
-//! question and the retrieved context with its attribution; it never receives
-//! an expected label, a value, or a citation. Its rules are fixed here so the
-//! same answer can be replayed against oracle evidence and reproduced by
-//! anyone reading these bytes:
+//! This is intentionally not an extraction-quality reader: it receives the
+//! expected pattern as part of its contract and checks whether retrieval
+//! supplied that pattern. Model experiments use [`experiment`] and receive a
+//! visible question with context but no expected label or answer.
 //!
 //! 1. Take the best-ranked claim candidate whose subject is the asked entity,
 //!    whose predicate is the asked predicate, whose lifecycle is `accepted`,
@@ -19,16 +18,20 @@
 //! Each rule is deterministic: the only ordering used is the order recall
 //! returned, and the only comparison is an exact byte substring.
 
-/// Stable identity written into every run manifest.
-pub const IDENTITY: &str = "mneme-exact-pattern-reader";
+/// Stable identity written into every authored-ingestion run manifest.
+pub const IDENTITY: &str = "mneme-known-pattern-contract";
 /// Reader rule revision. Bump it whenever a rule above changes.
 pub const REVISION: &str = "1";
-/// The rules above, digested into every run manifest as the instructions.
+/// The rules above, digested into every authored-ingestion manifest.
 pub const INSTRUCTIONS: &str = "answer rule 1: best-ranked accepted affirm claim about the asked \
 subject and predicate whose text contains the question's exact pattern; cite its first \
 attributed evidence span. answer rule 2: otherwise the best-ranked source excerpt whose exact \
 text contains the pattern; cite the pattern span inside it. answer rule 3: otherwise unknown, \
-with no value and no citation. The reader is given no expected label.";
+with no value and no citation. This known-pattern contract receives the fixture-authored \
+expected pattern; it is not a reader-quality experiment.";
+
+/// Bounded model-backed reader and source-only extractor experiments.
+pub mod experiment;
 
 /// Where one context item came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +92,7 @@ pub fn descriptor(context_budget_bytes: usize) -> crate::runmanifest::ReaderDesc
             "sha256:{}",
             mneme_core::ContentDigest::of_source_bytes(INSTRUCTIONS.as_bytes()).to_hex()
         ),
+        model_configuration_digest: None,
         context_budget_bytes,
         temperature: "0".to_owned(),
     }

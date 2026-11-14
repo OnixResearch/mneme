@@ -42,6 +42,7 @@ pub struct Limits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
+    NoMemory,
     Lexical,
     Vector,
     LexicalStructured,
@@ -51,6 +52,7 @@ impl Mode {
     /// Fixture name, baseline label and report name.
     pub const fn name(self) -> &'static str {
         match self {
+            Mode::NoMemory => "no-memory",
             Mode::Lexical => "lexical",
             Mode::Vector => "vector",
             Mode::LexicalStructured => "lexical-structured",
@@ -60,6 +62,7 @@ impl Mode {
     /// The baseline family this mode evidences.
     pub const fn family(self) -> crate::comparisons::BaselineFamily {
         match self {
+            Mode::NoMemory => crate::comparisons::BaselineFamily::NoMemory,
             Mode::Lexical => crate::comparisons::BaselineFamily::LexicalRawEpisode,
             Mode::Vector => crate::comparisons::BaselineFamily::Vector,
             Mode::LexicalStructured => crate::comparisons::BaselineFamily::StructuredPlusSearch,
@@ -69,6 +72,7 @@ impl Mode {
     /// The recall modes the request asks production recall for.
     fn recall_modes(self) -> std::collections::BTreeSet<mneme_recall::Mode> {
         match self {
+            Mode::NoMemory => std::collections::BTreeSet::new(),
             Mode::Lexical => std::collections::BTreeSet::from([mneme_recall::Mode::Lexical]),
             Mode::Vector => std::collections::BTreeSet::from([mneme_recall::Mode::Vector]),
             Mode::LexicalStructured => std::collections::BTreeSet::from([
@@ -81,6 +85,7 @@ impl Mode {
     /// The recall mode reports this mode set must observe.
     fn recall_names(self) -> Vec<&'static str> {
         match self {
+            Mode::NoMemory => Vec::new(),
             Mode::Lexical => vec!["lexical"],
             Mode::Vector => vec!["vector"],
             Mode::LexicalStructured => vec!["lexical", "structured"],
@@ -229,6 +234,8 @@ pub struct Run {
     pub commit_scope: String,
     /// `sha256:` of the exact history file bytes.
     pub history_digest: String,
+    /// Digest of the adapter-visible task input, excluding private labels.
+    pub task_input_digest: String,
     /// `sha256:` of the fixture manifest the history belongs to.
     pub fixture_digest: String,
     /// `sha256:` over the history's ordered event identities and digests.
@@ -294,7 +301,7 @@ impl Run {
                 family: mode.mode.family(),
                 ablation: None,
                 manifest: mode.manifest.clone(),
-                task_input_digest: self.history_digest.clone(),
+                task_input_digest: self.task_input_digest.clone(),
                 authorized_corpus_digest: self.corpus_digest.clone(),
                 context_builder: CONTEXT_BUILDER.to_owned(),
                 tokenizer: TOKENIZER.to_owned(),
@@ -319,6 +326,9 @@ pub struct RunSpec<'a> {
     pub scope: Option<&'a str>,
     pub modes: &'a [Mode],
     pub limits: Limits,
+    /// Development and held-out runs form separate comparison conditions.
+    pub split: &'a str,
+    pub seed: u64,
 }
 
 /// One `evaluation/harness` executed case.
@@ -329,6 +339,10 @@ pub struct HarnessSpec {
     pub scope: Option<String>,
     pub modes: Vec<Mode>,
     pub limits: Limits,
+    #[serde(default = "default_split")]
+    pub split: String,
+    #[serde(default)]
+    pub seed: u64,
     pub expectation: HarnessExpectation,
 }
 
@@ -340,6 +354,8 @@ impl HarnessSpec {
             scope: self.scope.as_deref(),
             modes: &self.modes,
             limits: self.limits,
+            split: &self.split,
+            seed: self.seed,
         }
     }
 }
@@ -374,6 +390,10 @@ pub struct BaselineSpec {
     pub scope: Option<String>,
     pub modes: Vec<Mode>,
     pub limits: Limits,
+    #[serde(default = "default_split")]
+    pub split: String,
+    #[serde(default)]
+    pub seed: u64,
     pub expected: Vec<crate::comparisons::BaselineFamily>,
     pub expectation: BaselineExpectation,
 }
@@ -386,6 +406,8 @@ impl BaselineSpec {
             scope: self.scope.as_deref(),
             modes: &self.modes,
             limits: self.limits,
+            split: &self.split,
+            seed: self.seed,
         }
     }
 }
@@ -411,13 +433,13 @@ pub struct BaselineExpectation {
 }
 
 /// One source revision the runner committed for one history event.
-struct SourceEntry {
-    event_id: String,
-    bytes: Vec<u8>,
+pub(crate) struct SourceEntry {
+    pub(crate) event_id: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// Committed source revisions by record and revision identity.
-type SourceMap =
+pub(crate) type SourceMap =
     std::collections::BTreeMap<(mneme_core::RecordId, mneme_core::RevisionId), SourceEntry>;
 
 /// The scratch workspace and the identities one executed run needs.
@@ -504,6 +526,8 @@ struct ManifestInputs<'a> {
     history_id: &'a str,
     history_digest: &'a str,
     fixture_digest: &'a str,
+    split: &'a str,
+    seed: u64,
     mode: Mode,
     limits: Limits,
     question_count: usize,
@@ -547,6 +571,7 @@ pub fn run(root: &std::path::Path, spec: &RunSpec<'_>) -> Result<Run, String> {
     let identity = RunIdentity {
         history_id: history.history_id.clone(),
         history_digest: digest_text(&file_bytes),
+        task_input_digest: known_pattern_task_digest(&history)?,
         fixture_digest: fixture_manifest_digest(root)?,
         corpus_digest: corpus_digest(&history),
         revision: revision.to_hex(),
@@ -565,6 +590,7 @@ pub fn run(root: &std::path::Path, spec: &RunSpec<'_>) -> Result<Run, String> {
         scope: request_scope.to_string(),
         commit_scope: commit_scope.to_string(),
         history_digest: identity.history_digest,
+        task_input_digest: identity.task_input_digest,
         fixture_digest: identity.fixture_digest,
         corpus_digest: identity.corpus_digest,
         revision: identity.revision,
@@ -588,6 +614,7 @@ pub fn run(root: &std::path::Path, spec: &RunSpec<'_>) -> Result<Run, String> {
 struct RunIdentity {
     history_id: String,
     history_digest: String,
+    task_input_digest: String,
     fixture_digest: String,
     corpus_digest: String,
     revision: String,
@@ -609,6 +636,8 @@ fn run_modes(
             history_id: &identity.history_id,
             history_digest: &identity.history_digest,
             fixture_digest: &identity.fixture_digest,
+            split: spec.split,
+            seed: spec.seed,
             mode: *mode,
             limits: spec.limits,
             question_count: context.history.questions.len(),
@@ -659,10 +688,18 @@ fn question_record(
     question: &crate::receipts::HistoryQuestion,
 ) -> Result<QuestionMeasurement, String> {
     let subject = session.subject(&question.subject)?;
-    let request = session.request(mode, question);
-    let response = session.serve(request)?;
-    check_response(&response, mode, session.revision)?;
-    let items = context_items(&response, &session.sources);
+    let response = if mode == Mode::NoMemory {
+        None
+    } else {
+        let request = session.request(mode, question);
+        let response = session.serve(request)?;
+        check_response(&response, mode, session.revision)?;
+        Some(response)
+    };
+    let items = response
+        .as_ref()
+        .map(|response| context_items(response, &session.sources))
+        .unwrap_or_default();
     let asked = crate::reader::Question {
         claim_id: &question.claim_id,
         subject,
@@ -678,7 +715,7 @@ fn question_record(
         &ScoreInputs {
             question,
             subject,
-            response: &response,
+            response: response.as_ref(),
             answer: &answer,
         },
         budget,
@@ -686,7 +723,10 @@ fn question_record(
     let citations = answer.citations.len();
     let is_cited_exactly = citations_inside(context.event_bytes, &answer);
     let answer_value = answer.value;
-    let candidate_context = candidate_lines(&response, &session.committed_scope);
+    let candidate_context = response
+        .as_ref()
+        .map(|response| candidate_lines(response, &session.committed_scope))
+        .unwrap_or_default();
     let label = question_label(context.history, question)?;
     let is_scored = !matches!(label, crate::receipts::ExpectedLabel::Unscored { .. });
     let record = QuestionRecord {
@@ -703,14 +743,16 @@ fn question_record(
         retrieval: evaluation.retrieval.stage,
         reading: evaluation.reading.stage,
         oracle: evaluation.oracle_reading.stage,
-        context_bytes: response.budget.text_bytes_used,
+        context_bytes: response
+            .as_ref()
+            .map_or(0, |response| response.budget.text_bytes_used),
         citations,
         citations_inside_sources: is_cited_exactly,
         context: candidate_context,
     };
     Ok(QuestionMeasurement {
         record,
-        index_versions: mode_versions(&response),
+        index_versions: response.as_ref().map_or_else(Vec::new, mode_versions),
     })
 }
 
@@ -718,7 +760,7 @@ fn question_record(
 struct ScoreInputs<'a> {
     question: &'a crate::receipts::HistoryQuestion,
     subject: mneme_core::RecordId,
-    response: &'a mneme_recall::Response,
+    response: Option<&'a mneme_recall::Response>,
     answer: &'a crate::interpretation::ReaderAnswer,
 }
 
@@ -741,7 +783,9 @@ fn measured_question(
                 question.id
             )
         })?;
-    let retrieval = retrieval_citations(question, inputs.subject, inputs.response, sources);
+    let retrieval = inputs.response.map_or_else(Vec::new, |response| {
+        retrieval_citations(question, inputs.subject, response, sources)
+    });
     let narrowed = narrow_history(context.history, &question.claim_id);
     let ingestion = ingestion_record(&narrowed, context.event_bytes)?;
     crate::interpretation::evaluate_measured(
@@ -975,7 +1019,7 @@ fn claim_bundle(predicate: &str) -> mneme_datalog::RuleBundle {
     })
 }
 
-fn context_items<'a>(
+pub(crate) fn context_items<'a>(
     response: &'a mneme_recall::Response,
     sources: &'a SourceMap,
 ) -> Vec<crate::reader::ContextItem<'a>> {
@@ -1284,6 +1328,7 @@ fn build_manifest(inputs: &ManifestInputs<'_>) -> crate::runmanifest::RunManifes
         format: crate::runmanifest::RUN_MANIFEST_FORMAT.to_owned(),
         version: crate::runmanifest::RUN_SCHEMA_VERSION,
         run_id: manifest_run_id(inputs.history_id, inputs.mode, inputs.revision),
+        run_kind: crate::runmanifest::RunKind::AuthoredIngestion,
         fixture_manifest_digest: inputs.fixture_digest.to_owned(),
         backend: crate::runmanifest::BackendAdapterDescriptor {
             format: crate::runmanifest::BACKEND_ADAPTER_FORMAT.to_owned(),
@@ -1298,8 +1343,8 @@ fn build_manifest(inputs: &ManifestInputs<'_>) -> crate::runmanifest::RunManifes
             max_time_ms: time_budget,
         },
         reader: crate::reader::descriptor(context_budget),
-        split: "held-out".to_owned(),
-        seed: 0,
+        split: inputs.split.to_owned(),
+        seed: inputs.seed,
         max_time_ms: time_budget,
         notes: Some(format!(
             "workspace revision {}; eligibility generation {}; history {}; per-question limits: \
@@ -1317,6 +1362,10 @@ fn build_manifest(inputs: &ManifestInputs<'_>) -> crate::runmanifest::RunManifes
 
 fn manifest_run_id(history_id: &str, mode: Mode, revision: &str) -> String {
     format!("{history_id}:{}:{revision}", mode.name())
+}
+
+fn default_split() -> String {
+    "held-out".to_owned()
 }
 
 /// The per-question attribution rows one executed case states in the report.
@@ -1415,6 +1464,31 @@ fn digest_text(bytes: &[u8]) -> String {
     )
 }
 
+/// Hash only fields available to the known-pattern adapter, never private
+/// expected claims or their labels.
+fn known_pattern_task_digest(
+    history: &crate::receipts::SyntheticHistory,
+) -> Result<String, String> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VisibleInput<'a> {
+        history_id: &'a str,
+        scope: &'a str,
+        events: &'a [crate::receipts::HistoryEvent],
+        questions: &'a [crate::receipts::HistoryQuestion],
+    }
+
+    let visible = VisibleInput {
+        history_id: &history.history_id,
+        scope: &history.scope,
+        events: &history.events,
+        questions: &history.questions,
+    };
+    serde_json::to_vec(&visible)
+        .map(|bytes| digest_text(&bytes))
+        .map_err(|error| format!("cannot encode visible task input: {error}"))
+}
+
 /// `sha256:` of the fixture manifest that lists the executed fixtures.
 fn fixture_manifest_digest(root: &std::path::Path) -> Result<String, String> {
     let path = root.join("manifest.json");
@@ -1438,7 +1512,7 @@ fn evaluation_instant() -> mneme_core::Timestamp {
     mneme_core::Timestamp::from_nanos(10_000)
 }
 
-fn workspace_config() -> mneme_store::WorkspaceConfig {
+pub(crate) fn workspace_config() -> mneme_store::WorkspaceConfig {
     mneme_store::WorkspaceConfig::new(
         Box::new(mneme_store::FixedClock::new(
             mneme_core::Timestamp::from_nanos(1_000),
@@ -1513,7 +1587,7 @@ fn commit_subjects(
     commit(workspace, scope, "executed-subjects", records, Vec::new())
 }
 
-fn commit_sources(
+pub(crate) fn commit_sources(
     workspace: &mut mneme_store::Workspace,
     history: &crate::receipts::SyntheticHistory,
     scope: &mneme_core::ScopeId,
@@ -2017,7 +2091,7 @@ fn check_baseline_metrics(
         require_equal(
             &format!("{name} task input digest"),
             baseline.task_input_digest.clone(),
-            run.history_digest.clone(),
+            run.task_input_digest.clone(),
         )?;
         require_equal(
             &format!("{name} fixture digest"),

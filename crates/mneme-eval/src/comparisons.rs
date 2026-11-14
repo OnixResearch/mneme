@@ -17,6 +17,7 @@ pub enum BaselineFamily {
     NoMemory,
     LexicalRawEpisode,
     Vector,
+    Semantic,
     StructuredPlusSearch,
 }
 impl BaselineFamily {
@@ -26,6 +27,7 @@ impl BaselineFamily {
             BaselineFamily::NoMemory => "no-memory",
             BaselineFamily::LexicalRawEpisode => "lexical-raw-episode",
             BaselineFamily::Vector => "vector",
+            BaselineFamily::Semantic => "semantic",
             BaselineFamily::StructuredPlusSearch => "structured-plus-search",
         }
     }
@@ -67,6 +69,7 @@ impl BaselineMetrics {
 /// Conditions that must be identical before two runs may be compared.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ComparisonCondition {
+    pub run_kind: crate::runmanifest::RunKind,
     pub reader: crate::runmanifest::ReaderDescriptor,
     pub task_input_digest: String,
     pub authorized_corpus_digest: String,
@@ -96,9 +99,9 @@ pub struct BaselineRun {
 impl BaselineRun {
     fn validate(&self) -> Result<(), String> {
         self.manifest.validate()?;
-        if self.manifest.split != "held-out" {
+        if !matches!(self.manifest.split.as_str(), "development" | "held-out") {
             return Err(format!(
-                "baseline {} must use a held-out split, found {:?}",
+                "baseline {} must use development or held-out split, found {:?}",
                 self.family.name(),
                 self.manifest.split
             ));
@@ -178,6 +181,7 @@ impl BaselineRun {
         tools.sort();
         tools.dedup();
         ComparisonCondition {
+            run_kind: self.manifest.run_kind,
             reader: self.manifest.reader.clone(),
             task_input_digest: self.task_input_digest.clone(),
             authorized_corpus_digest: self.authorized_corpus_digest.clone(),

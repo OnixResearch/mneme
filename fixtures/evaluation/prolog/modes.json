@@ -1,0 +1,9 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "prolog/modes",
+  "cases": [
+    {"id": "ground-negative-requires-complete-input", "expect": "ground-completeness",
+     "value": {"present": "SQLite", "absent": "PostgreSQL"}}
+  ]
+}

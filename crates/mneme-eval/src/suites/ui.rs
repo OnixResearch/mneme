@@ -760,6 +760,14 @@ fn retain_source(
     operation: mneme_retention::OperationKind,
     idempotency_key: &str,
 ) -> Result<(), String> {
+    retain_source_outcome(harness, operation, idempotency_key).map(|_| ())
+}
+
+fn retain_source_outcome(
+    harness: &Harness,
+    operation: mneme_retention::OperationKind,
+    idempotency_key: &str,
+) -> Result<mneme_retention::Outcome, String> {
     let mut workspace = open_workspace(&harness.root)?;
     let base = workspace
         .current_revision()
@@ -775,8 +783,7 @@ fn retain_source(
             effective: None,
             policy: retention_policy(),
         })
-        .map_err(|error| error.to_string())?;
-    Ok(())
+        .map_err(|error| error.to_string())
 }
 
 /// The four panes the shell frame places, in render order.
@@ -1994,4 +2001,235 @@ pub fn launcher(
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(fixtures, "ui/launcher", "desktop-launcher", launcher_case)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustodyExpectation {
+    first_source: String,
+    second_source: String,
+}
+
+fn independent_drafts(case: &crate::cases::Case) -> Result<(), String> {
+    let expected: CustodyExpectation = decode(case)?;
+    let harness = Harness::new()?;
+    let mut first = harness.controller()?;
+    let mut second = harness.controller()?;
+    first
+        .set_draft(&expected.first_source)
+        .map_err(|error| error.to_string())?;
+    second
+        .set_draft(&expected.second_source)
+        .map_err(|error| error.to_string())?;
+    drop(first);
+    drop(second);
+    let mut reopened = harness.controller()?;
+    if reopened.state().draft.is_some() {
+        return Err("multiple sessions were silently selected".to_owned());
+    }
+    let inventory = reopened
+        .available_drafts()
+        .map_err(|error| error.to_string())?;
+    if !inventory.complete || inventory.candidates.len() != 2 {
+        return Err(
+            "independent persisted sessions were lost or inventory is incomplete".to_owned(),
+        );
+    }
+    let chosen = inventory
+        .candidates
+        .iter()
+        .find(|candidate| candidate.draft.source == expected.first_source)
+        .ok_or_else(|| "the first session text was overwritten".to_owned())?;
+    reopened
+        .recover_draft(chosen)
+        .map_err(|error| error.to_string())?;
+    if reopened.draft_source() != expected.first_source {
+        return Err("explicit recovery returned different source bytes".to_owned());
+    }
+    reopened
+        .discard_draft()
+        .map_err(|error| error.to_string())?;
+    let remaining = reopened
+        .available_drafts()
+        .map_err(|error| error.to_string())?;
+    if !remaining.complete
+        || remaining.candidates.len() != 1
+        || remaining.candidates[0].draft.source != expected.second_source
+    {
+        return Err("discard removed or changed another session".to_owned());
+    }
+    if harness.committed_source()? != IMPORTED_SOURCE.as_bytes() {
+        return Err("draft recovery changed canonical source without save".to_owned());
+    }
+    Ok(())
+}
+
+const DRAFT_ENTRY_LIMIT: usize = 256;
+
+fn count_draft_entry(visited: &mut usize) -> Result<(), String> {
+    *visited = visited.saturating_add(1);
+    if *visited > DRAFT_ENTRY_LIMIT {
+        return Err("draft participant inventory exceeded its entry limit".to_owned());
+    }
+    Ok(())
+}
+
+fn is_real_draft_directory(directory: &std::path::Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => Err(format!(
+            "draft participant path is not a real directory: {}",
+            directory.display()
+        )),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot inspect {}: {error}", directory.display())),
+    }
+}
+
+fn audit_session_directories(
+    document_directory: &std::path::Path,
+    visited: &mut usize,
+) -> Result<(), String> {
+    for session in std::fs::read_dir(document_directory)
+        .map_err(|error| format!("cannot inventory target document draft directory: {error}"))?
+    {
+        count_draft_entry(visited)?;
+        let session = session.map_err(|error| format!("cannot read draft session: {error}"))?;
+        let session_id = session
+            .file_name()
+            .into_string()
+            .map_err(|_| "draft document contains a non-UTF-8 session".to_owned())?;
+        if session_id.len() != 32
+            || !session_id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(format!(
+                "unexpected target document session entry remains: {}",
+                session.path().display()
+            ));
+        }
+        let file_type = session
+            .file_type()
+            .map_err(|error| format!("cannot inspect {}: {error}", session.path().display()))?;
+        if file_type.is_symlink() || !file_type.is_dir() {
+            return Err(format!(
+                "target session entry is not a real directory: {}",
+                session.path().display()
+            ));
+        }
+        if let Some(artifact) = std::fs::read_dir(session.path())
+            .map_err(|error| format!("cannot inventory {}: {error}", session.path().display()))?
+            .next()
+        {
+            count_draft_entry(visited)?;
+            let artifact =
+                artifact.map_err(|error| format!("cannot read draft artifact: {error}"))?;
+            return Err(format!(
+                "draft artifact remains after forget: {}",
+                artifact.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn audit_document_directories(
+    draft_root: &std::path::Path,
+    document: mneme_core::RecordId,
+    visited: &mut usize,
+) -> Result<(), String> {
+    for entry in std::fs::read_dir(draft_root)
+        .map_err(|error| format!("cannot inventory {}: {error}", draft_root.display()))?
+    {
+        count_draft_entry(visited)?;
+        let entry = entry.map_err(|error| format!("cannot read draft entry: {error}"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "draft participant contains a non-UTF-8 entry".to_owned())?;
+        if name != document.to_hex() {
+            return Err(format!(
+                "unexpected draft participant entry remains: {}",
+                entry.path().display()
+            ));
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("cannot inspect {}: {error}", entry.path().display()))?;
+        if file_type.is_symlink() || !file_type.is_dir() {
+            return Err(format!(
+                "target document draft entry is not a real directory: {}",
+                entry.path().display()
+            ));
+        }
+        audit_session_directories(&entry.path(), visited)?;
+    }
+    Ok(())
+}
+
+fn audit_no_draft_artifacts(
+    workspace: &std::path::Path,
+    document: mneme_core::RecordId,
+) -> Result<(), String> {
+    let ui_root = workspace.join(".mneme-ui");
+    let draft_root = ui_root.join("drafts");
+    for directory in [&ui_root, &draft_root] {
+        if !is_real_draft_directory(directory)? {
+            return Ok(());
+        }
+    }
+
+    let mut visited = 0_usize;
+    audit_document_directories(&draft_root, document, &mut visited)?;
+    // The registered artifact inventory is defined over leaves: final, temp,
+    // quarantine, and owner-lock files. Empty document/session directories hold
+    // only opaque record/session IDs and are not recoverable draft artifacts.
+    Ok(())
+}
+
+fn stale_draft_fence(case: &crate::cases::Case) -> Result<(), String> {
+    let expected: CustodyExpectation = decode(case)?;
+    let harness = Harness::new()?;
+    let mut controller = harness.controller()?;
+    controller
+        .set_draft(&expected.first_source)
+        .map_err(|error| error.to_string())?;
+    let receipt = retain_source_outcome(
+        &harness,
+        mneme_retention::OperationKind::Forget,
+        "draft-custody-forget",
+    )?;
+    if !receipt.physical_cleanup_complete {
+        return Err(format!(
+            "forget receipt reports incomplete physical cleanup: {:?}",
+            receipt.cleanup
+        ));
+    }
+    if !matches!(
+        controller.set_draft(&expected.second_source),
+        Err(mneme_desktop::model::UiError::Store(
+            mneme_store::Failure::BarrierAdvanced { .. }
+        ))
+    ) {
+        return Err("stale generation did not refuse the post-forget draft write".to_owned());
+    }
+    audit_no_draft_artifacts(&harness.root, harness.document)
+}
+
+fn custody_case(case: &crate::cases::Case) -> Result<(), String> {
+    // `load_and_run` has already required `expect` to name the case id.
+    match case.id.as_str() {
+        "independent-session-recovery-and-discard" => independent_drafts(case),
+        "forget-fences-stale-draft-writes" => stale_draft_fence(case),
+        _ => Err("unknown draft custody scenario".to_owned()),
+    }
+}
+
+/// Independent sessions and post-forget writes use the production controller.
+pub fn draft_custody(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/draft-custody", "draft-custody", custody_case)
 }

@@ -1,0 +1,38 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "recall/semantic",
+  "cases": [
+    {
+      "id": "semantic-unavailable-does-not-claim-model",
+      "expect": "unavailable-no-model-claim",
+      "value": {
+        "query": "quartzophone-absent",
+        "response-status": "partial",
+        "execution-status": "partial",
+        "fallback-reason": "fallback"
+      }
+    },
+    {
+      "id": "semantic-no-fallback-refuses",
+      "expect": "no-fallback-refusal",
+      "value": {
+        "query": "quartzophone-absent",
+        "api-status": "unavailable",
+        "error-contains": "no semantic embedding backend is configured"
+      }
+    },
+    {
+      "id": "semantic-fallback-is-lexical-with-reachable-control",
+      "expect": "lexical-fallback-control",
+      "value": {
+        "query": "kestrel",
+        "response-status": "partial",
+        "semantic-status": "unavailable",
+        "fallback-mode": "lexical",
+        "candidate-text-contains": "Kestrel release control",
+        "minimum-control-candidates": 1
+      }
+    }
+  ]
+}

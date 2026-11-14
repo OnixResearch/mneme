@@ -2,6 +2,36 @@
   "format": "mneme.evaluation-fixtures",
   "version": 1,
   "fixtures": [
+    {"id": "typed-mcp-tools", "suite": "api/typed-tools", "path": "api/typed-tools.json",
+     "description": "Actual typed stdio MCP parity and unsupported-contract mutation refusal."},
+    {"id": "draft-custody", "suite": "ui/draft-custody", "path": "ui/draft-custody.json",
+     "description": "Independent recoverable sessions, exact discard and post-forget write fencing."},
+    {"id": "bounded-query-modes", "suite": "prolog/modes", "path": "prolog/modes.json",
+     "description": "Real-engine ground truth and explicit incomplete-input unknown outcomes."},
+    {
+      "id": "authenticated-import",
+      "suite": "authenticated-import/transactions",
+      "path": "evaluation/authenticated-import.json",
+      "description": "Real signed synthetic imports, replay, equivocation, host policy and erasure boundaries."
+    },
+    {
+      "id": "branching-interactions",
+      "suite": "evaluation/branching",
+      "path": "evaluation/branching.json",
+      "description": "Isolated production memory, coding and draft trajectories with independent observed outcomes."
+    },
+    {
+      "id": "semantic-retrieval",
+      "suite": "recall/semantic",
+      "path": "recall/semantic.json",
+      "description": "Model-free semantic unavailability, refusal and explicitly lexical fallback controls."
+    },
+    {
+      "id": "bounded-model-extraction",
+      "suite": "consolidation/model-extraction",
+      "path": "consolidation/model-extraction.json",
+      "description": "Refusal of model misattribution and model-call exhaustion before dispatch."
+    },
     {
       "id": "image-attachments",
       "suite": "images/attachments",

@@ -1,0 +1,10 @@
+{
+  "liveRecords": 4000,
+  "historicalRevisions": 20,
+  "sourceCount": 2,
+  "sourceBytes": 4096,
+  "scopes": 1,
+  "repetitions": 40,
+  "mixedCycles": 4,
+  "storageMedium": "operator-declared"
+}

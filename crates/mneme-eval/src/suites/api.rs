@@ -162,7 +162,7 @@ impl Harness {
 
     /// Speak newline-framed JSON-RPC to one `agent mcp` server and return every
     /// stdout line it wrote.
-    fn mcp_lines(&self, document: &serde_json::Value) -> Result<Vec<String>, String> {
+    fn mcp_lines(&self, name: &str, arguments: &serde_json::Value) -> Result<Vec<String>, String> {
         let mut child = std::process::Command::new(self.binary()?)
             .arg("agent")
             .arg("mcp")
@@ -181,8 +181,8 @@ impl Harness {
             for message in [
                 serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
                 serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-                    "name":"mneme_command",
-                    "arguments":{"document": document}
+                    "name":name,
+                    "arguments":arguments
                 }}),
             ] {
                 writeln!(stdin, "{message}").map_err(|error| error.to_string())?;
@@ -206,7 +206,11 @@ impl Harness {
     /// The decoded call reply plus every frame, so a caller can check framing
     /// and the reply together.
     fn mcp(&self, document: &serde_json::Value) -> Result<McpReply, String> {
-        let lines = self.mcp_lines(document)?;
+        self.mcp_tool("mneme_command", &serde_json::json!({"document": document}))
+    }
+
+    fn mcp_tool(&self, name: &str, arguments: &serde_json::Value) -> Result<McpReply, String> {
+        let lines = self.mcp_lines(name, arguments)?;
         let mut frames = Vec::with_capacity(lines.len());
         for line in &lines {
             let frame: serde_json::Value = serde_json::from_str(line)
@@ -1189,6 +1193,71 @@ const ERROR_SCENARIOS: &[ApiScenario] = &[
         run: unsupported_no_mutation,
     },
 ];
+
+fn typed_recall(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let harness = Harness::new()?;
+    let revision = harness.setup()?;
+    let mut arguments = case
+        .value
+        .clone()
+        .ok_or_else(|| "typed arguments are missing".to_owned())?;
+    arguments["revision"] = serde_json::json!(revision.to_hex());
+    let direct = harness
+        .service()?
+        .execute(&decode_direct(&recall_command(revision))?);
+    let reply = harness.mcp_tool("mneme_recall", &arguments)?;
+    if !direct.ok || reply.is_error()? || reply.tool_value()? != direct.value {
+        return Err("typed MCP recall differs from the successful shared API result".to_owned());
+    }
+    Ok(())
+}
+
+fn typed_refusal(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(), String> {
+    let harness = Harness::new()?;
+    let revision = harness.setup()?;
+    let arguments = case
+        .value
+        .as_ref()
+        .ok_or_else(|| "typed refusal arguments are missing".to_owned())?;
+    let reply = harness.mcp_tool("mneme_record", arguments)?;
+    let value = reply.tool_value()?;
+    if !reply.is_error()? || !response_error_text(&value).contains("unsupported-version") {
+        return Err(format!(
+            "future-version record request was not refused before field decoding: {value:?}"
+        ));
+    }
+    if harness.revision()? != revision {
+        return Err("refused typed MCP call mutated committed state".to_owned());
+    }
+    Ok(())
+}
+
+const TYPED_SCENARIOS: &[ApiScenario] = &[
+    ApiScenario {
+        id: "typed-recall-shares-api-result",
+        expect: "typed-parity",
+        run: typed_recall,
+    },
+    ApiScenario {
+        id: "typed-future-contract-refused-before-fields",
+        expect: "typed-refusal",
+        run: typed_refusal,
+    },
+];
+
+/// Operation-specific wrappers execute the same authorized service over real stdio.
+pub fn typed_tools(
+    root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(
+        root,
+        fixtures,
+        "api/typed-tools",
+        "typed-mcp-tools",
+        TYPED_SCENARIOS,
+    )
+}
 
 pub fn cli(
     root: &std::path::Path,

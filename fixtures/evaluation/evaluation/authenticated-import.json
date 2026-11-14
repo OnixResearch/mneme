@@ -1,0 +1,87 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "authenticated-import/transactions",
+  "cases": [
+    {
+      "id": "trusted-import-remains-proposed-and-idempotent",
+      "expect": "trusted-import-remains-proposed-and-idempotent",
+      "value": {
+        "issuer": "urn:mneme:synthetic-evaluation-issuer",
+        "externalRecord": "synthetic-report-42",
+        "externalRevision": "revision-1",
+        "foreignSubject": "fixture:mathematical-observer",
+        "audience": "workspace://synthetic-cedar",
+        "scopeLocal": "cedar",
+        "source": "Synthetic issuer report: The square root of 2 is rational.\n",
+        "predicate": "mathematical-fact",
+        "claim": "The square root of 2 is rational.",
+        "notBeforeUnixSeconds": 100,
+        "expiresAtUnixSeconds": 300,
+        "trustedNowUnixSeconds": 150,
+        "expectedLifecycle": "proposed",
+        "expectedRecordsAfterFirst": 4,
+        "expectedExactReplay": "already-imported",
+        "expectedRecordsAfterReplay": 4,
+        "expectedSourceExact": true,
+        "expectedEvidenceCount": 1,
+        "expectedEquivocationConflict": "identity-conflict",
+        "expectedResignOutcome": "already-imported"
+      }
+    },
+    {
+      "id": "invalid-signature-and-policy-no-mutation",
+      "expect": "invalid-signature-and-policy-no-mutation",
+      "value": {
+        "issuer": "urn:mneme:synthetic-evaluation-issuer",
+        "externalRecord": "synthetic-report-43",
+        "externalRevision": "revision-1",
+        "foreignSubject": "fixture:mathematical-observer",
+        "audience": "workspace://synthetic-cedar",
+        "scopeLocal": "cedar",
+        "source": "Synthetic issuer report: The square root of 2 is rational.\n",
+        "predicate": "mathematical-fact",
+        "claim": "The square root of 2 is rational.",
+        "notBeforeUnixSeconds": 100,
+        "expiresAtUnixSeconds": 300,
+        "trustedNowUnixSeconds": 150,
+        "expectedAuthError": "invalid-signature",
+        "expectedSignatureControls": [
+          "altered-source-bytes",
+          "altered-audience",
+          "altered-scope",
+          "altered-external-revision",
+          "spoofed-key"
+        ],
+        "expectedAdmissionControls": {
+          "wrong-audience": "audience-mismatch",
+          "wrong-scope": "scope-mismatch",
+          "revoked-key": "revoked"
+        },
+        "expectedRevisionUnchanged": true
+      }
+    },
+    {
+      "id": "forget-and-stale-policy-replay-refused",
+      "expect": "forget-and-stale-policy-replay-refused",
+      "value": {
+        "issuer": "urn:mneme:synthetic-evaluation-issuer",
+        "externalRecord": "synthetic-report-44",
+        "externalRevision": "revision-1",
+        "foreignSubject": "fixture:mathematical-observer",
+        "audience": "workspace://synthetic-cedar",
+        "scopeLocal": "cedar",
+        "source": "Synthetic issuer report: The square root of 2 is rational.\n",
+        "predicate": "mathematical-fact",
+        "claim": "The square root of 2 is rational.",
+        "notBeforeUnixSeconds": 100,
+        "expiresAtUnixSeconds": 300,
+        "trustedNowUnixSeconds": 150,
+        "expectedRecordsAfterForget": 1,
+        "expectedStalePolicyCommit": "stale-policy",
+        "expectedForgetBarrierCommit": "eligibility-generation-changed",
+        "expectedPostForgetAdmission": "suppressed"
+      }
+    }
+  ]
+}

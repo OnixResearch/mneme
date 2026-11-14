@@ -135,6 +135,14 @@ fn request(
         revision,
         eligibility_generation: generation,
         image_digest: String::new(),
+        mode: mneme_prolog::QueryMode::Enumerate,
+        variables: mneme_prolog::goal_variables(&goal)
+            .into_iter()
+            .map(|name| mneme_prolog::QueryVariable {
+                name,
+                role: mneme_prolog::VariableRole::Output,
+            })
+            .collect(),
         goal,
         rules: Vec::new(),
         assumptions: Vec::new(),
@@ -145,6 +153,23 @@ fn request(
             max_output_bytes: 65_536,
         },
     })
+}
+
+fn enumerated_solutions(
+    outcome: &mneme_prolog::Outcome,
+) -> Result<&[mneme_prolog::Solution], String> {
+    match &outcome.result {
+        mneme_prolog::QueryResult::Enumerate { solutions } => Ok(solutions),
+        mneme_prolog::QueryResult::GroundTest { .. } => {
+            Err("enumeration returned a different query result shape".to_owned())
+        }
+        mneme_prolog::QueryResult::FindOne { .. } => {
+            Err("enumeration returned a different query result shape".to_owned())
+        }
+        mneme_prolog::QueryResult::Collect { .. } => {
+            Err("enumeration returned a different query result shape".to_owned())
+        }
+    }
 }
 
 /// An image with the canonical facts supplied, sealed over their content.
@@ -834,7 +859,7 @@ fn worker_timeout(case: &crate::cases::Case) -> CaseCheck {
             status_name(outcome.status)
         ));
     }
-    if outcome.exhaustive || !outcome.solutions.is_empty() {
+    if outcome.exhaustive || !enumerated_solutions(&outcome)?.is_empty() {
         return Err("a timed-out worker produced an answer".to_owned());
     }
     let reason = crate::suites::datalog::expected_text(expectation, "reason-contains", case)?;
@@ -893,7 +918,7 @@ fn worker_cancellation(case: &crate::cases::Case) -> CaseCheck {
             status_name(outcome.status)
         ));
     }
-    if outcome.exhaustive || !outcome.solutions.is_empty() {
+    if outcome.exhaustive || !enumerated_solutions(&outcome)?.is_empty() {
         return Err("a cancelled worker produced an answer".to_owned());
     }
     let pid = recorded_pid(&stub)?;
@@ -1163,18 +1188,16 @@ fn transient_output(case: &crate::cases::Case) -> CaseCheck {
             outcome.reason
         ));
     }
-    if outcome.solutions.len()
+    let solutions = enumerated_solutions(&outcome)?;
+    if solutions.len()
         < crate::suites::datalog::expected_count(expectation, "minimum-solutions", case)?
     {
-        return Err(format!(
-            "the query returned {} solutions",
-            outcome.solutions.len()
-        ));
+        return Err(format!("the query returned {} solutions", solutions.len()));
     }
     if !outcome.proposals.is_empty() {
         return Err("the query returned canonical proposals".to_owned());
     }
-    for solution in &outcome.solutions {
+    for solution in solutions {
         if !matches!(
             solution.certification,
             mneme_prolog::Certification::Uncertified { .. }
@@ -1230,12 +1253,11 @@ fn rollback_baseline(case: &crate::cases::Case) -> CaseCheck {
             outcome.reason
         ));
     }
-    if outcome.solutions.len()
-        != crate::suites::datalog::expected_count(expectation, "solutions", case)?
-    {
+    let solutions = enumerated_solutions(&outcome)?;
+    if solutions.len() != crate::suites::datalog::expected_count(expectation, "solutions", case)? {
         return Err(format!(
             "a bounded search returned {} solutions",
-            outcome.solutions.len()
+            solutions.len()
         ));
     }
     // The bounded search left the workspace usable and unchanged.
@@ -1436,5 +1458,88 @@ pub fn proposals(
         "prolog/proposals",
         "prolog-reasoning",
         PROPOSAL_SCENARIOS,
+    )
+}
+
+fn ground_completeness(case: &crate::cases::Case) -> CaseCheck {
+    let engine = match engine() {
+        Ok(engine) => engine,
+        Err(reason) => return Ok(CaseRun::Skipped(reason)),
+    };
+    let expectation = crate::suites::datalog::expectation(case)?;
+    let present = crate::suites::datalog::expected_text(expectation, "present", case)?;
+    let absent = crate::suites::datalog::expected_text(expectation, "absent", case)?;
+    let original = sealed_image(
+        fixture_revision(),
+        1,
+        vec![canonical_fact(rid(0x40), rev(0x41), rid(0x10), &present)?],
+        Vec::new(),
+    )?;
+    for (value, complete, truth) in [
+        (&present, true, mneme_prolog::QueryTruth::True),
+        (&absent, true, mneme_prolog::QueryTruth::False),
+        (&absent, false, mneme_prolog::QueryTruth::Unknown),
+    ] {
+        let mut image = original.clone();
+        image.coverage.complete = complete;
+        image.coverage.reason = if complete {
+            None
+        } else {
+            Some("bounded input is incomplete".to_owned())
+        };
+        image.seal();
+        let mut query = with_digest(
+            request(
+                fixture_revision(),
+                1,
+                mneme_prolog::Atom {
+                    predicate: "assertion".to_owned(),
+                    terms: vec![
+                        mneme_prolog::Term::String("deployment".to_owned()),
+                        mneme_prolog::Term::String(rid(0x10).to_hex()),
+                        mneme_prolog::Term::String(value.clone()),
+                    ],
+                },
+                5_000,
+                8,
+            )?,
+            &image,
+        );
+        query.mode = mneme_prolog::QueryMode::GroundTest;
+        let result = mneme_prolog::run_query(
+            &engine,
+            &metadata(),
+            &image,
+            &query,
+            &mneme_prolog::process::WorkerControl::new(),
+            worker_limits(5_000),
+        )
+        .map_err(capability_text)?;
+        if result.status != mneme_prolog::ExecutionStatus::Complete
+            || result.result != (mneme_prolog::QueryResult::GroundTest { truth })
+            || result.exhaustive != complete
+        {
+            return Err(format!("ground result violated completeness: {result:?}"));
+        }
+    }
+    Ok(CaseRun::Passed)
+}
+
+const MODE_SCENARIOS: &[Scenario] = &[Scenario {
+    id: "ground-negative-requires-complete-input",
+    expect: "ground-completeness",
+    run: ground_completeness,
+}];
+
+/// The real Scryer result must distinguish a false ground query from unknown.
+pub fn modes(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(
+        fixtures,
+        "prolog/modes",
+        "bounded-query-modes",
+        MODE_SCENARIOS,
     )
 }

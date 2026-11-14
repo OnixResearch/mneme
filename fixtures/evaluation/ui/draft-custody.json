@@ -1,0 +1,11 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/draft-custody",
+  "cases": [
+    {"id": "independent-session-recovery-and-discard", "expect": "independent-session-recovery-and-discard",
+     "value": {"first_source": "= Cedar Notes\n\nFirst independent session.\n", "second_source": "= Cedar Notes\n\nSecond independent session.\n"}},
+    {"id": "forget-fences-stale-draft-writes", "expect": "forget-fences-stale-draft-writes",
+     "value": {"first_source": "= Cedar Notes\n\nPending before forget.\n", "second_source": "= Cedar Notes\n\nForbidden stale write.\n"}}
+  ]
+}

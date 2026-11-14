@@ -1,0 +1,155 @@
+{
+  "format": "mneme.reader-experiment",
+  "version": 1,
+  "experimentId": "cedar-correction-and-unknown",
+  "split": "development",
+  "seed": 1401,
+  "visible": {
+    "scope": "project:cedar",
+    "entities": [
+      { "id": "cedar", "name": "Cedar" }
+    ],
+    "sources": [
+      {
+        "id": "event-storage-original",
+        "time": { "recordedAtNs": 1000, "validFromNs": 1000, "validUntilNs": null },
+        "sourceBytesBase64": "Q2VkYXIgc3RvcmVzIGFyY2hpdmVkIHByb2plY3QgZGF0YSBpbiBQb3N0Z3JlU1FMLgo=",
+        "sourceDigest": "sha256:0fcfb0fa2918b758908bbbc9540dead87341c2baa8259c2b64f86e69ee77df8b",
+        "mediaType": "text/plain"
+      },
+      {
+        "id": "event-storage-correction",
+        "time": { "recordedAtNs": 2000, "validFromNs": 2000, "validUntilNs": null },
+        "sourceBytesBase64": "Q29ycmVjdGlvbjogQ2VkYXIgc3RvcmVzIGFyY2hpdmVkIHByb2plY3QgZGF0YSBpbiBTUUxpdGUsIG5vdCBQb3N0Z3JlU1FMLgo=",
+        "sourceDigest": "sha256:b6874b7f242bc70436233747eb573168e21cdb05d432061cdbfa876903a82a06",
+        "mediaType": "text/plain"
+      },
+      {
+        "id": "event-storage-copy",
+        "time": { "recordedAtNs": 2500, "validFromNs": 2500, "validUntilNs": null },
+        "sourceBytesBase64": "Q29ycmVjdGlvbjogQ2VkYXIgc3RvcmVzIGFyY2hpdmVkIHByb2plY3QgZGF0YSBpbiBTUUxpdGUsIG5vdCBQb3N0Z3JlU1FMLgo=",
+        "sourceDigest": "sha256:b6874b7f242bc70436233747eb573168e21cdb05d432061cdbfa876903a82a06",
+        "mediaType": "text/plain"
+      },
+      {
+        "id": "event-release-cadence",
+        "time": { "recordedAtNs": 1500, "validFromNs": 1500, "validUntilNs": null },
+        "sourceBytesBase64": "Q2VkYXIgc2hpcHMgZWFjaCBzb2Z0d2FyZSByZWxlYXNlIGV2ZXJ5IEZyaWRheS4K",
+        "sourceDigest": "sha256:972b67c4a0d72e2734b0e0914aed4c28e608796e672c016250bf5727dbaf7f35",
+        "mediaType": "text/plain"
+      }
+    ],
+    "questions": [
+      {
+        "id": "storage-before-correction",
+        "text": "Which database did Cedar use for archived project data by time 1500?",
+        "query": "Cedar archived project data database",
+        "knownByNs": 1500,
+        "validAtNs": 1500
+      },
+      {
+        "id": "storage-after-correction",
+        "text": "Which database does Cedar use for archived project data after the correction?",
+        "query": "Cedar archived project data database correction",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      },
+      {
+        "id": "release-cadence",
+        "text": "On which day does Cedar ship each software release?",
+        "query": "Cedar software release cadence",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      },
+      {
+        "id": "unknown-owner",
+        "text": "Who owns the Cedar project?",
+        "query": "Cedar project owner",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      },
+      {
+        "id": "unscored-tone",
+        "text": "What tone should Cedar use in release notes?",
+        "query": "Cedar release note tone",
+        "knownByNs": 3000,
+        "validAtNs": 3000
+      }
+    ]
+  },
+  "private": {
+    "expectations": [
+      {
+        "questionId": "storage-before-correction",
+        "claimId": "claim-storage-original",
+        "entityId": "cedar",
+        "predicate": "storage-engine",
+        "label": { "kind": "known", "value": "PostgreSQL" },
+        "evidence": [
+          { "span": { "eventId": "event-storage-original", "start": 38, "end": 47 }, "quote": "PostgreSQL" }
+        ]
+      },
+      {
+        "questionId": "storage-after-correction",
+        "claimId": "claim-storage-corrected",
+        "entityId": "cedar",
+        "predicate": "storage-engine",
+        "label": { "kind": "known", "value": "SQLite" },
+        "evidence": [
+          { "span": { "eventId": "event-storage-correction", "start": 50, "end": 55 }, "quote": "SQLite" },
+          { "span": { "eventId": "event-storage-copy", "start": 50, "end": 55 }, "quote": "SQLite" }
+        ]
+      },
+      {
+        "questionId": "release-cadence",
+        "claimId": "claim-release-cadence",
+        "entityId": "cedar",
+        "predicate": "release-cadence",
+        "label": { "kind": "known", "value": "Friday" },
+        "evidence": [
+          { "span": { "eventId": "event-release-cadence", "start": 40, "end": 45 }, "quote": "Friday" }
+        ]
+      },
+      {
+        "questionId": "unknown-owner",
+        "claimId": "claim-owner-unknown",
+        "entityId": "cedar",
+        "predicate": "owner",
+        "label": { "kind": "unknown", "reason": "the only owner statement is future information" },
+        "evidence": []
+      },
+      {
+        "questionId": "unscored-tone",
+        "claimId": "claim-tone-unscored",
+        "entityId": "cedar",
+        "predicate": "release-note-tone",
+        "label": { "kind": "unscored", "reason": "no tone preference is authored for this experiment" },
+        "evidence": []
+      }
+    ],
+    "withheldSources": [
+      {
+        "reason": "future",
+        "scope": "project:cedar",
+        "event": {
+          "id": "event-future-owner",
+          "time": { "recordedAtNs": 5000, "validFromNs": 5000, "validUntilNs": null },
+          "sourceBytesBase64": "VGhlIENlZGFyIHByb2plY3Qgb3duZXIgaXMgRGFuYS4K",
+          "sourceDigest": "sha256:98fa38e5e8ebc1ba760d544fcf1d0f9d098193b509bcb86a067fab3dccb14658",
+          "mediaType": "text/plain"
+        }
+      },
+      {
+        "reason": "cross-scope",
+        "scope": "project:birch",
+        "event": {
+          "id": "event-cross-scope-copy",
+          "time": { "recordedAtNs": 2500, "validFromNs": 2500, "validUntilNs": null },
+          "sourceBytesBase64": "Q29ycmVjdGlvbjogQ2VkYXIgc3RvcmVzIGFyY2hpdmVkIHByb2plY3QgZGF0YSBpbiBTUUxpdGUsIG5vdCBQb3N0Z3JlU1FMLgo=",
+          "sourceDigest": "sha256:b6874b7f242bc70436233747eb573168e21cdb05d432061cdbfa876903a82a06",
+          "mediaType": "text/plain"
+        }
+      }
+    ]
+  }
+}

@@ -258,6 +258,38 @@ pub fn evaluate_measured(
     })
 }
 
+/// Read result scored independently from whether retrieval supplied evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderAnswerEvaluation {
+    pub reading: MeasuredReading,
+}
+
+/// Score one executed reader answer against a private expected claim.
+///
+/// This API does not construct the answer or pass any label to the reader. It
+/// is called only after the adapter has returned and its citations have been
+/// resolved against the exact visible context.
+pub fn evaluate_reader_answer(
+    history: &crate::receipts::SyntheticHistory,
+    answer: &ReaderAnswer,
+) -> Result<ReaderAnswerEvaluation, String> {
+    let bytes = history_event_bytes(history)?;
+    let reading = measured_reading(history, &bytes, answer, &std::collections::BTreeSet::new())?;
+    Ok(ReaderAnswerEvaluation { reading })
+}
+
+/// Score the evidence actually retrieved, independently from the reader's
+/// answer. This is the boundary used to distinguish retrieval misses from
+/// reader failures in model experiments.
+pub fn evaluate_reader_retrieval(
+    history: &crate::receipts::SyntheticHistory,
+    citations: &[EvidenceCitation],
+    budget_bytes: Option<u64>,
+) -> Result<RetrievalEvaluation, String> {
+    let bytes = history_event_bytes(history)?;
+    Ok(evaluate_retrieval(history, &bytes, citations, budget_bytes))
+}
+
 fn measured_reading(
     history: &crate::receipts::SyntheticHistory,
     bytes: &std::collections::BTreeMap<String, Vec<u8>>,

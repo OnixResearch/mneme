@@ -319,6 +319,7 @@ fn store_code(error: &mneme_store::Failure) -> &'static str {
         mneme_store::Failure::MissingRetentionState { .. } => "missing-retention-state",
         mneme_store::Failure::MissingRetentionParticipant { .. } => "missing-retention-participant",
         mneme_store::Failure::ValueOutOfRange(_) => "value-out-of-range",
+        mneme_store::Failure::HistoryLimitExceeded => "history-limit-exceeded",
         mneme_store::Failure::UnsupportedLayout(_) => "unsupported-layout",
         mneme_store::Failure::Io { .. } | mneme_store::Failure::Sqlite(_) => "io",
         mneme_store::Failure::Random(_) => "random",

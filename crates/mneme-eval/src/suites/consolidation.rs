@@ -118,9 +118,9 @@ fn outcome_kind(outcome: &mneme_consolidation::commands::CommandOutcome) -> &'st
     }
 }
 
-struct Harness {
-    _temp: tempfile::TempDir,
-    workspace: mneme_store::Workspace,
+pub(super) struct Harness {
+    pub(super) _temp: tempfile::TempDir,
+    pub(super) workspace: mneme_store::Workspace,
 }
 
 fn workspace_config() -> mneme_store::WorkspaceConfig {
@@ -134,7 +134,7 @@ fn workspace_config() -> mneme_store::WorkspaceConfig {
 
 impl Harness {
     /// One workspace holding the entity and source every case consolidates.
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
         let workspace =
             mneme_store::Workspace::create(temp.path(), workspace_config()).map_err(store_text)?;
@@ -198,7 +198,7 @@ impl Harness {
             .map_err(store_text)
     }
 
-    fn current(&self) -> Result<mneme_core::WorkspaceRevisionId, String> {
+    pub(super) fn current(&self) -> Result<mneme_core::WorkspaceRevisionId, String> {
         self.workspace.current_revision().map_err(store_text)
     }
 
@@ -206,7 +206,7 @@ impl Harness {
         self.workspace.eligibility_generation().map_err(store_text)
     }
 
-    fn job(
+    pub(super) fn job(
         &self,
         id: &str,
         key: &str,
@@ -225,7 +225,7 @@ impl Harness {
         ))
     }
 
-    fn consolidate(
+    pub(super) fn consolidate(
         &mut self,
         job: &mneme_consolidation::adapter::WorkspaceJob,
     ) -> Result<mneme_consolidation::adapter::WorkspaceReceipt, String> {
