@@ -77,6 +77,8 @@ fn report(state: &mut State, panel: Panel, message: String) {
 #[derive(Clone)]
 pub(super) enum DocumentInstruction {
     SaveDraft,
+    ListDrafts,
+    RecoverDraft(mneme_desktop::model::DraftCandidate),
     /// Reload the open document from the committed state.
     Refresh(RefreshCause),
     DiscardDraft,
@@ -110,6 +112,8 @@ impl DocumentInstruction {
     /// The label the shell shows while this command runs.
     fn label(&self) -> &'static str {
         match self {
+            DocumentInstruction::ListDrafts => "finding recoverable drafts",
+            DocumentInstruction::RecoverDraft(_) => "recovering the selected draft",
             DocumentInstruction::SaveDraft => "saving the draft",
             DocumentInstruction::Refresh(_) => "refreshing",
             DocumentInstruction::DiscardDraft => "discarding the draft",
@@ -126,6 +130,7 @@ impl DocumentInstruction {
     /// The panel that reports this command's outcome.
     fn panel(&self) -> Panel {
         match self {
+            DocumentInstruction::ListDrafts | DocumentInstruction::RecoverDraft(_) => Panel::Header,
             DocumentInstruction::SaveDraft
             | DocumentInstruction::Refresh(_)
             | DocumentInstruction::EditProperty { .. }
@@ -214,6 +219,7 @@ pub(super) enum CommandOutcome {
     },
     /// The image source committed; the note remains a local unsaved draft.
     ImageImported(mneme_doc::images::Imported),
+    DraftInventory(mneme_desktop::model::DraftInventory),
 }
 
 /// The controller and report a completed document command returns.
@@ -527,10 +533,28 @@ fn proposal_command(
 
 /// Run one command over the open document's controller.
 fn run_document_command(
-    controller: mneme_desktop::model::WorkspaceController,
+    mut controller: mneme_desktop::model::WorkspaceController,
     instruction: DocumentInstruction,
 ) -> Result<CommandOutcome, CommandFailure> {
     match instruction {
+        DocumentInstruction::ListDrafts => match controller.available_drafts() {
+            Ok(inventory) => Ok(CommandOutcome::DraftInventory(inventory)),
+            Err(error) => Err(command_failure(controller, &error)),
+        },
+        DocumentInstruction::RecoverDraft(candidate) => {
+            match controller.recover_draft(&candidate) {
+                Ok(()) => Ok(changed(
+                    controller,
+                    format!(
+                        "recovered draft from session {} version {}",
+                        candidate.session_id.as_deref().unwrap_or("legacy"),
+                        candidate.version
+                    ),
+                    CommitEffect::Draft,
+                )),
+                Err(error) => Err(command_failure(controller, &error)),
+            }
+        }
         DocumentInstruction::SaveDraft => save_command(controller),
         DocumentInstruction::Refresh(cause) => refresh_command(controller, cause),
         DocumentInstruction::DiscardDraft => discard_command(controller),
@@ -1017,6 +1041,14 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
         );
         return iced::Task::none();
     }
+    apply_command_result(state, result, finished)
+}
+
+fn apply_command_result(
+    state: &mut State,
+    result: CommandResult,
+    finished: Option<CommandInstruction>,
+) -> iced::Task<Message> {
     let has_moved_note = has_moved_note(state, result.subject);
     let label = result.label;
     let subject = result.subject;
@@ -1027,6 +1059,16 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
         Ok(CommandOutcome::Document(command)) => {
             if has_moved_note {
                 report_other_note(state, label, subject, None);
+                return iced::Task::none();
+            }
+            if matches!(
+                finished.as_ref(),
+                Some(CommandInstruction::Document(
+                    DocumentInstruction::RecoverDraft(_)
+                ))
+            ) && state.edit_sequence != state.work.command.edit_mark
+            {
+                state.draft_inventory_message = "recovery finished after newer editor input; the typed text was kept and no candidate was adopted".to_owned();
                 return iced::Task::none();
             }
             apply_document_command(state, *command, panel)
@@ -1050,6 +1092,16 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
                 return iced::Task::none();
             }
             apply_image_import(state, imported, finished.as_ref())
+        }
+        Ok(CommandOutcome::DraftInventory(inventory)) => {
+            if has_moved_note {
+                report_other_note(state, label, subject, None);
+                return iced::Task::none();
+            }
+            state.draft_inventory = Some(inventory);
+            state.draft_inventory_message =
+                "draft inventory updated; choose a candidate to recover it".to_owned();
+            iced::Task::none()
         }
         Err(mut error) => {
             if has_moved_note {

@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+mod drafts;
+pub use drafts::{Draft, DraftArtifact, DraftCandidate, DraftInventory};
+
 /// Rule version for a direct workspace view (no derived rule bundle is used).
 pub const VIEW_RULE_VERSION: &str = "none";
 /// Index version for direct canonical reads (no persisted search index is used).
@@ -719,58 +722,187 @@ impl ViewMetadata {
     }
 }
 
-/// A persisted draft; canonical workspace records are never stored here.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct StoredDraft {
-    document: String,
-    path: String,
-    title: Option<String>,
-    base_revision: String,
-    source: String,
-    idempotency_key: String,
+#[derive(Debug, Default)]
+struct DraftSession {
+    owner: std::sync::Mutex<Option<DraftSessionOwner>>,
+    // Cloned controllers share the latest durable identity, not a copy of its text.
+    // Lock order is workspace generation guard, latest identity, then owner.
+    latest: std::sync::Mutex<Option<drafts::DraftIdentity>>,
+    next_version: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DraftWriteIntent {
+    Edit,
+    Recover,
+}
+
+#[derive(Debug)]
+struct DraftSessionOwner {
+    document: mneme_core::RecordId,
+    id: String,
+    directory: std::path::PathBuf,
+    lock_path: std::path::PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Drop for DraftSession {
+    fn drop(&mut self) {
+        let Ok(owner) = self.owner.get_mut() else {
+            return;
+        };
+        let Some(owner) = owner.as_ref() else {
+            return;
+        };
+        let is_empty_except_lock =
+            std::fs::read_dir(&owner.directory)
+                .ok()
+                .is_some_and(|mut entries| {
+                    entries.all(|entry| {
+                        entry.is_ok_and(|entry| entry.file_name() == drafts::DRAFT_OWNER_LOCK_FILE)
+                    })
+                });
+        if !is_empty_except_lock {
+            return;
+        }
+        if std::fs::remove_file(&owner.lock_path).is_ok()
+            && std::fs::remove_dir(&owner.directory).is_ok()
+            && let Some(parent) = owner.directory.parent()
+        {
+            #[allow(unknown_lints, ignored_result)]
+            let _ = drafts::flush_directory(parent);
+        }
+    }
 }
 
 /// UI-owned draft persistence below the workspace's `.mneme-ui` directory.
 ///
-/// The directory is registered with the workspace as a retention participant,
-/// so it uses the participant's naming scheme exactly: one file per document,
-/// named after the document record identity in lowercase hexadecimal.
+/// Final and temporary artifacts are unique to one editing session and
+/// version. The workspace retention participant inventories the complete
+/// directory, including legacy document-only files and quarantines.
 #[derive(Clone, Debug)]
 pub struct DraftStore {
+    workspace_root: std::path::PathBuf,
     root: std::path::PathBuf,
+    session: std::sync::Arc<DraftSession>,
+}
+
+struct DraftDiscovery<'a> {
+    root: &'a std::path::Path,
+    document: mneme_core::RecordId,
+    visited: usize,
+    inventory: &'a mut DraftInventory,
 }
 
 impl DraftStore {
     /// Bind a draft store to one workspace root.
     pub fn new(workspace_root: impl AsRef<std::path::Path>) -> Self {
+        let workspace_root = workspace_root
+            .as_ref()
+            .canonicalize()
+            .unwrap_or_else(|_| workspace_root.as_ref().to_path_buf());
         DraftStore {
-            root: workspace_root.as_ref().join(".mneme-ui").join("drafts"),
+            root: workspace_root.join(".mneme-ui").join("drafts"),
+            workspace_root,
+            session: std::sync::Arc::new(DraftSession::default()),
         }
     }
 
     /// The retained directory, relative to the workspace root.
     pub const INVENTORY_LOCATOR: &'static str = ".mneme-ui/drafts";
 
-    fn path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
+    /// The concrete root registered with the retention participant.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    fn legacy_path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
         self.root.join(format!("{}.json", document.to_hex()))
     }
 
-    fn temporary_path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
+    fn legacy_temporary_path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
         self.root.join(format!("{}.json.tmp", document.to_hex()))
     }
 
-    fn quarantined_path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
+    fn legacy_quarantined_path(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
         self.root
             .join(format!("{}.json.corrupt", document.to_hex()))
     }
 
-    /// Persist one draft, replacing any previous draft for the same document.
+    fn document_directory(&self, document: mneme_core::RecordId) -> std::path::PathBuf {
+        self.root.join(document.to_hex())
+    }
+
+    fn session_directory(
+        &self,
+        document: mneme_core::RecordId,
+        session_id: &str,
+    ) -> std::path::PathBuf {
+        self.document_directory(document).join(session_id)
+    }
+
+    fn session_artifact_path(
+        &self,
+        document: mneme_core::RecordId,
+        session_id: &str,
+        version: u64,
+        artifact: DraftArtifact,
+    ) -> std::path::PathBuf {
+        let extension = match artifact {
+            DraftArtifact::Final => "json",
+            DraftArtifact::Temporary => "tmp",
+            DraftArtifact::Quarantined => "corrupt",
+        };
+        self.session_directory(document, session_id)
+            .join(format!("{version:020}.{extension}"))
+    }
+
+    /// Persist one new version owned by this editing session.
     ///
-    /// The bytes are flushed before the rename, so an interrupted write leaves
-    /// either the previous draft or the new one, never a truncated replacement.
-    pub fn save(&self, draft: &Draft) -> Result<(), UiError> {
-        std::fs::create_dir_all(&self.root).map_err(io_error)?;
-        let stored = StoredDraft {
+    /// The shared workspace lock is acquired and the eligibility generation is
+    /// checked before creating any artifact. A unique temporary path is
+    /// flushed before rename; a reader never removes it.
+    pub fn save(
+        &self,
+        workspace: &mneme_store::Workspace,
+        pinned_generation: u64,
+        draft: &Draft,
+    ) -> Result<DraftCandidate, UiError> {
+        self.persist(workspace, pinned_generation, draft, DraftWriteIntent::Edit)
+    }
+
+    fn persist(
+        &self,
+        workspace: &mneme_store::Workspace,
+        pinned_generation: u64,
+        draft: &Draft,
+        intent: DraftWriteIntent,
+    ) -> Result<DraftCandidate, UiError> {
+        let _guard = workspace.eligibility_guard(pinned_generation)?;
+        let mut latest = self
+            .session
+            .latest
+            .lock()
+            .map_err(|_| UiError::State("draft version lock is poisoned".to_owned()))?;
+        if intent == DraftWriteIntent::Recover && latest.is_some() {
+            return Err(UiError::Conflict(
+                "newer draft text exists; recovery was not applied".to_owned(),
+            ));
+        }
+        let session_id = self.ensure_session(draft.document)?;
+        let version = self.next_version()?;
+        let directory = self
+            .safe_directory(&self.session_directory(draft.document, &session_id), true)?
+            .ok_or_else(|| UiError::State("draft session directory is unavailable".to_owned()))?;
+        if self.session_entry_count(&directory)? >= drafts::MAX_DRAFT_SESSION_ENTRIES {
+            return Err(UiError::State(
+                "draft session contains too many interrupted versions".to_owned(),
+            ));
+        }
+        let stored = drafts::StoredDraft {
+            schema_version: Some(drafts::DRAFT_SCHEMA_VERSION),
+            session_id: Some(session_id.clone()),
+            version: Some(version),
             document: draft.document.to_hex(),
             path: draft.path.clone(),
             title: draft.title.clone(),
@@ -779,83 +911,960 @@ impl DraftStore {
             idempotency_key: draft.idempotency_key.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&stored)?;
-        let temp = self.temporary_path(draft.document);
-        let path = self.path(draft.document);
+        if bytes.len() > drafts::MAX_DRAFT_FILE_BYTES {
+            return Err(UiError::State(
+                "draft artifact exceeds its size bound".to_owned(),
+            ));
+        }
+        let temp = directory.join(format!("{version:020}.tmp"));
+        let path = directory.join(format!("{version:020}.json"));
         write_flushed(&temp, &bytes)?;
         if let Err(error) = std::fs::rename(&temp, &path) {
-            // The rename failure is the outcome the caller acts on; removing
-            // the abandoned temporary file is best-effort cleanup.
+            // This exact temporary file belongs to this failed save; no reader
+            // or other session may remove it.
             #[allow(unknown_lints, ignored_result)]
-            // best-effort cleanup after the reported rename failure
             let _ = std::fs::remove_file(&temp);
             return Err(io_error(error));
         }
-        flush_directory(&self.root)
+        drafts::flush_directory(&directory)?;
+        let candidate = DraftCandidate {
+            draft: draft.clone(),
+            session_id: Some(session_id),
+            version,
+            artifact: DraftArtifact::Final,
+            identity: drafts::DraftIdentity {
+                path,
+                digest: mneme_core::ContentDigest::of_source_bytes(&bytes),
+            },
+        };
+        if let Some(previous) = latest.as_ref() {
+            self.remove_identity(previous)?;
+        }
+        *latest = Some(candidate.identity.clone());
+        Ok(candidate)
     }
 
-    /// Load one draft. A torn file is quarantined, not treated as a draft.
+    /// Discover every readable version without mutating or unlinking artifacts.
+    pub fn discover(&self, document: mneme_core::RecordId) -> DraftInventory {
+        let mut inventory = DraftInventory::default();
+        let Some(root) = self.inventory_root(&mut inventory) else {
+            return inventory;
+        };
+        self.discover_legacy_artifacts(&root, document, &mut inventory);
+        let directory = self.document_directory(document);
+        let Some(directory) = self.inventory_directory(&root, &directory, &mut inventory) else {
+            return inventory;
+        };
+        let mut discovery = DraftDiscovery {
+            root: &root,
+            document,
+            visited: 0,
+            inventory: &mut inventory,
+        };
+        self.discover_sessions(&directory, &mut discovery);
+        inventory.candidates.sort_by(|left, right| {
+            left.session_id
+                .cmp(&right.session_id)
+                .then(left.version.cmp(&right.version))
+                .then(left.artifact.cmp(&right.artifact))
+        });
+        inventory
+    }
+
+    fn discover_legacy_artifacts(
+        &self,
+        root: &std::path::Path,
+        document: mneme_core::RecordId,
+        inventory: &mut DraftInventory,
+    ) {
+        for artifact in [
+            DraftArtifact::Final,
+            DraftArtifact::Temporary,
+            DraftArtifact::Quarantined,
+        ] {
+            let path = match artifact {
+                DraftArtifact::Final => self.legacy_path(document),
+                DraftArtifact::Temporary => self.legacy_temporary_path(document),
+                DraftArtifact::Quarantined => self.legacy_quarantined_path(document),
+            };
+            self.discover_file(
+                root,
+                drafts::DraftLocation {
+                    document,
+                    session_id: None,
+                    version: 0,
+                    artifact,
+                    path: &path,
+                },
+                inventory,
+            );
+        }
+    }
+
+    fn discover_sessions(&self, directory: &std::path::Path, discovery: &mut DraftDiscovery<'_>) {
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                discovery.inventory.complete = false;
+                discovery.inventory.diagnostics.push(format!(
+                    "draft session inventory could not read {}: {error}",
+                    directory.display(),
+                ));
+                return;
+            }
+        };
+        for entry in entries {
+            discovery.visited += 1;
+            if discovery.visited > drafts::MAX_DRAFT_INVENTORY_ENTRIES {
+                discovery.inventory.complete = false;
+                discovery
+                    .inventory
+                    .diagnostics
+                    .push("draft session inventory exceeds its entry bound".to_owned());
+                break;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    discovery.inventory.complete = false;
+                    discovery
+                        .inventory
+                        .diagnostics
+                        .push(format!("draft session entry is inaccessible: {error}"));
+                    continue;
+                }
+            };
+            let session_id = entry.file_name().to_string_lossy().into_owned();
+            if !drafts::is_session_id(&session_id) {
+                discovery.inventory.complete = false;
+                discovery.inventory.diagnostics.push(format!(
+                    "unknown draft session entry {}",
+                    entry.path().display()
+                ));
+                continue;
+            }
+            let session_directory = entry.path();
+            let Some(session_directory) =
+                self.inventory_directory(discovery.root, &session_directory, discovery.inventory)
+            else {
+                continue;
+            };
+            self.discover_session_artifacts(&session_directory, &session_id, discovery);
+        }
+    }
+
+    fn discover_session_artifacts(
+        &self,
+        directory: &std::path::Path,
+        session_id: &str,
+        discovery: &mut DraftDiscovery<'_>,
+    ) {
+        let session_entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                discovery.inventory.complete = false;
+                discovery.inventory.diagnostics.push(format!(
+                    "draft session {} is inaccessible: {error}",
+                    directory.display()
+                ));
+                return;
+            }
+        };
+        for session_entry in session_entries {
+            discovery.visited += 1;
+            if discovery.visited > drafts::MAX_DRAFT_INVENTORY_ENTRIES {
+                discovery.inventory.complete = false;
+                discovery
+                    .inventory
+                    .diagnostics
+                    .push("draft inventory exceeds its entry bound".to_owned());
+                break;
+            }
+            let session_entry = match session_entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    discovery.inventory.complete = false;
+                    discovery
+                        .inventory
+                        .diagnostics
+                        .push(format!("draft artifact is inaccessible: {error}"));
+                    continue;
+                }
+            };
+            let name = session_entry.file_name().to_string_lossy().into_owned();
+            if name == drafts::DRAFT_OWNER_LOCK_FILE {
+                match std::fs::symlink_metadata(session_entry.path()) {
+                    Ok(metadata)
+                        if metadata.is_file()
+                            && !metadata.file_type().is_symlink()
+                            && metadata.len() == 0 => {}
+                    _ => {
+                        discovery.inventory.complete = false;
+                        discovery.inventory.diagnostics.push(format!(
+                            "draft session owner lock is inaccessible or malformed: {}",
+                            session_entry.path().display()
+                        ));
+                    }
+                }
+                continue;
+            }
+            let Some((version, artifact)) = drafts::parse_session_artifact(&name) else {
+                discovery.inventory.complete = false;
+                discovery.inventory.diagnostics.push(format!(
+                    "unknown draft artifact {}",
+                    session_entry.path().display()
+                ));
+                continue;
+            };
+            self.discover_file(
+                discovery.root,
+                drafts::DraftLocation {
+                    document: discovery.document,
+                    session_id: Some(session_id),
+                    version,
+                    artifact,
+                    path: &session_entry.path(),
+                },
+                discovery.inventory,
+            );
+        }
+    }
+
+    /// Load one unambiguous draft. Multiple sessions require explicit recovery.
     pub fn load(&self, document: mneme_core::RecordId) -> Result<Option<Draft>, UiError> {
         self.load_reporting(document)
             .map(|(draft, _diagnostic)| draft)
     }
 
-    /// Load one draft and report a quarantined file to the caller.
+    /// Inspect draft artifacts without mutating or unlinking any candidate.
     pub fn load_reporting(
         &self,
         document: mneme_core::RecordId,
     ) -> Result<(Option<Draft>, Option<String>), UiError> {
-        // A leftover temporary file is a torn write of this same draft; it is
-        // never a second draft, so it is discarded instead of accumulating.
-        #[allow(unknown_lints, ignored_result)]
-        // a torn write's leftover file is discarded; the draft load itself still succeeds
-        let _ = std::fs::remove_file(self.temporary_path(document));
-        let path = self.path(document);
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
-            Err(error) => return Err(io_error(error)),
+        let inventory = self.discover(document);
+        let diagnostic = inventory.diagnostics.first().cloned();
+        if !inventory.complete {
+            return Ok((
+                None,
+                diagnostic.or_else(|| {
+                    Some("draft inventory is incomplete; no draft was recovered".to_owned())
+                }),
+            ));
+        }
+        if inventory.candidates.len() == 1 {
+            return Ok((
+                inventory
+                    .candidates
+                    .first()
+                    .map(|candidate| candidate.draft.clone()),
+                diagnostic,
+            ));
+        }
+        if inventory.candidates.len() > 1 {
+            return Ok((
+                None,
+                Some("multiple independent drafts are available for explicit recovery".to_owned()),
+            ));
+        }
+        Ok((None, diagnostic))
+    }
+
+    /// Re-read and authenticate a candidate before making a recovery copy.
+    pub fn read_candidate(&self, candidate: &DraftCandidate) -> Result<Draft, UiError> {
+        let bytes = self.read_candidate_bytes(candidate)?;
+        if mneme_core::ContentDigest::of_source_bytes(&bytes) != candidate.identity.digest {
+            return Err(UiError::Conflict(
+                "draft changed after it was discovered; recover the current version".to_owned(),
+            ));
+        }
+        drafts::decode_stored_draft(
+            &bytes,
+            candidate.draft.document,
+            candidate.session_id.as_deref(),
+            candidate.version,
+        )
+        .map_err(UiError::State)
+    }
+
+    /// Remove only the exact bytes and version represented by `candidate`.
+    pub fn remove(
+        &self,
+        workspace: &mneme_store::Workspace,
+        pinned_generation: u64,
+        candidate: &DraftCandidate,
+    ) -> Result<bool, UiError> {
+        let _guard = workspace.eligibility_guard(pinned_generation)?;
+        let mut latest = self
+            .session
+            .latest
+            .lock()
+            .map_err(|_| UiError::State("draft version lock is poisoned".to_owned()))?;
+        let is_removed = self.remove_identity(&candidate.identity)?;
+        if latest.as_ref() == Some(&candidate.identity) && is_removed {
+            *latest = None;
+        }
+        Ok(is_removed)
+    }
+
+    fn remove_identity(&self, identity: &drafts::DraftIdentity) -> Result<bool, UiError> {
+        let Some(root) = self.safe_directory(&self.root, false)? else {
+            return Ok(false);
         };
-        let stored: StoredDraft = match serde_json::from_slice(&bytes) {
-            Ok(stored) => stored,
-            Err(_) => {
-                self.quarantine(document)?;
-                return Ok((
-                    None,
-                    Some(
-                        "a saved draft was unreadable and has been quarantined; the committed source is unchanged"
-                            .to_owned(),
-                    ),
-                ));
+        let Some(bytes) = self.read_optional_bytes(&root, &identity.path)? else {
+            return Ok(false);
+        };
+        if mneme_core::ContentDigest::of_source_bytes(&bytes) != identity.digest {
+            return Ok(false);
+        }
+        let metadata = std::fs::symlink_metadata(&identity.path).map_err(io_error)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Ok(false);
+        }
+        std::fs::remove_file(&identity.path).map_err(io_error)?;
+        if let Some(parent) = identity.path.parent() {
+            drafts::flush_directory(parent)?;
+        }
+        Ok(true)
+    }
+
+    fn recover_for_open(
+        &self,
+        workspace: &mneme_store::Workspace,
+        generation: u64,
+        document: mneme_core::RecordId,
+    ) -> Result<RecoveredDrafts, UiError> {
+        let mut diagnostics = self.prepare_legacy(workspace, generation, document)?;
+        let inventory = {
+            let _guard = workspace.eligibility_guard(generation)?;
+            self.discover(document)
+        };
+        diagnostics.extend(inventory.diagnostics.clone());
+        let (draft, identity) = if inventory.complete
+            && inventory.candidates.len() == 1
+            && inventory.candidates[0].artifact == DraftArtifact::Final
+        {
+            let candidate = &inventory.candidates[0];
+            let draft = candidate.draft.clone();
+            let identity = if self.adopt_candidate(workspace, generation, candidate)? {
+                candidate.clone()
+            } else {
+                self.save(workspace, generation, &draft)?
+            };
+            (Some(draft), Some(identity))
+        } else {
+            (None, None)
+        };
+        if inventory.candidates.len() > 1 {
+            diagnostics
+                .push("multiple independent drafts are available for explicit recovery".to_owned());
+        } else if inventory.candidates.len() == 1
+            && inventory.candidates[0].artifact != DraftArtifact::Final
+        {
+            diagnostics.push(
+                "an interrupted or quarantined draft is available for explicit recovery".to_owned(),
+            );
+        }
+        if !inventory.complete {
+            diagnostics.push("draft inventory is incomplete; no draft was recovered".to_owned());
+        }
+        Ok(RecoveredDrafts {
+            draft,
+            identity,
+            inventory_complete: inventory.complete,
+            candidate_count: inventory.candidates.len(),
+            diagnostics,
+        })
+    }
+
+    /// Migrate legacy final files byte-for-byte and quarantine malformed finals.
+    /// The caller's generation guard is held before any rename occurs.
+    fn prepare_legacy(
+        &self,
+        workspace: &mneme_store::Workspace,
+        pinned_generation: u64,
+        document: mneme_core::RecordId,
+    ) -> Result<Vec<String>, UiError> {
+        let _guard = workspace.eligibility_guard(pinned_generation)?;
+        let mut diagnostics = Vec::new();
+        let root = match self.safe_directory(&self.root, false) {
+            Ok(Some(root)) => root,
+            Ok(None) => return Ok(diagnostics),
+            Err(error) => {
+                diagnostics.push(format!("legacy draft inventory is unavailable: {error}"));
+                return Ok(diagnostics);
             }
         };
-        let draft = Draft {
-            document: mneme_core::RecordId::from_hex(&stored.document)
-                .map_err(|message| UiError::State(message.to_owned()))?,
-            path: stored.path,
-            title: stored.title,
-            base_revision: mneme_core::WorkspaceRevisionId::from_hex(&stored.base_revision)
-                .map_err(|message| UiError::State(message.to_owned()))?,
-            source: stored.source,
-            idempotency_key: stored.idempotency_key,
+        let legacy = self.legacy_path(document);
+        let legacy_bytes = match self.read_optional_bytes(&root, &legacy) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                diagnostics.push(format!("legacy draft could not be inspected: {error}"));
+                return Ok(diagnostics);
+            }
         };
-        Ok((Some(draft), None))
+        if let Some(bytes) = legacy_bytes {
+            if drafts::decode_stored_draft(&bytes, document, None, 0).is_ok() {
+                let session_id = self.ensure_session(document)?;
+                let version = self.next_version()?;
+                let directory = self
+                    .safe_directory(&self.session_directory(document, &session_id), true)?
+                    .ok_or_else(|| {
+                        UiError::State("draft session directory is unavailable".to_owned())
+                    })?;
+                let destination = self.session_artifact_path(
+                    document,
+                    &session_id,
+                    version,
+                    DraftArtifact::Final,
+                );
+                match std::fs::rename(&legacy, &destination) {
+                    Ok(()) => {
+                        drafts::flush_directory(&directory)?;
+                        drafts::flush_directory(&root)?;
+                    }
+                    Err(error) => diagnostics
+                        .push(format!("legacy draft migration was not completed: {error}")),
+                }
+            } else if let Some(diagnostic) =
+                self.quarantine_legacy_final(&root, &legacy, document)?
+            {
+                diagnostics.push(diagnostic);
+            }
+        }
+        diagnostics.extend(self.quarantine_corrupt_session_finals(document, &root));
+        Ok(diagnostics)
     }
 
-    /// Forget one document's draft.
-    pub fn remove(&self, document: mneme_core::RecordId) -> Result<(), UiError> {
-        match std::fs::remove_file(self.path(document)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io_error(error)),
+    fn quarantine_legacy_final(
+        &self,
+        root: &std::path::Path,
+        legacy: &std::path::Path,
+        document: mneme_core::RecordId,
+    ) -> Result<Option<String>, UiError> {
+        let quarantined = self.legacy_quarantined_path(document);
+        let diagnostic = match std::fs::symlink_metadata(&quarantined) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Err(error) = std::fs::rename(legacy, &quarantined) {
+                    format!("malformed legacy draft could not be quarantined: {error}")
+                } else {
+                    drafts::flush_directory(root)?;
+                    "a saved draft was unreadable and has been quarantined; the committed source is unchanged"
+                        .to_owned()
+                }
+            }
+            Ok(_) => {
+                "malformed legacy draft remains because its quarantine path is occupied".to_owned()
+            }
+            Err(error) => {
+                format!("malformed legacy draft quarantine path is inaccessible: {error}")
+            }
+        };
+        Ok(Some(diagnostic))
+    }
+
+    fn quarantine_corrupt_session_finals(
+        &self,
+        document: mneme_core::RecordId,
+        root: &std::path::Path,
+    ) -> Vec<String> {
+        let mut diagnostics = Vec::with_capacity(drafts::MAX_DRAFT_SESSION_ENTRIES);
+        let Some(document_directory) = self.inventory_directory(
+            root,
+            &self.document_directory(document),
+            &mut DraftInventory::default(),
+        ) else {
+            return diagnostics;
+        };
+        let sessions = match std::fs::read_dir(&document_directory) {
+            Ok(sessions) => sessions,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return diagnostics,
+            Err(error) => {
+                diagnostics.push(format!("draft sessions could not be inspected: {error}"));
+                return diagnostics;
+            }
+        };
+        for session in sessions {
+            let session = match session {
+                Ok(session) => session,
+                Err(error) => {
+                    diagnostics.push(format!("draft session entry is inaccessible: {error}"));
+                    continue;
+                }
+            };
+            let session_id = session.file_name().to_string_lossy().into_owned();
+            if !drafts::is_session_id(&session_id) {
+                continue;
+            }
+            let Some(session_directory) =
+                self.inventory_directory(root, &session.path(), &mut DraftInventory::default())
+            else {
+                continue;
+            };
+            self.quarantine_session_finals(
+                document,
+                root,
+                &session_directory,
+                &session_id,
+                &mut diagnostics,
+            );
+        }
+        diagnostics
+    }
+
+    fn quarantine_session_finals(
+        &self,
+        document: mneme_core::RecordId,
+        root: &std::path::Path,
+        session_directory: &std::path::Path,
+        session_id: &str,
+        diagnostics: &mut Vec<String>,
+    ) {
+        diagnostics.reserve(drafts::MAX_DRAFT_SESSION_ENTRIES);
+        let files = match std::fs::read_dir(session_directory) {
+            Ok(files) => files,
+            Err(error) => {
+                diagnostics.push(format!("draft session is inaccessible: {error}"));
+                return;
+            }
+        };
+        for file in files {
+            let file = match file {
+                Ok(file) => file,
+                Err(error) => {
+                    diagnostics.push(format!("draft artifact is inaccessible: {error}"));
+                    continue;
+                }
+            };
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some((version, DraftArtifact::Final)) = drafts::parse_session_artifact(&name)
+            else {
+                continue;
+            };
+            let path = file.path();
+            self.quarantine_session_final(
+                root,
+                session_directory,
+                drafts::DraftLocation {
+                    document,
+                    session_id: Some(session_id),
+                    version,
+                    artifact: DraftArtifact::Final,
+                    path: &path,
+                },
+                diagnostics,
+            );
         }
     }
 
-    fn quarantine(&self, document: mneme_core::RecordId) -> Result<(), UiError> {
-        match std::fs::rename(self.path(document), self.quarantined_path(document)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io_error(error)),
+    fn quarantine_session_final(
+        &self,
+        root: &std::path::Path,
+        session_directory: &std::path::Path,
+        location: drafts::DraftLocation<'_>,
+        diagnostics: &mut Vec<String>,
+    ) {
+        let bytes = match self.read_optional_bytes(root, location.path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return,
+            Err(error) => {
+                diagnostics.push(format!("draft final could not be inspected: {error}"));
+                return;
+            }
+        };
+        if drafts::decode_stored_draft(
+            &bytes,
+            location.document,
+            location.session_id,
+            location.version,
+        )
+        .is_ok()
+        {
+            return;
         }
+        let Some(session_id) = location.session_id else {
+            return;
+        };
+        let quarantine = self.session_artifact_path(
+            location.document,
+            session_id,
+            location.version,
+            DraftArtifact::Quarantined,
+        );
+        match std::fs::symlink_metadata(&quarantine) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if let Err(error) = std::fs::rename(location.path, &quarantine) {
+                    diagnostics.push(format!(
+                        "malformed session draft could not be quarantined: {error}"
+                    ));
+                } else {
+                    if let Err(error) = drafts::flush_directory(session_directory) {
+                        diagnostics.push(format!(
+                            "session quarantine directory flush failed: {error}"
+                        ));
+                    }
+                    diagnostics.push(
+                        "a saved session draft was unreadable and has been quarantined".to_owned(),
+                    );
+                }
+            }
+            Ok(_) => diagnostics.push(
+                "malformed session draft remains because its quarantine path is occupied"
+                    .to_owned(),
+            ),
+            Err(error) => {
+                diagnostics.push(format!("session quarantine path is inaccessible: {error}"))
+            }
+        }
+    }
+
+    fn inventory_root(&self, inventory: &mut DraftInventory) -> Option<std::path::PathBuf> {
+        match self.safe_directory(&self.root, false) {
+            Ok(root) => root,
+            Err(error) => {
+                inventory.complete = false;
+                inventory
+                    .diagnostics
+                    .push(format!("draft inventory is unavailable: {error}"));
+                None
+            }
+        }
+    }
+
+    fn inventory_directory(
+        &self,
+        root: &std::path::Path,
+        path: &std::path::Path,
+        inventory: &mut DraftInventory,
+    ) -> Option<std::path::PathBuf> {
+        if !path.starts_with(&self.root) {
+            inventory.complete = false;
+            inventory
+                .diagnostics
+                .push("draft path escapes its registered participant".to_owned());
+            return None;
+        }
+        match self.safe_directory(path, false) {
+            Ok(directory) => directory,
+            Err(error) => {
+                inventory.complete = false;
+                inventory.diagnostics.push(format!(
+                    "draft inventory cannot inspect {}: {error}",
+                    path.display()
+                ));
+                None
+            }
+        }
+        .filter(|directory| directory.starts_with(root))
+    }
+
+    fn discover_file(
+        &self,
+        root: &std::path::Path,
+        location: drafts::DraftLocation<'_>,
+        inventory: &mut DraftInventory,
+    ) {
+        let drafts::DraftLocation {
+            document,
+            session_id,
+            version,
+            artifact,
+            path,
+        } = location;
+        if !path.starts_with(root) {
+            inventory.complete = false;
+            inventory
+                .diagnostics
+                .push("draft artifact escapes its registered participant".to_owned());
+            return;
+        }
+        let bytes = match self.read_optional_bytes(root, path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return,
+            Err(error) => {
+                inventory.complete = false;
+                inventory.diagnostics.push(format!(
+                    "draft artifact {} is inaccessible: {error}",
+                    path.display()
+                ));
+                return;
+            }
+        };
+        match drafts::decode_stored_draft(&bytes, document, session_id, version) {
+            Ok(draft) => inventory.candidates.push(DraftCandidate {
+                draft,
+                session_id: session_id.map(str::to_owned),
+                version,
+                artifact,
+                identity: drafts::DraftIdentity {
+                    path: path.to_path_buf(),
+                    digest: mneme_core::ContentDigest::of_source_bytes(&bytes),
+                },
+            }),
+            Err(error) => inventory.diagnostics.push(format!(
+                "draft artifact {} is not recoverable: {error}",
+                path.display()
+            )),
+        }
+    }
+
+    fn read_candidate_bytes(&self, candidate: &DraftCandidate) -> Result<Vec<u8>, UiError> {
+        let root = self
+            .safe_directory(&self.root, false)?
+            .ok_or_else(|| UiError::Io("draft directory is absent".to_owned()))?;
+        if !candidate.identity.path.starts_with(&root) {
+            return Err(UiError::State(
+                "draft candidate escapes its registered participant".to_owned(),
+            ));
+        }
+        self.read_optional_bytes(&root, &candidate.identity.path)?
+            .ok_or_else(|| UiError::Io("draft candidate is absent".to_owned()))
+    }
+
+    fn read_optional_bytes(
+        &self,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Result<Option<Vec<u8>>, UiError> {
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(error)),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(UiError::State(
+                "draft artifact is not a regular file".to_owned(),
+            ));
+        }
+        let canonical = path.canonicalize().map_err(io_error)?;
+        if !canonical.starts_with(root) {
+            return Err(UiError::State(
+                "draft artifact escapes its participant".to_owned(),
+            ));
+        }
+        use std::io::Read as _;
+        let file = std::fs::File::open(path).map_err(io_error)?;
+        let mut bytes = Vec::new();
+        file.take((drafts::MAX_DRAFT_FILE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(io_error)?;
+        if bytes.len() > drafts::MAX_DRAFT_FILE_BYTES {
+            return Err(UiError::State(
+                "draft artifact exceeds its size bound".to_owned(),
+            ));
+        }
+        Ok(Some(bytes))
+    }
+
+    fn safe_directory(
+        &self,
+        path: &std::path::Path,
+        create: bool,
+    ) -> Result<Option<std::path::PathBuf>, UiError> {
+        let workspace = self.workspace_root.canonicalize().map_err(io_error)?;
+        let relative = path
+            .strip_prefix(&self.workspace_root)
+            .map_err(|_| UiError::State("draft path escapes the workspace".to_owned()))?;
+        let mut current = workspace.clone();
+        for component in relative.components() {
+            let std::path::Component::Normal(name) = component else {
+                return Err(UiError::State("draft path is not canonical".to_owned()));
+            };
+            current.push(name);
+            match std::fs::symlink_metadata(&current) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                        return Err(UiError::State("draft directory path is unsafe".to_owned()));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound && create => {
+                    match std::fs::create_dir(&current) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(error) => return Err(io_error(error)),
+                    }
+                    let metadata = std::fs::symlink_metadata(&current).map_err(io_error)?;
+                    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                        return Err(UiError::State("draft directory path is unsafe".to_owned()));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        let canonical = current.canonicalize().map_err(io_error)?;
+        if !canonical.starts_with(&workspace) {
+            return Err(UiError::State(
+                "draft directory escapes the workspace".to_owned(),
+            ));
+        }
+        Ok(Some(canonical))
+    }
+
+    fn ensure_session(&self, document: mneme_core::RecordId) -> Result<String, UiError> {
+        let mut owner = self
+            .session
+            .owner
+            .lock()
+            .map_err(|_| UiError::State("draft session lock is poisoned".to_owned()))?;
+        if let Some(owner) = owner.as_ref() {
+            if owner.document != document {
+                return Err(UiError::State(
+                    "draft store session belongs to another document".to_owned(),
+                ));
+            }
+            self.safe_directory(&owner.directory, true)?;
+            return Ok(owner.id.clone());
+        }
+        self.safe_directory(&self.document_directory(document), true)?
+            .ok_or_else(|| UiError::State("draft document directory is unavailable".to_owned()))?;
+        for _ in 0..16 {
+            let session_id = mneme_store::payload::random_hex(16)
+                .map_err(|error| UiError::Io(error.to_string()))?;
+            let directory = self.session_directory(document, &session_id);
+            match std::fs::create_dir(&directory) {
+                Ok(()) => {
+                    let directory = self.safe_directory(&directory, false)?.ok_or_else(|| {
+                        UiError::State("draft session directory is unavailable".to_owned())
+                    })?;
+                    let lock_path = directory.join(drafts::DRAFT_OWNER_LOCK_FILE);
+                    let lock = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create_new(true)
+                        .open(&lock_path)
+                        .map_err(io_error)?;
+                    lock.lock().map_err(io_error)?;
+                    drafts::flush_directory(&directory)?;
+                    drafts::flush_directory(directory.parent().ok_or_else(|| {
+                        UiError::State("draft document directory has no parent".to_owned())
+                    })?)?;
+                    *owner = Some(DraftSessionOwner {
+                        document,
+                        id: session_id.clone(),
+                        directory,
+                        lock_path,
+                        _lock: lock,
+                    });
+                    return Ok(session_id);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        Err(UiError::State(
+            "could not allocate a unique draft session".to_owned(),
+        ))
+    }
+
+    fn next_version(&self) -> Result<u64, UiError> {
+        self.session
+            .next_version
+            .try_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |version| version.checked_add(1),
+            )
+            .map(|version| version + 1)
+            .map_err(|_| UiError::State("draft version space is exhausted".to_owned()))
+    }
+
+    fn adopt_candidate(
+        &self,
+        workspace: &mneme_store::Workspace,
+        pinned_generation: u64,
+        candidate: &DraftCandidate,
+    ) -> Result<bool, UiError> {
+        let Some(session_id) = candidate.session_id.as_deref() else {
+            return Ok(false);
+        };
+        if !drafts::is_session_id(session_id) {
+            return Err(UiError::State(
+                "draft session identity is malformed".to_owned(),
+            ));
+        }
+        let _guard = workspace.eligibility_guard(pinned_generation)?;
+        let mut current = self
+            .session
+            .latest
+            .lock()
+            .map_err(|_| UiError::State("draft version lock is poisoned".to_owned()))?;
+        let mut owner = self
+            .session
+            .owner
+            .lock()
+            .map_err(|_| UiError::State("draft session lock is poisoned".to_owned()))?;
+        if let Some(owner) = owner.as_ref() {
+            if owner.document != candidate.draft.document || owner.id != session_id {
+                return Ok(false);
+            }
+            if current
+                .as_ref()
+                .is_some_and(|identity| identity != &candidate.identity)
+            {
+                return Err(UiError::Conflict(
+                    "newer draft text exists; recovery was not applied".to_owned(),
+                ));
+            }
+            *current = Some(candidate.identity.clone());
+            return Ok(true);
+        }
+        let directory = self
+            .safe_directory(
+                &self.session_directory(candidate.draft.document, session_id),
+                false,
+            )?
+            .ok_or_else(|| UiError::Io("draft session directory is absent".to_owned()))?;
+        let lock_path = directory.join(drafts::DRAFT_OWNER_LOCK_FILE);
+        let lock = open_owner_lock(&lock_path)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+            Err(std::fs::TryLockError::Error(error)) => return Err(io_error(error)),
+        }
+        drafts::flush_directory(&directory)?;
+        let mut latest = candidate.version;
+        for entry in std::fs::read_dir(&directory).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some((version, _)) = drafts::parse_session_artifact(&name) {
+                latest = latest.max(version);
+            }
+        }
+        self.session
+            .next_version
+            .store(latest, std::sync::atomic::Ordering::Relaxed);
+        *owner = Some(DraftSessionOwner {
+            document: candidate.draft.document,
+            id: session_id.to_owned(),
+            directory,
+            lock_path,
+            _lock: lock,
+        });
+        *current = Some(candidate.identity.clone());
+        Ok(true)
+    }
+
+    fn session_entry_count(&self, directory: &std::path::Path) -> Result<usize, UiError> {
+        let mut count = 0_usize;
+        for entry in std::fs::read_dir(directory).map_err(io_error)? {
+            let _entry = entry.map_err(io_error)?;
+            count += 1;
+            if count >= drafts::MAX_DRAFT_SESSION_ENTRIES {
+                break;
+            }
+        }
+        Ok(count)
+    }
+
+    fn owns(&self, candidate: &DraftCandidate) -> bool {
+        let Ok(owner) = self.session.owner.lock() else {
+            return false;
+        };
+        owner.as_ref().is_some_and(|owner| {
+            candidate.draft.document == owner.document
+                && candidate.session_id.as_deref() == Some(owner.id.as_str())
+        })
     }
 }
 
@@ -863,30 +1872,63 @@ fn write_flushed(path: &std::path::Path, bytes: &[u8]) -> Result<(), UiError> {
     use std::io::Write as _;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .open(path)
         .map_err(io_error)?;
     file.write_all(bytes).map_err(io_error)?;
     file.sync_all().map_err(io_error)
 }
 
-fn flush_directory(path: &std::path::Path) -> Result<(), UiError> {
-    std::fs::File::open(path)
-        .map_err(io_error)?
-        .sync_all()
-        .map_err(io_error)
-}
-
-/// A recoverable unsaved source draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Draft {
-    pub document: mneme_core::RecordId,
-    pub path: String,
-    pub title: Option<String>,
-    pub base_revision: mneme_core::WorkspaceRevisionId,
-    pub source: String,
-    pub idempotency_key: String,
+fn open_owner_lock(path: &std::path::Path) -> Result<std::fs::File, UiError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| UiError::State("draft session lock has no parent".to_owned()))?;
+    for _ in 0..2 {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink()
+                    || !metadata.is_file()
+                    || metadata.len() != 0 =>
+            {
+                return Err(UiError::State("draft session lock is unsafe".to_owned()));
+            }
+            Ok(_) => {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(path)
+                    .map_err(io_error)?;
+                let metadata = file.metadata().map_err(io_error)?;
+                let canonical_parent = parent.canonicalize().map_err(io_error)?;
+                let canonical_path = path.canonicalize().map_err(io_error)?;
+                if !metadata.is_file()
+                    || metadata.len() != 0
+                    || canonical_path.parent() != Some(canonical_parent.as_path())
+                {
+                    return Err(UiError::State(
+                        "draft session lock escapes its directory".to_owned(),
+                    ));
+                }
+                return Ok(file);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                {
+                    Ok(file) => return Ok(file),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(io_error(error)),
+                }
+            }
+            Err(error) => return Err(io_error(error)),
+        }
+    }
+    Err(UiError::State(
+        "draft session lock changed during inspection".to_owned(),
+    ))
 }
 
 /// The current canonical document and its projection identity.
@@ -1017,6 +2059,31 @@ fn io_error(error: std::io::Error) -> UiError {
     UiError::Io(error.to_string())
 }
 
+/// Draft state recovered before constructing its document controller.
+struct RecoveredDrafts {
+    draft: Option<Draft>,
+    identity: Option<DraftCandidate>,
+    inventory_complete: bool,
+    candidate_count: usize,
+    diagnostics: Vec<String>,
+}
+
+impl RecoveredDrafts {
+    fn status(&self) -> &'static str {
+        if self.identity.is_some() {
+            "draft"
+        } else if !self.inventory_complete {
+            "draft inventory incomplete"
+        } else if self.candidate_count > 1 {
+            "multiple drafts available"
+        } else if !self.diagnostics.is_empty() {
+            "draft recovery required"
+        } else {
+            "ready"
+        }
+    }
+}
+
 /// Owned inputs for opening one document controller.
 struct ControllerOpen {
     root: std::path::PathBuf,
@@ -1089,6 +2156,8 @@ pub struct WorkspaceController {
     cache: mneme_store::SharedRecordCache,
     state: DocumentState,
     drafts: DraftStore,
+    /// The exact durable session/version this controller currently owns.
+    draft_identity: Option<DraftCandidate>,
     /// Responses that were lost after their command had already committed.
     recovered_saves: Vec<String>,
 }
@@ -1165,9 +2234,11 @@ impl WorkspaceController {
         let recovery = recover_workspace(&mut workspace);
         let loaded = load_document(&mut workspace, document, &scope)?;
         let drafts = DraftStore::new(&root);
-        let (draft, draft_diagnostic) = drafts.load_reporting(document)?;
+        let draft_recovery = drafts.recover_for_open(&workspace, loaded.generation, document)?;
+        let draft_status = draft_recovery.status().to_owned();
         let cached_snippets = source_snippets(
-            draft
+            draft_recovery
+                .draft
                 .as_ref()
                 .map_or(loaded.source.as_str(), |draft| draft.source.as_str()),
         );
@@ -1186,18 +2257,14 @@ impl WorkspaceController {
             cached_rows: loaded.rows,
             cached_snippets,
             unavailable: None,
-            draft,
+            draft: draft_recovery.draft,
             diagnostics: diagnostics(&loaded.source),
-            status: if draft_diagnostic.is_none() {
-                "ready".to_owned()
-            } else {
-                "draft quarantined".to_owned()
-            },
+            status: draft_status,
             publication: "not-applicable".to_owned(),
             recovery,
         };
         state.refresh_diagnostics();
-        if let Some(diagnostic) = draft_diagnostic {
+        for diagnostic in draft_recovery.diagnostics {
             state.diagnostics.push(diagnostic);
         }
         Ok(WorkspaceController {
@@ -1210,6 +2277,7 @@ impl WorkspaceController {
             cache,
             state,
             drafts,
+            draft_identity: draft_recovery.identity,
             recovered_saves: Vec::new(),
         })
     }
@@ -1222,6 +2290,62 @@ impl WorkspaceController {
     /// Save responses that arrived after their command had already committed.
     pub fn recovered_saves(&self) -> &[String] {
         &self.recovered_saves
+    }
+
+    /// Discover every recoverable draft session for this document.
+    pub fn available_drafts(&self) -> Result<DraftInventory, UiError> {
+        let workspace = self.workspace_handle()?;
+        let _guard = workspace.eligibility_guard(self.state.generation)?;
+        Ok(self.drafts.discover(self.document))
+    }
+
+    /// Recover a selected candidate by claiming an abandoned session or copying
+    /// it into this controller's session when another editor still owns it.
+    ///
+    /// A live owner is never displaced; only its exact candidate bytes are read.
+    pub fn recover_draft(&mut self, candidate: &DraftCandidate) -> Result<(), UiError> {
+        if self.state.unavailable.is_some() || candidate.draft.document != self.document {
+            return Err(UiError::Denied);
+        }
+        if self.draft_identity.as_ref() == Some(candidate) {
+            return Ok(());
+        }
+        if self.state.draft.is_some() {
+            return Err(UiError::Conflict(
+                "save or discard the current draft before recovering another session".to_owned(),
+            ));
+        }
+        let workspace = self.workspace_handle()?;
+        let _guard = workspace.eligibility_guard(self.state.generation)?;
+        let draft = self.drafts.read_candidate(candidate)?;
+        let owned = if self
+            .drafts
+            .adopt_candidate(&workspace, self.state.generation, candidate)?
+        {
+            candidate.clone()
+        } else {
+            let owned = self.drafts.persist(
+                &workspace,
+                self.state.generation,
+                &draft,
+                DraftWriteIntent::Recover,
+            )?;
+            // Consume an abandoned original only after the recovery copy is durable.
+            // A live independent editor keeps its exact original bytes.
+            let abandoned = DraftStore::new(&self.workspace_root);
+            if candidate.session_id.is_none()
+                || abandoned.adopt_candidate(&workspace, self.state.generation, candidate)?
+            {
+                abandoned.remove(&workspace, self.state.generation, candidate)?;
+            }
+            owned
+        };
+        self.state.diagnostics = diagnostics(&draft.source);
+        self.state.cached_snippets = source_snippets(&draft.source);
+        self.state.draft = Some(draft);
+        self.state.status = "draft recovered".to_owned();
+        self.draft_identity = Some(owned);
+        Ok(())
     }
 
     /// Whether a cached panel may still be redisplayed.
@@ -1323,8 +2447,12 @@ impl WorkspaceController {
             source: source.clone(),
             idempotency_key: save_idempotency_key(self.document, base_revision, &source),
         };
-        self.drafts.save(&draft)?;
+        let workspace = self.workspace_handle()?;
+        let identity = self
+            .drafts
+            .save(&workspace, self.state.generation, &draft)?;
         self.state.draft = Some(draft);
+        self.draft_identity = Some(identity);
         self.state.diagnostics = diagnostics(&source);
         self.state.cached_snippets = source_snippets(&source);
         self.state.status = "draft".to_owned();
@@ -1333,8 +2461,16 @@ impl WorkspaceController {
 
     /// Drop the recoverable draft and keep the committed source.
     pub fn discard_draft(&mut self) -> Result<(), UiError> {
-        self.drafts.remove(self.document)?;
+        if let Some(identity) = self.draft_identity.as_ref()
+            && self.drafts.owns(identity)
+        {
+            let workspace = self.workspace_handle()?;
+            let _ = self
+                .drafts
+                .remove(&workspace, self.state.generation, identity)?;
+        }
         self.state.draft = None;
+        self.draft_identity = None;
         self.state.cached_snippets = source_snippets(&self.state.source);
         self.state.diagnostics = diagnostics(&self.state.source);
         if self.state.unavailable.is_none() {
@@ -1422,11 +2558,19 @@ impl WorkspaceController {
                 "the conflict copy was not committed at its own path; draft retained".to_owned(),
             ));
         }
-        self.drafts.remove(self.document)?;
+        let generation = workspace.eligibility_generation()?;
+        let cleanup_error = self.remove_saved_draft(&workspace, generation, &draft);
         self.state.draft = None;
+        self.draft_identity = None;
         self.state.diagnostics = diagnostics(&self.state.source);
         self.state.cached_snippets = source_snippets(&self.state.source);
         self.state.status = format!("draft saved as a conflict copy at {path}");
+        self.cache_committed_view(&mut workspace);
+        if let Some(error) = cleanup_error {
+            self.state
+                .status
+                .push_str(&format!("; draft cleanup pending: {error}"));
+        }
         Ok(revision.document_id)
     }
 
@@ -1562,6 +2706,7 @@ impl WorkspaceController {
         let Some(draft) = self.state.draft.clone() else {
             return Ok(());
         };
+        let _guard = workspace.eligibility_guard(self.state.generation)?;
         let head = workspace.current_revision()?;
         if draft.base_revision == head {
             return Ok(());
@@ -1578,8 +2723,11 @@ impl WorkspaceController {
             idempotency_key: save_idempotency_key(self.document, head, &draft.source),
             ..draft
         };
-        self.drafts.save(&rebased)?;
+        let identity = self
+            .drafts
+            .save(workspace, self.state.generation, &rebased)?;
         self.state.draft = Some(rebased);
+        self.draft_identity = Some(identity);
         self.state.status = "draft rebased".to_owned();
         Ok(())
     }
@@ -1627,17 +2775,19 @@ impl WorkspaceController {
                 "the save did not commit this draft's content; draft retained".to_owned(),
             ));
         }
+        let generation = workspace.eligibility_generation()?;
+        let cleanup_error = self.remove_saved_draft(workspace, generation, draft);
         self.state.source = draft.source.clone();
         self.state.draft = None;
-        self.drafts.remove(self.document)?;
+        self.draft_identity = None;
         self.state.diagnostics = diagnostics(&self.state.source);
         let is_published = revision
             .publications
             .iter()
             .all(|publication| publication.state == mneme_store::PublicationState::Published);
-        let outcome = UiOutcome {
+        let mut outcome = UiOutcome {
             revision: revision.workspace_revision,
-            generation: workspace.eligibility_generation()?,
+            generation,
             status: if is_published {
                 "committed".to_owned()
             } else {
@@ -1645,12 +2795,32 @@ impl WorkspaceController {
             },
             publication: publication_label(&revision.publications),
         };
+        if let Some(error) = cleanup_error {
+            outcome
+                .status
+                .push_str(&format!("; draft cleanup pending: {error}"));
+        }
         self.state.status = outcome.status.clone();
         self.state.publication = outcome.publication.clone();
         self.state.revision = outcome.revision;
         self.state.generation = outcome.generation;
         self.cache_committed_view(workspace);
         Ok(outcome)
+    }
+
+    fn remove_saved_draft(
+        &self,
+        workspace: &mneme_store::Workspace,
+        generation: u64,
+        draft: &Draft,
+    ) -> Option<UiError> {
+        self.draft_identity
+            .as_ref()
+            .filter(|identity| {
+                self.drafts.owns(identity)
+                    && identity.draft.idempotency_key == draft.idempotency_key
+            })
+            .and_then(|identity| self.drafts.remove(workspace, generation, identity).err())
     }
 
     /// Commit one typed entity property, preserving document source bytes.
@@ -2031,10 +3201,7 @@ impl WorkspaceController {
                 self.apply_loaded_document(&loaded);
                 self.state.unavailable = None;
             }
-            Err(error) => {
-                let previous = self.state.status.clone();
-                self.state.status = format!("{previous}; reload failed: {error}");
-            }
+            Err(error) => self.mark_unavailable(&error),
         }
     }
 
@@ -2085,11 +3252,7 @@ impl WorkspaceController {
         self.state.cached_rows.clear();
         self.state.cached_snippets.clear();
         self.state.draft = None;
-        // The suppression is already the reported state; dropping the retained
-        // draft file is best-effort cleanup that cannot change that outcome.
-        #[allow(unknown_lints, ignored_result)]
-        // erasure is already decided; the retained draft file is removed best-effort
-        let _ = self.drafts.remove(self.document);
+        self.draft_identity = None;
         self.state.unavailable =
             Some("content is unavailable under current access and erasure policy".to_owned());
         self.state.status = "unavailable".to_owned();
@@ -2674,11 +3837,21 @@ fn open_workspace_with(
         checks_generation: true,
         inventory_locator: DraftStore::INVENTORY_LOCATOR.to_owned(),
     })?;
+    workspace.register_retention_participant(mneme_store::RetentionParticipant {
+        name: DRAFT_SESSION_PARTICIPANT_NAME.to_owned(),
+        storage_role: "document-session-files".to_owned(),
+        supports_invalidation: true,
+        supports_purge: true,
+        checks_generation: true,
+        inventory_locator: DraftStore::INVENTORY_LOCATOR.to_owned(),
+    })?;
     Ok(workspace)
 }
 
 /// The registered name of the UI draft store.
 pub const DRAFT_PARTICIPANT_NAME: &str = "mneme-desktop-drafts";
+/// The registered name of the session/version draft inventory.
+pub const DRAFT_SESSION_PARTICIPANT_NAME: &str = "mneme-desktop-draft-sessions";
 
 /// Run startup recovery and report a failure without aborting.
 pub(crate) fn recover_workspace(workspace: &mut mneme_store::Workspace) -> Option<String> {

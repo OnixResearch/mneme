@@ -565,6 +565,14 @@ fn document_source(root: &std::path::Path, document: mneme_core::RecordId) -> mn
 }
 
 fn forget_source(root: &std::path::Path, source: mneme_core::RecordId, key: &str) {
+    let _ = forget_source_with_outcome(root, source, key);
+}
+
+fn forget_source_with_outcome(
+    root: &std::path::Path,
+    source: mneme_core::RecordId,
+    key: &str,
+) -> mneme_retention::Outcome {
     let mut workspace = test_workspace(root);
     let base = workspace.current_revision().expect("base");
     mneme_retention::Engine::new(&mut workspace)
@@ -583,7 +591,7 @@ fn forget_source(root: &std::path::Path, source: mneme_core::RecordId, key: &str
                 retain_withdrawn_evidence_metadata: true,
             },
         })
-        .expect("forget source");
+        .expect("forget source")
 }
 
 fn selection_for(
@@ -665,6 +673,192 @@ fn draft_survives_restart_without_becoming_committed_source() {
             .map(|d| d.source),
         Some("= Draft\n\nUnsaved draft.".to_owned())
     );
+}
+
+#[test]
+fn discarding_one_controller_does_not_delete_another_controllers_draft() {
+    let harness = Harness::new();
+    let mut first = harness.open();
+    let mut second = harness.open();
+    first
+        .set_draft("= Cedar Notes\n\nfirst window text\n")
+        .expect("first draft");
+    second
+        .set_draft("= Cedar Notes\n\nsecond window text\n")
+        .expect("second draft");
+
+    first.discard_draft().expect("discard first window draft");
+
+    assert_eq!(
+        mneme_desktop::model::DraftStore::new(&harness.root)
+            .load(harness.document)
+            .expect("read remaining draft")
+            .map(|draft| draft.source),
+        Some("= Cedar Notes\n\nsecond window text\n".to_owned()),
+        "discarding one session must preserve the other session's durable text"
+    );
+}
+
+#[test]
+fn independent_drafts_are_discoverable_and_recoverable_by_explicit_choice() {
+    let harness = Harness::new();
+    let mut first = harness.open();
+    let mut second = harness.open();
+    let first_text = "= Cedar Notes\n\nfirst independent draft\n";
+    let second_text = "= Cedar Notes\n\nsecond independent draft\n";
+    first.set_draft(first_text).expect("first draft");
+    second.set_draft(second_text).expect("second draft");
+    drop(first);
+    drop(second);
+
+    let mut reopened = harness.open();
+    assert!(reopened.state().draft.is_none());
+    let inventory = reopened.available_drafts().expect("enumerate sessions");
+    assert!(inventory.complete, "{inventory:?}");
+    assert_eq!(
+        inventory.candidates.len(),
+        2,
+        "both sessions must remain distinct"
+    );
+    assert_ne!(
+        inventory.candidates[0].session_id,
+        inventory.candidates[1].session_id
+    );
+    let selected = inventory
+        .candidates
+        .iter()
+        .find(|candidate| candidate.draft.source == first_text)
+        .expect("first draft candidate");
+    reopened
+        .recover_draft(selected)
+        .expect("recover chosen session");
+    assert_eq!(reopened.draft_source(), first_text);
+    let other = inventory
+        .candidates
+        .iter()
+        .find(|candidate| candidate.draft.source == second_text)
+        .expect("second draft candidate");
+    assert!(reopened.recover_draft(other).is_err());
+    assert_eq!(
+        reopened.draft_source(),
+        first_text,
+        "a second recovery cannot replace current text"
+    );
+    reopened.discard_draft().expect("discard recovered session");
+
+    let remaining = reopened.available_drafts().expect("re-enumerate sessions");
+    assert!(remaining.complete, "{remaining:?}");
+    assert_eq!(remaining.candidates.len(), 1);
+    assert_eq!(remaining.candidates[0].draft.source, second_text);
+}
+
+#[test]
+fn legacy_migration_preserves_the_persisted_bytes() {
+    let harness = Harness::new();
+    let directory = harness.root.join(".mneme-ui/drafts");
+    std::fs::create_dir_all(&directory).expect("draft directory");
+    let legacy = directory.join(format!("{}.json", harness.document.to_hex()));
+    let source = "= Cedar Notes\r\n\r\nlegacy bytes stay exact\r\n";
+    let bytes = serde_json::json!({
+        "document": harness.document.to_hex(),
+        "path": "docs/notes.adoc",
+        "title": "Cedar Notes",
+        "base_revision": test_workspace(&harness.root)
+            .current_revision()
+            .expect("current revision")
+            .to_hex(),
+        "source": source,
+        "idempotency_key": "legacy-draft",
+    })
+    .to_string()
+    .into_bytes();
+    std::fs::write(&legacy, &bytes).expect("legacy draft");
+
+    let controller = harness.open();
+    assert_eq!(controller.draft_source(), source);
+    let inventory = controller.available_drafts().expect("migrated inventory");
+    assert!(inventory.complete, "{inventory:?}");
+    assert_eq!(inventory.candidates.len(), 1);
+    assert!(inventory.candidates[0].session_id.is_some());
+    assert_eq!(
+        std::fs::read(inventory.candidates[0].path()).expect("migrated bytes"),
+        bytes,
+        "migration must carry the original serialized bytes without rewriting them"
+    );
+    assert!(
+        !legacy.exists(),
+        "the migrated legacy path is no longer authoritative"
+    );
+}
+
+#[test]
+fn an_older_save_completion_does_not_remove_a_newer_persisted_edit() {
+    let harness = Harness::new();
+    let mut editor = harness.open();
+    let older = "= Cedar Notes\n\nolder saved text\n";
+    let newer = "= Cedar Notes\n\nnewer unsaved text\n";
+    editor.set_draft(older).expect("older draft");
+    let mut background_save = editor.clone();
+    editor.set_draft(newer).expect("newer draft");
+
+    background_save.save_draft().expect("complete older save");
+
+    assert_eq!(
+        mneme_desktop::model::DraftStore::new(&harness.root)
+            .load(harness.document)
+            .expect("read newer draft")
+            .map(|draft| draft.source),
+        Some(newer.to_owned()),
+        "completion may remove only the exact draft version captured by that save"
+    );
+}
+
+#[test]
+fn reading_a_post_flush_interrupted_draft_does_not_unlink_its_temporary() {
+    use std::io::Write as _;
+
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\nwriter-owned session draft\n")
+        .expect("persist draft");
+    let document = controller.state().document;
+    let candidate = controller
+        .available_drafts()
+        .expect("inventory")
+        .candidates
+        .into_iter()
+        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .expect("final candidate");
+    let temporary = candidate.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
+    let bytes = std::fs::read(candidate.path()).expect("persisted bytes");
+    let mut interrupted_writer = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)
+        .expect("temporary draft");
+    interrupted_writer
+        .write_all(&bytes)
+        .expect("write complete temporary bytes");
+    interrupted_writer
+        .sync_all()
+        .expect("flush interrupted bytes");
+
+    let inventory = mneme_desktop::model::DraftStore::new(&harness.root).discover(document);
+    assert!(inventory.complete, "{inventory:?}");
+    assert!(
+        inventory.candidates.iter().any(|candidate| {
+            candidate.artifact == mneme_desktop::model::DraftArtifact::Temporary
+                && candidate.path() == temporary
+        }),
+        "the flushed temporary remains discoverable while the writer owns its session"
+    );
+
+    assert!(
+        temporary.exists(),
+        "a reader must not unlink a writer-owned temporary"
+    );
+    assert_eq!(std::fs::read(&temporary).expect("inspect temporary"), bytes);
 }
 
 #[test]
@@ -1749,16 +1943,312 @@ fn forget_drops_the_retained_draft_and_every_snippet() {
         .expect("draft");
     let drafts = mneme_desktop::model::DraftStore::new(&harness.root);
     assert!(drafts.load(harness.document).expect("load").is_some());
+    let candidate = controller
+        .available_drafts()
+        .expect("session candidate")
+        .candidates
+        .into_iter()
+        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .expect("persisted session draft");
+    let session_directory = candidate
+        .path()
+        .parent()
+        .expect("session directory")
+        .to_path_buf();
+    let session_temporary = candidate.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
+    let session_quarantine =
+        candidate.artifact_path(mneme_desktop::model::DraftArtifact::Quarantined);
+    let owner_lock = session_directory.join(".owner.lock");
+    std::fs::write(&session_temporary, b"session interrupted bytes").expect("session temporary");
+    std::fs::write(&session_quarantine, b"session quarantined bytes").expect("session quarantine");
+    let draft_directory = harness.root.join(".mneme-ui/drafts");
+    let legacy_temporary = draft_directory.join(format!("{}.json.tmp", harness.document.to_hex()));
+    let legacy_quarantine =
+        draft_directory.join(format!("{}.json.corrupt", harness.document.to_hex()));
+    std::fs::write(&legacy_temporary, b"interrupted draft bytes").expect("temporary artifact");
+    std::fs::write(&legacy_quarantine, b"quarantined draft bytes").expect("quarantine artifact");
+    let other_document = "fedcba9876543210fedcba9876543210";
+    let other_session = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let unrelated = draft_directory
+        .join(other_document)
+        .join(other_session)
+        .join("00000000000000000001.json");
+    std::fs::create_dir_all(unrelated.parent().expect("unrelated session"))
+        .expect("unrelated session directory");
+    std::fs::write(
+        unrelated
+            .parent()
+            .expect("unrelated session")
+            .join(".owner.lock"),
+        b"",
+    )
+    .expect("unrelated owner lock");
+    std::fs::write(&unrelated, b"unrelated document draft").expect("unrelated draft");
     let source = document_source(&harness.root, harness.document);
-    forget_source(&harness.root, source, "ui-forget-draft");
+    let receipt = forget_source_with_outcome(&harness.root, source, "ui-forget-draft");
     controller.refresh().expect_err("suppressed view");
     assert!(controller.state().draft.is_none());
+    assert!(receipt.physical_cleanup_complete, "{receipt:?}");
     assert!(
         drafts.load(harness.document).expect("load").is_none(),
         "the retained draft must not outlive its source"
     );
+    assert!(
+        !legacy_temporary.exists(),
+        "post-flush temporary must be purged"
+    );
+    assert!(
+        !legacy_quarantine.exists(),
+        "quarantined bytes must be purged"
+    );
+    assert!(
+        !candidate.path().exists(),
+        "the selected session final must be purged"
+    );
+    assert!(
+        !session_temporary.exists(),
+        "session temporary must be purged"
+    );
+    assert!(
+        !session_quarantine.exists(),
+        "session quarantine must be purged"
+    );
+    assert!(
+        !owner_lock.exists(),
+        "session ownership metadata is in the participant inventory"
+    );
+    let is_target_session_tree_empty = std::fs::read_dir(
+        session_directory.parent().expect("document directory"),
+    )
+    .is_ok_and(|mut sessions| {
+        sessions.all(|session| {
+            session.is_ok_and(|session| {
+                std::fs::read_dir(session.path()).is_ok_and(|mut entries| entries.next().is_none())
+            })
+        })
+    });
+    assert!(
+        is_target_session_tree_empty,
+        "all target session artifacts must be gone"
+    );
+    assert_eq!(
+        std::fs::read(&unrelated).expect("unrelated bytes"),
+        b"unrelated document draft"
+    );
     assert!(controller.state().cached_snippets.is_empty());
     assert!(controller.state().cached_rows.is_empty());
+}
+
+#[test]
+fn production_quarantine_bytes_are_covered_by_the_forget_receipt() {
+    let harness = Harness::new();
+    let directory = harness.root.join(".mneme-ui/drafts");
+    std::fs::create_dir_all(&directory).expect("draft directory");
+    let final_path = directory.join(format!("{}.json", harness.document.to_hex()));
+    let secret = b"{\"source\":\"recoverable quarantined phrase\"";
+    std::fs::write(&final_path, secret).expect("malformed draft bytes");
+
+    let controller = harness.open();
+    assert!(controller.state().draft.is_none());
+    assert!(
+        controller
+            .state()
+            .diagnostics
+            .iter()
+            .any(|message| message.contains("quarantined")),
+        "the production open path reports its quarantine"
+    );
+    let quarantined = directory.join(format!("{}.json.corrupt", harness.document.to_hex()));
+    assert_eq!(
+        std::fs::read(&quarantined).expect("quarantined bytes"),
+        secret
+    );
+
+    let source = document_source(&harness.root, harness.document);
+    let receipt = forget_source_with_outcome(&harness.root, source, "ui-forget-quarantined-draft");
+    let is_filesystem_clear = !final_path.exists() && !quarantined.exists();
+    assert_eq!(
+        receipt.physical_cleanup_complete, is_filesystem_clear,
+        "the receipt must agree with an independent check of actual quarantined bytes: {receipt:?}"
+    );
+    assert!(
+        is_filesystem_clear,
+        "quarantined bytes remain after forgetting"
+    );
+}
+
+#[test]
+fn forgetting_after_a_flushed_session_temporary_removes_the_crash_artifact() {
+    use std::io::Write as _;
+
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\npost-flush crash payload\n")
+        .expect("persist draft");
+    let candidate = controller
+        .available_drafts()
+        .expect("session candidate")
+        .candidates
+        .into_iter()
+        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .expect("persisted session draft");
+    let bytes = std::fs::read(candidate.path()).expect("production serialized draft");
+    let temporary = candidate.artifact_path(mneme_desktop::model::DraftArtifact::Temporary);
+    std::fs::remove_file(candidate.path()).expect("simulate interruption before rename");
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .expect("unique session temporary");
+    writer.write_all(&bytes).expect("write serialized bytes");
+    writer.sync_all().expect("flush temporary bytes");
+    drop(writer);
+    let session_directory = temporary.parent().expect("session directory").to_path_buf();
+    drop(controller);
+
+    let source = document_source(&harness.root, harness.document);
+    let receipt =
+        forget_source_with_outcome(&harness.root, source, "ui-forget-flushed-session-temp");
+    let is_target_artifact_cleanup_complete = !temporary.exists()
+        && !session_directory.join(".owner.lock").exists()
+        && std::fs::read_dir(session_directory.parent().expect("document directory")).is_ok_and(
+            |mut sessions| {
+                sessions.all(|session| {
+                    session.is_ok_and(|session| {
+                        std::fs::read_dir(session.path())
+                            .is_ok_and(|mut entries| entries.next().is_none())
+                    })
+                })
+            },
+        );
+    assert_eq!(
+        receipt.physical_cleanup_complete, is_target_artifact_cleanup_complete,
+        "the receipt must agree with independent session-tree inspection: {receipt:?}"
+    );
+    assert!(
+        is_target_artifact_cleanup_complete,
+        "flushed temporary bytes remain after forgetting"
+    );
+}
+
+#[test]
+fn unknown_session_artifacts_keep_cleanup_incomplete() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\nknown session payload\n")
+        .expect("draft");
+    let candidate = controller
+        .available_drafts()
+        .expect("session inventory")
+        .candidates
+        .into_iter()
+        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .expect("session candidate");
+    let unknown = candidate
+        .path()
+        .parent()
+        .expect("session directory")
+        .join("unrecognized-payload.bin");
+    let bytes = b"unknown retained text bytes";
+    std::fs::write(&unknown, bytes).expect("unknown artifact");
+    drop(controller);
+
+    let source = document_source(&harness.root, harness.document);
+    let receipt = forget_source_with_outcome(&harness.root, source, "ui-forget-unknown-draft-file");
+    assert!(
+        !receipt.physical_cleanup_complete,
+        "an unknown session child must prevent a complete receipt: {receipt:?}"
+    );
+    assert_eq!(
+        std::fs::read(&unknown).expect("preserved unknown bytes"),
+        bytes
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_session_directory_is_not_followed_or_reported_complete() {
+    let harness = Harness::new();
+    let mut controller = harness.open();
+    controller
+        .set_draft("= Cedar Notes\n\npath escape payload\n")
+        .expect("draft");
+    let candidate = controller
+        .available_drafts()
+        .expect("session inventory")
+        .candidates
+        .into_iter()
+        .find(|candidate| candidate.artifact == mneme_desktop::model::DraftArtifact::Final)
+        .expect("session candidate");
+    let session_id = candidate.session_id.clone().expect("session identity");
+    let document_directory = harness
+        .root
+        .join(".mneme-ui/drafts")
+        .join(harness.document.to_hex());
+    let escaped = harness.root.join("working/escaped-draft-tree");
+    let escaped_session = escaped.join(&session_id);
+    std::fs::create_dir_all(&escaped_session).expect("escaped session");
+    let escaped_final = escaped_session.join("00000000000000000001.json");
+    let bytes = std::fs::read(candidate.path()).expect("draft bytes");
+    std::fs::write(&escaped_final, &bytes).expect("escaped final");
+    std::fs::write(escaped_session.join(".owner.lock"), b"").expect("escaped owner lock");
+
+    std::fs::remove_dir_all(&document_directory).expect("remove owned test session directory");
+    std::os::unix::fs::symlink(&escaped, &document_directory).expect("participant path symlink");
+    assert!(
+        controller
+            .set_draft("= Cedar Notes\n\nrefuse escaped write\n")
+            .is_err(),
+        "a session write must refuse the symlinked participant path"
+    );
+    assert!(
+        !mneme_desktop::model::DraftStore::new(&harness.root)
+            .discover(harness.document)
+            .complete,
+        "an escaped draft root is an incomplete inventory"
+    );
+    drop(controller);
+    let source = document_source(&harness.root, harness.document);
+    let receipt = forget_source_with_outcome(&harness.root, source, "ui-forget-symlink-draft");
+
+    assert!(
+        !receipt.physical_cleanup_complete,
+        "an escaped participant root must keep the receipt incomplete: {receipt:?}"
+    );
+    assert_eq!(std::fs::read(&escaped_final).expect("outside bytes"), bytes);
+    assert!(
+        std::fs::symlink_metadata(&document_directory)
+            .expect("participant symlink")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn stale_editor_cannot_recreate_draft_bytes_after_the_forget_barrier() {
+    let harness = Harness::new();
+    let mut stale_editor = harness.open();
+    let source = document_source(&harness.root, harness.document);
+    forget_source(&harness.root, source, "ui-forget-before-stale-draft");
+
+    assert!(
+        stale_editor
+            .set_draft("= Cedar Notes\n\nforbidden stale resurrection\n")
+            .is_err(),
+        "a controller pinned before forgetting must fail its generation fence"
+    );
+    let draft_directory = harness.root.join(".mneme-ui/drafts");
+    let is_payload_cleanup_complete = match std::fs::read_dir(&draft_directory) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    };
+    assert!(
+        is_payload_cleanup_complete,
+        "the stale controller must not recreate any draft payload"
+    );
 }
 
 #[test]
@@ -2121,4 +2611,162 @@ fn controllers_sharing_one_record_cache_read_and_share_committed_writes() {
         .source,
         draft
     );
+}
+
+#[test]
+fn draft_review_late_controller_adoption_keeps_only_the_newest_owned_text() {
+    let harness = Harness::new();
+    let mut editor = harness.open();
+    editor
+        .set_draft("= Cedar Notes\n\nolder save\n")
+        .expect("older draft");
+    let mut background = editor.clone();
+    let newest = "= Cedar Notes\n\nnewer typed text\n";
+    editor.set_draft(newest).expect("newer draft");
+    background.save_draft().expect("background save");
+    background
+        .set_draft(newest)
+        .expect("preserve typing when adopting completion");
+    drop(editor);
+    drop(background);
+
+    let mut restarted = harness.open();
+    assert_eq!(restarted.draft_source(), newest);
+    let inventory = restarted.available_drafts().expect("inventory");
+    assert!(inventory.complete);
+    assert_eq!(inventory.candidates.len(), 1);
+    assert_eq!(inventory.candidates[0].draft.source, newest);
+    restarted.discard_draft().expect("discard newest");
+    drop(restarted);
+    assert!(
+        harness.open().state().draft.is_none(),
+        "an older owned version must not return"
+    );
+}
+
+#[test]
+fn draft_review_recovery_after_discard_consumes_the_exact_abandoned_version() {
+    let harness = Harness::new();
+    let mut abandoned = harness.open();
+    let mut editor = harness.open();
+    let recovered = "= Cedar Notes\n\nabandoned text to recover\n";
+    abandoned.set_draft(recovered).expect("abandoned draft");
+    let candidate = abandoned
+        .available_drafts()
+        .expect("inventory")
+        .candidates
+        .remove(0);
+    drop(abandoned);
+    editor
+        .set_draft("= Cedar Notes\n\nthrowaway local draft\n")
+        .expect("owned draft");
+    editor.discard_draft().expect("discard owned draft");
+    editor
+        .recover_draft(&candidate)
+        .expect("recover abandoned session");
+    editor.save_draft().expect("save recovered text");
+    assert!(
+        !candidate.path().exists(),
+        "the claimed original must not remain after saving"
+    );
+    drop(editor);
+    let restarted = harness.open();
+    assert_eq!(restarted.state().source, recovered);
+    assert!(
+        restarted.state().draft.is_none(),
+        "the consumed candidate must not be rediscovered"
+    );
+}
+
+struct BarrierAfterCommit {
+    root: std::path::PathBuf,
+    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl mneme_store::FaultInjector for BarrierAfterCommit {
+    fn inject(&self, point: mneme_store::FaultPoint) -> bool {
+        if point == mneme_store::FaultPoint::AfterCommit
+            && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let mut workspace = mneme_store::Workspace::open(
+                &self.root,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )
+            .expect("postcommit workspace");
+            workspace
+                .advance_eligibility_barrier()
+                .expect("postcommit generation advance");
+        }
+        false
+    }
+}
+
+fn controller_with_postcommit_barrier(
+    harness: &Harness,
+) -> (
+    mneme_desktop::model::WorkspaceController,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let controller = mneme_desktop::model::WorkspaceController::open_with_config(
+        &harness.root,
+        "ui-test",
+        scope(),
+        harness.document,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(BarrierAfterCommit {
+                root: harness.root.clone(),
+                fired: fired.clone(),
+            }),
+        ),
+    )
+    .expect("controller with postcommit barrier");
+    (controller, fired)
+}
+
+#[test]
+fn draft_review_committed_save_survives_a_later_generation_advance() {
+    let harness = Harness::new();
+    let (mut editor, fired) = controller_with_postcommit_barrier(&harness);
+    let text = "= Cedar Notes\n\ncommitted before barrier\n";
+    editor.set_draft(text).expect("draft");
+    let outcome = editor
+        .save_draft()
+        .expect("committed save remains successful");
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(editor.state().source, text);
+    assert_eq!(editor.state().revision, outcome.revision);
+    assert!(editor.state().draft.is_none());
+    assert!(
+        editor
+            .available_drafts()
+            .expect("inventory")
+            .candidates
+            .is_empty()
+    );
+    assert_eq!(harness.open().state().source, text);
+}
+
+#[test]
+fn draft_review_committed_conflict_copy_survives_a_later_generation_advance() {
+    let harness = Harness::new();
+    let (mut editor, fired) = controller_with_postcommit_barrier(&harness);
+    let original = editor.state().source.clone();
+    let text = "= Cedar Notes\n\nconflict copy before barrier\n";
+    editor.set_draft(text).expect("draft");
+    let copied = editor
+        .save_draft_as_copy()
+        .expect("committed conflict copy remains successful");
+    assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_ne!(copied, harness.document);
+    assert!(editor.state().draft.is_none());
+    let copy =
+        mneme_desktop::model::WorkspaceController::open(&harness.root, "ui-test", scope(), copied)
+            .expect("open committed conflict copy");
+    assert_eq!(copy.state().source, text);
+    assert_eq!(harness.open().state().source, original);
 }

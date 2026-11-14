@@ -69,7 +69,7 @@ fn table_panel_renders_bounded_rows_and_computed_cells() {
         table_value: "alice".to_owned(),
         table_message: "authored cell selected".to_owned(),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
         .expect("headless surface");
@@ -154,7 +154,7 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
         graph_selection: Some(GraphSelection::Edge(relation)),
         graph_message: "edge selected".to_owned(),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
         .expect("headless surface");
@@ -204,7 +204,7 @@ fn inspector_panel_renders_times_status_and_corroboration() {
             ancestry_roots: Vec::new(),
         }),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
         .expect("headless surface");
@@ -266,7 +266,7 @@ fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
         }],
         checkpoint: Some(inspection),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
         .expect("headless surface");
@@ -330,7 +330,7 @@ fn recall_panel_renders_timeout_and_coverage_separately() {
         recall: session,
         recall_query: "timeout query".to_owned(),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
         .expect("headless surface");
@@ -445,7 +445,7 @@ fn return_to_result_clears_evidence_and_sets_focus_target() {
         focus_return: Some(FocusTarget::NoteFilter),
         claim_inspector: Some(inspector(metadata.clone())),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let _ = update(&mut present, Message::ReturnToResult);
     assert!(present.claim_inspector.is_none());
@@ -458,7 +458,7 @@ fn return_to_result_clears_evidence_and_sets_focus_target() {
         focus_return: Some(FocusTarget::GraphFilter),
         claim_inspector: Some(inspector(metadata)),
         message: "ready".to_owned(),
-        ..State::default()
+        ..State::initial()
     };
     let _ = update(&mut absent, Message::ReturnToResult);
     assert!(absent.claim_inspector.is_none());
@@ -732,7 +732,7 @@ fn native_preview_renders_decoded_rgba_through_iced_image_widget() {
             )]),
             ..Attachments::default()
         },
-        ..State::default()
+        ..State::initial()
     };
     let mut surface = iced_widgets::headless::HeadlessSurface::new(320, 360, iced::Color::WHITE)
         .expect("headless surface");
@@ -1248,7 +1248,7 @@ fn keyboard_shortcuts_cover_tabs_notes_commit_and_cancel() {
 
 #[test]
 fn escape_without_an_inspector_reports_nothing_to_return_from() {
-    let mut state = State::default();
+    let mut state = State::initial();
     let _ = update(&mut state, Message::Escape);
     assert_eq!(state.message, "nothing to return from");
     assert!(state.focus_status.is_empty());
@@ -1566,12 +1566,20 @@ fn stale_background_result_keeps_the_newer_note_and_its_draft() {
         .expect("controller")
         .set_draft(draft)
         .expect("draft");
-    // A load for Beta is started, then superseded by one for Alpha.
+    // A load for Beta is started, then returning to the already-open Alpha
+    // takes the refresh path and must supersede that pending note load.
     let _beta_task = update(&mut state, Message::OpenNote(beta));
     let beta_generation = state.work.load_generation;
     let _alpha_task = update(&mut state, Message::OpenNote(alpha));
-    let alpha_generation = state.work.load_generation;
-    // The older result arrives while the newer load is still running.
+    assert!(state.work.load_generation > beta_generation);
+    assert_eq!(state.work.load_wait, LoadWait::Idle);
+    assert!(matches!(
+        state.work.command.instruction.as_ref(),
+        Some(commands::CommandInstruction::Document(
+            commands::DocumentInstruction::Refresh(_)
+        ))
+    ));
+    // The older result arrives while the refresh command is still running.
     deliver_note_load(&mut state, beta, beta_generation);
     assert_eq!(
         state.controller.as_ref().expect("controller").state().title,
@@ -1585,10 +1593,8 @@ fn stale_background_result_keeps_the_newer_note_and_its_draft() {
             .draft_source(),
         draft
     );
-    // The newer load is still running, so its loading status stays on
-    // screen and the dropped result only leaves the note untouched.
-    assert_eq!(state.work.load_wait, LoadWait::Note(alpha));
-    deliver_note_load(&mut state, alpha, alpha_generation);
+    // The refresh completion also leaves the current note and draft intact.
+    deliver_command(&mut state, Some(alpha));
     assert_eq!(
         state.controller.as_ref().expect("controller").state().title,
         "Alpha"
@@ -1601,7 +1607,7 @@ fn stale_background_result_keeps_the_newer_note_and_its_draft() {
             .draft_source(),
         draft
     );
-    assert_eq!(state.work.load_wait, LoadWait::Idle);
+    assert_eq!(state.work.load_wait, LoadWait::Panels);
 }
 
 #[test]
@@ -2008,6 +2014,94 @@ fn draft_actions_discard_rebase_and_save_as_copy() {
         state.settings_message
     );
     assert!(state.notes.len() > before);
+}
+
+#[test]
+fn shell_lists_and_explicitly_recovers_a_selected_draft_version() {
+    let (_temp, mut state) = model_state();
+    let document = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .document;
+    let mut other = state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .open_note(document)
+        .expect("independent controller");
+    let source = "= Cedar Notes\n\nrecovered from another session\n";
+    other.set_draft(source).expect("persist other session");
+
+    let _ = update(&mut state, Message::FindDrafts);
+    let inventory = state.draft_inventory.as_ref().expect("cached inventory");
+    assert!(inventory.complete, "{inventory:?}");
+    assert_eq!(inventory.candidates.len(), 1);
+    let candidate = inventory.candidates[0].clone();
+    assert!(candidate.session_id.is_some());
+    assert!(candidate.version > 0);
+
+    let _ = update(&mut state, Message::RecoverDraft(candidate));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .draft_source(),
+        source
+    );
+    assert_eq!(state.editor.text(), source);
+}
+
+#[test]
+fn late_draft_recovery_does_not_replace_text_typed_while_it_runs() {
+    let (_temp, mut state) = model_state();
+    let document = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .document;
+    let mut other = state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .open_note(document)
+        .expect("independent controller");
+    other
+        .set_draft("= Cedar Notes\n\nrecovery candidate\n")
+        .expect("persist other session");
+    let candidate = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .available_drafts()
+        .expect("inventory")
+        .candidates
+        .into_iter()
+        .next()
+        .expect("candidate");
+
+    state.work.dispatch = LoadDispatch::Background;
+    let _task = update(&mut state, Message::RecoverDraft(candidate));
+    let dispatched = state.controller.clone();
+    let typed = "= Cedar Notes\n\nnewer text stays\n";
+    state.editor = iced::widget::text_editor::Content::with_text(typed);
+    state.edit_sequence = state.edit_sequence.saturating_add(1);
+    let subject = Some(document);
+    deliver_command_from(&mut state, subject, dispatched);
+    assert_eq!(state.editor.text(), typed);
+    assert!(state.draft_inventory_message.contains("newer editor input"));
+    assert!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .draft
+            .is_none()
+    );
 }
 
 #[test]
@@ -2616,13 +2710,22 @@ fn a_command_that_crosses_an_erasure_generation_clears_cached_content() {
         .expect("controller")
         .state()
         .generation;
-    advance_generation(&state);
+    let draft = "= Alpha\n\nsecret phrase\n\nmore\n";
     state
         .controller
         .as_mut()
         .expect("controller")
-        .set_draft("= Alpha\n\nsecret phrase\n\nmore\n")
-        .expect("draft");
+        .set_draft(draft)
+        .expect("pre-barrier draft");
+    state.editor = iced::widget::text_editor::Content::with_text(draft);
+    advance_generation(&state);
+    let mut stale_controller = state.controller.as_ref().expect("controller").clone();
+    assert!(matches!(
+        stale_controller.set_draft("= Alpha\n\npost-barrier edit\n"),
+        Err(mneme_desktop::model::UiError::Store(
+            mneme_store::Failure::BarrierAdvanced { pinned, current }
+        )) if pinned == before && current == before.saturating_add(1)
+    ));
     let _ = update(&mut state, Message::Save);
     // The model refuses the save, reloads the document at the new generation
     // and keeps the draft.
@@ -2657,9 +2760,10 @@ fn a_command_that_crosses_an_erasure_generation_clears_cached_content() {
             .is_some_and(|links| links.metadata.generation == generation),
         "links must be rebuilt at the current generation"
     );
-    assert!(
-        state.editor.text().contains("more"),
-        "the retained draft left the editor"
+    assert_eq!(
+        state.editor.text(),
+        draft,
+        "the unsaved draft left the editor"
     );
 }
 

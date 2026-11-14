@@ -600,6 +600,7 @@ fn note_editor_body(
     _layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
     let editor = iced::widget::column![
+        draft_recovery_section(state),
         iced::widget::text("Source")
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text),
@@ -642,6 +643,107 @@ fn note_editor_body(
             .height(iced::Length::Fill)
             .into()
     }
+}
+
+/// Render only the cached candidate inventory; storage work is message-driven.
+fn draft_recovery_section(state: &State) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![
+        iced::widget::row![
+            iced::widget::text("Recoverable draft versions")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+            iced::widget::button("Find drafts")
+                .padding([4, 9])
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::FindDrafts),
+        ]
+        .spacing(mneme_desktop::design::SPACE_XS)
+        .align_y(iced::Alignment::Center),
+    ]
+    .spacing(4);
+    if !state.draft_inventory_message.is_empty() {
+        content = content.push(
+            iced::widget::text(state.draft_inventory_message.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    if let Some(inventory) = state.draft_inventory.as_ref() {
+        content = content.push(draft_inventory_content(inventory));
+    }
+    iced::widget::container(content)
+        .padding(6)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
+}
+
+fn draft_inventory_content(
+    inventory: &mneme_desktop::model::DraftInventory,
+) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![].spacing(2);
+    if !inventory.complete {
+        content = content.push(
+            iced::widget::text(
+                "Inventory incomplete; the candidates below may not include every draft.",
+            )
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::danger_text),
+        );
+    }
+    for diagnostic in &inventory.diagnostics {
+        content = content.push(
+            iced::widget::text(format!("Inventory diagnostic: {diagnostic}"))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    for candidate in &inventory.candidates {
+        content = content.push(draft_candidate_row(candidate));
+    }
+    if inventory.candidates.is_empty() && inventory.complete {
+        content = content.push(
+            iced::widget::text("No recoverable draft candidates found.")
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    content.into()
+}
+
+fn draft_candidate_row(
+    candidate: &mneme_desktop::model::DraftCandidate,
+) -> iced::Element<'_, Message> {
+    let preview = candidate.draft.source.chars().take(160).collect::<String>();
+    let identity = format!(
+        "document {} · session {} · version {} · {}",
+        candidate.draft.document,
+        candidate.session_id.as_deref().unwrap_or("legacy"),
+        candidate.version,
+        match candidate.artifact {
+            mneme_desktop::model::DraftArtifact::Final => "final",
+            mneme_desktop::model::DraftArtifact::Temporary => "interrupted temporary",
+            mneme_desktop::model::DraftArtifact::Quarantined => "quarantined",
+        }
+    );
+    let mut row = iced::widget::column![
+        iced::widget::text(identity)
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        iced::widget::text(format!("Preview: {preview}"))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(2);
+    if candidate.artifact == mneme_desktop::model::DraftArtifact::Final {
+        row = row.push(
+            iced::widget::button("Recover this exact version")
+                .padding([4, 9])
+                .style(mneme_desktop::design::primary_button)
+                .on_press(Message::RecoverDraft(candidate.clone())),
+        );
+    }
+    row.into()
 }
 
 fn empty_note_content(state: &State) -> iced::Element<'_, Message> {

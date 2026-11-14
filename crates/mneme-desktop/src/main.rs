@@ -72,8 +72,9 @@ impl FocusTarget {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ContextTab {
+    #[default]
     Links,
     Properties,
     Engine,
@@ -351,6 +352,7 @@ struct Attachments {
     message: String,
 }
 
+#[derive(Default)]
 struct State {
     dark: bool,
     vault_created: bool,
@@ -424,6 +426,9 @@ struct State {
     recall_message: String,
     /// Workspace recovery report from startup, when recovery ran.
     recovery: Option<String>,
+    /// Cached non-mutating inventory of this document's recoverable versions.
+    draft_inventory: Option<mneme_desktop::model::DraftInventory>,
+    draft_inventory_message: String,
     /// Storage work this shell dispatched and how its results are matched.
     work: Work,
     /// How many editor edits the user made; a command compares it on arrival.
@@ -431,81 +436,19 @@ struct State {
     message: String,
 }
 
-impl Default for State {
-    fn default() -> Self {
+impl State {
+    fn initial() -> Self {
         State {
             dark: true,
-            vault_created: false,
-            vault: None,
-            notes: Vec::new(),
-            notes_total: 0,
-            notes_truncated: false,
-            notes_message: String::new(),
-            note_filter: String::new(),
-            new_note_title: String::new(),
-            show_archived: false,
-            archived_count: 0,
-            rename_title: String::new(),
-            rename_path: String::new(),
-            rename_dirty: false,
-            settings_message: String::new(),
-            search: None,
-            search_message: String::new(),
-            controller: None,
-            editor: iced::widget::text_editor::Content::new(),
-            preview: Vec::new(),
-            preview_source: String::new(),
-            preview_parses: 0,
-            preview_limited: false,
             show_preview: true,
-            attachments: Attachments::default(),
-            links: None,
-            links_message: String::new(),
             backlink_limit: BACKLINK_PAGE,
-            context_tab: ContextTab::Links,
-            property_name: String::new(),
-            property_value: String::new(),
-            property_selection: None,
-            property_read_only: false,
-            property_dirty: false,
-            property_stale: false,
-            table: None,
-            table_filter: String::new(),
-            table_sort: None,
-            table_offset: 0,
             table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
-            table_selection: None,
-            table_value: String::new(),
-            table_message: String::new(),
-            graph: None,
-            graph_selection: None,
-            graph_message: String::new(),
-            graph_filter: String::new(),
             graph_detail_limit: GRAPH_DETAIL_PAGE,
-            focus_status: String::new(),
-            focus_target: None,
-            focus_return: None,
-            claim_inspector: None,
-            claim_message: String::new(),
-            proposal_rationale: String::new(),
-            proposal_message: String::new(),
-            checkpoints: Vec::new(),
             checkpoint_limit: CHECKPOINT_PAGE,
-            checkpoint: None,
-            checkpoint_message: String::new(),
-            recall: mneme_desktop::model::RecallSession::new(),
-            recall_runner: None,
-            recall_query: String::new(),
-            recall_message: String::new(),
-            recovery: None,
-            work: Work::default(),
-            edit_sequence: 0,
-            message: String::new(),
+            ..State::default()
         }
     }
-}
 
-impl State {
     fn new(config: Config) -> Self {
         let (state, _task) = Self::with_dispatch(config, LoadDispatch::Inline);
         state
@@ -522,7 +465,7 @@ impl State {
     /// window dispatches it and shows its first frame at once; the inline path
     /// opens it before returning.
     fn with_dispatch(config: Config, dispatch: LoadDispatch) -> (Self, iced::Task<Message>) {
-        let mut state = State::default();
+        let mut state = State::initial();
         state.work.dispatch = dispatch;
         match dispatch {
             LoadDispatch::Inline => {
@@ -724,6 +667,8 @@ enum Message {
     ArchiveNote,
     RestoreNote,
     DiscardDraft,
+    FindDrafts,
+    RecoverDraft(mneme_desktop::model::DraftCandidate),
     RebaseDraft,
     SaveAsCopy,
     Edit(iced::widget::text_editor::Action),
@@ -1247,6 +1192,14 @@ fn begin_note_load(
     if state.vault.is_none() {
         state.message = "no workspace is open".to_owned();
         return iced::Task::none();
+    }
+    if state
+        .controller
+        .as_ref()
+        .is_none_or(|controller| controller.state().document != document)
+    {
+        state.draft_inventory = None;
+        state.draft_inventory_message.clear();
     }
     // Reads for the outgoing note must not repopulate a pane afterwards.
     reads::cancel_all(state);
@@ -1995,6 +1948,8 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::ArchiveNote => apply_note_settings(state, NoteSettingsAction::Archive),
         Message::RestoreNote => apply_note_settings(state, NoteSettingsAction::Restore),
         Message::DiscardDraft => handle_draft_action(state, DraftAction::Discard),
+        Message::FindDrafts => handle_find_drafts(state),
+        Message::RecoverDraft(candidate) => handle_recover_draft(state, candidate),
         Message::RebaseDraft => handle_draft_action(state, DraftAction::Rebase),
         Message::SaveAsCopy => handle_draft_action(state, DraftAction::SaveAsCopy),
         Message::Edit(action) => handle_edit(state, action),
@@ -2081,6 +2036,24 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
 }
 
 fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    if state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == document)
+    {
+        if matches!(state.work.load_wait, LoadWait::Note(_)) {
+            // A pending load for another note must not replace the currently
+            // open note after the user returns to it through this refresh path.
+            cancel_load(state);
+            state.work.load_status.clear();
+        }
+        return commands::begin_command(
+            state,
+            commands::CommandInstruction::Document(commands::DocumentInstruction::Refresh(
+                commands::RefreshCause::Requested,
+            )),
+        );
+    }
     begin_note_load(state, document, open_announcement())
 }
 
@@ -2307,6 +2280,37 @@ fn handle_draft_action(state: &mut State, action: DraftAction) -> iced::Task<Mes
         }
     };
     commands::begin_command(state, instruction)
+}
+
+/// Inventory candidates off the UI thread; view rendering only uses the cache.
+fn handle_find_drafts(state: &mut State) -> iced::Task<Message> {
+    state.draft_inventory_message = "finding recoverable drafts …".to_owned();
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Document(commands::DocumentInstruction::ListDrafts),
+    )
+}
+
+/// Recover one exact candidate only when no newer editor input arrived.
+fn handle_recover_draft(
+    state: &mut State,
+    candidate: mneme_desktop::model::DraftCandidate,
+) -> iced::Task<Message> {
+    if state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().draft.is_some())
+    {
+        state.draft_inventory_message =
+            "save or discard the current draft before recovering another session".to_owned();
+        return iced::Task::none();
+    }
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Document(commands::DocumentInstruction::RecoverDraft(
+            candidate,
+        )),
+    )
 }
 
 /// Commit the focused form: a property in Properties, a cell in the Engine tab.
