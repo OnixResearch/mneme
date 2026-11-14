@@ -15,6 +15,8 @@ pub(crate) fn run(
         job_key,
         query,
         actor,
+        model_config,
+        model_progress,
     } = options;
     let scope = crate::parse_scope_id(&scope)?;
     let now = crate::now_timestamp()?;
@@ -32,8 +34,37 @@ pub(crate) fn run(
         },
     );
     request.limits = limits.limits();
-    let receipt = mneme_consolidation::adapter::consolidate_workspace(&mut workspace, &request)
-        .map_err(|error| crate::CliError::Message(error.detail().to_owned()))?;
+    let receipt = match (model_config, model_progress) {
+        (Some(config), Some(progress)) => {
+            let control = crate::modelconfig::interruptible_control()?;
+            let (invocation, invocation_limits) = crate::modelconfig::generative(
+                &config,
+                crate::modelconfig::GenerativeRole::Extractor,
+            )?;
+            let extractor = mneme_consolidation::model_extractor::ModelExtractor::new(
+                invocation,
+                invocation_limits,
+            )
+            .map_err(crate::CliError::Message)?;
+            request.extractor = Some(extractor.extractor_descriptor().clone());
+            mneme_consolidation::adapter::consolidate_workspace_with_model(
+                &mut workspace,
+                &request,
+                &extractor,
+                &mneme_consolidation::runner::ProgressStore::new(progress),
+                &control,
+            )
+        }
+        (None, None) => {
+            mneme_consolidation::adapter::consolidate_workspace(&mut workspace, &request)
+        }
+        _ => {
+            return Err(crate::CliError::Message(
+                "model configuration and progress ledger must be supplied together".to_owned(),
+            ));
+        }
+    }
+    .map_err(|error| crate::CliError::Message(error.detail().to_owned()))?;
     crate::print_json(&receipt_json(&receipt))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -48,6 +79,9 @@ fn receipt_json(receipt: &mneme_consolidation::adapter::WorkspaceReceipt) -> ser
         "revision": receipt.revision.to_hex(),
         "replayed": receipt.replayed,
         "accepted": false,
+        "generation": generation_json(&receipt.generation),
+        "declaredWorkMs": receipt.declared_work_ms,
+        "observedElapsedNs": receipt.observed_elapsed_ns,
         "committed": receipt.committed.iter().map(|proposal| serde_json::json!({
             "proposalId": proposal.proposal_id,
             "assertion": proposal.assertion.to_hex(),
@@ -62,6 +96,67 @@ fn receipt_json(receipt: &mneme_consolidation::adapter::WorkspaceReceipt) -> ser
             "reason": unit.reason,
         })).collect::<Vec<_>>(),
     })
+}
+
+fn generation_json(generation: &mneme_consolidation::adapter::GenerationMode) -> serde_json::Value {
+    match generation {
+        mneme_consolidation::adapter::GenerationMode::Deterministic => {
+            serde_json::json!({"mode": "deterministic"})
+        }
+        mneme_consolidation::adapter::GenerationMode::ModelUnavailable { reason } => {
+            serde_json::json!({"mode": "model-unavailable", "reason": reason})
+        }
+        mneme_consolidation::adapter::GenerationMode::Model { attempts } => serde_json::json!({
+            "mode": "model",
+            "attempts": attempts.iter().map(|attempt| serde_json::json!({
+                "input": {"record": attempt.input.record_id.to_hex(), "revision": attempt.input.revision_id.to_hex()},
+                "inputDigest": attempt.input_digest,
+                "configurationDigest": attempt.configuration_digest,
+                "model": {
+                    "adapterId": attempt.model.adapter_id, "adapterVersion": attempt.model.adapter_version,
+                    "modelId": attempt.model.model_id, "modelRevision": attempt.model.model_revision,
+                    "artifactDigest": attempt.model.artifact_digest,
+                    "tokenizerId": attempt.model.tokenizer_id, "tokenizerDigest": attempt.model.tokenizer_digest,
+                    "promptTemplateDigest": attempt.model.prompt_template_digest,
+                    "outputSchemaDigest": attempt.model.output_schema_digest,
+                    "settingsDigest": attempt.model.settings_digest,
+                },
+                "status": attempt.status.map(invocation_status),
+                "reportedModel": attempt.reported_model,
+                "inputBytes": attempt.input_bytes,
+                "elapsedNs": attempt.elapsed_ns,
+                "usage": usage_json(&attempt.usage),
+                "outputBytes": attempt.output_bytes,
+                "observedOutputDigest": attempt.observed_output_digest,
+                "reservedOutputBytes": attempt.reserved_output_bytes,
+                "reservedWallMs": attempt.reserved_wall_ms,
+            })).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+fn invocation_status(status: mneme_recall::inference::InvocationStatus) -> &'static str {
+    match status {
+        mneme_recall::inference::InvocationStatus::Complete => "complete",
+        mneme_recall::inference::InvocationStatus::Timeout => "timeout",
+        mneme_recall::inference::InvocationStatus::Cancelled => "cancelled",
+        mneme_recall::inference::InvocationStatus::Unavailable => "unavailable",
+        mneme_recall::inference::InvocationStatus::Failed => "failed",
+        mneme_recall::inference::InvocationStatus::Oversized => "oversized",
+        mneme_recall::inference::InvocationStatus::Malformed => "malformed",
+    }
+}
+
+fn usage_json(usage: &mneme_recall::inference::UsageTelemetry) -> serde_json::Value {
+    match usage {
+        mneme_recall::inference::UsageTelemetry::Unavailable => {
+            serde_json::json!({"status": "unavailable"})
+        }
+        mneme_recall::inference::UsageTelemetry::Measured(tokens) => serde_json::json!({
+            "status": "measured", "promptTokens": tokens.prompt_tokens,
+            "completionTokens": tokens.completion_tokens, "totalTokens": tokens.total_tokens,
+        }),
+    }
 }
 
 /// Stable lower-case job status name.

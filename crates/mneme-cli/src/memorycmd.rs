@@ -3,6 +3,7 @@
 /// Execute one memory inspection command.
 pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
+        crate::MemoryCmd::ImportAuthenticated(args) => crate::authimportcmd::run(args),
         crate::MemoryCmd::Explain {
             root,
             assertion,
@@ -27,27 +28,7 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
         crate::MemoryCmd::Conflicts { root, scope, at } => run_conflicts(root, scope, at),
         crate::MemoryCmd::Corroboration { root, assertion } => run_corroboration(root, assertion),
         crate::MemoryCmd::Revisions { root, record } => run_revisions(root, record),
-        crate::MemoryCmd::Retain {
-            root,
-            operation,
-            scope,
-            actor,
-            idempotency_key,
-            selector,
-            effective,
-            dry_run,
-        } => run_retain(RetentionArgs {
-            root,
-            operation,
-            scope,
-            actor,
-            idempotency_key,
-            source: selector.source,
-            assertion: selector.assertion,
-            digest: selector.digest,
-            effective,
-            dry_run,
-        }),
+        command @ crate::MemoryCmd::Retain { .. } => run_retain_command(command),
         crate::MemoryCmd::RetentionStatus { root, operation } => run_status(root, operation),
         crate::MemoryCmd::RetentionResume { root, operation } => run_resume(root, operation),
         crate::MemoryCmd::RetentionCancel { root, operation } => run_cancel(root, operation),
@@ -67,9 +48,51 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             scope,
             goal,
             rules,
+            mode,
+            local,
             limits,
-        } => crate::prologcmd::run(root, scope, goal, rules, &limits),
+        } => crate::prologcmd::run(crate::prologcmd::ProveCommand {
+            root,
+            scope,
+            goal,
+            rules,
+            mode: mode.query_mode(),
+            local_variables: local,
+            limits,
+        }),
     }
+}
+
+fn run_retain_command(
+    command: crate::MemoryCmd,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::MemoryCmd::Retain {
+        root,
+        operation,
+        scope,
+        actor,
+        idempotency_key,
+        selector,
+        effective,
+        dry_run,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "retention dispatch received a non-retention command".to_owned(),
+        ));
+    };
+    run_retain(RetentionArgs {
+        root,
+        operation,
+        scope,
+        actor,
+        idempotency_key,
+        source: selector.source,
+        assertion: selector.assertion,
+        digest: selector.digest,
+        effective,
+        dry_run,
+    })
 }
 
 fn run_explain(

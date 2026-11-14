@@ -26,6 +26,47 @@ fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+fn cli_value(output: &std::process::Output) -> mneme_core::Value {
+    mneme_core::decode_document(&stdout(output)).expect("tagged API response")
+}
+
+fn cli_field<'a>(value: &'a mneme_core::Value, name: &str) -> &'a mneme_core::Value {
+    value
+        .as_dictionary()
+        .and_then(|entries| entries.get(&mneme_core::Value::symbol(name)))
+        .expect("response field")
+}
+
+fn cli_symbol(value: &mneme_core::Value) -> &str {
+    value
+        .as_symbol()
+        .map(|symbol| symbol.as_str())
+        .expect("symbol")
+}
+
+fn cli_record_fields<'a>(value: &'a mneme_core::Value, label: &str) -> &'a [mneme_core::Value] {
+    let record = value.as_record().expect("typed record");
+    assert_eq!(cli_symbol(record.label()), label);
+    record.fields()
+}
+
+fn cli_solution_bindings(solution: &mneme_core::Value) -> &[mneme_core::Value] {
+    cli_record_fields(solution, "prolog-solution")[0]
+        .as_sequence()
+        .expect("binding sequence")
+}
+
+fn cli_binding_string<'a>(solution: &'a mneme_core::Value, name: &str) -> &'a str {
+    let binding = cli_solution_bindings(solution)
+        .iter()
+        .map(|binding| cli_record_fields(binding, "prolog-binding"))
+        .find(|fields| fields[0].as_string() == Some(name))
+        .expect("binding name");
+    cli_record_fields(&binding[1], "prolog-string")[0]
+        .as_string()
+        .expect("string binding")
+}
+
 #[test]
 fn transport_encode_decode_and_check_roundtrip() {
     // A record support file is a complete transport document.
@@ -915,7 +956,7 @@ fn workspace_revision(root: &str) -> String {
 }
 
 #[test]
-fn memory_prove_reports_a_fake_engine_answer_and_its_pinned_revision() {
+fn memory_prove_rejects_fake_engine_output_without_a_bound_protocol_header() {
     let (temp, root) = seed_workspace();
     let root_text = root.to_str().expect("utf8 root");
     let revision = workspace_revision(root_text);
@@ -934,33 +975,33 @@ fn memory_prove_reports_a_fake_engine_answer_and_its_pinned_revision() {
             "project:cedar",
             "--goal",
             "path(\"a\", X, N)",
+            "--mode",
+            "enumerate",
             "--rules",
             program.to_str().expect("utf8 program"),
         ],
         &engine,
     );
-    assert!(output.status.success(), "{}", stderr(&output));
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("prove JSON");
-    assert_eq!(document["status"], "complete");
-    assert_eq!(document["exhaustive"], true);
-    assert_eq!(document["context"]["revision"], revision);
-    assert_eq!(document["context"]["scope"], "project:cedar");
-    let solutions = document["solutions"].as_array().expect("solutions");
-    assert_eq!(solutions.len(), 1);
-    assert_eq!(
-        solutions[0]["bindings"]["X"],
-        serde_json::json!({"kind": "string", "value": "alpha"})
+    assert!(!output.status.success());
+    let document = cli_value(&output);
+    assert_eq!(cli_symbol(cli_field(&document, "status")), "failed");
+    let data = cli_field(&document, "data");
+    assert_eq!(cli_symbol(cli_field(data, "status")), "failed");
+    assert_eq!(cli_symbol(cli_field(data, "mode")), "enumerate");
+    let context = cli_record_fields(
+        cli_field(cli_field(&document, "context"), "workspace-revision"),
+        "workspace-revision",
     );
-    assert_eq!(
-        solutions[0]["bindings"]["N"],
-        serde_json::json!({"kind": "integer", "value": "7"})
+    assert_eq!(context[0].as_string(), Some(revision.as_str()));
+    assert_eq!(cli_field(data, "readback-valid").as_boolean(), Some(false));
+    assert!(
+        cli_field(data, "reason")
+            .as_string()
+            .expect("readback reason")
+            .contains("header")
     );
-    assert_eq!(solutions[0]["premises"], 0);
-    assert_eq!(solutions[0]["certification"]["kind"], "uncertified");
-    assert_eq!(
-        solutions[0]["certification"]["reason"],
-        "engine returned no premise certificate"
-    );
+    let result = cli_record_fields(cli_field(data, "result"), "prolog-enumerate-result");
+    assert!(result[0].as_sequence().expect("solutions").is_empty());
 }
 
 #[test]
@@ -980,6 +1021,8 @@ fn memory_prove_reports_partial_when_engine_output_exceeds_the_budget() {
             "project:cedar",
             "--goal",
             "path(\"a\", X)",
+            "--mode",
+            "enumerate",
             "--rules",
             program.to_str().expect("utf8 program"),
             "--max-output-bytes",
@@ -989,24 +1032,22 @@ fn memory_prove_reports_partial_when_engine_output_exceeds_the_budget() {
         ],
         &engine,
     );
-    // A bounded answer that hit its byte budget is reported, not hidden: the
-    // status is partial, the reason names the budget, and only the complete
-    // lines inside the budget are solutions.
+    // A bounded answer that hit its byte budget is visible as partial, but
+    // legacy fake rows without the request-bound header are never admitted.
     assert!(output.status.success(), "{}", stderr(&output));
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("prove JSON");
-    assert_eq!(document["status"], "partial");
-    assert_eq!(document["exhaustive"], false);
-    let reason = document["reason"].as_str().expect("partial reason");
-    assert!(
-        reason.contains("byte budget"),
-        "the reason must name the budget it hit: {reason}"
+    let document = cli_value(&output);
+    assert_eq!(cli_symbol(cli_field(&document, "status")), "partial");
+    let data = cli_field(&document, "data");
+    assert_eq!(cli_symbol(cli_field(data, "status")), "partial");
+    assert_eq!(cli_symbol(cli_field(data, "stop")), "output-limit");
+    assert_eq!(cli_field(data, "exhaustive").as_boolean(), Some(false));
+    assert_eq!(
+        cli_field(data, "output-limit-exceeded").as_boolean(),
+        Some(true)
     );
-    let solutions = document["solutions"].as_array().expect("solutions");
-    assert_eq!(solutions.len(), 8, "32 bytes hold eight complete lines");
-    let expected = serde_json::json!({"kind": "integer", "value": "1"});
-    for solution in solutions {
-        assert_eq!(solution["bindings"]["X"], expected);
-    }
+    assert_eq!(cli_field(data, "readback-valid").as_boolean(), Some(false));
+    let result = cli_record_fields(cli_field(data, "result"), "prolog-enumerate-result");
+    assert!(result[0].as_sequence().expect("solutions").is_empty());
 }
 
 /// A workspace command that promotes the fixture assertion to accepted.
@@ -1086,30 +1127,172 @@ fn memory_prove_answers_through_the_configured_real_engine() {
             "project:cedar",
             "--goal",
             "assertion(\"storage-engine\", X, V)",
+            "--mode",
+            "enumerate",
             "--rules",
             program.to_str().expect("utf8 program"),
         ],
         &engine,
     );
     assert!(output.status.success(), "{}", stderr(&output));
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("prove JSON");
-    assert_eq!(document["status"], "complete");
-    assert_eq!(document["exhaustive"], true);
-    assert_eq!(document["context"]["revision"], revision);
-    let solutions = document["solutions"].as_array().expect("solutions");
+    let document = cli_value(&output);
+    assert_eq!(cli_symbol(cli_field(&document, "status")), "ok");
+    let data = cli_field(&document, "data");
+    assert_eq!(cli_symbol(cli_field(data, "status")), "complete");
+    assert_eq!(cli_symbol(cli_field(data, "mode")), "enumerate");
+    assert_eq!(cli_field(data, "exhaustive").as_boolean(), Some(true));
+    let context = cli_record_fields(
+        cli_field(cli_field(&document, "context"), "workspace-revision"),
+        "workspace-revision",
+    );
+    assert_eq!(context[0].as_string(), Some(revision.as_str()));
+    let result = cli_record_fields(cli_field(data, "result"), "prolog-enumerate-result");
+    let solutions = result[0].as_sequence().expect("solutions");
     assert_eq!(
         solutions.len(),
         1,
         "the workspace holds one accepted assertion"
     );
     let subject = mneme_core::fixtures::entity_id().to_hex();
+    assert_eq!(cli_binding_string(&solutions[0], "X"), subject.as_str());
+    assert_eq!(cli_binding_string(&solutions[0], "V"), "SQLite");
+    let solution = cli_record_fields(&solutions[0], "prolog-solution");
+    let certification = cli_record_fields(&solution[3], "uncertified");
     assert_eq!(
-        solutions[0]["bindings"]["X"],
-        serde_json::json!({"kind": "string", "value": subject})
+        certification[0].as_string(),
+        Some("engine returned no premise certificate")
     );
+}
+
+#[test]
+fn memory_prove_returns_the_advertised_real_engine_shape_for_every_mode() {
+    let engine = real_engine();
+    let (temp, root) = seed_accepted_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let original_revision = workspace_revision(root_text);
+    let program = write_program(temp.path(), "program.json", &empty_program());
+    let subject = mneme_core::fixtures::entity_id().to_hex();
+    let ground_goal = format!("assertion(\"storage-engine\", \"{subject}\", \"SQLite\")");
+    let variable_goal = "assertion(\"storage-engine\", X, V)";
+    for (mode, goal) in [
+        ("ground-test", ground_goal.as_str()),
+        ("find-one", variable_goal),
+        ("enumerate", variable_goal),
+        ("collect", variable_goal),
+    ] {
+        let output = run_with_engine(
+            &[
+                "memory",
+                "prove",
+                root_text,
+                "--scope",
+                "project:cedar",
+                "--goal",
+                goal,
+                "--mode",
+                mode,
+                "--rules",
+                program.to_str().expect("utf8 program"),
+            ],
+            &engine,
+        );
+        assert!(output.status.success(), "{mode}: {}", stderr(&output));
+        let document = cli_value(&output);
+        let data = cli_field(&document, "data");
+        assert_eq!(cli_symbol(cli_field(&document, "status")), "ok");
+        assert_eq!(cli_symbol(cli_field(data, "mode")), mode);
+        assert_eq!(cli_symbol(cli_field(data, "status")), "complete");
+        assert!(cli_field(data, "operation-completed").as_boolean() == Some(true));
+        let result = cli_field(data, "result");
+        match mode {
+            "ground-test" => {
+                let fields = cli_record_fields(result, "prolog-ground-test-result");
+                assert_eq!(cli_symbol(&fields[0]), "true");
+                assert_eq!(cli_field(data, "exhaustive").as_boolean(), Some(true));
+            }
+            "find-one" => {
+                let fields = cli_record_fields(result, "prolog-find-one-result");
+                assert_eq!(cli_field(data, "exhaustive").as_boolean(), Some(false));
+                let solution = &fields[0];
+                assert_eq!(cli_binding_string(solution, "X"), subject.as_str());
+                assert_eq!(cli_binding_string(solution, "V"), "SQLite");
+            }
+            "enumerate" | "collect" => {
+                let label = if mode == "enumerate" {
+                    "prolog-enumerate-result"
+                } else {
+                    "prolog-collect-result"
+                };
+                let fields = cli_record_fields(result, label);
+                assert_eq!(cli_field(data, "exhaustive").as_boolean(), Some(true));
+                let solutions = fields[0].as_sequence().expect("solutions");
+                assert_eq!(solutions.len(), 1);
+                assert_eq!(cli_binding_string(&solutions[0], "X"), subject.as_str());
+                assert_eq!(cli_binding_string(&solutions[0], "V"), "SQLite");
+            }
+            other => unreachable!("unexpected test mode {other}"),
+        }
+    }
+    assert_eq!(workspace_revision(root_text), original_revision);
+}
+
+#[test]
+fn memory_prove_can_keep_a_local_goal_variable_out_of_readback() {
+    let engine = real_engine();
+    let (temp, root) = seed_accepted_workspace();
+    let root_text = root.to_str().expect("utf8 root");
+    let program = write_program(temp.path(), "program.json", &empty_program());
+    let output = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            root_text,
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "assertion(\"storage-engine\", S, V)",
+            "--mode",
+            "find-one",
+            "--local",
+            "V",
+            "--rules",
+            program.to_str().expect("utf8 program"),
+        ],
+        &engine,
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let document = cli_value(&output);
+    let data = cli_field(&document, "data");
+    assert_eq!(cli_symbol(cli_field(data, "mode")), "find-one");
+    let result = cli_record_fields(cli_field(data, "result"), "prolog-find-one-result");
+    let solution = &result[0];
+    let bindings = cli_solution_bindings(solution);
+    assert_eq!(bindings.len(), 1);
+    let binding = cli_record_fields(&bindings[0], "prolog-binding");
+    assert_eq!(binding[0].as_string(), Some("S"));
     assert_eq!(
-        solutions[0]["bindings"]["V"],
-        serde_json::json!({"kind": "string", "value": "SQLite"})
+        cli_binding_string(solution, "S"),
+        mneme_core::fixtures::entity_id().to_hex().as_str()
     );
-    assert_eq!(solutions[0]["certification"]["kind"], "uncertified");
+
+    let duplicate_local = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            root_text,
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "assertion(\"storage-engine\", S, V)",
+            "--local",
+            "V",
+            "--local",
+            "V",
+            "--rules",
+            program.to_str().expect("utf8 program"),
+        ],
+        &engine,
+    );
+    assert!(!duplicate_local.status.success());
+    assert!(stderr(&duplicate_local).contains("local variable was declared more than once"));
 }

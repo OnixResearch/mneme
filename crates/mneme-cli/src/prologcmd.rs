@@ -1,73 +1,98 @@
 //! Bounded Prolog queries through the engine named by `MNEME_SCRYER_PROLOG`.
 //!
-//! The CLI renders nothing into engine text: it parses the goal and the rule
-//! program into the prolog crate's typed request, builds the immutable input
-//! image from the pinned memory view, and reports the qualified outcome. The
-//! capability is optional, so an unconfigured engine is a named failure rather
-//! than a silent fallback.
+//! The CLI renders nothing into engine text: it parses the goal and rule
+//! program into the shared `reason.query` API command. The API service owns
+//! scope authorization, the pinned immutable image, and result admission; the
+//! CLI only supplies the explicitly configured engine/profile and displays the
+//! typed response.
 
 /// Execute one `memory prove` command.
-pub(crate) fn run(
-    root: std::path::PathBuf,
-    scope: String,
-    goal: String,
-    rules: std::path::PathBuf,
-    limits: &crate::ProveLimits,
-) -> Result<std::process::ExitCode, crate::CliError> {
+pub(crate) struct ProveCommand {
+    pub(super) root: std::path::PathBuf,
+    pub(super) scope: String,
+    pub(super) goal: String,
+    pub(super) rules: std::path::PathBuf,
+    pub(super) mode: mneme_prolog::QueryMode,
+    pub(super) local_variables: Vec<String>,
+    pub(super) limits: crate::ProveLimits,
+}
+
+pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate::CliError> {
+    let ProveCommand {
+        root,
+        scope,
+        goal,
+        rules,
+        mode,
+        local_variables,
+        limits,
+    } = command;
     let engine = configured_engine()?;
     let program = read_program(&rules)?;
     let goal = parse_goal(&goal)?;
     let request_limits = limits.limits();
     let scope = crate::parse_scope_id(&scope)?;
-    let mut workspace = crate::open_workspace(&root)?;
-    let revision = workspace
-        .current_revision()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let generation = workspace
-        .eligibility_generation()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let view = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
-        .view()
-        .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    // No Datalog relation is selected, so the image carries the canonical
-    // accepted facts (reachable as `assertion/3`) and no projected rows.
-    let image =
-        mneme_prolog::snapshot::build_input_image(&view, &scope, revision, generation, Vec::new())
-            .map_err(|error| crate::CliError::Message(error.to_string()))?;
     let metadata = capability_metadata(&engine, &program, &goal, &request_limits)?;
-    let request = mneme_prolog::Request {
-        actor: "local-operator".to_owned(),
-        scope,
-        revision,
-        eligibility_generation: generation,
-        image_digest: image.context.image_digest.clone(),
+    let goal_variables = mneme_prolog::goal_variables(&goal);
+    let mut local_names = std::collections::BTreeSet::new();
+    for name in local_variables {
+        if !goal_variables.contains(&name) {
+            return Err(crate::CliError::Message(format!(
+                "local variable {name} does not occur in the goal"
+            )));
+        }
+        if !local_names.insert(name) {
+            return Err(crate::CliError::Message(
+                "a local variable was declared more than once".to_owned(),
+            ));
+        }
+    }
+    let variables = goal_variables
+        .into_iter()
+        .map(|name| mneme_prolog::QueryVariable {
+            role: if local_names.contains(&name) {
+                mneme_prolog::VariableRole::Local
+            } else {
+                mneme_prolog::VariableRole::Output
+            },
+            name,
+        })
+        .collect();
+    let query = mneme_api::ReasonQuery {
+        mode,
         goal,
+        variables,
         rules: program.rules,
         assumptions: Vec::new(),
         features: program.features.clone(),
         limits: request_limits,
     };
-    let control = mneme_prolog::process::WorkerControl::new();
-    let outcome = mneme_prolog::run_query(
-        &engine,
-        &metadata,
-        &image,
-        &request,
-        &control,
-        mneme_prolog::process::WorkerLimits {
-            max_wall_ms: request.limits.max_time_ms,
-            max_output_bytes: request.limits.max_output_bytes,
-        },
-    )
-    .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    crate::print_json(&outcome_json(&outcome))?;
-    if matches!(
-        outcome.status,
-        mneme_prolog::ExecutionStatus::Failed | mneme_prolog::ExecutionStatus::Disabled
-    ) {
+    let session = mneme_api::LocalSession::for_scope("local-operator", &root, scope.clone())
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let service = mneme_api::ApiService::new(session)
+        .with_prolog(engine, metadata)
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let command = mneme_api::ApiCommand::ReasonQuery {
+        request_id: "memory-prove".to_owned(),
+        scope,
+        query: Box::new(query),
+    };
+    let response = service.execute(&command);
+    crate::print_json(&mneme_core::encode_document(&response.value))?;
+    if response_status(&response.value)
+        .is_none_or(|status| !matches!(status, "ok" | "partial" | "timeout" | "cancelled"))
+    {
         return Ok(std::process::ExitCode::FAILURE);
     }
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn response_status(value: &mneme_core::Value) -> Option<&str> {
+    value
+        .as_dictionary()?
+        .get(&mneme_core::Value::symbol("status"))?
+        .as_symbol()
+        .map(|symbol| symbol.as_str())
 }
 
 /// The engine executable this process is configured to use.
@@ -146,9 +171,13 @@ fn capability_metadata(
         adapter_version: "1".to_owned(),
         profile: "positive-minimal/v1".to_owned(),
         engine: Some(mneme_prolog::EngineIdentity {
-            name,
-            version: "unknown".to_owned(),
-            source_revision: "unreported".to_owned(),
+            name: if name.contains("scryer") {
+                "scryer-prolog".to_owned()
+            } else {
+                name
+            },
+            version: "0.10.0".to_owned(),
+            source_revision: "nixpkgs-pinned".to_owned(),
         }),
         state: mneme_prolog::CapabilityState::Enabled,
         features: program.features.clone(),
@@ -482,101 +511,6 @@ fn atom_name(value: &mneme_core::Value, what: &str) -> Result<String, crate::Cli
         )));
     }
     Ok(name)
-}
-
-/// Render one qualified outcome.
-fn outcome_json(outcome: &mneme_prolog::Outcome) -> serde_json::Value {
-    serde_json::json!({
-        "status": status_name(outcome.status),
-        "exhaustive": outcome.exhaustive,
-        "coverage": {
-            "complete": outcome.coverage.complete,
-            "reason": outcome.coverage.reason,
-        },
-        "context": {
-            "revision": outcome.context.revision.to_hex(),
-            "scope": outcome.context.scope.to_string(),
-            "generation": outcome.context.eligibility_generation,
-            "imageDigest": outcome.context.image_digest,
-            "profile": outcome.context.profile,
-            "ruleVersions": outcome.context.rule_versions,
-        },
-        "solutions": outcome.solutions.iter().map(solution_json).collect::<Vec<_>>(),
-        "consumed": {
-            "elapsedMs": outcome.consumed.elapsed_ms,
-            "solutions": outcome.consumed.solutions,
-            "outputBytes": outcome.consumed.output_bytes,
-        },
-        "reason": outcome.reason,
-    })
-}
-
-/// Render one solution: bindings, support breadth and certification.
-fn solution_json(solution: &mneme_prolog::Solution) -> serde_json::Value {
-    serde_json::json!({
-        "bindings": solution.bindings.iter().map(|(name, term)| {
-            (name.clone(), term_json(term))
-        }).collect::<serde_json::Map<String, serde_json::Value>>(),
-        "premises": solution.premises.len(),
-        "assumptions": solution.assumptions,
-        "certification": match &solution.certification {
-            mneme_prolog::Certification::Certified => serde_json::json!({"kind": "certified"}),
-            mneme_prolog::Certification::Uncertified { reason } => {
-                serde_json::json!({"kind": "uncertified", "reason": reason})
-            }
-        },
-    })
-}
-
-/// Render one finite term.
-fn term_json(term: &mneme_prolog::Term) -> serde_json::Value {
-    match term {
-        mneme_prolog::Term::Integer(value) => serde_json::json!({
-            "kind": "integer",
-            "value": value.to_string(),
-        }),
-        mneme_prolog::Term::String(value) => serde_json::json!({
-            "kind": "string",
-            "value": value,
-        }),
-        mneme_prolog::Term::Symbol(value) => serde_json::json!({
-            "kind": "symbol",
-            "value": value,
-        }),
-        mneme_prolog::Term::Variable(name) => serde_json::json!({
-            "kind": "variable",
-            "name": name,
-        }),
-        mneme_prolog::Term::Reference {
-            record_id,
-            revision_id,
-        } => serde_json::json!({
-            "kind": "reference",
-            "record": record_id.to_hex(),
-            "revision": revision_id.map(mneme_core::RevisionId::to_hex),
-        }),
-        mneme_prolog::Term::List(items) => serde_json::json!({
-            "kind": "list",
-            "items": items.iter().map(term_json).collect::<Vec<_>>(),
-        }),
-        mneme_prolog::Term::Compound { functor, args } => serde_json::json!({
-            "kind": "compound",
-            "functor": functor,
-            "args": args.iter().map(term_json).collect::<Vec<_>>(),
-        }),
-    }
-}
-
-/// Stable lower-case execution status name.
-fn status_name(status: mneme_prolog::ExecutionStatus) -> &'static str {
-    match status {
-        mneme_prolog::ExecutionStatus::Complete => "complete",
-        mneme_prolog::ExecutionStatus::Partial => "partial",
-        mneme_prolog::ExecutionStatus::Timeout => "timeout",
-        mneme_prolog::ExecutionStatus::Cancelled => "cancelled",
-        mneme_prolog::ExecutionStatus::Failed => "failed",
-        mneme_prolog::ExecutionStatus::Disabled => "disabled",
-    }
 }
 
 /// The small `predicate(term, ...)` grammar accepted by `--goal` as text.

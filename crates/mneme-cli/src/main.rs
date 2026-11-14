@@ -12,13 +12,17 @@ use std::io::{Read, Write};
 use clap::{Parser, Subcommand};
 
 mod agentcmd;
+mod authimportcmd;
 mod benchmarkcmd;
 mod consolidatecmd;
 mod datalogcmd;
 mod documentcmd;
 mod imagecmd;
+mod implementationcmd;
 mod memorycmd;
+mod modelconfig;
 mod prologcmd;
+mod readercmd;
 mod workspacecmd;
 
 #[derive(Parser)]
@@ -74,6 +78,11 @@ enum Command {
         #[command(subcommand)]
         command: AgentCmd,
     },
+    /// Versioned OpenSpec work and independently executed verification observations.
+    Implementation {
+        #[command(subcommand)]
+        command: implementationcmd::Command,
+    },
 }
 
 #[derive(Subcommand)]
@@ -82,6 +91,9 @@ pub(crate) enum AgentCmd {
     Execute {
         #[arg(long)]
         session: std::path::PathBuf,
+        /// Operator-owned embedding worker profile, pinned for this command.
+        #[arg(long)]
+        semantic_config: Option<std::path::PathBuf>,
         /// Tagged command document file; `-` or omitted reads stdin.
         input: Option<String>,
     },
@@ -89,16 +101,24 @@ pub(crate) enum AgentCmd {
     Capabilities {
         #[arg(long)]
         session: std::path::PathBuf,
+        /// Operator-owned embedding worker profile; absent means unavailable.
+        #[arg(long)]
+        semantic_config: Option<std::path::PathBuf>,
     },
     /// Serve newline-delimited JSON-RPC MCP over stdin/stdout.
     Mcp {
         #[arg(long)]
         session: std::path::PathBuf,
+        /// Operator-owned embedding worker profile, pinned until server restart.
+        #[arg(long)]
+        semantic_config: Option<std::path::PathBuf>,
     },
 }
 
 #[derive(Subcommand)]
 pub(crate) enum MemoryCmd {
+    /// Import one signed assertion bundle under an explicit local issuer policy.
+    ImportAuthenticated(authimportcmd::ImportArgs),
     /// Explain one current assertion with bounded evidence.
     Explain {
         root: std::path::PathBuf,
@@ -222,9 +242,35 @@ pub(crate) enum MemoryCmd {
         /// Tagged JSON Prolog program document.
         #[arg(long)]
         rules: std::path::PathBuf,
+        /// Ground test, first witness, bounded enumeration, or bounded collection.
+        #[arg(long, value_enum, default_value_t = ProveModeArg::GroundTest)]
+        mode: ProveModeArg,
+        /// Keep a named goal variable in the query but omit it from readback.
+        /// Repeat the option as needed.
+        #[arg(long = "local", value_name = "VARIABLE")]
+        local: Vec<String>,
         #[command(flatten)]
         limits: ProveLimits,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum ProveModeArg {
+    GroundTest,
+    FindOne,
+    Enumerate,
+    Collect,
+}
+
+impl ProveModeArg {
+    fn query_mode(self) -> mneme_prolog::QueryMode {
+        match self {
+            Self::GroundTest => mneme_prolog::QueryMode::GroundTest,
+            Self::FindOne => mneme_prolog::QueryMode::FindOne,
+            Self::Enumerate => mneme_prolog::QueryMode::Enumerate,
+            Self::Collect => mneme_prolog::QueryMode::Collect,
+        }
+    }
 }
 
 /// The exactly-one target selector of a retention operation.
@@ -309,6 +355,12 @@ pub(crate) struct JobOptions {
     /// Principal recorded as the committer.
     #[arg(long, default_value = "local-operator")]
     pub(crate) actor: String,
+    /// Operator-owned bounded extractor profile; deterministic generation is the default.
+    #[arg(long, requires = "model_progress")]
+    pub(crate) model_config: Option<std::path::PathBuf>,
+    /// Durable content-free attempt ledger; reuse for an interrupted job.
+    #[arg(long, requires = "model_config")]
+    pub(crate) model_progress: Option<std::path::PathBuf>,
 }
 
 /// Evaluation bounds for one consolidation job.
@@ -430,6 +482,12 @@ enum RecordCommand {
 
 #[derive(Subcommand)]
 enum EvalCommand {
+    /// Run matched model-reader arms; report status, not exit zero, determines availability.
+    Reader(readercmd::ReaderArgs),
+    /// Evaluate source-only model extraction against hidden labels after invocation.
+    Extractor(readercmd::ExtractorArgs),
+    /// Compare raw, deterministic and model-consolidated memory with one frozen reader.
+    ConsolidationExperiment(readercmd::ConsolidationArgs),
     /// Run every configured suite and write a report.
     Run {
         /// Fixture root containing manifest.json.
@@ -450,6 +508,15 @@ enum EvalCommand {
     },
     /// List registered evaluation suites.
     List,
+    /// Execute isolated branching memory, coding and draft-custody scenarios.
+    Branching {
+        #[arg(long, default_value = "fixtures/evaluation")]
+        fixtures: std::path::PathBuf,
+        #[arg(long, default_value = "fixtures/evaluation/evaluation/branching.json")]
+        fixture: std::path::PathBuf,
+        #[arg(long)]
+        report: std::path::PathBuf,
+    },
     /// Score recall on a public retrieval benchmark read from a local copy.
     Benchmark {
         #[command(subcommand)]
@@ -690,6 +757,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Document { command } => documentcmd::run(command),
         Command::Image { command } => imagecmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
+        Command::Implementation { command } => implementationcmd::run(command),
     }
 }
 
@@ -801,6 +869,9 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
 
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
+        EvalCommand::Reader(args) => readercmd::reader(args),
+        EvalCommand::Extractor(args) => readercmd::extractor(args),
+        EvalCommand::ConsolidationExperiment(args) => readercmd::consolidation(args),
         EvalCommand::List => {
             for (suite, _) in mneme_eval::suites::REGISTERED {
                 write_stdout(&format!("{suite}\n"))?;
@@ -841,6 +912,31 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             eval_exit(&outcome, allow_incomplete)
         }
         EvalCommand::Benchmark { command } => benchmarkcmd::run(command),
+        EvalCommand::Branching {
+            fixtures,
+            fixture,
+            report,
+        } => {
+            let observed =
+                mneme_eval::branching::run_file(&fixtures, &fixture).map_err(CliError::Message)?;
+            let value = serde_json::to_value(&observed)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            let bytes = serde_json::to_vec_pretty(&value)
+                .map_err(|error| CliError::Message(error.to_string()))?;
+            std::fs::write(&report, bytes).map_err(|error| {
+                CliError::Message(format!("cannot write {}: {error}", report.display()))
+            })?;
+            print_json(&value)?;
+            Ok(
+                if !observed.cases.is_empty()
+                    && observed.cases.iter().all(|case| case.status == "passed")
+                {
+                    std::process::ExitCode::SUCCESS
+                } else {
+                    std::process::ExitCode::FAILURE
+                },
+            )
+        }
     }
 }
 
@@ -991,6 +1087,7 @@ fn now_rfc3339() -> Option<String> {
     Some(mneme_core::Timestamp::from_nanos(nanos).to_rfc3339())
 }
 
+#[derive(Debug)]
 pub(crate) enum CliError {
     Message(String),
     Diagnostics(Vec<mneme_core::Diagnostic>),

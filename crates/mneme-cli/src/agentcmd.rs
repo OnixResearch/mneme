@@ -7,6 +7,8 @@
 
 use std::io::{BufRead, Read, Write};
 
+mod typed;
+
 /// Largest request line the server will buffer, in bytes.
 ///
 /// A peer that sends more is answered with an error and resynchronised at the
@@ -15,19 +17,34 @@ pub(crate) const MAX_REQUEST_LINE_BYTES: usize = 1_048_576;
 
 /// Execute an agent CLI command.
 pub(crate) fn run(command: crate::AgentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let path = match &command {
+        crate::AgentCmd::Execute {
+            semantic_config, ..
+        }
+        | crate::AgentCmd::Capabilities {
+            semantic_config, ..
+        }
+        | crate::AgentCmd::Mcp {
+            semantic_config, ..
+        } => semantic_config.as_deref(),
+    };
+    let semantic = path.map(crate::modelconfig::load).transpose()?;
     match command {
-        crate::AgentCmd::Execute { session, input } => execute(&session, input.as_deref()),
-        crate::AgentCmd::Capabilities { session } => capabilities(&session),
-        crate::AgentCmd::Mcp { session } => mcp(&session),
+        crate::AgentCmd::Execute { session, input, .. } => {
+            execute(&session, input.as_deref(), semantic.as_ref())
+        }
+        crate::AgentCmd::Capabilities { session, .. } => capabilities(&session, semantic.as_ref()),
+        crate::AgentCmd::Mcp { session, .. } => mcp(&session, semantic.as_ref()),
     }
 }
 
 fn execute(
     session: &std::path::Path,
     input: Option<&str>,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let session = mneme_api::LocalSession::load(session).map_err(api_error)?;
-    let service = mneme_api::ApiService::new(session);
+    let service = configured_service(session, semantic).map_err(api_error)?;
     let text = crate::read_input(input)?;
     let command = match mneme_api::decode(&text) {
         Ok(command) => command,
@@ -47,9 +64,12 @@ fn execute(
     })
 }
 
-fn capabilities(session: &std::path::Path) -> Result<std::process::ExitCode, crate::CliError> {
+fn capabilities(
+    session: &std::path::Path,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+) -> Result<std::process::ExitCode, crate::CliError> {
     let session = mneme_api::LocalSession::load(session).map_err(api_error)?;
-    let service = mneme_api::ApiService::new(session);
+    let service = configured_service(session, semantic).map_err(api_error)?;
     let response = service.execute(&mneme_api::ApiCommand::Capabilities {
         request_id: "capabilities".to_owned(),
     });
@@ -66,8 +86,22 @@ fn api_error(error: mneme_api::ApiError) -> crate::CliError {
     crate::CliError::Message(error.to_string())
 }
 
+fn configured_service(
+    session: mneme_api::LocalSession,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+) -> Result<mneme_api::ApiService, mneme_api::ApiError> {
+    let service = mneme_api::ApiService::new(session);
+    match semantic {
+        Some(semantic) => service.with_semantic_backend(semantic.clone()),
+        None => Ok(service),
+    }
+}
+
 /// Run one long-lived server until stdin closes.
-fn mcp(session: &std::path::Path) -> Result<std::process::ExitCode, crate::CliError> {
+fn mcp(
+    session: &std::path::Path,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
+) -> Result<std::process::ExitCode, crate::CliError> {
     // The session must load once before serving, so a broken configuration is
     // an error at startup rather than a stream of failed calls.
     let loaded = mneme_api::LocalSession::load(session).map_err(api_error)?;
@@ -77,7 +111,7 @@ fn mcp(session: &std::path::Path) -> Result<std::process::ExitCode, crate::CliEr
     let cache = mneme_store::SharedRecordCache::new();
     recover_at_startup(&loaded.workspace_root, &cache);
     // Every call re-reads the session document at this same path.
-    serve_loop(session, &cache)
+    serve_loop(session, &cache, semantic)
 }
 
 /// D5: a long-lived process recovers at startup and reports a failure without
@@ -143,6 +177,7 @@ fn report(text: &str) {
 fn serve_loop(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let stdin = std::io::stdin();
     let mut input = std::io::BufReader::new(stdin.lock());
@@ -176,7 +211,7 @@ fn serve_loop(
         match line_text(&buffer) {
             Ok(None) => continue,
             Ok(Some(text)) => {
-                if let Some(frame) = respond(session, cache, text) {
+                if let Some(frame) = respond(session, cache, semantic, text) {
                     write_frame(&mut output, &frame)?;
                 }
             }
@@ -229,6 +264,7 @@ fn discard_line<B: BufRead>(input: &mut B) -> Result<(), crate::CliError> {
 fn respond(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
     text: &str,
 ) -> Option<serde_json::Value> {
     let message: serde_json::Value = match serde_json::from_str(text) {
@@ -241,7 +277,7 @@ fn respond(
             ));
         }
     };
-    handle_message(session, cache, text, &message)
+    handle_message(session, cache, semantic, text, &message)
 }
 
 /// JSON-RPC 2.0 parse error.
@@ -259,6 +295,7 @@ const INTERNAL_ERROR: i64 = -32603;
 fn handle_message(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
     raw: &str,
     message: &serde_json::Value,
 ) -> Option<serde_json::Value> {
@@ -311,7 +348,7 @@ fn handle_message(
         })),
         "ping" => Ok(serde_json::json!({})),
         "tools/list" => Ok(serde_json::json!({ "tools": tools() })),
-        "tools/call" => call_tool(session, cache, raw, object.get("params")),
+        "tools/call" => call_tool(session, cache, semantic, raw, object.get("params")),
         "shutdown" => Ok(serde_json::Value::Null),
         _ => Err((METHOD_NOT_FOUND, "method not found")),
     };
@@ -330,10 +367,16 @@ fn handle_message(
 fn service(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
 ) -> Result<mneme_api::ApiService, (i64, &'static str)> {
     match mneme_api::LocalSession::load(session) {
         Ok(session) => {
-            let bound = mneme_api::ApiService::new(session);
+            let bound = configured_service(session, semantic).map_err(|_| {
+                (
+                    INTERNAL_ERROR,
+                    "semantic backend configuration is unavailable",
+                )
+            })?;
             Ok(bound.with_record_cache(cache.clone()))
         }
         Err(_) => Err((INTERNAL_ERROR, "session is unavailable")),
@@ -344,6 +387,7 @@ fn service(
 fn call_tool(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
     raw: &str,
     params: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
@@ -354,18 +398,21 @@ fn call_tool(
         return Err((INVALID_PARAMS, "missing tool name"));
     };
     if name == "mneme_image" {
-        return image_tool(session, cache, params.get("arguments"));
+        return image_tool(session, cache, semantic, params.get("arguments"));
+    }
+    if typed::is_tool(name) {
+        return typed::call(session, cache, semantic, raw, name);
     }
     let response = match name {
         "mneme_capabilities" => {
             let request_id = "mcp-capabilities".to_owned();
             let command = mneme_api::ApiCommand::Capabilities { request_id };
-            service(session, cache)?.execute(&command)
+            service(session, cache, semantic)?.execute(&command)
         }
         "mneme_command" => {
             let document = document_text(raw, params.get("arguments"))?;
             match mneme_api::decode(&document) {
-                Ok(command) => service(session, cache)?.execute(&command),
+                Ok(command) => service(session, cache, semantic)?.execute(&command),
                 Err(error) => {
                     report(&format!("error: {}", crate::api_error_text(&error)));
                     let value = mneme_core::encode_document(&mneme_api::error_document(
@@ -483,13 +530,18 @@ fn member_value_range(
         }
         let key_end = skip_string(bytes, index)?;
         let key = bytes.get(index + 1..key_end - 1)?;
+        let is_name_match = if key.contains(&b'\\') {
+            serde_json::from_slice::<String>(bytes.get(index..key_end)?).ok()? == name
+        } else {
+            key == name.as_bytes()
+        };
         index = skip_whitespace(bytes, key_end);
         if bytes.get(index) != Some(&b':') {
             return None;
         }
         index = skip_whitespace(bytes, index + 1);
         let value_end = skip_value(bytes, index)?;
-        if key == name.as_bytes() {
+        if is_name_match {
             if found.is_some() {
                 return None;
             }
@@ -607,6 +659,7 @@ fn write_frame<W: Write>(output: &mut W, frame: &serde_json::Value) -> Result<()
 fn image_tool(
     session: &std::path::Path,
     cache: &mneme_store::SharedRecordCache,
+    semantic: Option<&mneme_recall::semantic::SemanticRequest>,
     arguments: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, (i64, &'static str)> {
     let arguments = arguments
@@ -646,7 +699,7 @@ fn image_tool(
         source_revision: pin.revision,
         revision,
     };
-    image_content(service(session, cache)?.execute(&command))
+    image_content(service(session, cache, semantic)?.execute(&command))
 }
 
 fn image_content(
@@ -713,7 +766,7 @@ fn tool_result(text: &str, is_error: bool) -> serde_json::Value {
 }
 
 fn tools() -> Vec<serde_json::Value> {
-    vec![
+    let mut tools = vec![
         serde_json::json!({
             "name": "mneme_command",
             "description": "Execute one versioned tagged-JSON Mneme agent command.",
@@ -744,8 +797,10 @@ fn tools() -> Vec<serde_json::Value> {
         }),
         serde_json::json!({
             "name": "mneme_capabilities",
-            "description": "List the local Mneme API versions, operations, and modes.",
+            "description": "List the local Mneme API versions, operations, and modes. The typed MCP tool contracts and their versions are listed by tools/list.",
             "inputSchema": { "type": "object", "properties": {} }
         }),
-    ]
+    ];
+    tools.extend(typed::tools());
+    tools
 }
