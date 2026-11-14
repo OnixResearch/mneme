@@ -1,0 +1,428 @@
+//! The per-revision note index of one vault scope.
+//!
+//! One index is built from one [`Catalog`](crate::input::Catalog) and serves
+//! the vault listing, link resolution, outgoing links, backlinks and search for
+//! that committed revision without another storage read. It is a rebuildable
+//! projection labelled with its [`CatalogKey`](crate::input::CatalogKey);
+//! nothing in it is a second source of truth.
+
+/// Notes one index holds at most. A larger scope is indexed up to the bound
+/// and every report built from it says that it is incomplete.
+pub const INDEX_NOTE_LIMIT: usize = 100_000;
+
+/// Source bytes of one note parsed for links and search. A larger source is
+/// skipped with a stated reason, so reports that depend on it are labelled
+/// incomplete instead of treating the note as linkless.
+pub const INDEX_SOURCE_LIMIT: usize = 512 * 1024;
+
+/// One note as the vault lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteSummary {
+    pub document: mneme_core::RecordId,
+    pub title: String,
+    /// The logical path, or `<document-id>` when the document has none.
+    pub path: String,
+    pub pending_draft: bool,
+}
+
+/// What the index derived from one note's committed source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Body {
+    /// The source was parsed: its text, a lowercase copy for search, and its
+    /// outgoing wiki links.
+    Indexed {
+        text: String,
+        lower: String,
+        links: Vec<crate::linking::WikiLink>,
+    },
+    /// The source was not parsed, for the stated reason.
+    Skipped(String),
+}
+
+/// One indexed note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) summary: NoteSummary,
+    /// The logical path links resolve against, when the document has one.
+    pub(crate) path: Option<String>,
+    /// The normalized title: the listing and backlink order key.
+    pub(crate) title_key: String,
+    pub(crate) lower_title: String,
+    pub(crate) lower_path: String,
+    pub(crate) body: Body,
+}
+
+/// The outgoing links and backlinks of one note.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkReport {
+    pub outgoing: Vec<crate::linking::NoteLink>,
+    /// Why this note's own source produced no outgoing links, when it was not
+    /// parsed. An unreadable source is never evidence of a note without links.
+    pub outgoing_unavailable: Option<String>,
+    /// Notes linking here, in title order.
+    pub backlinks: Vec<NoteSummary>,
+    /// Other notes whose source was parsed for links.
+    pub scanned: usize,
+    /// Notes in the authorized scope at the indexed revision.
+    pub total_in_scope: usize,
+    /// Other notes whose source was not parsed, with the reason.
+    pub skipped: Vec<String>,
+    /// Set when the scope held more notes than the index bound.
+    pub truncated: bool,
+    /// Set when every other note in the scope was parsed.
+    pub exhaustive: bool,
+}
+
+/// The note index of one scope at one committed revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteIndex {
+    key: crate::input::CatalogKey,
+    entries: Vec<Entry>,
+    positions: std::collections::BTreeMap<mneme_core::RecordId, usize>,
+    resolver: crate::linking::Resolver,
+    /// Positions of the notes linking to each target, in backlink order.
+    backlinks: std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>>,
+    /// Notes in the catalog beyond [`INDEX_NOTE_LIMIT`].
+    omitted: usize,
+}
+
+impl NoteIndex {
+    /// Index one catalog.
+    pub fn build(catalog: crate::input::Catalog) -> NoteIndex {
+        let crate::input::Catalog { key, notes } = catalog;
+        let total = notes.len();
+        let mut entries: Vec<Entry> = notes.into_iter().map(entry).collect();
+        entries.sort_by(listing_order);
+        entries.truncate(INDEX_NOTE_LIMIT);
+        let omitted = total.saturating_sub(entries.len());
+        NoteIndex::from_entries(key, entries, omitted)
+    }
+
+    /// The committed state this index describes.
+    pub fn key(&self) -> &crate::input::CatalogKey {
+        &self.key
+    }
+
+    /// Notes in the authorized scope, including any beyond the index bound.
+    #[allow(unknown_lints, usize_in_public_api)] // the count mirrors collection lengths
+    pub fn total(&self) -> usize {
+        self.entries.len().saturating_add(self.omitted)
+    }
+
+    /// Whether the scope held more notes than the index bound.
+    pub fn is_truncated(&self) -> bool {
+        self.omitted > 0
+    }
+
+    /// Every indexed note in listing order: normalized title, path, identity.
+    pub fn notes(&self) -> impl Iterator<Item = &NoteSummary> {
+        self.entries.iter().map(|entry| &entry.summary)
+    }
+
+    /// One indexed note.
+    pub fn note(&self, document: mneme_core::RecordId) -> Option<&NoteSummary> {
+        self.entry(document).map(|entry| &entry.summary)
+    }
+
+    /// Resolve one link target against every indexed note.
+    pub fn resolve(&self, target: &str) -> crate::linking::Resolution {
+        self.resolver.resolve(target)
+    }
+
+    /// The outgoing links and backlinks of one indexed note.
+    pub fn links(&self, document: mneme_core::RecordId) -> Option<LinkReport> {
+        let entry = self.entry(document)?;
+        let (outgoing, outgoing_unavailable) = match &entry.body {
+            Body::Indexed { links, .. } => (
+                links
+                    .iter()
+                    .map(|link| crate::linking::NoteLink::resolve(link, &self.resolver))
+                    .collect(),
+                None,
+            ),
+            Body::Skipped(reason) => (Vec::new(), Some(reason.clone())),
+        };
+        let backlinks = self
+            .backlinks
+            .get(&document)
+            .map(|positions| {
+                positions
+                    .iter()
+                    .filter_map(|position| self.entries.get(*position))
+                    .map(|source| source.summary.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let skipped: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|other| other.summary.document != document)
+            .filter_map(|other| match &other.body {
+                Body::Skipped(reason) => Some(format!("{}: {reason}", other.summary.title)),
+                Body::Indexed { .. } => None,
+            })
+            .collect();
+        let others = self.entries.len().saturating_sub(1);
+        let is_truncated = self.is_truncated();
+        Some(LinkReport {
+            outgoing,
+            outgoing_unavailable,
+            backlinks,
+            scanned: others.saturating_sub(skipped.len()),
+            total_in_scope: self.total(),
+            exhaustive: skipped.is_empty() && !is_truncated,
+            skipped,
+            truncated: is_truncated,
+        })
+    }
+
+    /// Every indexed note, for the search and listing modules.
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    fn entry(&self, document: mneme_core::RecordId) -> Option<&Entry> {
+        self.positions
+            .get(&document)
+            .and_then(|position| self.entries.get(*position))
+    }
+
+    /// Derive positions, link names and backlinks from sorted entries.
+    fn from_entries(
+        key: crate::input::CatalogKey,
+        entries: Vec<Entry>,
+        omitted: usize,
+    ) -> NoteIndex {
+        let positions = entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.summary.document, position))
+            .collect();
+        let resolver = crate::linking::Resolver::from_names(entries.iter().map(|entry| {
+            (
+                entry.summary.document,
+                entry.summary.title.as_str(),
+                entry.path.as_deref(),
+            )
+        }));
+        let backlinks = backlinks(&entries, &resolver);
+        NoteIndex {
+            key,
+            entries,
+            positions,
+            resolver,
+            backlinks,
+            omitted,
+        }
+    }
+}
+
+/// Index one catalog note: parse its source unless it is unreadable or over
+/// the source bound.
+fn entry(note: crate::input::CatalogNote) -> Entry {
+    let crate::input::CatalogNote {
+        document,
+        title,
+        path,
+        text,
+        has_draft,
+    } = note;
+    let display_path = path.clone().unwrap_or_else(|| format!("<{document}>"));
+    let body = match text {
+        crate::input::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
+            Body::Skipped("exceeds the index byte bound".to_owned())
+        }
+        crate::input::NoteText::Text(text) => Body::Indexed {
+            lower: text.to_lowercase(),
+            links: crate::linking::wiki_links(&text),
+            text,
+        },
+        crate::input::NoteText::Unavailable(reason) => Body::Skipped(reason),
+    };
+    Entry {
+        title_key: crate::linking::normalize(&title),
+        lower_title: title.to_lowercase(),
+        lower_path: display_path.to_lowercase(),
+        summary: NoteSummary {
+            document,
+            title,
+            path: display_path,
+            pending_draft: has_draft,
+        },
+        path,
+        body,
+    }
+}
+
+/// The vault listing order: normalized title, then path, then identity.
+fn listing_order(left: &Entry, right: &Entry) -> std::cmp::Ordering {
+    left.title_key
+        .cmp(&right.title_key)
+        .then_with(|| {
+            left.path
+                .as_deref()
+                .unwrap_or_default()
+                .cmp(right.path.as_deref().unwrap_or_default())
+        })
+        .then_with(|| {
+            left.summary
+                .document
+                .to_hex()
+                .cmp(&right.summary.document.to_hex())
+        })
+}
+
+/// For every resolved link target, the notes linking to it in backlink order:
+/// normalized title, then identity. A note never lists itself.
+fn backlinks(
+    entries: &[Entry],
+    resolver: &crate::linking::Resolver,
+) -> std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>> {
+    let mut inbound: std::collections::BTreeMap<
+        mneme_core::RecordId,
+        std::collections::BTreeSet<usize>,
+    > = std::collections::BTreeMap::new();
+    for (position, source) in entries.iter().enumerate() {
+        let Body::Indexed { links, .. } = &source.body else {
+            continue;
+        };
+        for link in links {
+            if let crate::linking::Resolution::Resolved(target) = resolver.resolve(&link.target)
+                && target != source.summary.document
+            {
+                inbound.entry(target).or_default().insert(position);
+            }
+        }
+    }
+    inbound
+        .into_iter()
+        .map(|(target, sources)| {
+            let mut sources: Vec<usize> = sources.into_iter().collect();
+            sources.sort_by(|left, right| backlink_order(entries, *left, *right));
+            (target, sources)
+        })
+        .collect()
+}
+
+fn backlink_order(entries: &[Entry], left: usize, right: usize) -> std::cmp::Ordering {
+    match (entries.get(left), entries.get(right)) {
+        (Some(left), Some(right)) => left.title_key.cmp(&right.title_key).then_with(|| {
+            left.summary
+                .document
+                .to_hex()
+                .cmp(&right.summary.document.to_hex())
+        }),
+        _ => left.cmp(&right),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn key(revision: u8) -> crate::input::CatalogKey {
+        crate::input::CatalogKey {
+            revision: mneme_core::WorkspaceRevisionId::from_bytes([revision; 16]),
+            generation: 1,
+            scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default")
+                .expect("scope"),
+        }
+    }
+
+    pub(crate) fn id(byte: u8) -> mneme_core::RecordId {
+        mneme_core::RecordId::from_bytes([byte; 16])
+    }
+
+    pub(crate) fn note(byte: u8, title: &str, text: &str) -> crate::input::CatalogNote {
+        crate::input::CatalogNote {
+            document: id(byte),
+            title: title.to_owned(),
+            path: Some(format!("{}.adoc", crate::linking::slug(title))),
+            text: crate::input::NoteText::Text(text.to_owned()),
+            has_draft: false,
+        }
+    }
+
+    pub(crate) fn index(notes: Vec<crate::input::CatalogNote>) -> NoteIndex {
+        NoteIndex::build(crate::input::Catalog { key: key(1), notes })
+    }
+
+    fn titles(summaries: &[NoteSummary]) -> Vec<&str> {
+        summaries.iter().map(|note| note.title.as_str()).collect()
+    }
+
+    #[test]
+    fn listing_is_ordered_by_normalized_title_then_path_then_identity() {
+        let index = index(vec![
+            note(3, "beta", ""),
+            note(2, "  alpha ", ""),
+            note(1, "Alpha", ""),
+        ]);
+        let listed: Vec<&str> = index.notes().map(|note| note.title.as_str()).collect();
+        // Equal normalized titles and paths fall back to the identity order.
+        assert_eq!(listed, vec!["Alpha", "  alpha ", "beta"]);
+        assert_eq!(index.total(), 3);
+        assert!(!index.is_truncated());
+    }
+
+    #[test]
+    fn backlinks_are_exhaustive_resolved_and_never_self() {
+        let index = index(vec![
+            note(1, "Alpha", "= Alpha\n\n[[Alpha]] [[Missing]]\n"),
+            note(2, "Beta", "[[alpha]]\n"),
+            note(3, "Gamma", "[[ALPHA|first note]] [[Beta]]\n"),
+            note(4, "Delta", "----\n[[Alpha]]\n----\n"),
+        ]);
+        let alpha = index.links(id(1)).expect("alpha");
+        assert_eq!(titles(&alpha.backlinks), vec!["Beta", "Gamma"]);
+        assert!(alpha.exhaustive);
+        assert_eq!(alpha.scanned, 3);
+        assert_eq!(alpha.total_in_scope, 4);
+        assert_eq!(alpha.outgoing.len(), 2);
+        assert_eq!(alpha.outgoing[0].resolved, Some(id(1)));
+        assert_eq!(
+            alpha.outgoing[1].problem,
+            Some(crate::linking::LinkProblem::Unresolved)
+        );
+        let beta = index.links(id(2)).expect("beta");
+        assert_eq!(titles(&beta.backlinks), vec!["Gamma"]);
+        assert!(index.links(id(9)).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_or_oversized_note_makes_backlinks_incomplete() {
+        let mut unreadable = note(2, "Broken", "");
+        unreadable.text = crate::input::NoteText::Unavailable("source is pruned".to_owned());
+        let huge = note(3, "Huge", &"x".repeat(INDEX_SOURCE_LIMIT + 1));
+        let index = index(vec![note(1, "Alpha", ""), unreadable, huge]);
+        let alpha = index.links(id(1)).expect("alpha");
+        assert!(!alpha.exhaustive);
+        assert_eq!(alpha.scanned, 0);
+        assert_eq!(
+            alpha.skipped,
+            vec![
+                "Broken: source is pruned".to_owned(),
+                "Huge: exceeds the index byte bound".to_owned()
+            ]
+        );
+        let broken = index.links(id(2)).expect("broken");
+        assert_eq!(
+            broken.outgoing_unavailable.as_deref(),
+            Some("source is pruned")
+        );
+    }
+
+    #[test]
+    fn ambiguous_targets_produce_no_backlink() {
+        let index = index(vec![
+            note(1, "Twin", ""),
+            note(2, "twin", ""),
+            note(3, "Source", "[[Twin]]"),
+        ]);
+        assert!(index.links(id(1)).expect("first").backlinks.is_empty());
+        assert_eq!(
+            index.links(id(3)).expect("source").outgoing[0].problem,
+            Some(crate::linking::LinkProblem::Ambiguous)
+        );
+    }
+}

@@ -9,7 +9,7 @@ canonical identity and provenance.
 
 ### Requirement: Scoped vault inventory
 
-The desktop shell SHALL list committed documents in the authorized scope with stable document identity, current revision, title, logical path, and bound entity. The list SHALL be deterministic and bounded, and SHALL mark documents with a recoverable UI draft.
+The desktop shell SHALL list committed documents in the authorized scope with stable document identity, current revision, title, logical path, and bound entity. The list SHALL be deterministic and bounded by the vault index bound, and SHALL mark documents with a recoverable UI draft.
 
 #### Scenario: Vault lists only authorized notes
 
@@ -29,7 +29,7 @@ The desktop shell SHALL list committed documents in the authorized scope with st
 
 #### Scenario: Inventory bound is reported
 
-- **WHEN** the authorized scope holds more notes than the display bound
+- **WHEN** the authorized scope holds more notes than the index bound
 - **THEN** the vault reports the list as truncated instead of implying completeness
 
 ### Requirement: Note creation through the document coordinator
@@ -55,7 +55,7 @@ The shell SHALL create notes by writing an exact AsciiDoc working file and commi
 
 ### Requirement: Derived wiki links and backlinks
 
-The shell SHALL parse `[[wiki-link]]` forms with alias and heading syntax, resolve targets deterministically against note titles and paths, and report unresolved or ambiguous targets explicitly. Backlinks SHALL be derived from committed in-scope sources under a declared scan bound and SHALL NOT treat drafts as link targets.
+The shell SHALL parse `[[wiki-link]]` forms with alias and heading syntax, resolve targets deterministically against note titles and paths, and report unresolved or ambiguous targets explicitly. Backlinks SHALL be derived from the committed in-scope sources of the vault index, SHALL cover every indexed note, and SHALL NOT treat drafts as link targets.
 
 #### Scenario: Link opens the target note
 
@@ -77,7 +77,7 @@ The shell SHALL parse `[[wiki-link]]` forms with alias and heading syntax, resol
 
 #### Scenario: Partial backlink scan is labeled
 
-- **WHEN** the scan bound excludes notes or a note exceeds the byte bound
+- **WHEN** the index bound excludes notes or a note exceeds the per-note source bound
 - **THEN** the view states that backlinks may be incomplete
 
 ### Requirement: Rendered AsciiDoc-subset preview

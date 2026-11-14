@@ -1,7 +1,7 @@
 schema: spec-driven
 context: |
   Mneme is a new OnixResearch project for a local knowledge workspace and durable
-  external agent memory. Implemented in Rust as three application crates in
+  external agent memory. Implemented in Rust as four application crates in
   this repository and eleven backend crates in private OnixResearch/mneme-core.
   The engine owns the versioned
   Preserves record contract, the SQLite/immutable-blob workspace coordinator
@@ -12,12 +12,14 @@ context: |
   anchored evidence, Datalog projections, hybrid lexical/structured/vector
   recall, evidence-linked consolidation proposals, an optional bounded Prolog
   adapter and the transport-neutral local agent API. Mneme owns the CLI/stdio
-  MCP transport, native Rats/Iced desktop shell and the evaluation harness that
+  MCP transport, native Rats/Iced desktop shell, the pure mneme-notes core (wiki
+  links and the per-revision vault index, reached only through its
+  CatalogSource port) and the evaluation harness that
   executes the system under test. Strict acceptance runs every
   registered suite against acceptance/required-capabilities.json and requires
   every required product capability to pass; the evaluation suites are
   correctness fixtures and measured runs, not benchmark results.
-  docs/plan.json lists thirty-seven implemented and archived changes: twenty-six
+  docs/plan.json lists thirty-eight implemented and archived changes: twenty-seven
   product capabilities and eleven tooling capabilities. The archived baselines
   include the issue-driven additions from 2026-11-14; completion does not claim
   that optional experiments improved results or that every performance target

@@ -60,10 +60,10 @@ vault. No archive or restore operation SHALL delete or overwrite a note.
 ### Requirement: Bounded committed-source search
 
 The vault SHALL provide case-insensitive search over note titles, paths, and
-committed source text with explicit result and scan bounds. Results SHALL carry
-the note identity, path, match kind, match count, and a bounded snippet, and
-SHALL state when the scan or result set is bounded or when sources were skipped.
-Search SHALL NOT run on every keystroke.
+committed source text of every note in the vault index, with explicit result and
+source bounds. Results SHALL carry the note identity, path, match kind, match
+count, and a bounded snippet, and SHALL state when the result set or the index is
+bounded or when sources were skipped. Search SHALL NOT run on every keystroke.
 
 #### Scenario: Content match returns a snippet
 
@@ -72,7 +72,7 @@ Search SHALL NOT run on every keystroke.
 
 #### Scenario: Bounded search is not absence
 
-- **WHEN** the scan or result limit is reached
+- **WHEN** the result limit or the index bound is reached
 - **THEN** the result states that it is non-exhaustive
 - **AND** no factual absence is claimed
 

@@ -667,9 +667,9 @@ limits.
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Scoped vault inventory | `Documents::list_documents` (stable identity/revision/scope/title/path/entity, deterministic order); `Vault::notes` scope filter, 500-note display bound, draft markers | `document_listing_is_deterministic_and_carries_scope`; `vault_lists_created_notes_deterministically_and_marks_drafts`, `vault_filters_by_scope`; `ui/notes` case `vault-lists-created-notes` | passed |
+| Scoped vault inventory | `Documents::list_documents` (stable identity/revision/scope/title/path/entity, deterministic order); `Vault::notes` from the vault index under its 100,000-note bound, draft markers | `document_listing_is_deterministic_and_carries_scope`; `vault_lists_created_notes_deterministically_and_marks_drafts`, `vault_filters_by_scope`; `ui/notes` case `vault-lists-created-notes`; `ui/vault-index` case `backlinks-cover-a-large-vault` | passed |
 | Note creation through the coordinator | validated title/slug; collision refusal; exact working file; `import_working_file` with deterministic key; idempotent recovery lookup | `note_creation_refuses_collisions_and_invalid_titles_without_committing`; `ui/notes` case `note-creation-refuses-collision`; `shell_creates_and_opens_a_note`, `shell_refuses_empty_and_duplicate_titles` | passed |
-| Derived wiki links and backlinks | `[[target]]`/alias/heading parser skipping anchors, listing blocks, comments, monospace; normalized title/path resolution; unresolved/ambiguous labels; committed-source backlinks under 500-note/512 KiB bounds | `wiki_links_skip_anchors_code_and_comments`; `links_and_backlinks_come_from_committed_sources_only`, `ambiguous_targets_are_reported_not_guessed`, `oversized_sources_are_skipped_and_labeled`; `ui/notes` cases `wiki-links-resolve`, `backlinks-are-committed-only` | passed |
+| Derived wiki links and backlinks | `mneme-notes::linking` parser skipping anchors, listing blocks, comments, monospace; normalized title/path resolution; unresolved/ambiguous labels; committed-source backlinks over every indexed note under the 512 KiB per-note bound | `wiki_links_skip_anchors_code_and_comments`; `links_and_backlinks_come_from_committed_sources_only`, `ambiguous_targets_are_reported_not_guessed`, `oversized_sources_are_skipped_and_labeled`; `ui/notes` cases `wiki-links-resolve`, `backlinks-are-committed-only` | passed |
 | Rendered AsciiDoc-subset preview | `mneme-desktop::preview` blocks/spans for headings, paragraphs, lists, code, quote, admonition, rule, inline emphasis/monospace/links; 512 KiB bound with explicit disable | `parses_headings_paragraphs_lists_and_code`, `parses_quotes_admonitions_and_rules`, `parses_inline_spans_and_wiki_links`, `comment_blocks_and_unsupported_macros_do_not_leak_content`; `ui/notes` cases `preview-parses-subset`, `preview-inline-spans` | passed |
 | Three-pane notes shell | persistent sidebar/editor/preview/context layout; note switching keeps vault; unavailable note clears dependent panes; `--document` optional | `notes_shell_renders_sidebar_editor_and_context`; `shell_creates_and_opens_a_note`; `save_conflict_keeps_the_draft_and_rendered_preview` | passed; the recorded Xvfb review with link navigation was a manual observation and left no artifact |
 | Vault interaction and failure states | Ctrl+P/Ctrl+N/Ctrl+E/Ctrl+S; draft conflict retention; unresolved/ambiguous/incomplete labels; scope denial keeps the previous authorized view | `preview_link_opens_the_resolved_note`, `save_conflict_keeps_the_draft_and_rendered_preview`, `out_of_scope_documents_are_denied`; `ui/notes` case `out-of-scope-note-denied` | passed with documented limits |
@@ -684,7 +684,23 @@ Archived 2026-11-11 as
 | --- | --- | --- | --- |
 | Rename preserves document identity and source | optional `MoveRequest.title` committed with the path; empty title and path collision refused; working file relocated | `move_can_rename_title_without_changing_identity_or_source`, `move_refuses_an_empty_title_without_a_commit`; `rename_preserves_identity_source_and_working_file`; `ui/note-management` cases `rename-preserves-identity-source`, `rename-collision-refused`; shell `shell_rename_updates_title_path_and_identity`, `shell_refuses_rename_or_archive_with_a_draft` | passed |
 | Reversible archive and restore | `archive/` path moves with identity/source preserved; archived hidden by default with count and toggle; destination collision refused | `archive_and_restore_are_reversible_path_moves`, `archive_collision_is_refused_without_overwriting`; `ui/note-management` cases `archive-restore-reversible`, `archive-collision-refused`; shell `shell_archive_and_restore_move_the_note_path` | passed |
-| Bounded committed-source search | title/path/source substring matching, strongest-field hit, match count, bounded snippet, 200-char query/500-note scan/20-result/512 KiB bounds, skipped and non-exhaustive labels, submit-only | `search_matches_title_path_and_committed_source_with_snippets`, `search_bounds_are_labeled_and_oversized_sources_are_skipped`; `ui/note-management` cases `search-title-path-source`, `search-bounds-labeled`, `search-scope-isolated`; shell `shell_content_search_opens_a_hit`; Xvfb submit review | passed with documented limits |
+| Bounded committed-source search | `mneme-notes::search` over every indexed note: title/path/source substring matching, strongest-field hit, match count, bounded snippet, 200-char query/20-result/512 KiB bounds, skipped and non-exhaustive labels, submit-only | `search_matches_title_path_and_committed_source_with_snippets`, `search_bounds_are_labeled_and_oversized_sources_are_skipped`; `ui/note-management` cases `search-title-path-source`, `search-bounds-labeled`, `search-scope-isolated`; `ui/vault-index` case `search-examines-every-note`; shell `shell_content_search_opens_a_hit` | passed with documented limits |
+
+## Vault index (`add-vault-index`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-vault-index`; the baseline is
+[`openspec/specs/vault-index/spec.md`](../openspec/specs/vault-index/spec.md).
+The measurements are in the change's design.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| One catalog read per revision | engine `DocumentReads` session (`current_reads`, `list_sources_in`, targeted pinned-source history); `VaultCatalog` adapter over `ports::CatalogSource`; `NoteIndex` labelled by revision, generation and scope | engine `document_reads_answer_exactly_as_the_full_retained_history`, `a_scoped_source_listing_reads_only_its_scope`; `ui/vault-index` case `index-applies-scope-and-erasure` | passed |
+| Exhaustive, labelled backlinks and search | backlinks and search over every indexed note; 100,000-note, 512 KiB and 20-hit bounds with truncated, skipped and exhaustive labels | `mneme-notes` index and search unit tests; `ui/vault-index` cases `backlinks-cover-a-large-vault`, `search-examines-every-note`, `skipped-source-labels-backlinks`; a 500-note index cap fails both large-vault cases | passed |
+| Index currency | shell index refreshed after commits and observed revisions, dropped on an erasure-generation change; a superseded catalog read is discarded | `an_index_read_in_flight_does_not_repopulate_after_an_erasure_generation_change`; `ui/vault-index` case `commit-refreshes-backlinks` | passed |
+| Functional core behind a port | `crates/mneme-notes` with no I/O; `core_source_scopes` in both Octet profiles | strict Octet clean; full-catalog Octet with the core scope declared, every finding in an accepted family | passed |
+| Uncapped, virtualized vault list | `listing::window` over fixed-height rows with spacers; sidebar viewport tracking | `mneme-notes` window tests; `ui/vault-index` case `list-window-covers-viewport`; Xvfb scroll to the last of 1,000 notes | passed |
+| Note opens without repeated startup recovery | `OpenRecovery::Publications` for notes opened through a vault whose startup recovery succeeded | `startup_recovery_runs_when_the_controller_opens_the_workspace`; `ui/vault-index` case `note-open-skips-repeated-startup-recovery` | passed |
 
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
@@ -804,13 +820,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All thirty-seven changes are archived.
+`openspec/specs/memory-evaluation/`. All thirty-eight changes are archived.
 
 ## Open items and limits
 
-All twenty-six product capabilities in
+All twenty-seven product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All thirty-seven changes are implemented and
+have a registered required suite set. All thirty-eight changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -828,6 +844,7 @@ Open rows in this file, with the reason each is not a pass:
 | --- | --- | --- |
 | memory-retention, workspace-transactions | commit and snapshot cost per operation | still grows linearly with retained records (about 8 µs per record for a snapshot and 20 µs for a commit at 4,000 records); the [implementation decisions](implementation-decisions.md#current-mismatches-and-limits) record the measurement |
 | memory-retention, workspace-transactions | history entries per view | a view holds at most 1,000,000 history entries; `Workspace::revision_sequences()` refuses more than 1,000,000 revisions |
+| vault-index | index bounds and refresh cost | one index holds at most 100,000 notes and parses at most 512 KiB of each; each commit rereads the whole catalog in the background (about 0.67 s at 10,000 notes), and a note switch at 10,000 notes still takes 0.4–0.64 s because a snapshot read is linear in retained records |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |
 | workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |
 | verified-decision-kernel | proof trusted base | the proofs cover the translation of the kernel only; the [README](../README.md#trusted-base-and-non-claims) lists the trusted base and non-claims |

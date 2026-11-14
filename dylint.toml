@@ -14,6 +14,8 @@
 # the narrower required check that fails the build.
 
 [octet]
+# The notes core is a functional core: no storage, clock or environment access.
+core_source_scopes = ["crates/mneme-notes/src/"]
 disabled_lints = [
   "function_length",
   "acronym_style",

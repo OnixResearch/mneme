@@ -431,6 +431,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-13-extract-headless-engine"
+    },
+    {
+      "id": "add-vault-index",
+      "capability": "vault-index",
+      "phase": 13,
+      "dependencies": [
+        "add-notes-vault",
+        "add-note-management",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-vault-index"
     }
   ]
 }

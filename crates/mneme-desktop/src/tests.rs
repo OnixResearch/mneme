@@ -1607,7 +1607,50 @@ fn stale_background_result_keeps_the_newer_note_and_its_draft() {
             .draft_source(),
         draft
     );
-    assert_eq!(state.work.load_wait, LoadWait::Panels);
+    // The Engine tab is hidden, so the refresh defers the panel reads.
+    assert_eq!(state.work.load_wait, LoadWait::Idle);
+    assert!(!state.panels_loaded);
+}
+
+#[test]
+fn engine_panels_are_read_only_when_the_engine_tab_is_shown() {
+    let (_temp, mut state) = model_state();
+    assert_eq!(state.context_tab, ContextTab::Links);
+    assert!(!state.panels_loaded, "a note load read the hidden panels");
+    assert!(state.table.is_none());
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Engine));
+    assert!(state.panels_loaded);
+    let page = state
+        .table
+        .as_ref()
+        .expect("table page read for the Engine tab");
+    assert!(!page.rows.is_empty());
+    // A commit while the Engine tab is hidden leaves the panels to be reread.
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Links));
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft("= Cedar Notes\n\nedited\n")
+        .expect("draft");
+    let _ = update(&mut state, Message::Save);
+    assert!(!state.panels_loaded);
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Engine));
+    assert!(state.panels_loaded);
+    assert_eq!(
+        state
+            .table
+            .as_ref()
+            .expect("reread table")
+            .metadata
+            .revision,
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .revision
+    );
 }
 
 #[test]
@@ -2122,7 +2165,7 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
         state.focus_status = "focus: source editor".to_owned()
     });
     changes("a sidebar note row", |state| {
-        state.notes.push(mneme_desktop::notes::NoteSummary {
+        state.notes.push(mneme_notes::vault::NoteSummary {
             document: mneme_core::RecordId::from_bytes([0x44; 16]),
             title: "Gamma".to_owned(),
             path: "gamma.adoc".to_owned(),
@@ -2179,14 +2222,14 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
                 .view_metadata()
                 .expect("metadata"),
             query: "alpha".to_owned(),
-            hits: vec![mneme_desktop::notes::NoteSearchHit {
-                note: mneme_desktop::notes::NoteSummary {
+            hits: vec![mneme_notes::search::Hit {
+                note: mneme_notes::vault::NoteSummary {
                     document: mneme_core::RecordId::from_bytes([0x45; 16]),
                     title: "Alpha".to_owned(),
                     path: "alpha.adoc".to_owned(),
                     pending_draft: false,
                 },
-                kind: mneme_desktop::notes::MatchKind::Source,
+                kind: mneme_notes::search::MatchKind::Source,
                 matches: 1,
                 snippet: Some("a snippet".to_owned()),
             }],
@@ -2205,11 +2248,11 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
                 .expect("controller")
                 .view_metadata()
                 .expect("metadata"),
-            outgoing: vec![mneme_desktop::notes::NoteLink {
+            outgoing: vec![mneme_notes::linking::NoteLink {
                 label: "Alpha".to_owned(),
                 target: "Alpha".to_owned(),
                 resolved: None,
-                problem: Some(mneme_desktop::notes::LinkProblem::Unresolved),
+                problem: Some(mneme_notes::linking::LinkProblem::Unresolved),
             }],
             backlinks: Vec::new(),
             outgoing_unavailable: None,
@@ -2261,7 +2304,6 @@ fn deliver_read(
     state: &mut State,
     kind: reads::ReadKind,
     generation: u64,
-    text: &str,
     target: Option<mneme_core::RecordId>,
 ) {
     let vault = state.vault.clone().expect("vault");
@@ -2270,7 +2312,6 @@ fn deliver_read(
         generation,
         vault,
         controller: state.controller.clone(),
-        text: text.to_owned(),
         target,
         images: Vec::new(),
         image_pixel_budget: 0,
@@ -3063,54 +3104,10 @@ fn save_result_for_another_note_does_not_replace_the_open_note() {
 }
 
 #[test]
-fn background_search_supersedes_an_older_query_and_escape_drops_a_pending_one() {
-    let (_temp, mut state) = demo_state();
-    state.work.dispatch = LoadDispatch::Background;
-    state.note_filter = "Alpha".to_owned();
-    let _older = update(&mut state, Message::SearchNotes);
-    let older = state.work.reads.generation(reads::ReadKind::Search);
-    assert!(
-        state.search_message.contains("searching"),
-        "{}",
-        state.search_message
-    );
-    let _newer = update(&mut state, Message::SearchNotes);
-    deliver_read(&mut state, reads::ReadKind::Search, older, "Alpha", None);
-    let generation = state.work.reads.generation(reads::ReadKind::Search);
-    deliver_read(
-        &mut state,
-        reads::ReadKind::Search,
-        generation,
-        "Beta",
-        None,
-    );
-    let is_alpha_only = state.search.as_ref().is_some_and(|search| {
-        search
-            .hits
-            .iter()
-            .all(|hit| hit.note.title.trim() == "Beta")
-    });
-    assert!(is_alpha_only, "the newer query did not win");
-    let _pending = update(&mut state, Message::SearchNotes);
-    let pending = state.work.reads.generation(reads::ReadKind::Search);
-    let _ = update(&mut state, Message::Escape);
-    // Escape superseded the pending query, so its result is stale: it is
-    // dropped and cannot repopulate the list.
-    deliver_read(&mut state, reads::ReadKind::Search, pending, "Beta", None);
-    assert!(state.search_message.is_empty(), "{}", state.search_message);
-    let is_still_beta = state.search.as_ref().is_some_and(|search| {
-        search
-            .hits
-            .iter()
-            .all(|hit| hit.note.title.trim() == "Beta")
-    });
-    assert!(is_still_beta, "the cancelled search changed the list");
-}
-
-#[test]
-fn a_read_in_flight_does_not_repopulate_a_pane_after_an_erasure_generation_change() {
-    // DesktopAudit-1: a search that started before the generation changed
-    // must not put its result back on screen after the caches were cleared.
+fn an_index_read_in_flight_does_not_repopulate_after_an_erasure_generation_change() {
+    // DesktopAudit-1: content read before the generation changed must not
+    // come back on screen after the caches were cleared. The note index holds
+    // committed source text, and search and links are derived from it.
     let (_temp, mut state) = demo_state();
     let alpha = note_document(&state, "Alpha");
     let _ = update(&mut state, Message::OpenNote(alpha));
@@ -3122,9 +3119,8 @@ fn a_read_in_flight_does_not_repopulate_a_pane_after_an_erasure_generation_chang
         .expect("draft");
     let _ = update(&mut state, Message::Save);
     state.work.dispatch = LoadDispatch::Background;
-    state.note_filter = "secret phrase".to_owned();
-    let _search = update(&mut state, Message::SearchNotes);
-    let search_generation = state.work.reads.generation(reads::ReadKind::Search);
+    let _index = reads::begin_read(&mut state, reads::ReadKind::Notes, None);
+    let index_generation = state.work.reads.generation(reads::ReadKind::Notes);
     let mut workspace = mneme_store::Workspace::open(
         state.vault.as_ref().expect("vault").root(),
         mneme_store::WorkspaceConfig::new(
@@ -3140,27 +3136,22 @@ fn a_read_in_flight_does_not_repopulate_a_pane_after_an_erasure_generation_chang
         &mut state,
         reads::ReadKind::Metadata,
         metadata_generation,
-        "",
         None,
     );
     assert!(
-        state.search_message.contains("cleared"),
-        "the generation change did not clear the search: {}",
-        state.search_message
+        state.index.is_none(),
+        "the generation change kept the index of the older generation"
     );
-    deliver_read(
-        &mut state,
-        reads::ReadKind::Search,
-        search_generation,
-        "secret phrase",
-        None,
-    );
+    deliver_read(&mut state, reads::ReadKind::Notes, index_generation, None);
     assert!(
-        state.search.is_none(),
-        "a search that started before the generation change repopulated the pane"
+        state.index.is_none(),
+        "an index read that started before the generation change was installed"
     );
+    state.note_filter = "secret phrase".to_owned();
+    let _search = update(&mut state, Message::SearchNotes);
+    assert!(state.search.is_none(), "search ran over a superseded index");
     assert!(
-        state.search_message.contains("cleared"),
+        state.search_message.contains("index is still loading"),
         "{}",
         state.search_message
     );
@@ -3186,7 +3177,6 @@ fn an_evidence_read_supersedes_a_pending_claim_read() {
         &mut state,
         reads::ReadKind::Claim,
         claim_generation,
-        "",
         Some(claim),
     );
     assert!(
@@ -3216,7 +3206,6 @@ fn a_superseded_inspector_read_is_ignored() {
         &mut state,
         reads::ReadKind::Claim,
         first_generation,
-        "",
         Some(first),
     );
     assert!(
@@ -3225,13 +3214,7 @@ fn a_superseded_inspector_read_is_ignored() {
         state.claim_message
     );
     let generation = state.work.reads.generation(reads::ReadKind::Claim);
-    deliver_read(
-        &mut state,
-        reads::ReadKind::Claim,
-        generation,
-        "",
-        Some(second),
-    );
+    deliver_read(&mut state, reads::ReadKind::Claim, generation, Some(second));
     assert!(
         !state.claim_message.contains("loading"),
         "{}",
@@ -3248,7 +3231,7 @@ fn a_cancelled_note_list_read_is_dropped() {
     let _read = update(&mut state, Message::Revalidate);
     let _ = update(&mut state, Message::Escape);
     let generation = state.work.reads.generation(reads::ReadKind::Notes);
-    deliver_read(&mut state, reads::ReadKind::Notes, generation, "", None);
+    deliver_read(&mut state, reads::ReadKind::Notes, generation, None);
     assert_eq!(state.notes.len(), notes);
     assert!(state.notes_message.is_empty(), "{}", state.notes_message);
 }
@@ -3260,7 +3243,7 @@ fn revalidation_without_changes_dispatches_nothing() {
     let message = state.message.clone();
     let _read = update(&mut state, Message::Revalidate);
     let generation = state.work.reads.generation(reads::ReadKind::Metadata);
-    deliver_read(&mut state, reads::ReadKind::Metadata, generation, "", None);
+    deliver_read(&mut state, reads::ReadKind::Metadata, generation, None);
     assert!(state.work.command.instruction.is_none());
     assert_eq!(state.message, message);
 }
@@ -3351,7 +3334,7 @@ fn erased_open_note_leaves_the_screen_in_the_background() {
     let (_temp, mut state, phrase) = erased_phrase_state(true);
     let _read = update(&mut state, Message::Revalidate);
     let generation = state.work.reads.generation(reads::ReadKind::Metadata);
-    deliver_read(&mut state, reads::ReadKind::Metadata, generation, "", None);
+    deliver_read(&mut state, reads::ReadKind::Metadata, generation, None);
     let subject = state
         .controller
         .as_ref()
@@ -3375,7 +3358,7 @@ fn typing_during_a_background_revalidation_refresh_stays() {
     vault.create_note("Gamma").expect("external commit");
     let _read = update(&mut state, Message::Revalidate);
     let generation = state.work.reads.generation(reads::ReadKind::Metadata);
-    deliver_read(&mut state, reads::ReadKind::Metadata, generation, "", None);
+    deliver_read(&mut state, reads::ReadKind::Metadata, generation, None);
     assert!(
         state.work.command.instruction.is_some(),
         "the revision change did not refresh"

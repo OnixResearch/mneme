@@ -300,7 +300,7 @@ fn ambiguous_targets_are_reported_not_guessed() {
     assert!(links.outgoing[0].resolved.is_none());
     assert_eq!(
         links.outgoing[0].problem,
-        Some(mneme_desktop::notes::LinkProblem::Ambiguous)
+        Some(mneme_notes::linking::LinkProblem::Ambiguous)
     );
 }
 
@@ -311,9 +311,9 @@ fn oversized_sources_are_skipped_and_labeled() {
     let alpha = vault.create_note("Alpha").expect("alpha");
     let mut huge = format!(
         "= Huge\n\n{}\n[[Alpha]]\n",
-        "x".repeat(mneme_desktop::notes::LINK_SOURCE_LIMIT)
+        "x".repeat(mneme_notes::vault::INDEX_SOURCE_LIMIT)
     );
-    huge.truncate(mneme_desktop::notes::LINK_SOURCE_LIMIT + 64);
+    huge.truncate(mneme_notes::vault::INDEX_SOURCE_LIMIT + 64);
     write_note(temp.path(), "huge.adoc", &huge);
     let base = mneme_store::Workspace::open(
         temp.path(),
@@ -385,18 +385,6 @@ fn out_of_scope_documents_are_denied() {
 }
 
 #[test]
-fn link_targets_normalize_whitespace_and_case() {
-    assert_eq!(
-        mneme_desktop::notes::normalize_link_target("  Mneme   Kickoff "),
-        "mneme kickoff"
-    );
-    assert_eq!(
-        mneme_desktop::notes::normalize_link_target("mneme kickoff"),
-        "mneme kickoff"
-    );
-}
-
-#[test]
 fn rename_preserves_identity_source_and_working_file() {
     let temp = workspace();
     let vault = vault(temp.path());
@@ -438,7 +426,7 @@ fn archive_and_restore_are_reversible_path_moves() {
     let archived = vault.archive_note(alpha).expect("archive");
     assert_eq!(archived.document, alpha);
     assert_eq!(archived.path, "archive/alpha.adoc");
-    assert!(mneme_desktop::notes::is_archived_path(&archived.path));
+    assert!(mneme_notes::linking::is_archived_path(&archived.path));
     assert_eq!(
         vault
             .open_note(alpha)
@@ -455,7 +443,7 @@ fn archive_and_restore_are_reversible_path_moves() {
     let restored = vault.restore_note(alpha).expect("restore");
     assert_eq!(restored.document, alpha);
     assert_eq!(restored.path, "alpha.adoc");
-    assert!(!mneme_desktop::notes::is_archived_path(&restored.path));
+    assert!(!mneme_notes::linking::is_archived_path(&restored.path));
     assert!(matches!(
         vault.restore_note(alpha),
         Err(mneme_desktop::model::UiError::State(_))
@@ -495,17 +483,17 @@ fn search_matches_title_path_and_committed_source_with_snippets() {
 
     let title = vault.search_notes("alpha", 20).expect("title search");
     assert_eq!(title.hits.len(), 1);
-    assert_eq!(title.hits[0].kind, mneme_desktop::notes::MatchKind::Title);
+    assert_eq!(title.hits[0].kind, mneme_notes::search::MatchKind::Title);
     assert!(title.exhaustive);
 
     let path = vault.search_notes("alpha.adoc", 20).expect("path search");
-    assert_eq!(path.hits[0].kind, mneme_desktop::notes::MatchKind::Path);
+    assert_eq!(path.hits[0].kind, mneme_notes::search::MatchKind::Path);
 
     let source = vault
         .search_notes("quick brown", 20)
         .expect("source search");
     assert_eq!(source.hits.len(), 1);
-    assert_eq!(source.hits[0].kind, mneme_desktop::notes::MatchKind::Source);
+    assert_eq!(source.hits[0].kind, mneme_notes::search::MatchKind::Source);
     let snippet = source.hits[0].snippet.as_deref().expect("snippet");
     assert!(snippet.contains("quick brown"));
 
@@ -546,9 +534,9 @@ fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
 
     let mut huge = format!(
         "= Huge\n\n{}\nquick\n",
-        "x".repeat(mneme_desktop::notes::LINK_SOURCE_LIMIT)
+        "x".repeat(mneme_notes::vault::INDEX_SOURCE_LIMIT)
     );
-    huge.truncate(mneme_desktop::notes::LINK_SOURCE_LIMIT + 64);
+    huge.truncate(mneme_notes::vault::INDEX_SOURCE_LIMIT + 64);
     write_note(temp.path(), "huge.adoc", &huge);
     let base = mneme_store::Workspace::open(
         temp.path(),
@@ -711,19 +699,19 @@ fn draft_link_resolution_uses_the_whole_committed_scope() {
     let alpha = vault.create_note("Alpha").expect("alpha");
     assert_eq!(
         vault.resolve_draft_link(" ALPHA ").expect("resolved title"),
-        mneme_desktop::notes::LinkResolution::Resolved(alpha)
+        mneme_notes::linking::Resolution::Resolved(alpha)
     );
     assert_eq!(
         vault
             .resolve_draft_link("alpha.adoc")
             .expect("resolved path"),
-        mneme_desktop::notes::LinkResolution::Resolved(alpha)
+        mneme_notes::linking::Resolution::Resolved(alpha)
     );
     assert_eq!(
         vault
             .resolve_draft_link("missing note")
             .expect("unresolved"),
-        mneme_desktop::notes::LinkResolution::Unresolved
+        mneme_notes::linking::Resolution::Unresolved
     );
     write_note(temp.path(), "notes/second.adoc", "= Alpha\n\nsecond body\n");
     let base = test_workspace(temp.path())
@@ -757,13 +745,13 @@ fn draft_link_resolution_uses_the_whole_committed_scope() {
         .expect("second document");
     assert_eq!(
         vault.resolve_draft_link("alpha").expect("ambiguous"),
-        mneme_desktop::notes::LinkResolution::Ambiguous
+        mneme_notes::linking::Resolution::Ambiguous
     );
     assert_eq!(
         vault
             .resolve_draft_link("notes/second")
             .expect("resolved path"),
-        mneme_desktop::notes::LinkResolution::Resolved(
+        mneme_notes::linking::Resolution::Resolved(
             vault
                 .notes()
                 .expect("notes")

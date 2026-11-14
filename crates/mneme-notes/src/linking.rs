@@ -1,0 +1,384 @@
+//! Wiki-link syntax and deterministic target resolution.
+//!
+//! Links are derived presentation data: they are parsed from committed source
+//! text and resolved against the titles and paths of one catalog. A target that
+//! matches no note or more than one note is reported as such and never guessed.
+
+/// Prefix of the logical path an archived note is moved under.
+pub const ARCHIVE_PREFIX: &str = "archive/";
+
+/// One parsed wiki link before resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WikiLink {
+    pub label: String,
+    pub target: String,
+}
+
+/// Why a link did not resolve to exactly one note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkProblem {
+    Unresolved,
+    Ambiguous,
+}
+
+/// The outcome of resolving one link target against a catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// Exactly one authorized note matches the target.
+    Resolved(mneme_core::RecordId),
+    /// No authorized note matches the target.
+    Unresolved,
+    /// More than one authorized note matches the target.
+    Ambiguous,
+}
+
+impl Resolution {
+    /// The resolved note, if exactly one matched.
+    pub fn document(self) -> Option<mneme_core::RecordId> {
+        match self {
+            Resolution::Resolved(document) => Some(document),
+            Resolution::Unresolved | Resolution::Ambiguous => None,
+        }
+    }
+
+    /// Why the target did not resolve, if it did not.
+    pub fn problem(self) -> Option<LinkProblem> {
+        match self {
+            Resolution::Resolved(_) => None,
+            Resolution::Unresolved => Some(LinkProblem::Unresolved),
+            Resolution::Ambiguous => Some(LinkProblem::Ambiguous),
+        }
+    }
+}
+
+/// One outgoing wiki link with its derived resolution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteLink {
+    pub label: String,
+    pub target: String,
+    pub resolved: Option<mneme_core::RecordId>,
+    pub problem: Option<LinkProblem>,
+}
+
+impl NoteLink {
+    /// Resolve one parsed link.
+    pub fn resolve(link: &WikiLink, resolver: &Resolver) -> NoteLink {
+        let resolution = resolver.resolve(&link.target);
+        NoteLink {
+            label: link.label.clone(),
+            target: link.target.clone(),
+            resolved: resolution.document(),
+            problem: resolution.problem(),
+        }
+    }
+}
+
+/// Note identities indexed by every name a link may use.
+///
+/// A note answers to its title, its full logical path and that path without
+/// its extension, each compared after [`normalize`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resolver {
+    names: std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
+}
+
+impl Resolver {
+    /// Index the names of every `(document, title, path)` triple.
+    pub fn from_names<'a>(
+        notes: impl IntoIterator<Item = (mneme_core::RecordId, &'a str, Option<&'a str>)>,
+    ) -> Resolver {
+        let mut names: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<mneme_core::RecordId>,
+        > = std::collections::BTreeMap::new();
+        for (document, title, path) in notes {
+            for name in link_names(title, path) {
+                names.entry(name).or_default().insert(document);
+            }
+        }
+        Resolver { names }
+    }
+
+    /// Resolve one link target by title, full path or path stem.
+    pub fn resolve(&self, target: &str) -> Resolution {
+        let Some(documents) = self.names.get(&normalize(target)) else {
+            return Resolution::Unresolved;
+        };
+        let mut matches = documents.iter();
+        match (matches.next(), matches.next()) {
+            (Some(document), None) => Resolution::Resolved(*document),
+            (Some(_), Some(_)) => Resolution::Ambiguous,
+            (None, _) => Resolution::Unresolved,
+        }
+    }
+}
+
+/// The normalized names a note answers to: title, path and path stem.
+fn link_names(title: &str, path: Option<&str>) -> Vec<String> {
+    let mut names = Vec::with_capacity(3);
+    names.push(normalize(title));
+    if let Some(path) = path {
+        names.push(normalize(path));
+        if let Some((stem, _)) = path.rsplit_once('.') {
+            names.push(normalize(stem));
+        }
+    }
+    names.retain(|name| !name.is_empty());
+    names
+}
+
+/// Normalize a link target or note title for comparison: collapse runs of
+/// whitespace into one space and lowercase the result.
+pub fn normalize(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Whether one logical path is under the archive prefix.
+pub fn is_archived_path(path: &str) -> bool {
+    path.strip_prefix(ARCHIVE_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+/// Extract `[[target]]`, `[[target|alias]]`, and `[[target#heading]]` links.
+///
+/// AsciiDoc inline anchors use `[[id,text]]`; a comma without an alias pipe is
+/// treated as an anchor and skipped. Fenced listing blocks, comment blocks, and
+/// inline monospace spans are not link sources. A target repeated with the same
+/// label is reported once.
+pub fn wiki_links(source: &str) -> Vec<WikiLink> {
+    let mut links = Vec::with_capacity(source.lines().count());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut is_in_code = false;
+    let mut is_in_comment = false;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("////") {
+            is_in_comment = !is_in_comment;
+            continue;
+        }
+        if is_in_comment {
+            continue;
+        }
+        // A listing (`----`) or literal (`....`) block renders as code, so its
+        // delimiters open and close verbatim regions exactly as the preview
+        // reads them; a `[[...]]` inside is text, never a link.
+        if is_block_delimiter(trimmed, '-') || is_block_delimiter(trimmed, '.') {
+            is_in_code = !is_in_code;
+            continue;
+        }
+        if is_in_code {
+            continue;
+        }
+        for link in line_links(&strip_monospace(trimmed)) {
+            let key = format!("{}\u{0}{}", normalize(&link.target), link.label);
+            if seen.insert(key) {
+                links.push(link);
+            }
+        }
+    }
+    links
+}
+
+/// The wiki links on one line whose monospace spans are already removed.
+///
+/// A link runs from the first `[[` to the first `]]` after it; an unclosed
+/// `[[` ends the line.
+fn line_links(line: &str) -> Vec<WikiLink> {
+    // A link takes at least five bytes: `[[`, one target character, `]]`.
+    let mut links = Vec::with_capacity(line.len() / 5);
+    let mut rest = line;
+    while let Some((_, opened)) = rest.split_once("[[") {
+        let Some((raw, after)) = opened.split_once("]]") else {
+            break;
+        };
+        if let Some(link) = parse_wiki_target(raw) {
+            links.push(link);
+        }
+        rest = after;
+    }
+    links
+}
+
+/// Whether one line is a block delimiter of at least four identical characters.
+fn is_block_delimiter(line: &str, character: char) -> bool {
+    line.len() >= 4 && line.chars().all(|candidate| candidate == character)
+}
+
+fn strip_monospace(line: &str) -> String {
+    let mut output = String::with_capacity(line.len());
+    let mut is_in_code = false;
+    for character in line.chars() {
+        if character == '`' {
+            is_in_code = !is_in_code;
+            continue;
+        }
+        if !is_in_code {
+            output.push(character);
+        }
+    }
+    output
+}
+
+fn parse_wiki_target(raw: &str) -> Option<WikiLink> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\n') {
+        return None;
+    }
+    if raw.contains(',') && !raw.contains('|') {
+        return None;
+    }
+    let (target, label) = match raw.split_once('|') {
+        Some((target, label)) => (target.trim(), label.trim()),
+        None => (raw, raw),
+    };
+    let target = target.split('#').next().unwrap_or(target).trim();
+    if target.is_empty() {
+        return None;
+    }
+    let label = if raw.contains('|') && !label.is_empty() {
+        label
+    } else {
+        target
+    };
+    Some(WikiLink {
+        label: label.to_owned(),
+        target: target.to_owned(),
+    })
+}
+
+/// Derive a stable, readable file slug from a title.
+pub fn slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut is_dash = false;
+    for character in title.chars().flat_map(char::to_lowercase) {
+        if character.is_alphanumeric() {
+            slug.push(character);
+            is_dash = false;
+        } else if !is_dash && !slug.is_empty() {
+            slug.push('-');
+            is_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "note".to_owned()
+    } else {
+        slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(label: &str, target: &str) -> WikiLink {
+        WikiLink {
+            label: label.to_owned(),
+            target: target.to_owned(),
+        }
+    }
+
+    #[test]
+    fn wiki_links_skip_anchors_code_and_comments() {
+        let source = "\
+[[Target Note]]
+[[target note|alias]]
+[[Other#Heading]]
+[[anchor,Anchor label]]
+`[[Inline]]`
+----
+[[InListing]]
+----
+////
+[[InComment]]
+////
+[[Same]] and [[Same]]
+";
+        assert_eq!(
+            wiki_links(source),
+            vec![
+                link("Target Note", "Target Note"),
+                link("alias", "target note"),
+                link("Other", "Other"),
+                link("Same", "Same"),
+            ]
+        );
+    }
+
+    #[test]
+    fn wiki_links_skip_literal_and_listing_blocks() {
+        let source = "\
+[[Visible]]
+....
+[[InLiteral]]
+....
+----
+[[InListing]]
+----
+A quoted line still links [[InParagraph]]
+";
+        assert_eq!(
+            wiki_links(source),
+            vec![
+                link("Visible", "Visible"),
+                link("InParagraph", "InParagraph")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unclosed_link_ends_the_line_without_dropping_earlier_links() {
+        assert_eq!(
+            wiki_links("[[One]] then [[unclosed\n[[Two]]"),
+            vec![link("One", "One"), link("Two", "Two")]
+        );
+    }
+
+    #[test]
+    fn slugs_are_readable_and_stable() {
+        assert_eq!(slug("Mneme Kickoff"), "mneme-kickoff");
+        assert_eq!(slug("  A  B  "), "a-b");
+        assert_eq!(slug("???"), "note");
+        assert_eq!(slug("Über Café"), "über-café");
+    }
+
+    #[test]
+    fn resolution_matches_title_path_and_stem_and_refuses_to_guess() {
+        let alpha = mneme_core::RecordId::from_bytes([1; 16]);
+        let beta = mneme_core::RecordId::from_bytes([2; 16]);
+        let resolver = Resolver::from_names([
+            (alpha, "Alpha Note", Some("alpha-note.adoc")),
+            (beta, "Beta", Some("notes/beta.adoc")),
+        ]);
+        assert_eq!(
+            resolver.resolve(" alpha   note "),
+            Resolution::Resolved(alpha)
+        );
+        assert_eq!(resolver.resolve("ALPHA-NOTE"), Resolution::Resolved(alpha));
+        assert_eq!(resolver.resolve("notes/beta"), Resolution::Resolved(beta));
+        assert_eq!(
+            resolver.resolve("notes/beta.adoc"),
+            Resolution::Resolved(beta)
+        );
+        assert_eq!(resolver.resolve("Missing"), Resolution::Unresolved);
+        let gamma = mneme_core::RecordId::from_bytes([3; 16]);
+        let ambiguous = Resolver::from_names([
+            (alpha, "Alpha Note", Some("alpha-note.adoc")),
+            (gamma, "alpha note", Some("other.adoc")),
+        ]);
+        assert_eq!(ambiguous.resolve("Alpha Note"), Resolution::Ambiguous);
+        assert_eq!(ambiguous.resolve("other"), Resolution::Resolved(gamma));
+    }
+
+    #[test]
+    fn archived_paths_need_a_name_under_the_prefix() {
+        assert!(is_archived_path("archive/alpha.adoc"));
+        assert!(!is_archived_path("archive/"));
+        assert!(!is_archived_path("notes/archive/alpha.adoc"));
+    }
+}

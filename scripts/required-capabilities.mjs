@@ -38,4 +38,5 @@ export const expectedCapabilities = {
   'add-weighted-rank-fusion': 'auxiliary-rank-fusion',
   'add-image-attachments': 'image-attachments',
   'extract-headless-engine': 'headless-engine-extraction',
+  'add-vault-index': 'vault-index',
 };

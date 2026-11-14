@@ -1083,7 +1083,7 @@ fn apply_command_result(
             }
             clear_created_title(state, finished.as_ref());
             let load = begin_note_load(state, document, announcement);
-            let notes = reads::begin_read(state, reads::ReadKind::Notes, "", None);
+            let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
             iced::Task::batch([load, notes])
         }
         Ok(CommandOutcome::ImageImported(imported)) => {

@@ -13,6 +13,7 @@ path = "src/main.rs"
 mneme-core.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
+mneme-notes.workspace = true
 mneme-recall.workspace = true
 mneme-store.workspace = true
 num-bigint.workspace = true

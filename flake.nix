@@ -8,7 +8,7 @@
     # Private engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
-      url = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=3a6096609c598c7031e7035878fef4daa41b7ee9";
+      url = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=4a24b641752e7357b688f34c688c714aa5b3bf23";
       flake = false;
     };
     crane.url = "github:ipetkov/crane";
@@ -366,7 +366,7 @@
                 cp -R ${self} source
                 chmod -R u+w source
                 cd source
-                cargo fmt -p mneme-desktop -p mneme-eval -p mneme-cli -- --check
+                cargo fmt -p mneme-notes -p mneme-desktop -p mneme-eval -p mneme-cli -- --check
                 touch "$out"
               '';
           # Clippy and the locked workspace tests compile the real application

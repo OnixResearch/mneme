@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists thirty-seven implemented and archived changes: twenty-six product
+lists thirty-eight implemented and archived changes: twenty-seven product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -26,7 +26,11 @@ establish broader model quality or a performance improvement. The pure
 decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
-The application workspace owns `mneme-desktop`, `mneme-eval` and `mneme-cli`.
+The application workspace owns `mneme-notes`, `mneme-desktop`, `mneme-eval` and
+`mneme-cli`. `mneme-notes` is the functional core of the notes experience (wiki
+links, the per-revision vault index, backlinks, search and list windows); it
+performs no I/O, reaches storage only through its `CatalogSource` port, and the
+Octet profiles check it as a core scope.
 The engine repository owns eleven backend crates: `mneme-kernel` (pure,
 `no_std` decisions), `mneme-core`, `mneme-store`, `mneme-memory`,
 `mneme-retention`, `mneme-consolidation`, `mneme-prolog`, `mneme-doc`,
@@ -45,7 +49,10 @@ for the verification record and the open items listed below.
 
 Open items are stated where the affected capability is described, and collected
 here: issue #17's commit and snapshot cost per operation still grows with retained
-records; a view holds at most 1,000,000 history entries; opt-in fused recall
+records, so at 10,000 notes a note switch takes about half a second and a save
+about 1.4 seconds; a view holds at most 1,000,000 history entries; the vault
+index holds at most 100,000 notes per scope and parses at most 512 KiB of each
+note; opt-in fused recall
 (lexical plus trigram vector) still ranks below lexical recall alone on
 LongMemEval_S and held-out SciFact [retrieval benchmarks](docs/benchmarks.md#weighted-auxiliary-fusion);
 the optional experiment in issue #5 remains blocked on Noble #37, and issues
@@ -101,7 +108,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The thirty-seven archived baselines are under
+and an implementation task list. The thirty-eight archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -144,6 +151,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-semantic-retrieval](openspec/changes/archive/2026-11-14-add-semantic-retrieval/proposal.md) | Optional semantic retrieval with explicit fallback and availability |
 | [connect-bounded-model-extractor](openspec/changes/archive/2026-11-14-connect-bounded-model-extractor/proposal.md) | Bounded model extraction integrated with consolidation jobs |
 | [scale-retained-workloads](openspec/changes/archive/2026-11-14-scale-retained-workloads/proposal.md) | Retained-workload measurement and streaming history bound |
+| [add-vault-index](openspec/changes/archive/2026-11-14-add-vault-index/proposal.md) | Per-revision vault index: uncapped list, exhaustive backlinks and search at 10,000 notes |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -182,6 +190,7 @@ and
 [`openspec/specs/semantic-retrieval/spec.md`](openspec/specs/semantic-retrieval/spec.md),
 [`openspec/specs/bounded-model-extraction/spec.md`](openspec/specs/bounded-model-extraction/spec.md),
 [`openspec/specs/sustained-workload-scaling/spec.md`](openspec/specs/sustained-workload-scaling/spec.md),
+[`openspec/specs/vault-index/spec.md`](openspec/specs/vault-index/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -369,8 +378,10 @@ queries, consolidation jobs that commit proposals, bounded Prolog queries
 against the engine named by `MNEME_SCRYER_PROLOG` (the packaged CLI defaults it
 to the pinned Scryer 0.10.0), and source-first document import/binding/preview.
 The desktop command opens the native notes shell: a vault sidebar with note
-creation and quick filter, a source editor with a rendered AsciiDoc-subset
-preview, `[[wiki-link]]` resolution with committed backlinks, and a context
+creation and quick filter that lists every note in the scope and renders only
+the rows on screen, a source editor with a rendered AsciiDoc-subset preview,
+`[[wiki-link]]` resolution with exhaustive committed backlinks and content
+search served from one per-revision index of the scope, and a context
 panel with properties plus bounded tables, graphs, claim/evidence inspection,
 proposal decisions, checkpoint/resume context, and cancellable recall. Without
 `--document`, the first note in the scope opens. `--render-shell DIR` renders

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 mod drafts;
 pub use drafts::{Draft, DraftArtifact, DraftCandidate, DraftInventory};
+pub(crate) mod opening;
 
 /// Rule version for a direct workspace view (no derived rule bundle is used).
 pub const VIEW_RULE_VERSION: &str = "none";
@@ -2084,57 +2085,6 @@ impl RecoveredDrafts {
     }
 }
 
-/// Owned inputs for opening one document controller.
-struct ControllerOpen {
-    root: std::path::PathBuf,
-    actor: String,
-    scope: mneme_core::ScopeId,
-    document: mneme_core::RecordId,
-    clock: std::sync::Arc<dyn mneme_store::Clock>,
-    faults: std::sync::Arc<dyn mneme_store::FaultInjector>,
-    cache: mneme_store::SharedRecordCache,
-}
-
-impl ControllerOpen {
-    /// Process-default clock and fault injector with an explicit cache.
-    fn with_defaults(
-        root: impl AsRef<std::path::Path>,
-        actor: impl Into<String>,
-        scope: mneme_core::ScopeId,
-        document: mneme_core::RecordId,
-        cache: mneme_store::SharedRecordCache,
-    ) -> Self {
-        ControllerOpen {
-            root: root.as_ref().to_path_buf(),
-            actor: actor.into(),
-            scope,
-            document,
-            clock: std::sync::Arc::new(mneme_store::SystemClock),
-            faults: std::sync::Arc::new(mneme_store::NoFaults),
-            cache,
-        }
-    }
-
-    /// An explicit workspace configuration with a fresh cache.
-    fn from_config(
-        root: impl AsRef<std::path::Path>,
-        actor: impl Into<String>,
-        scope: mneme_core::ScopeId,
-        document: mneme_core::RecordId,
-        config: mneme_store::WorkspaceConfig,
-    ) -> Self {
-        ControllerOpen {
-            root: root.as_ref().to_path_buf(),
-            actor: actor.into(),
-            scope,
-            document,
-            clock: std::sync::Arc::from(config.clock),
-            faults: std::sync::Arc::from(config.faults),
-            cache: mneme_store::SharedRecordCache::new(),
-        }
-    }
-}
-
 /// A local application controller over one workspace and one document.
 ///
 /// The clone is a detached copy of the same data: it shares no live connection
@@ -2191,7 +2141,7 @@ impl WorkspaceController {
         document: mneme_core::RecordId,
         cache: mneme_store::SharedRecordCache,
     ) -> Result<Self, UiError> {
-        Self::open_from(ControllerOpen::with_defaults(
+        Self::open_from(opening::ControllerOpen::with_defaults(
             workspace_root,
             actor,
             scope,
@@ -2211,7 +2161,7 @@ impl WorkspaceController {
         document: mneme_core::RecordId,
         config: mneme_store::WorkspaceConfig,
     ) -> Result<Self, UiError> {
-        Self::open_from(ControllerOpen::from_config(
+        Self::open_from(opening::ControllerOpen::from_config(
             workspace_root,
             actor,
             scope,
@@ -2220,8 +2170,9 @@ impl WorkspaceController {
         ))
     }
 
-    fn open_from(request: ControllerOpen) -> Result<Self, UiError> {
-        let ControllerOpen {
+    /// Open the controller one request describes.
+    pub(crate) fn open_from(request: opening::ControllerOpen) -> Result<Self, UiError> {
+        let opening::ControllerOpen {
             root,
             actor,
             scope,
@@ -2229,9 +2180,10 @@ impl WorkspaceController {
             clock,
             faults,
             cache,
+            recovery,
         } = request;
         let mut workspace = open_workspace_with(&root, &clock, &faults, &cache)?;
-        let recovery = recover_workspace(&mut workspace);
+        let recovery = opening::recover_workspace(&mut workspace, recovery);
         let loaded = load_document(&mut workspace, document, &scope)?;
         let drafts = DraftStore::new(&root);
         let draft_recovery = drafts.recover_for_open(&workspace, loaded.generation, document)?;
@@ -3432,9 +3384,12 @@ fn load_document(
     document: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
 ) -> Result<LoadedDocument, UiError> {
-    let snapshot = require_document_scope(workspace, document, scope)?;
-    let documents = mneme_doc::Documents::new(workspace);
-    let view = documents.document(document)?;
+    // One session serves the scope check, the document, its source and the
+    // projected entities from the same committed snapshot.
+    let reads = mneme_doc::Documents::new(workspace).current_reads()?;
+    let snapshot = reads.snapshot();
+    require_scoped_document(snapshot, document, scope)?;
+    let view = reads.document(document)?;
     if let Some(source) = snapshot
         .records
         .iter()
@@ -3443,7 +3398,7 @@ fn load_document(
     {
         return Err(UiError::Denied);
     }
-    let source = String::from_utf8(documents.source_bytes(document)?)
+    let source = String::from_utf8(reads.source_bytes(document)?)
         .map_err(|_| UiError::State("document source is not UTF-8".to_owned()))?;
     Ok(LoadedDocument {
         revision: snapshot.revision,
@@ -3452,16 +3407,16 @@ fn load_document(
         title: view.title,
         entity: view.entity,
         source,
-        rows: project_entities(&snapshot, scope),
+        rows: project_entities(snapshot, scope),
     })
 }
 
-fn require_document_scope(
-    workspace: &mneme_store::Workspace,
+/// Refuse a document that the snapshot lacks or that belongs to another scope.
+fn require_scoped_document(
+    snapshot: &mneme_store::Snapshot,
     document: mneme_core::RecordId,
     scope: &mneme_core::ScopeId,
-) -> Result<mneme_store::Snapshot, UiError> {
-    let snapshot = workspace.snapshot()?;
+) -> Result<(), UiError> {
     let record = snapshot
         .records
         .iter()
@@ -3472,7 +3427,7 @@ fn require_document_scope(
     if record.scope != *scope {
         return Err(UiError::Denied);
     }
-    Ok(snapshot)
+    Ok(())
 }
 
 fn project_entities(
@@ -3852,14 +3807,6 @@ fn open_workspace_with(
 pub const DRAFT_PARTICIPANT_NAME: &str = "mneme-desktop-drafts";
 /// The registered name of the session/version draft inventory.
 pub const DRAFT_SESSION_PARTICIPANT_NAME: &str = "mneme-desktop-draft-sessions";
-
-/// Run startup recovery and report a failure without aborting.
-pub(crate) fn recover_workspace(workspace: &mut mneme_store::Workspace) -> Option<String> {
-    workspace
-        .recover()
-        .err()
-        .map(|error| format!("workspace recovery failed: {error}"))
-}
 
 /// Whether a load failure is an access or erasure suppression.
 fn is_policy_unavailable(error: &UiError) -> bool {

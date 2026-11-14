@@ -75,6 +75,12 @@
       "description": "Note rename, archive/restore, and bounded content search."
     },
     {
+      "id": "ui-vault-index",
+      "suite": "ui/vault-index",
+      "path": "ui/vault-index.json",
+      "description": "Per-revision vault index: uncapped listing, exhaustive backlinks and search, scope and erasure, list windows."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

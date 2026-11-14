@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all thirty-seven changes (twenty-six product
+The admitted plan is complete: all thirty-eight changes (twenty-seven product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -56,6 +56,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-semantic-retrieval](../openspec/changes/archive/2026-11-14-add-semantic-retrieval/proposal.md) | `semantic-retrieval` | `add-hybrid-recall`, `add-weighted-rank-fusion`, `evaluate-hidden-answer-models` | 12 |
 | [connect-bounded-model-extractor](../openspec/changes/archive/2026-11-14-connect-bounded-model-extractor/proposal.md) | `bounded-model-extraction` | `add-memory-consolidation`, `evaluate-hidden-answer-models` | 12 |
 | [scale-retained-workloads](../openspec/changes/archive/2026-11-14-scale-retained-workloads/proposal.md) | `sustained-workload-scaling` (tooling) | `add-canonical-workspace`, `add-memory-evaluation`, `extract-headless-engine` | 12 |
+| [add-vault-index](../openspec/changes/archive/2026-11-14-add-vault-index/proposal.md) | `vault-index` | `add-notes-vault`, `add-note-management`, `extract-headless-engine` | 13 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -178,6 +179,18 @@ improvement acceptance remains unmet: commit/snapshot cost still grows with
 retained state. Optional experiment #5 remains blocked on Noble #37; issues #3,
 #4, #6 and #18 also have external dependency blockers and are not claimed as
 implemented capabilities.
+
+## Phase 13: a notes application at vault scale
+
+`add-vault-index` is the first slice of making the desktop a notes application
+that holds tens of thousands of notes. The pure `mneme-notes` core builds one
+index per committed revision of the scope from one engine session and serves the
+uncapped sidebar, exhaustive backlinks, link resolution and search from it; the
+sidebar renders only the rows on screen; note opens take one engine session and
+skip repeated startup recovery. At 1,000 notes a note switch fell from 20–30 s
+to at most 0.3 s; at 10,000 notes a switch takes 0.4–0.64 s and a search at most
+0.4 s over every note. Commit and snapshot cost still grow with retained records
+(issue #17), which is what remains of a 10,000-note switch and of a 1.4 s save.
 
 ## Deferred decisions
 

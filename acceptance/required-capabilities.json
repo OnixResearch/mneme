@@ -504,6 +504,24 @@
       }
     },
     {
+      "capability": "vault-index",
+      "change": "add-vault-index",
+      "suites": [
+        "ui/vault-index"
+      ],
+      "cases": {
+        "ui/vault-index": [
+          "backlinks-cover-a-large-vault",
+          "search-examines-every-note",
+          "index-applies-scope-and-erasure",
+          "skipped-source-labels-backlinks",
+          "commit-refreshes-backlinks",
+          "list-window-covers-viewport",
+          "note-open-skips-repeated-startup-recovery"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

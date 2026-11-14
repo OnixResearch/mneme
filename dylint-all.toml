@@ -2,6 +2,8 @@
 # The strict required check keeps its consumer profile in dylint.toml. The pinned
 # runner registers 77 lints; this profile must not disable any of them.
 [octet]
+# The notes core is a functional core: no storage, clock or environment access.
+core_source_scopes = ["crates/mneme-notes/src/"]
 # Cohesive modules exceed the 300-line default; splitting remains a structural backlog.
 excessive_file_length_max = 5000
 

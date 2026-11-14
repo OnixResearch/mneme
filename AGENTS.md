@@ -2,21 +2,23 @@
 
 ## Current state
 
-This repository contains specifications and three application crates:
-`mneme-desktop`, `mneme-eval` and `mneme-cli`. Eleven backend libraries and the
+This repository contains specifications and four application crates:
+`mneme-notes` (the pure notes core), `mneme-desktop`, `mneme-eval` and
+`mneme-cli`. Eleven backend libraries and the
 kernel proofs belong to private `OnixResearch/mneme-core`; the application
 consumes one exact engine revision, not a sibling checkout or local source copy.
-[`docs/plan.json`](docs/plan.json) lists thirty-seven implemented and archived
-changes: twenty-six product capabilities and eleven tooling capabilities. All
-thirty-seven have populated baselines, including authenticated import, bounded
+[`docs/plan.json`](docs/plan.json) lists thirty-eight implemented and archived
+changes: twenty-seven product capabilities and eleven tooling capabilities. All
+thirty-eight have populated baselines, including authenticated import, bounded
 query modes, branching scenarios, draft custody, typed MCP tools, optional
 semantic retrieval, bounded model extraction, versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-scaling. The baselines are typed records, workspace
+scaling, and the per-revision vault index. The baselines are typed records, workspace
 transactions, evidence memory, memory retention, Datalog views,
 memory retrieval, lexical relevance and auxiliary rank fusion, document authoring
 and image attachments, the agent memory API and stdio MCP, the native
-desktop workspace (notes vault, note management, visual system, launcher),
+desktop workspace (notes vault, note management, vault index, visual system,
+launcher),
 memory consolidation, the optional Prolog adapter, memory evaluation, the three
 Octet lint gates, the verified decision kernel, and the external retrieval
 benchmarks including BEIR (`mneme eval benchmark`, results in

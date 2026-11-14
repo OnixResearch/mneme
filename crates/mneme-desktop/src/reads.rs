@@ -15,12 +15,10 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadKind {
     Notes,
-    Search,
     Metadata,
     Claim,
     Evidence,
     Checkpoint,
-    Link,
     Images,
 }
 
@@ -28,13 +26,11 @@ impl ReadKind {
     /// The panel status shown while this kind of read is pending.
     fn pending(self) -> &'static str {
         match self {
-            ReadKind::Notes => "loading the note list …",
-            ReadKind::Search => "searching …",
+            ReadKind::Notes => "indexing the notes …",
             ReadKind::Metadata => "checking the workspace revision …",
             ReadKind::Claim => "loading the claim inspector …",
             ReadKind::Evidence => "loading the evidence inspector …",
             ReadKind::Checkpoint => "loading the checkpoint inspector …",
-            ReadKind::Link => "resolving the link …",
             ReadKind::Images => "loading pinned images …",
         }
     }
@@ -43,13 +39,11 @@ impl ReadKind {
     fn cannot_start(self, reason: &str) -> String {
         match self {
             ReadKind::Notes => format!("note list unavailable: {reason}"),
-            ReadKind::Search => format!("search unavailable: {reason}"),
             ReadKind::Metadata => format!("revision check unavailable: {reason}"),
             ReadKind::Claim | ReadKind::Evidence => {
                 format!("inspector unavailable: {reason}")
             }
             ReadKind::Checkpoint => format!("checkpoint list unavailable: {reason}"),
-            ReadKind::Link => format!("link resolution unavailable: {reason}"),
             ReadKind::Images => format!("image preview unavailable: {reason}"),
         }
     }
@@ -57,7 +51,7 @@ impl ReadKind {
     /// Whether this read needs an open note.
     fn needs_document(self) -> bool {
         match self {
-            ReadKind::Notes | ReadKind::Search | ReadKind::Link => false,
+            ReadKind::Notes => false,
             ReadKind::Metadata
             | ReadKind::Claim
             | ReadKind::Evidence
@@ -71,13 +65,11 @@ impl ReadKind {
 #[derive(Debug, Default)]
 pub(super) struct ReadGens {
     notes: u64,
-    search: u64,
     metadata: u64,
     /// Claim and evidence reads fill the same inspector panel, so they share
     /// one generation: the newer of either kind supersedes the older.
     inspector: u64,
     checkpoint: u64,
-    link: u64,
     images: u64,
 }
 
@@ -85,11 +77,9 @@ impl ReadGens {
     fn slot(&mut self, kind: ReadKind) -> &mut u64 {
         match kind {
             ReadKind::Notes => &mut self.notes,
-            ReadKind::Search => &mut self.search,
             ReadKind::Metadata => &mut self.metadata,
             ReadKind::Claim | ReadKind::Evidence => &mut self.inspector,
             ReadKind::Checkpoint => &mut self.checkpoint,
-            ReadKind::Link => &mut self.link,
             ReadKind::Images => &mut self.images,
         }
     }
@@ -110,11 +100,9 @@ impl ReadGens {
     pub(super) fn generation(&self, kind: ReadKind) -> u64 {
         match kind {
             ReadKind::Notes => self.notes,
-            ReadKind::Search => self.search,
             ReadKind::Metadata => self.metadata,
             ReadKind::Claim | ReadKind::Evidence => self.inspector,
             ReadKind::Checkpoint => self.checkpoint,
-            ReadKind::Link => self.link,
             ReadKind::Images => self.images,
         }
     }
@@ -122,11 +110,9 @@ impl ReadGens {
     /// Supersede every read that is running.
     fn cancel_all(&mut self) {
         self.notes = self.notes.saturating_add(1);
-        self.search = self.search.saturating_add(1);
         self.metadata = self.metadata.saturating_add(1);
         self.inspector = self.inspector.saturating_add(1);
         self.checkpoint = self.checkpoint.saturating_add(1);
-        self.link = self.link.saturating_add(1);
         self.images = self.images.saturating_add(1);
     }
 
@@ -142,7 +128,6 @@ pub(super) struct ReadRequest {
     pub(super) vault: mneme_desktop::notes::Vault,
     /// A detached copy of the open note's controller for controller reads.
     pub(super) controller: Option<mneme_desktop::model::WorkspaceController>,
-    pub(super) text: String,
     pub(super) target: Option<mneme_core::RecordId>,
     /// Canonical image references for one bounded batch read.
     pub(super) images: Vec<ImageReference>,
@@ -167,16 +152,10 @@ pub(super) struct ImageReadOutcome {
 
 /// What one read returned, owned so it can cross the task boundary.
 pub(super) enum ReadOutcome {
-    Notes(Result<mneme_desktop::notes::NoteListing, String>),
-    Search(Result<mneme_desktop::notes::NoteSearch, String>),
+    Notes(Result<mneme_notes::vault::NoteIndex, String>),
     Metadata(Result<mneme_desktop::model::ViewMetadata, String>),
     Claim(Result<mneme_desktop::model::ClaimInspector, String>),
     Checkpoint(Result<Box<mneme_desktop::model::CheckpointInspection>, String>),
-    Link {
-        /// The link target as the user clicked it, for the report.
-        target: String,
-        resolution: Result<mneme_desktop::notes::LinkResolution, String>,
-    },
     Images(ImageReadOutcome),
 }
 
@@ -286,14 +265,8 @@ fn inspect<T>(
 pub(super) fn run_read(request: ReadRequest) -> ReadResult {
     let outcome = match request.kind {
         ReadKind::Notes => {
-            ReadOutcome::Notes(request.vault.notes().map_err(|error| error.to_string()))
+            ReadOutcome::Notes(request.vault.index().map_err(|error| error.to_string()))
         }
-        ReadKind::Search => ReadOutcome::Search(
-            request
-                .vault
-                .search_notes(&request.text, mneme_desktop::notes::SEARCH_RESULT_LIMIT)
-                .map_err(|error| error.to_string()),
-        ),
         ReadKind::Metadata => {
             ReadOutcome::Metadata(inspect(&request, |controller| controller.view_metadata()))
         }
@@ -313,13 +286,6 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
             }),
             None => Err("no checkpoint is selected".to_owned()),
         }),
-        ReadKind::Link => ReadOutcome::Link {
-            resolution: request
-                .vault
-                .resolve_draft_link(&request.text)
-                .map_err(|error| error.to_string()),
-            target: request.text,
-        },
         ReadKind::Images => ReadOutcome::Images(load_images(&request)),
     };
     ReadResult {
@@ -334,12 +300,10 @@ fn show_pending(state: &mut State, kind: ReadKind) {
     let pending = kind.pending().to_owned();
     match kind {
         ReadKind::Notes => state.notes_message = pending,
-        ReadKind::Search => state.search_message = pending,
         // The metadata probe is an automatic poll: it shows no pending text.
         ReadKind::Metadata => {}
         ReadKind::Claim | ReadKind::Evidence => state.claim_message = pending,
         ReadKind::Checkpoint => state.checkpoint_message = pending,
-        ReadKind::Link => state.work.load_status = pending,
         ReadKind::Images => {}
     }
 }
@@ -348,10 +312,6 @@ fn show_pending(state: &mut State, kind: ReadKind) {
 fn show_error(state: &mut State, kind: ReadKind, message: String) {
     match kind {
         ReadKind::Notes => state.notes_message = message,
-        ReadKind::Search => {
-            state.search = None;
-            state.search_message = message;
-        }
         ReadKind::Metadata => state.message = message,
         ReadKind::Claim | ReadKind::Evidence => {
             state.claim_inspector = None;
@@ -361,10 +321,6 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
             state.checkpoint = None;
             state.checkpoint_message = message;
         }
-        ReadKind::Link => {
-            state.work.load_status.clear();
-            state.message = message;
-        }
         ReadKind::Images => state.attachments.message = message,
     }
 }
@@ -373,7 +329,6 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
 pub(super) fn begin_read(
     state: &mut State,
     kind: ReadKind,
-    text: &str,
     target: Option<mneme_core::RecordId>,
 ) -> iced::Task<Message> {
     let Some(vault) = state.vault.clone() else {
@@ -396,7 +351,6 @@ pub(super) fn begin_read(
         generation,
         vault,
         controller,
-        text: text.to_owned(),
         target,
         images: Vec::new(),
         image_pixel_budget: 0,
@@ -451,10 +405,6 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
             apply_notes(state, outcome);
             iced::Task::none()
         }
-        ReadOutcome::Search(outcome) => {
-            apply_search(state, outcome);
-            iced::Task::none()
-        }
         ReadOutcome::Metadata(outcome) => apply_metadata(state, outcome),
         ReadOutcome::Claim(outcome) => {
             apply_claim(state, outcome);
@@ -464,7 +414,6 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
             apply_checkpoint(state, outcome);
             iced::Task::none()
         }
-        ReadOutcome::Link { target, resolution } => apply_link(state, &target, resolution),
         ReadOutcome::Images(outcome) => {
             apply_images(state, result.generation, outcome);
             iced::Task::none()
@@ -538,7 +487,6 @@ pub(super) fn begin_images(state: &mut State) -> iced::Task<Message> {
         generation,
         vault,
         controller: state.controller.clone(),
-        text: String::new(),
         target: None,
         images,
         image_pixel_budget: pixel_budget,
@@ -672,22 +620,26 @@ fn apply_images(state: &mut State, generation: u64, outcome: ImageReadOutcome) {
     state.attachments.pending.clear();
 }
 
-/// Apply one note-list read.
+/// Install one note index: the listing, the open note's links and every
+/// later search and link resolution come from it.
 pub(super) fn apply_notes(
     state: &mut State,
-    outcome: Result<mneme_desktop::notes::NoteListing, String>,
+    outcome: Result<mneme_notes::vault::NoteIndex, String>,
 ) {
     match outcome {
-        Ok(listing) => {
+        Ok(index) => {
+            let listing = mneme_desktop::notes::NoteListing::of(&index);
             state.archived_count = listing
                 .notes
                 .iter()
-                .filter(|note| mneme_desktop::notes::is_archived_path(&note.path))
+                .filter(|note| mneme_notes::linking::is_archived_path(&note.path))
                 .count();
             state.notes = listing.notes;
             state.notes_total = listing.total;
             state.notes_truncated = listing.truncated;
             state.notes_message.clear();
+            state.index = Some(std::sync::Arc::new(index));
+            super::refresh_links(state);
             if state
                 .controller
                 .as_ref()
@@ -700,8 +652,11 @@ pub(super) fn apply_notes(
     }
 }
 
-/// Apply one search read.
-fn apply_search(state: &mut State, outcome: Result<mneme_desktop::notes::NoteSearch, String>) {
+/// Apply one search over the note index.
+pub(super) fn apply_search(
+    state: &mut State,
+    outcome: Result<mneme_desktop::notes::NoteSearch, String>,
+) {
     match outcome {
         Ok(search) => {
             let bounded = if search.exhaustive {
@@ -793,30 +748,6 @@ fn apply_checkpoint(
         Err(error) => {
             state.checkpoint = None;
             state.checkpoint_message = error;
-        }
-    }
-}
-
-/// Apply one link resolution. A resolved link opens its note.
-fn apply_link(
-    state: &mut State,
-    target: &str,
-    resolution: Result<mneme_desktop::notes::LinkResolution, String>,
-) -> iced::Task<Message> {
-    state.work.load_status.clear();
-    match resolution {
-        Ok(mneme_desktop::notes::LinkResolution::Resolved(document)) => open_note(state, document),
-        Ok(mneme_desktop::notes::LinkResolution::Ambiguous) => {
-            state.message = format!("link \"{target}\" is ambiguous between more than one note");
-            iced::Task::none()
-        }
-        Ok(mneme_desktop::notes::LinkResolution::Unresolved) => {
-            state.message = format!("link \"{target}\" does not resolve to a note");
-            iced::Task::none()
-        }
-        Err(error) => {
-            state.message = error;
-            iced::Task::none()
         }
     }
 }

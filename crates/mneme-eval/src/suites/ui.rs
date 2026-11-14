@@ -1172,7 +1172,7 @@ fn wiki_links(case: &crate::cases::Case) -> Result<(), String> {
         .find(|link| link.target == expectation.unresolved_target)
         .ok_or_else(|| format!("the note has no {} link", expectation.unresolved_target))?;
     if unresolved.resolved.is_some()
-        || unresolved.problem != Some(mneme_desktop::notes::LinkProblem::Unresolved)
+        || unresolved.problem != Some(mneme_notes::linking::LinkProblem::Unresolved)
     {
         return Err("an unknown link target was reported as resolved".to_owned());
     }
@@ -1525,7 +1525,7 @@ fn archive_restore(case: &crate::cases::Case) -> Result<(), String> {
         .archive_note(alpha)
         .map_err(|error| error.to_string())?;
     if archived.path != expectation.archived_path
-        || !mneme_desktop::notes::is_archived_path(&archived.path)
+        || !mneme_notes::linking::is_archived_path(&archived.path)
     {
         return Err(format!(
             "the archive path is {:?} instead of {:?}",
@@ -1580,32 +1580,32 @@ fn search_fields(case: &crate::cases::Case) -> Result<(), String> {
     let title = vault
         .search_notes(
             &expectation.title_query,
-            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
         )
         .map_err(|error| error.to_string())?;
-    if title.hits.first().map(|hit| hit.kind) != Some(mneme_desktop::notes::MatchKind::Title) {
+    if title.hits.first().map(|hit| hit.kind) != Some(mneme_notes::search::MatchKind::Title) {
         return Err("the title search did not rank a title hit".to_owned());
     }
     let path = vault
         .search_notes(
             &expectation.path_query,
-            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
         )
         .map_err(|error| error.to_string())?;
-    if path.hits.first().map(|hit| hit.kind) != Some(mneme_desktop::notes::MatchKind::Path) {
+    if path.hits.first().map(|hit| hit.kind) != Some(mneme_notes::search::MatchKind::Path) {
         return Err("the path search did not report a path hit".to_owned());
     }
     let source = vault
         .search_notes(
             &expectation.source_query,
-            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
         )
         .map_err(|error| error.to_string())?;
     let hit = source
         .hits
         .first()
         .ok_or_else(|| "the source search returned no hit".to_owned())?;
-    if hit.kind != mneme_desktop::notes::MatchKind::Source
+    if hit.kind != mneme_notes::search::MatchKind::Source
         || !hit
             .snippet
             .as_deref()
@@ -1631,12 +1631,9 @@ fn search_bounds(case: &crate::cases::Case) -> Result<(), String> {
     if limited.hits.len() != expectation.limit || !limited.truncated || limited.exhaustive {
         return Err("the search result bound was not labelled".to_owned());
     }
-    import_large_search_note(&root, &expectation.huge_title)?;
+    import_oversized_note(&root, &expectation.huge_title, "quick")?;
     let bounded = vault
-        .search_notes(
-            &expectation.query,
-            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
-        )
+        .search_notes(&expectation.query, mneme_notes::search::SEARCH_RESULT_LIMIT)
         .map_err(|error| error.to_string())?;
     if bounded.skipped.is_empty() || bounded.exhaustive {
         return Err("an oversized source was not reported as skipped".to_owned());
@@ -1644,8 +1641,10 @@ fn search_bounds(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
-fn import_large_search_note(root: &std::path::Path, title: &str) -> Result<(), String> {
-    let mut huge = format!("= {title}\n\n{}\nquick\n", "x".repeat(600 * 1024));
+/// Import a 600 KiB note, above the index source bound, whose text starts with
+/// `head` so the index would find it if the note were parsed.
+fn import_oversized_note(root: &std::path::Path, title: &str, head: &str) -> Result<(), String> {
+    let mut huge = format!("= {title}\n\n{head}\n{}\n", "x".repeat(600 * 1024));
     huge.truncate(600 * 1024);
     let path = format!("{title}.adoc");
     mneme_store::payload::publish_working_file(root, &path, huge.as_bytes())
@@ -1699,7 +1698,7 @@ fn search_scope_isolated(case: &crate::cases::Case) -> Result<(), String> {
     let search = vault
         .search_notes(
             &expectation.phrase,
-            mneme_desktop::notes::SEARCH_RESULT_LIMIT,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
         )
         .map_err(|error| error.to_string())?;
     if search.hits.len() != 1 || search.hits[0].note.document != cedar {
@@ -1977,6 +1976,386 @@ pub fn note_management(
         "note-management",
         note_management_case,
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LargeVaultExpectation {
+    hub_title: String,
+    linker_prefix: String,
+    linkers: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FullSearchExpectation {
+    title_prefix: String,
+    notes: usize,
+    phrase: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IndexScopeExpectation {
+    hub_title: String,
+    linker_title: String,
+    forgotten_title: String,
+    other_scope_title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SkippedBacklinkExpectation {
+    hub_title: String,
+    linker_title: String,
+    oversized_title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommitRefreshExpectation {
+    target_title: String,
+    editor_title: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListWindowExpectation {
+    rows: usize,
+    row_height: f32,
+    viewport_height: f32,
+    offsets: Vec<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NoteOpenRecoveryExpectation {
+    title: String,
+    orphan_name: String,
+}
+
+fn vault_index_case(case: &crate::cases::Case) -> Result<(), String> {
+    match case.id.as_str() {
+        "backlinks-cover-a-large-vault" => large_vault_backlinks(case),
+        "search-examines-every-note" => full_search(case),
+        "index-applies-scope-and-erasure" => index_scope(case),
+        "skipped-source-labels-backlinks" => skipped_backlink_source(case),
+        "commit-refreshes-backlinks" => commit_refresh(case),
+        "list-window-covers-viewport" => list_window_coverage(case),
+        "note-open-skips-repeated-startup-recovery" => note_open_recovery(case),
+        other => Err(format!("unknown vault-index acceptance case {other}")),
+    }
+}
+
+/// The per-revision vault index over real workspaces larger than the old
+/// 500-note bounds.
+pub fn vault_index(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/vault-index", "vault-index", vault_index_case)
+}
+
+/// Commit one working file per `(title, source)` pair as one revision of the
+/// acceptance scope, returning the document identities in input order.
+fn import_batch(
+    root: &std::path::Path,
+    notes: &[(String, String)],
+) -> Result<Vec<mneme_core::RecordId>, String> {
+    let mut documents = Vec::with_capacity(notes.len());
+    for (title, source) in notes {
+        let path = format!("{}.adoc", mneme_notes::linking::slug(title));
+        mneme_store::payload::publish_working_file(root, &path, source.as_bytes())
+            .map_err(|error| error.to_string())?;
+        documents.push(mneme_doc::BatchDocument {
+            path,
+            title: Some(title.clone()),
+            document_id: None,
+        });
+    }
+    let mut workspace = open_workspace(root)?;
+    let base = workspace
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    let revisions = mneme_doc::Documents::new(&mut workspace)
+        .import_working_files(mneme_doc::BatchImportRequest {
+            actor: "ui-eval".to_owned(),
+            scope: scope()?,
+            base_revision: base,
+            idempotency_key: "vault-index-batch".to_owned(),
+            documents,
+            policy: document_policy(),
+            render_config: render_config(),
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(revisions
+        .iter()
+        .map(|revision| revision.document_id)
+        .collect())
+}
+
+fn large_vault_backlinks(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: LargeVaultExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let hub_title = &expectation.hub_title;
+    let mut notes = Vec::with_capacity(expectation.linkers.saturating_add(1));
+    notes.push((hub_title.clone(), format!("= {hub_title}\n\nThe hub.\n")));
+    for number in 1..=expectation.linkers {
+        let title = format!("{} {number:04}", expectation.linker_prefix);
+        let source = format!("= {title}\n\nSee [[{hub_title}]].\n");
+        notes.push((title, source));
+    }
+    let documents = import_batch(&root, &notes)?;
+    let hub = *documents
+        .first()
+        .ok_or_else(|| "the batch committed no document".to_owned())?;
+    let listing = vault.notes().map_err(|error| error.to_string())?;
+    if listing.total != notes.len() || listing.notes.len() != notes.len() || listing.truncated {
+        return Err(format!(
+            "the vault lists {} of {} notes instead of all {}",
+            listing.notes.len(),
+            listing.total,
+            notes.len()
+        ));
+    }
+    let links = vault.links_for(hub).map_err(|error| error.to_string())?;
+    if links.backlinks.len() != expectation.linkers {
+        return Err(format!(
+            "the hub lists {} backlinks instead of {}",
+            links.backlinks.len(),
+            expectation.linkers
+        ));
+    }
+    if !links.exhaustive || links.truncated || !links.skipped.is_empty() {
+        return Err("complete backlinks were not labelled exhaustive".to_owned());
+    }
+    Ok(())
+}
+
+fn full_search(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: FullSearchExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let mut notes = Vec::with_capacity(expectation.notes);
+    for number in 1..=expectation.notes {
+        let title = format!("{} {number:04}", expectation.title_prefix);
+        // Only the note that sorts last carries the phrase.
+        let body = if number == expectation.notes {
+            expectation.phrase.as_str()
+        } else {
+            "ordinary text"
+        };
+        let source = format!("= {title}\n\n{body}\n");
+        notes.push((title, source));
+    }
+    let documents = import_batch(&root, &notes)?;
+    let last = *documents
+        .last()
+        .ok_or_else(|| "the batch committed no document".to_owned())?;
+    let search = vault
+        .search_notes(
+            &expectation.phrase,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
+        )
+        .map_err(|error| error.to_string())?;
+    let found: Vec<mneme_core::RecordId> =
+        search.hits.iter().map(|hit| hit.note.document).collect();
+    if found != vec![last] {
+        return Err(format!(
+            "the search found {} notes instead of the last one",
+            found.len()
+        ));
+    }
+    if search.scanned != expectation.notes || !search.exhaustive || search.truncated {
+        return Err(format!(
+            "the search scanned {} of {} notes (exhaustive {})",
+            search.scanned, expectation.notes, search.exhaustive
+        ));
+    }
+    Ok(())
+}
+
+fn index_scope(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: IndexScopeExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let hub_title = &expectation.hub_title;
+    let link = format!("See [[{hub_title}]].");
+    let hub = vault
+        .create_note(hub_title)
+        .map_err(|error| error.to_string())?;
+    let mut linkers = Vec::with_capacity(2);
+    for title in [&expectation.linker_title, &expectation.forgotten_title] {
+        let document = vault
+            .create_note(title)
+            .map_err(|error| error.to_string())?;
+        save_note(&vault, document, &format!("= {title}\n\n{link}\n"))?;
+        linkers.push(document);
+    }
+    let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
+    let foreign_title = &expectation.other_scope_title;
+    let foreign = other
+        .create_note(foreign_title)
+        .map_err(|error| error.to_string())?;
+    save_note(&other, foreign, &format!("= {foreign_title}\n\n{link}\n"))?;
+    let forgotten = linkers[1];
+    let source = {
+        let mut workspace = open_workspace(&root)?;
+        mneme_doc::Documents::new(&mut workspace)
+            .document(forgotten)
+            .map_err(|error| error.to_string())?
+            .source
+            .source
+    };
+    forget_source(&root, source, "vault-index-forget")?;
+    let catalog = vault.catalog().map_err(|error| error.to_string())?;
+    let mut catalogued: Vec<mneme_core::RecordId> =
+        catalog.notes.iter().map(|note| note.document).collect();
+    catalogued.sort();
+    let mut expected = vec![hub, linkers[0]];
+    expected.sort();
+    if catalogued != expected || catalog.key.scope != scope()? {
+        return Err("the catalog held another scope's or a forgotten note".to_owned());
+    }
+    let links = vault.links_for(hub).map_err(|error| error.to_string())?;
+    let backlinks: Vec<mneme_core::RecordId> =
+        links.backlinks.iter().map(|note| note.document).collect();
+    if backlinks != vec![linkers[0]] || !links.exhaustive {
+        return Err(format!(
+            "the hub lists {} backlinks instead of the one in-scope linker",
+            backlinks.len()
+        ));
+    }
+    Ok(())
+}
+
+fn skipped_backlink_source(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SkippedBacklinkExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let hub_title = &expectation.hub_title;
+    let link = format!("See [[{hub_title}]].");
+    let hub = vault
+        .create_note(hub_title)
+        .map_err(|error| error.to_string())?;
+    let linker_title = &expectation.linker_title;
+    let linker = vault
+        .create_note(linker_title)
+        .map_err(|error| error.to_string())?;
+    save_note(&vault, linker, &format!("= {linker_title}\n\n{link}\n"))?;
+    import_oversized_note(&root, &expectation.oversized_title, &link)?;
+    let links = vault.links_for(hub).map_err(|error| error.to_string())?;
+    let backlinks: Vec<mneme_core::RecordId> =
+        links.backlinks.iter().map(|note| note.document).collect();
+    if backlinks != vec![linker] {
+        return Err("the oversized note was parsed for backlinks".to_owned());
+    }
+    let is_named = links
+        .skipped
+        .iter()
+        .any(|skipped| skipped.starts_with(&expectation.oversized_title));
+    if links.exhaustive || !is_named {
+        return Err("the skipped source was not labelled on the backlinks".to_owned());
+    }
+    Ok(())
+}
+
+fn commit_refresh(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: CommitRefreshExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    let target_title = &expectation.target_title;
+    let target = vault
+        .create_note(target_title)
+        .map_err(|error| error.to_string())?;
+    let editor_title = &expectation.editor_title;
+    let editor = vault
+        .create_note(editor_title)
+        .map_err(|error| error.to_string())?;
+    let before = vault.links_for(target).map_err(|error| error.to_string())?;
+    if !before.backlinks.is_empty() {
+        return Err("the target had a backlink before any link was saved".to_owned());
+    }
+    let mut controller = vault.open_note(editor).map_err(|error| error.to_string())?;
+    controller
+        .set_draft(format!("= {editor_title}\n\nSee [[{target_title}]].\n"))
+        .map_err(|error| error.to_string())?;
+    controller.save_draft().map_err(|error| error.to_string())?;
+    let after = vault.links_for(target).map_err(|error| error.to_string())?;
+    let backlinks: Vec<mneme_core::RecordId> =
+        after.backlinks.iter().map(|note| note.document).collect();
+    if backlinks != vec![editor] {
+        return Err("the saved link is not a backlink of its target".to_owned());
+    }
+    if after.metadata.revision != controller.state().revision {
+        return Err("the backlinks do not describe the saved revision".to_owned());
+    }
+    Ok(())
+}
+
+fn list_window_coverage(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: ListWindowExpectation = decode(case)?;
+    let row_height = expectation.row_height;
+    let rows = expectation.rows;
+    #[allow(unknown_lints, unchecked_narrowing, platform_dependent_cast)] // small row counts
+    let extent = |count: usize| count as f32 * row_height;
+    let total = extent(rows);
+    let visible_rows = (expectation.viewport_height / row_height).ceil();
+    for offset in &expectation.offsets {
+        let viewport = mneme_notes::listing::Viewport {
+            offset: *offset,
+            height: expectation.viewport_height,
+        };
+        let window = mneme_notes::listing::window(viewport, row_height, rows);
+        if window.first > window.end || window.end > rows {
+            return Err(format!("offset {offset}: the window is out of range"));
+        }
+        let top = offset.clamp(0.0, total);
+        let bottom = (offset + expectation.viewport_height).clamp(0.0, total);
+        if extent(window.first) > top || extent(window.end) < bottom {
+            return Err(format!(
+                "offset {offset}: the rendered rows miss the viewport"
+            ));
+        }
+        let rendered = extent(window.end.saturating_sub(window.first));
+        let span = window.space_before + rendered + window.space_after;
+        if (span - total).abs() > row_height / 2.0 {
+            return Err(format!("offset {offset}: the spacers lose the list height"));
+        }
+        let overscan = mneme_notes::listing::OVERSCAN_ROWS
+            .saturating_mul(2)
+            .saturating_add(1);
+        let bound = extent(overscan) + visible_rows * row_height;
+        if rendered > bound {
+            return Err(format!(
+                "offset {offset}: {rendered} px of rows rendered for one viewport"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A note opened through a vault whose startup recovery succeeded resumes
+/// pending publications only; a vault that has not recovered recovers on open.
+fn note_open_recovery(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: NoteOpenRecoveryExpectation = decode(case)?;
+    let (_temp, root, _) = fresh_vault()?;
+    let ensured = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?)
+        .map_err(|error| error.to_string())?;
+    let note = ensured
+        .create_note(&expectation.title)
+        .map_err(|error| error.to_string())?;
+    let staging = root.join(mneme_store::payload::STAGING_DIRECTORY);
+    std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;
+    let orphan = staging.join(&expectation.orphan_name);
+    std::fs::write(&orphan, b"partial").map_err(|error| error.to_string())?;
+    let opened = ensured.open_note(note).map_err(|error| error.to_string())?;
+    if opened.state().recovery.is_some() || !orphan.exists() {
+        return Err("a note open repeated startup recovery".to_owned());
+    }
+    mneme_desktop::notes::Vault::open(&root, "ui-eval", scope()?)
+        .open_note(note)
+        .map_err(|error| error.to_string())?;
+    if orphan.exists() {
+        return Err("a vault without startup recovery skipped it on open".to_owned());
+    }
+    Ok(())
 }
 
 fn visual_case(case: &crate::cases::Case) -> Result<(), String> {

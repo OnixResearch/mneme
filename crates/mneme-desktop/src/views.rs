@@ -134,7 +134,10 @@ pub(super) fn sidebar(
                 sidebar_archive_button(state, archived_label),
             ]
             .spacing(mneme_desktop::design::SPACE_XS),
-            iced::widget::scrollable(sidebar_listing(state))
+            sidebar_search(state),
+            iced::widget::scrollable(sidebar_note_rows(state))
+                .id(SIDEBAR_LIST)
+                .on_scroll(Message::SidebarScrolled)
                 .style(mneme_desktop::design::scrollable_style)
                 .height(iced::Length::Fill),
             iced::widget::text(summary)
@@ -163,8 +166,15 @@ fn sidebar_archive_button(state: &State, label: String) -> iced::Element<'static
         .into()
 }
 
-fn sidebar_listing(state: &State) -> iced::Element<'_, Message> {
-    let mut listing = iced::widget::column![sidebar_note_rows(state)].spacing(6);
+/// Height of one sidebar note row. Every row has exactly this height, so the
+/// list renders only the rows in view and spaces out the rest.
+const SIDEBAR_ROW_HEIGHT: f32 = 32.0;
+/// The list viewport assumed until the scrollable reports its own.
+const SIDEBAR_INITIAL_VIEWPORT: f32 = 1600.0;
+
+/// Search results and the search status, shown above the note list.
+fn sidebar_search(state: &State) -> iced::Element<'_, Message> {
+    let mut listing = iced::widget::column![].spacing(6);
     if let Some(search) = state.search.as_ref() {
         if state.panel_is_current(&search.metadata) {
             listing = listing.push(search_results(search, state));
@@ -181,64 +191,86 @@ fn sidebar_listing(state: &State) -> iced::Element<'_, Message> {
     if !state.search_message.is_empty() {
         listing = listing.push(iced::widget::text(&state.search_message).size(11));
     }
-    listing.into()
+    iced::widget::container(
+        iced::widget::scrollable(listing).style(mneme_desktop::design::scrollable_style),
+    )
+    .max_height(320)
+    .into()
 }
 
+/// The rows of the note list that intersect the viewport, between spacers
+/// that keep the scroll extent of the whole list.
 fn sidebar_note_rows(state: &State) -> iced::Element<'_, Message> {
-    let filter = state.note_filter.to_lowercase();
-    let mut note_rows = iced::widget::column![].spacing(2);
-    let mut visible = 0;
-    for note in &state.notes {
-        let is_active = state
-            .controller
-            .as_ref()
-            .is_some_and(|controller| controller.state().document == note.document);
-        let is_archived = mneme_desktop::notes::is_archived_path(&note.path);
-        if is_archived && !state.show_archived && !is_active {
-            continue;
-        }
-        if !filter.is_empty()
-            && !note.title.to_lowercase().contains(&filter)
-            && !note.path.to_lowercase().contains(&filter)
-        {
-            continue;
-        }
-        visible += 1;
-        let label = if is_active {
-            format!("▸ {}", note.title)
-        } else {
-            note.title.clone()
-        };
-        let label = if note.pending_draft {
-            format!("{label} · draft")
-        } else {
-            label
-        };
-        let label = if is_archived {
-            format!("{label} · archived")
-        } else {
-            label
-        };
-        note_rows = note_rows.push(
-            iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_BODY))
-                .width(iced::Length::Fill)
-                .padding([6, 8])
-                .style(mneme_desktop::design::selectable(if is_active {
-                    mneme_desktop::design::Selected::Yes
-                } else {
-                    mneme_desktop::design::Selected::No
-                }))
-                .on_press(Message::OpenNote(note.document)),
-        );
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let archived = if state.show_archived {
+        mneme_notes::listing::Archived::Shown
+    } else {
+        mneme_notes::listing::Archived::Hidden
+    };
+    let rows = mneme_notes::listing::visible_rows(&state.notes, &state.note_filter, archived, open);
+    if rows.is_empty() {
+        return iced::widget::text("No notes match.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text)
+            .into();
     }
-    if visible == 0 {
-        note_rows = note_rows.push(
-            iced::widget::text("No notes match.")
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::faint_text),
-        );
+    let viewport = state
+        .sidebar_viewport
+        .unwrap_or(mneme_notes::listing::Viewport {
+            offset: 0.0,
+            height: SIDEBAR_INITIAL_VIEWPORT,
+        });
+    let window = mneme_notes::listing::window(viewport, SIDEBAR_ROW_HEIGHT, rows.len());
+    let mut note_rows = iced::widget::column![
+        iced::widget::space().height(iced::Length::Fixed(window.space_before))
+    ];
+    for note in rows
+        .get(window.first..window.end)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|position| state.notes.get(*position))
+    {
+        note_rows = note_rows.push(sidebar_note_row(note, open == Some(note.document)));
     }
-    note_rows.into()
+    note_rows
+        .push(iced::widget::space().height(iced::Length::Fixed(window.space_after)))
+        .into()
+}
+
+/// One fixed-height note row: title, then draft and archive marks.
+fn sidebar_note_row(
+    note: &mneme_notes::vault::NoteSummary,
+    is_active: bool,
+) -> iced::Element<'_, Message> {
+    let mut label = if is_active {
+        format!("▸ {}", note.title)
+    } else {
+        note.title.clone()
+    };
+    if note.pending_draft {
+        label.push_str(" · draft");
+    }
+    if mneme_notes::linking::is_archived_path(&note.path) {
+        label.push_str(" · archived");
+    }
+    iced::widget::button(
+        iced::widget::text(label)
+            .size(mneme_desktop::design::TEXT_BODY)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fixed(SIDEBAR_ROW_HEIGHT))
+    .padding([6, 8])
+    .style(mneme_desktop::design::selectable(if is_active {
+        mneme_desktop::design::Selected::Yes
+    } else {
+        mneme_desktop::design::Selected::No
+    }))
+    .on_press(Message::OpenNote(note.document))
+    .into()
 }
 
 fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
@@ -298,7 +330,7 @@ fn search_results<'a>(
                     .style(mneme_desktop::design::muted_text),
             );
         }
-        if mneme_desktop::notes::is_archived_path(&hit.note.path) {
+        if mneme_notes::linking::is_archived_path(&hit.note.path) {
             entry = entry.push(
                 iced::widget::text(hit.note.path.clone())
                     .size(mneme_desktop::design::TEXT_XS)
@@ -557,7 +589,7 @@ fn active_note_actions(state: &State) -> iced::Element<'static, Message> {
         .map(|controller| controller.state());
     let is_draft = document.is_some_and(|document| document.draft.is_some());
     let is_archived =
-        document.is_some_and(|document| mneme_desktop::notes::is_archived_path(&document.path));
+        document.is_some_and(|document| mneme_notes::linking::is_archived_path(&document.path));
     let mut actions = iced::widget::row![
         iced::widget::button("Save")
             .padding([6, 14])
@@ -1030,10 +1062,10 @@ fn backlinks<'a>(
     content.into()
 }
 
-fn link_row(link: &mneme_desktop::notes::NoteLink) -> iced::Element<'_, Message> {
+fn link_row(link: &mneme_notes::linking::NoteLink) -> iced::Element<'_, Message> {
     let status = match (&link.resolved, &link.problem) {
         (Some(document), _) => format!("resolved · {document}"),
-        (None, Some(mneme_desktop::notes::LinkProblem::Ambiguous)) => "ambiguous target".to_owned(),
+        (None, Some(mneme_notes::linking::LinkProblem::Ambiguous)) => "ambiguous target".to_owned(),
         _ => "unresolved".to_owned(),
     };
     let mut entry = iced::widget::button(
@@ -1085,7 +1117,7 @@ fn property_settings_section(state: &State) -> iced::Element<'_, Message> {
     else {
         return iced::widget::column![].into();
     };
-    let is_archived = mneme_desktop::notes::is_archived_path(&document.path);
+    let is_archived = mneme_notes::linking::is_archived_path(&document.path);
     let mut content = iced::widget::column![
         iced::widget::text("Note settings")
             .size(mneme_desktop::design::TEXT_MD)

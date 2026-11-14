@@ -8,10 +8,11 @@ attributed evidence/belief policy, scoped retention barriers and cleanup,
 source-first AsciiDoc documents with bounded image preview, Datalog projections,
 hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
-desktop workspace (notes vault, note management, visual system and launcher).
+desktop workspace (notes vault, note management, vault index, visual system and
+launcher).
 All eleven tooling capabilities, including versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the twenty-six product capabilities. The
+measurement, are archived alongside the twenty-seven product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17
@@ -58,7 +59,7 @@ fixtures. This language decision supersedes earlier JavaScript adapter proposals
 
 | Repository | Owned code | Dependency boundary |
 | --- | --- | --- |
-| `OnixResearch/mneme` | `mneme-desktop`, `mneme-cli`, `mneme-eval`, application specifications and acceptance fixtures | One immutable engine revision; no backend source copies or required sibling checkout |
+| `OnixResearch/mneme` | `mneme-notes` (pure notes core), `mneme-desktop`, `mneme-cli`, `mneme-eval`, application specifications and acceptance fixtures | One immutable engine revision; no backend source copies or required sibling checkout |
 | [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core) | Eleven backend libraries, their tests, `proofs/kernel` and the proof verifier | No desktop, CLI, Rats or Iced dependencies; independent Rust, lint and proof verification |
 
 The engine is headless, not wholly pure: its store, retention, document and
@@ -369,6 +370,20 @@ evidence/explanation panel, proposal decisions, checkpoint/resume context and
 cancellable recall. It exposes revision, conflict, stale-index and
 partial-result states. A graph is a navigation view, not a privileged editor that
 can bypass the same commands used by agents.
+
+The notes experience follows a functional-core, imperative-shell split with
+ports and adapters. `mneme-notes` is the core: it parses and resolves
+`[[wiki links]]`, builds the per-revision note index of one scope, and derives
+the listing, outgoing links, exhaustive backlinks, search hits and visible list
+rows from it. It performs no I/O and is an Octet core scope. Its one port,
+`ports::CatalogSource`, reads every authorized note of one scope at one
+committed revision; the desktop's `VaultCatalog` adapter implements it with one
+engine `DocumentReads` session, which filters the scope before reading a source
+and drops forgotten notes. The shell holds one index, labelled with the
+revision, erasure generation and scope it was read from, shows links only from an
+index whose labels match the open note's view, rereads it after a commit or an
+observed revision change, and drops it when the erasure generation changes. The
+index is a rebuildable projection, never a second authority.
 
 CLI and local stdio MCP expose record, accept, recall, explain, revise, resume,
 forget and proposal inspection; the CLI also exposes retention, document,

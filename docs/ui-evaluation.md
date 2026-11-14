@@ -482,9 +482,10 @@ The window's application id and X11 class are `mneme`, matching the
 `--document` is optional; without it the first scoped note opens. Note creation
 writes an exact working file and commits through `import_working_file`; the UI
 still performs no direct database or blob write. Backlinks are derived from
-committed sources only, with a 500-note and 512 KiB-per-note scan bound and
-explicit skip labels. Unresolved and ambiguous links are reported, never
-guessed.
+committed sources only. Since `add-vault-index` they come from one per-revision
+index of every note in the scope, under a 100,000-note index bound and a
+512 KiB-per-note bound with explicit skip labels, instead of a 500-note scan.
+Unresolved and ambiguous links are reported, never guessed.
 
 Executed evidence:
 

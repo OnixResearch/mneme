@@ -97,6 +97,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/render", ui::render),
     ("ui/notes", ui::notes),
     ("ui/note-management", ui::note_management),
+    ("ui/vault-index", ui::vault_index),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

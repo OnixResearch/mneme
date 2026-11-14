@@ -2865,6 +2865,67 @@ fingerprint
 tests, 243 acceptance cases, and nine application flake checks including
 `cli-reasoning`.
 
+## Vault index: 2026-11-14
+
+`add-vault-index` is archived as
+`openspec/changes/archive/2026-11-14-add-vault-index` with the new
+`vault-index` baseline and modified `notes-vault` and `note-management`
+requirements. It is the first slice of the plan to make the desktop compete
+with Obsidian, Notion and Logseq; speed at vault scale came first because a
+1,000-note vault took 29 s to open its first note and 20–30 s per switch, and
+searched only 500 notes.
+
+Engine (`OnixResearch/mneme-core` `4a24b641752e7357b688f34c688c714aa5b3bf23`,
+now pinned in Cargo and Nix): a `DocumentReads` session serves document reads
+from one pinned snapshot; `list_sources_in` filters a scope before reading;
+document contexts load retained history only for sources pinned at a
+non-current revision; a save carries its committed digest instead of loading the
+base twice; `import_working_files` commits up to 10,000 working files as one
+revision. Engine gates: format, Clippy, 691 tests, doctests, strict Octet clean,
+full-catalog Octet renewed with no new or stale findings outside accepted
+families; the kernel is unchanged.
+
+Application: the new pure crate `mneme-notes` (wiki links, the per-revision
+`NoteIndex`, exhaustive backlinks, search, list filter and windows, and the
+`CatalogSource` port) is declared as an Octet core scope. The desktop reads one
+catalog per revision through the `VaultCatalog` adapter and serves the sidebar,
+links, backlinks, link resolution and search from the cached index; the sidebar
+lists every note and renders only the visible rows; a note opens from one engine
+session; the engine panels load only while the Engine tab is shown; and notes
+opened through a vault whose startup recovery succeeded resume pending
+publications instead of repeating the orphan sweep and from-disk verification,
+which cost about 0.65 s per switch at 10,000 notes.
+
+Measured with release builds under Xvfb: at 1,000 notes the first note shows
+within 1.1 s, a switch within 0.3 s and a search over every note within 0.3 s;
+at 10,000 notes within 2.6 s, 0.4–0.64 s and 0.4 s, with 9,999 exhaustive
+backlinks on the most linked note. `Vault::open_note` at 10,000 notes fell from
+1.26–1.5 s to 0.47–0.62 s. Saves (1.4 s) and the background index reread
+(0.67 s) at 10,000 notes remain bound by issue #17's linear snapshot cost.
+
+Checks run for this slice: scoped rustfmt, warnings-denied Clippy, the
+`mneme-notes`, desktop, evaluation and CLI tests, strict acceptance with 250
+cases passed (the new `ui/vault-index` suite has seven), strict Octet clean,
+and the full-catalog Octet run with the renewed baseline of 1,716 accepted
+identities, 0 new and 0 stale. Lowering the index cap to 500 notes fails exactly
+the two large-vault acceptance cases.
+
+The controller run
+`.mneme-loop/verification/2026-11-14T20-17-46-714Z-ba1b431a/` passed all ten
+gates and recorded `complete` at `2026-11-14T20:31:42.067Z`, bound to source
+fingerprint
+`5171db0d46f4a8cb35d7f5d824935b6704e790ff822c1f2f4ca04c5fdff37773`: 353 Rust
+tests, the pinned engine's checks and kernel proofs, strict acceptance with 250
+cases passed, the Nix package, and the application flake checks including both
+Octet profiles. The format gate and the reviewed implementation profile now name
+`mneme-notes` with the other three crates. The pool on this host was at its ZFS
+reserve; stale Cargo `debug/` caches under `/var/tmp` and `/tmp` were removed to
+let the gates run. Only x86_64-linux was checked.
+
+Next slice: editor essentials (undo and redo, find and replace, AsciiDoc
+highlighting, `[[` link completion, autosave, tables and checklists in the
+preview).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

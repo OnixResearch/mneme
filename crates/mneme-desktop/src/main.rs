@@ -11,6 +11,8 @@ mod views;
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
 const FOCUS_NOTE_FILTER: &str = "mneme.focus.note-filter";
 const FOCUS_NEW_NOTE: &str = "mneme.focus.new-note";
+/// The scrollable that holds the sidebar's note rows.
+const SIDEBAR_LIST: &str = "mneme.sidebar.notes";
 const FOCUS_PROPERTY_NAME: &str = "mneme.focus.property-name";
 const FOCUS_PROPERTY_VALUE: &str = "mneme.focus.property-value";
 const FOCUS_TABLE_FILTER: &str = "mneme.focus.table-filter";
@@ -357,11 +359,16 @@ struct State {
     dark: bool,
     vault_created: bool,
     vault: Option<mneme_desktop::notes::Vault>,
-    notes: Vec<mneme_desktop::notes::NoteSummary>,
+    /// The note index of the newest catalog read; listing, links, backlinks,
+    /// search and link resolution are derived from it without another read.
+    index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
+    notes: Vec<mneme_notes::vault::NoteSummary>,
     notes_total: usize,
     notes_truncated: bool,
     notes_message: String,
     note_filter: String,
+    /// The sidebar list's scrolled viewport, once the list reported one.
+    sidebar_viewport: Option<mneme_notes::listing::Viewport>,
     new_note_title: String,
     show_archived: bool,
     archived_count: usize,
@@ -397,6 +404,9 @@ struct State {
     /// Set when the document changed under an edited form.
     property_stale: bool,
     table: Option<mneme_desktop::model::TablePage>,
+    /// Whether the table, graph and checkpoint panels describe the open
+    /// note's current view; they are read only while the Engine tab is shown.
+    panels_loaded: bool,
     table_filter: String,
     table_sort: Option<mneme_desktop::model::TableSort>,
     table_offset: usize,
@@ -648,6 +658,7 @@ enum GraphSelection {
 #[derive(Debug, Clone)]
 enum Message {
     NoteFilter(String),
+    SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
     ImagePath(String),
     ImageCaption(String),
@@ -815,8 +826,18 @@ struct NoteLoad {
     generation: u64,
     vault: mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
+    panels: EnginePanels,
     table: mneme_desktop::model::TableQuery,
     checkpoint: Option<mneme_core::RecordId>,
+}
+
+/// Whether a load also reads the engine panels: the table, graph and
+/// checkpoints the Engine tab shows. Each is a read of the whole snapshot, so
+/// they are read only while that tab is visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnginePanels {
+    Read,
+    Deferred,
 }
 
 /// One note and every panel the shell shows for it, owned and `Send`.
@@ -837,7 +858,6 @@ struct PanelLoad {
     generation: u64,
     scope: PanelScope,
     reader: mneme_desktop::model::ViewReader,
-    vault: mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
     entity: Option<mneme_core::RecordId>,
     table: mneme_desktop::model::TableQuery,
@@ -845,9 +865,11 @@ struct PanelLoad {
 }
 
 /// One bounded panel read; `None` marks a panel this reload did not read.
+///
+/// Links are not a panel read: they come from the note index, which one
+/// catalog read builds for every note at once.
 struct PanelData {
     scope: PanelScope,
-    links: Option<Result<mneme_desktop::notes::NoteLinks, String>>,
     table: Option<Result<mneme_desktop::model::TablePage, String>>,
     graph: Option<Result<Option<mneme_desktop::model::GraphPage>, String>>,
     checkpoints: Option<CheckpointData>,
@@ -967,29 +989,29 @@ fn graph_query(root: mneme_core::RecordId) -> mneme_desktop::model::GraphQuery {
     )
 }
 
-/// Capture the projection selection for the document's bound entity.
+/// Capture the projection selection for the document's bound entity from the
+/// rows the open document was loaded with, without reading another snapshot.
 fn capture_selection_from(
     controller: &mneme_desktop::model::WorkspaceController,
 ) -> Result<mneme_desktop::model::Selection, String> {
-    let entity_id = controller.state().entity;
-    let projection = controller.projection().map_err(|error| error.to_string())?;
-    let entity = projection
-        .entities
+    let loaded = controller.state();
+    let entity = loaded
+        .cached_rows
         .iter()
-        .find(|entity| Some(entity.canonical) == entity_id)
+        .find(|entity| Some(entity.canonical) == loaded.entity)
         .ok_or_else(|| "document has no bound entity".to_owned())?;
     Ok(mneme_desktop::model::Selection {
         projection: entity.projection.clone(),
         canonical: entity.canonical,
-        revision: projection.revision,
-        generation: projection.generation,
+        revision: loaded.revision,
+        generation: loaded.generation,
     })
 }
 
-/// The workspace the window opened at startup and its first note listing.
+/// The workspace the window opened at startup and its first note index.
 struct Opened {
     vault: mneme_desktop::notes::Vault,
-    listing: Result<mneme_desktop::notes::NoteListing, String>,
+    index: Result<mneme_notes::vault::NoteIndex, String>,
 }
 
 /// Outcome of opening the workspace at startup.
@@ -1002,7 +1024,7 @@ struct BootResult {
     opened: Result<Opened, String>,
 }
 
-/// Open or create the workspace and list its notes.
+/// Open or create the workspace and index its notes.
 ///
 /// This may run recovery over the whole workspace, so the running window calls
 /// it off the UI thread.
@@ -1012,8 +1034,8 @@ fn boot(config: Config) -> BootResult {
     let opened = mneme_desktop::notes::Vault::ensure(&root, DESKTOP_ACTOR, config.scope)
         .map_err(|error| error.to_string())
         .map(|vault| {
-            let listing = vault.notes().map_err(|error| error.to_string());
-            Opened { vault, listing }
+            let index = vault.index().map_err(|error| error.to_string());
+            Opened { vault, index }
         });
     BootResult {
         root,
@@ -1026,7 +1048,7 @@ fn boot(config: Config) -> BootResult {
 /// Adopt the opened workspace and load the first note.
 fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     let root = result.root;
-    let Opened { vault, listing } = match result.opened {
+    let Opened { vault, index } = match result.opened {
         Ok(opened) => opened,
         Err(error) => {
             state.message = format!("workspace {}: {error}", root.display());
@@ -1037,7 +1059,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     state.vault_created = result.was_missing;
     state.recovery = vault.recovery().map(str::to_owned);
     state.vault = Some(vault);
-    reads::apply_notes(state, listing);
+    reads::apply_notes(state, index);
     let first = state.notes.first().map(|note| note.document);
     let Some(document) = result.requested.or(first) else {
         state.message = if result.was_missing {
@@ -1078,16 +1100,23 @@ fn load_note(input: NoteLoad) -> NoteLoadResult {
         }
     };
     let selection = capture_selection_from(&controller);
-    let panels = read_panels(&PanelLoad {
-        generation: input.generation,
-        scope: PanelScope::All,
-        reader: controller.reader(),
-        vault: input.vault,
-        document: input.document,
-        entity: controller.state().entity,
-        table: input.table,
-        checkpoint: input.checkpoint,
-    });
+    let panels = match input.panels {
+        EnginePanels::Read => read_panels(&PanelLoad {
+            generation: input.generation,
+            scope: PanelScope::All,
+            reader: controller.reader(),
+            document: input.document,
+            entity: controller.state().entity,
+            table: input.table,
+            checkpoint: input.checkpoint,
+        }),
+        EnginePanels::Deferred => PanelData {
+            scope: PanelScope::All,
+            table: None,
+            graph: None,
+            checkpoints: None,
+        },
+    };
     NoteLoadResult {
         generation: input.generation,
         note: Ok(LoadedNote {
@@ -1116,19 +1145,12 @@ fn read_panels(input: &PanelLoad) -> PanelData {
     match input.scope {
         PanelScope::Table => PanelData {
             scope: input.scope,
-            links: None,
             table: Some(table),
             graph: None,
             checkpoints: None,
         },
         PanelScope::All => PanelData {
             scope: input.scope,
-            links: Some(
-                input
-                    .vault
-                    .links_for(input.document)
-                    .map_err(|error| error.to_string()),
-            ),
             table: Some(table),
             graph: Some(match input.entity {
                 Some(root) => input
@@ -1171,7 +1193,7 @@ fn replace_editor_text(editor: &mut iced::widget::text_editor::Content, text: &s
 /// table, graph and checkpoint pages are read by the dispatched load.
 fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
     state.refresh_preview();
-    let notes = reads::begin_read(state, reads::ReadKind::Notes, "", None);
+    let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
     if matches!(state.work.load_wait, LoadWait::Note(_)) {
         // A note load in flight already carries the panels of the note it will
         // show; dispatching a second read for the outgoing note would supersede
@@ -1179,6 +1201,13 @@ fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
         return notes;
     }
     let images = reads::begin_images(state);
+    if engine_panels(state) == EnginePanels::Deferred {
+        // The engine panels describe an older revision now; the Engine tab
+        // reloads them when it is shown. Links follow the index read above.
+        state.panels_loaded = false;
+        refresh_links(state);
+        return iced::Task::batch([notes, images]);
+    }
     let panels = begin_panel_load(state, PanelScope::All);
     iced::Task::batch([notes, panels, images])
 }
@@ -1236,6 +1265,7 @@ fn note_load_input(
         generation,
         vault: state.vault.clone()?,
         document,
+        panels: engine_panels(state),
         table: table_query(
             &state.table_filter,
             state.table_sort.clone(),
@@ -1247,6 +1277,15 @@ fn note_load_input(
             .as_ref()
             .map(|inspection| inspection.checkpoint),
     })
+}
+
+/// Whether loads read the engine panels for the current context tab.
+fn engine_panels(state: &State) -> EnginePanels {
+    if state.context_tab == ContextTab::Engine {
+        EnginePanels::Read
+    } else {
+        EnginePanels::Deferred
+    }
 }
 
 /// Dispatch one panel reload, in the background or inline.
@@ -1288,12 +1327,10 @@ fn begin_panel_load(state: &mut State, scope: PanelScope) -> iced::Task<Message>
 /// The panel read the shell would dispatch for its current state.
 fn panel_load_input(state: &State, scope: PanelScope, generation: u64) -> Option<PanelLoad> {
     let controller = state.controller.as_ref()?;
-    let vault = state.vault.clone()?;
     Some(PanelLoad {
         generation,
         scope,
         reader: controller.reader(),
-        vault,
         document: controller.state().document,
         entity: controller.state().entity,
         table: table_query(
@@ -1495,6 +1532,8 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     // panel load and every background read.
     cancel_load(state);
     reads::supersede_all(state);
+    // The index holds committed source text of the superseded view.
+    state.index = None;
     state.search = None;
     state.search_message = format!("search results cleared: {reason}");
     state.links = None;
@@ -1502,6 +1541,7 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.claim_inspector = None;
     state.claim_message = format!("inspector cleared: {reason}");
     state.proposal_message.clear();
+    state.panels_loaded = false;
     state.table = None;
     state.table_selection = None;
     state.table_message = format!("table page cleared: {reason}");
@@ -1549,18 +1589,7 @@ fn adopt_controller(
 
 /// Apply one bounded panel read.
 fn apply_panels(state: &mut State, panels: PanelData) {
-    if let Some(links) = panels.links {
-        match links {
-            Ok(links) => {
-                state.links = Some(links);
-                state.links_message.clear();
-            }
-            Err(error) => {
-                state.links = None;
-                state.links_message = error;
-            }
-        }
-    }
+    let is_full_read = panels.scope == PanelScope::All && panels.table.is_some();
     if let Some(table) = panels.table {
         apply_table(state, table);
     }
@@ -1571,8 +1600,51 @@ fn apply_panels(state: &mut State, panels: PanelData) {
         apply_checkpoints(state, checkpoints);
     }
     if panels.scope == PanelScope::All {
+        state.panels_loaded = is_full_read;
+        refresh_links(state);
         state.claim_inspector = None;
         state.claim_message.clear();
+    }
+}
+
+/// Derive the open note's links and backlinks from the note index.
+///
+/// Links are shown only from an index of exactly the open note's revision,
+/// erasure generation and scope; any other index leaves the panel waiting for
+/// the catalog read that the same change dispatched.
+fn refresh_links(state: &mut State) {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+    else {
+        state.links = None;
+        state.links_message.clear();
+        return;
+    };
+    let Some(index) = state.index.as_ref() else {
+        state.links = None;
+        state.links_message = "links load with the note index …".to_owned();
+        return;
+    };
+    let key = index.key();
+    if key.revision != document.revision
+        || key.generation != document.generation
+        || key.scope != document.scope
+    {
+        state.links = None;
+        state.links_message = "updating links for this revision …".to_owned();
+        return;
+    }
+    match index.links(document.document) {
+        Some(report) => {
+            state.links = Some(mneme_desktop::notes::NoteLinks::from_report(index, report));
+            state.links_message.clear();
+        }
+        None => {
+            state.links = None;
+            state.links_message = "this note is not in the authorized note index".to_owned();
+        }
     }
 }
 
@@ -1849,10 +1921,8 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::InspectSelectedResult => {
             handle_inspect_selected(state).unwrap_or_else(iced::Task::none)
         }
-        Message::NoteFilter(text) => {
-            handle_note_filter(state, text);
-            iced::Task::none()
-        }
+        Message::NoteFilter(text) => handle_note_filter(state, text),
+        Message::SidebarScrolled(viewport) => handle_sidebar_scroll(state, viewport),
         Message::NewNoteTitle(title) => {
             state.new_note_title = title;
             iced::Task::none()
@@ -1861,13 +1931,10 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
         Message::TogglePreview => handle_toggle_preview(state).unwrap_or_else(iced::Task::none),
-        Message::SetContextTab(tab) => {
-            state.context_tab = tab;
-            iced::Task::none()
-        }
+        Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
             state.show_archived = !state.show_archived;
-            iced::Task::none()
+            scroll_sidebar_to_top(state)
         }
         Message::ToggleTheme => {
             state.dark = !state.dark;
@@ -1876,6 +1943,28 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_attachments(state, message),
     }
+}
+
+/// Record the sidebar viewport so the list renders the rows in view.
+fn handle_sidebar_scroll(
+    state: &mut State,
+    viewport: iced::widget::scrollable::Viewport,
+) -> iced::Task<Message> {
+    state.sidebar_viewport = Some(mneme_notes::listing::Viewport {
+        offset: viewport.absolute_offset().y,
+        height: viewport.bounds().height,
+    });
+    iced::Task::none()
+}
+
+/// Show a context tab, reading the engine panels the first time the Engine tab
+/// is shown for the current revision.
+fn handle_context_tab(state: &mut State, tab: ContextTab) -> iced::Task<Message> {
+    state.context_tab = tab;
+    if tab == ContextTab::Engine && !state.panels_loaded && state.controller.is_some() {
+        return begin_panel_load(state, PanelScope::All);
+    }
+    iced::Task::none()
 }
 
 fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message> {
@@ -2058,36 +2147,30 @@ fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Me
 }
 
 fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
-    match cached_link(state, &target) {
-        Some(Ok(document)) => open_note(state, document),
-        Some(Err(message)) => {
+    match resolve_link(state, &target) {
+        Ok(document) => open_note(state, document),
+        Err(message) => {
             state.message = message;
             iced::Task::none()
         }
-        // The draft may contain links that are not committed yet: resolving one
-        // reads the vault inventory, so it runs as a background read.
-        None => reads::begin_read(state, reads::ReadKind::Link, &target, None),
     }
 }
 
-/// Resolve a link against the loaded outgoing links, without reading storage.
-fn cached_link(state: &State, target: &str) -> Option<Result<mneme_core::RecordId, String>> {
-    let normalized = mneme_desktop::notes::normalize_link_target(target);
-    let link = state.links.as_ref().and_then(|links| {
-        links
-            .outgoing
-            .iter()
-            .find(|link| mneme_desktop::notes::normalize_link_target(&link.target) == normalized)
-    })?;
-    Some(match (&link.resolved, &link.problem) {
-        (Some(document), _) => Ok(*document),
-        (None, Some(mneme_desktop::notes::LinkProblem::Ambiguous)) => Err(format!(
+/// Resolve a link, including one typed in an unsaved draft, against every
+/// committed note in the note index, without reading storage.
+fn resolve_link(state: &State, target: &str) -> Result<mneme_core::RecordId, String> {
+    let Some(index) = state.index.as_ref() else {
+        return Err("the note index is still loading; open the link again in a moment".to_owned());
+    };
+    match index.resolve(target) {
+        mneme_notes::linking::Resolution::Resolved(document) => Ok(document),
+        mneme_notes::linking::Resolution::Ambiguous => Err(format!(
             "link \"{target}\" is ambiguous between more than one note"
         )),
-        (None, None) | (None, Some(mneme_desktop::notes::LinkProblem::Unresolved)) => {
+        mneme_notes::linking::Resolution::Unresolved => {
             Err(format!("link \"{target}\" does not resolve to a note"))
         }
-    })
+    }
 }
 
 fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<iced::Task<Message>> {
@@ -2238,7 +2321,7 @@ fn open_next_note(state: &mut State, forward: bool) -> iced::Task<Message> {
     let notes: Vec<mneme_core::RecordId> = state
         .notes
         .iter()
-        .filter(|note| state.show_archived || !mneme_desktop::notes::is_archived_path(&note.path))
+        .filter(|note| state.show_archived || !mneme_notes::linking::is_archived_path(&note.path))
         .map(|note| note.document)
         .collect();
     let Some(index) = notes.iter().position(|document| *document == current) else {
@@ -2354,10 +2437,25 @@ fn handle_inspect_selected(state: &mut State) -> Option<iced::Task<Message>> {
     None
 }
 
-fn handle_note_filter(state: &mut State, text: String) {
+fn handle_note_filter(state: &mut State, text: String) -> iced::Task<Message> {
     state.note_filter = text;
     state.search = None;
     state.search_message.clear();
+    scroll_sidebar_to_top(state)
+}
+
+/// Show the top of the sidebar list after the set of visible rows changed.
+fn scroll_sidebar_to_top(state: &mut State) -> iced::Task<Message> {
+    if let Some(viewport) = state.sidebar_viewport.as_mut() {
+        viewport.offset = 0.0;
+    }
+    iced::widget::operation::scroll_to(
+        SIDEBAR_LIST,
+        iced::widget::scrollable::AbsoluteOffset {
+            x: None,
+            y: Some(0.0),
+        },
+    )
 }
 
 fn handle_create_note(state: &mut State) -> Option<iced::Task<Message>> {
@@ -2381,13 +2479,18 @@ fn handle_toggle_preview(state: &mut State) -> Option<iced::Task<Message>> {
 }
 
 fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
-    let query = state.note_filter.clone();
-    Some(reads::begin_read(
-        state,
-        reads::ReadKind::Search,
-        &query,
-        None,
-    ))
+    let outcome = match state.index.as_ref() {
+        Some(index) => mneme_notes::search::run(
+            index,
+            &state.note_filter,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
+        )
+        .map(|report| mneme_desktop::notes::NoteSearch::from_report(index, report))
+        .map_err(|refusal| refusal.reason()),
+        None => Err("search unavailable: the note index is still loading".to_owned()),
+    };
+    reads::apply_search(state, outcome);
+    Some(iced::Task::none())
 }
 
 fn handle_edit(
@@ -2536,7 +2639,7 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
         // skipped while one is in flight.
         return iced::Task::none();
     }
-    reads::begin_read(state, reads::ReadKind::Metadata, "", None)
+    reads::begin_read(state, reads::ReadKind::Metadata, None)
 }
 
 fn handle_commit_property(state: &mut State) -> Option<iced::Task<Message>> {
@@ -2720,21 +2823,21 @@ fn handle_graph_edge(state: &mut State, edge: mneme_core::RecordId) {
 }
 
 fn handle_inspect_claim(state: &mut State, claim: mneme_core::RecordId) -> iced::Task<Message> {
-    reads::begin_read(state, reads::ReadKind::Claim, "", Some(claim))
+    reads::begin_read(state, reads::ReadKind::Claim, Some(claim))
 }
 
 fn handle_inspect_evidence(
     state: &mut State,
     evidence: mneme_core::RecordId,
 ) -> iced::Task<Message> {
-    reads::begin_read(state, reads::ReadKind::Evidence, "", Some(evidence))
+    reads::begin_read(state, reads::ReadKind::Evidence, Some(evidence))
 }
 
 fn handle_inspect_checkpoint(
     state: &mut State,
     checkpoint: mneme_core::RecordId,
 ) -> iced::Task<Message> {
-    reads::begin_read(state, reads::ReadKind::Checkpoint, "", Some(checkpoint))
+    reads::begin_read(state, reads::ReadKind::Checkpoint, Some(checkpoint))
 }
 
 fn handle_run_recall(state: &mut State) -> Option<iced::Task<Message>> {

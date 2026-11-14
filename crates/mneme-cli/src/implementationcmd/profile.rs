@@ -24,6 +24,8 @@ const ADMITTED_GATES: &[(&str, &[&str])] = &[
             "cargo",
             "fmt",
             "-p",
+            "mneme-notes",
+            "-p",
             "mneme-desktop",
             "-p",
             "mneme-eval",
@@ -422,7 +424,7 @@ fn parse_workspace_packages(source_text: &str) -> Result<Vec<String>, String> {
         .map(|offset| start + offset)
         .ok_or_else(|| "loop-state workspace package list is unterminated".to_owned())?;
     let text = &source_text[start..end];
-    let mut packages = Vec::with_capacity(3);
+    let mut packages = Vec::with_capacity(REVIEWED_FORMAT_PACKAGES.len());
     for line in text.lines() {
         let mut cursor = 0_usize;
         let line = line.trim();
@@ -432,11 +434,8 @@ fn parse_workspace_packages(source_text: &str) -> Result<Vec<String>, String> {
                 break;
             }
             let package = parse_single_quoted(line, &mut cursor)?;
-            if packages.len() >= 3 {
-                return Err(
-                    "workspacePackages differs from the reviewed three-crate format scope"
-                        .to_owned(),
-                );
+            if packages.len() >= REVIEWED_FORMAT_PACKAGES.len() {
+                return Err("workspacePackages differs from the reviewed format scope".to_owned());
             }
             packages.push(package);
             skip_spaces(line, &mut cursor);
@@ -447,13 +446,15 @@ fn parse_workspace_packages(source_text: &str) -> Result<Vec<String>, String> {
             }
         }
     }
-    if packages != ["mneme-desktop", "mneme-eval", "mneme-cli"] {
-        return Err(
-            "workspacePackages differs from the reviewed three-crate format scope".to_owned(),
-        );
+    if packages != REVIEWED_FORMAT_PACKAGES {
+        return Err("workspacePackages differs from the reviewed format scope".to_owned());
     }
     Ok(packages)
 }
+
+/// The workspace members the format gate names, in the controller's order.
+const REVIEWED_FORMAT_PACKAGES: [&str; 4] =
+    ["mneme-notes", "mneme-desktop", "mneme-eval", "mneme-cli"];
 
 fn parse_gate_entry(line: &str) -> Result<(String, Vec<String>), String> {
     let mut cursor = 0_usize;

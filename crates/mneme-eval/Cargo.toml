@@ -19,6 +19,7 @@ mneme-recall.workspace = true
 mneme-api.workspace = true
 mneme-doc.workspace = true
 mneme-desktop.workspace = true
+mneme-notes.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true

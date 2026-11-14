@@ -1,0 +1,12 @@
+[package]
+name = "mneme-notes"
+description = "Pure notes core: wiki links, the note index, backlinks, search and list windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mneme-core.workspace = true
+
+[lints]
+workspace = true

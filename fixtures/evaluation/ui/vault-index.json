@@ -1,0 +1,70 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/vault-index",
+  "cases": [
+    {
+      "id": "backlinks-cover-a-large-vault",
+      "expect": "backlinks-cover-a-large-vault",
+      "value": {
+        "hubTitle": "Hub",
+        "linkerPrefix": "Linker",
+        "linkers": 600
+      }
+    },
+    {
+      "id": "search-examines-every-note",
+      "expect": "search-examines-every-note",
+      "value": {
+        "titlePrefix": "Note",
+        "notes": 600,
+        "phrase": "a rare sentinel phrase"
+      }
+    },
+    {
+      "id": "index-applies-scope-and-erasure",
+      "expect": "index-applies-scope-and-erasure",
+      "value": {
+        "hubTitle": "Hub",
+        "linkerTitle": "Kept Linker",
+        "forgottenTitle": "Forgotten Linker",
+        "otherScopeTitle": "Birch Linker"
+      }
+    },
+    {
+      "id": "skipped-source-labels-backlinks",
+      "expect": "skipped-source-labels-backlinks",
+      "value": {
+        "hubTitle": "Hub",
+        "linkerTitle": "Small Linker",
+        "oversizedTitle": "Oversized"
+      }
+    },
+    {
+      "id": "commit-refreshes-backlinks",
+      "expect": "commit-refreshes-backlinks",
+      "value": {
+        "targetTitle": "Target",
+        "editorTitle": "Editor"
+      }
+    },
+    {
+      "id": "list-window-covers-viewport",
+      "expect": "list-window-covers-viewport",
+      "value": {
+        "rows": 10000,
+        "rowHeight": 32.0,
+        "viewportHeight": 720.0,
+        "offsets": [0.0, 15.5, 4000.0, 159280.0, 319280.0, 400000.0, -64.0]
+      }
+    },
+    {
+      "id": "note-open-skips-repeated-startup-recovery",
+      "expect": "note-open-skips-repeated-startup-recovery",
+      "value": {
+        "title": "Alpha",
+        "orphanName": ".mneme-tmp-orphan"
+      }
+    }
+  ]
+}
