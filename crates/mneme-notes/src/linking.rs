@@ -76,10 +76,15 @@ impl NoteLink {
 /// Note identities indexed by every name a link may use.
 ///
 /// A note answers to its title, its full logical path and that path without
-/// its extension, each compared after [`normalize`].
+/// its extension, each compared after [`normalize`]. A target that matches
+/// none of those names may name a note by its file name without the
+/// extension, as Obsidian links do; the file name is only consulted then, so it
+/// never makes a title or path match ambiguous.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolver {
     names: std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
+    file_names:
+        std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
 }
 
 impl Resolver {
@@ -91,17 +96,30 @@ impl Resolver {
             String,
             std::collections::BTreeSet<mneme_core::RecordId>,
         > = std::collections::BTreeMap::new();
+        let mut file_names: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<mneme_core::RecordId>,
+        > = std::collections::BTreeMap::new();
         for (document, title, path) in notes {
             for name in link_names(title, path) {
                 names.entry(name).or_default().insert(document);
             }
+            if let Some(name) = path.and_then(file_name) {
+                file_names.entry(name).or_default().insert(document);
+            }
         }
-        Resolver { names }
+        Resolver { names, file_names }
     }
 
-    /// Resolve one link target by title, full path or path stem.
+    /// Resolve one link target by title, full path or path stem, and otherwise
+    /// by file name.
     pub fn resolve(&self, target: &str) -> Resolution {
-        let Some(documents) = self.names.get(&normalize(target)) else {
+        let target = normalize(target);
+        let Some(documents) = self
+            .names
+            .get(&target)
+            .or_else(|| self.file_names.get(&target))
+        else {
             return Resolution::Unresolved;
         };
         let mut matches = documents.iter();
@@ -111,6 +129,14 @@ impl Resolver {
             (None, _) => Resolution::Unresolved,
         }
     }
+}
+
+/// The normalized file name of a path without its extension, when it has one.
+fn file_name(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let normalized = normalize(stem);
+    (!normalized.is_empty()).then_some(normalized)
 }
 
 /// The normalized names a note answers to: title, path and path stem.
@@ -438,6 +464,31 @@ A quoted line still links [[InParagraph]]
         ]);
         assert_eq!(ambiguous.resolve("Alpha Note"), Resolution::Ambiguous);
         assert_eq!(ambiguous.resolve("other"), Resolution::Resolved(gamma));
+    }
+
+    #[test]
+    fn a_file_name_resolves_only_when_no_title_or_path_matches() {
+        let (deep, named, twin) = (
+            mneme_core::RecordId::from_bytes([1; 16]),
+            mneme_core::RecordId::from_bytes([2; 16]),
+            mneme_core::RecordId::from_bytes([3; 16]),
+        );
+        let resolver = Resolver::from_names([
+            (deep, "Heading title", Some("garden/Seed List.md")),
+            (named, "beds", Some("plans/other.md")),
+            (twin, "Twin", Some("a/beds.md")),
+        ]);
+        assert_eq!(resolver.resolve("seed list"), Resolution::Resolved(deep));
+        assert_eq!(
+            resolver.resolve("beds"),
+            Resolution::Resolved(named),
+            "a title match wins over another note's file name"
+        );
+        let shared = Resolver::from_names([
+            (deep, "One", Some("a/notes.md")),
+            (named, "Two", Some("b/notes.md")),
+        ]);
+        assert_eq!(shared.resolve("notes"), Resolution::Ambiguous);
     }
 
     #[test]

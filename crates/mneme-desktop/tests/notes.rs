@@ -874,3 +874,85 @@ fn draft_link_resolution_uses_the_whole_committed_scope() {
         )
     );
 }
+
+#[test]
+fn a_folder_vault_imports_files_in_place_and_follows_external_edits() {
+    let temp = tempfile::tempdir().expect("temp");
+    let folder = temp.path().join("garden");
+    std::fs::create_dir_all(folder.join("beds")).expect("folder");
+    std::fs::create_dir_all(folder.join(".obsidian")).expect("settings");
+    std::fs::write(folder.join("Seed List.md"), "Peas and kale.\n").expect("seeds");
+    std::fs::write(
+        folder.join("beds/north.md"),
+        "---\ntitle: North bed\n---\nSow [[Seed List]].\n",
+    )
+    .expect("north");
+    std::fs::write(folder.join(".obsidian/workspace.md"), "# Hidden\n").expect("hidden");
+    std::fs::write(folder.join("photo.png"), b"png").expect("image");
+
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(&folder, "ui-test", scope()).expect("open");
+    assert_eq!(vault.folder(), Some(folder.canonicalize().expect("folder")));
+    let first = vault
+        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .expect("first sync");
+    assert_eq!((first.added, first.changed, first.failed.len()), (2, 0, 0));
+    let listing = vault.notes().expect("notes");
+    let titles: Vec<&str> = listing
+        .notes
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["North bed", "Seed List"],
+        "a hidden file is not a note and a note without a title is named by its file"
+    );
+    let north = listing.notes[0].document;
+    let links = vault.links_for(north).expect("links");
+    assert_eq!(links.outgoing[0].resolved, Some(listing.notes[1].document));
+
+    let settled = vault.sync_folder(&first.scan).expect("settled sync");
+    assert_eq!((settled.added, settled.changed), (0, 0));
+    assert_eq!(settled.summary(), None);
+
+    std::fs::write(
+        folder.join("beds/north.md"),
+        "---\ntitle: North bed\n---\nSow beans.\n",
+    )
+    .expect("external edit");
+    std::fs::write(folder.join("beds/south.md"), "# South bed\n").expect("new file");
+    std::fs::remove_file(folder.join("Seed List.md")).expect("delete");
+    let edited = vault.sync_folder(&settled.scan).expect("edited sync");
+    assert_eq!((edited.added, edited.changed), (1, 1));
+    assert_eq!(edited.missing, vec!["Seed List.md".to_owned()]);
+    assert_eq!(
+        vault.open_note(north).expect("north").state().source,
+        "---\ntitle: North bed\n---\nSow beans.\n",
+        "the external edit is the note's committed source"
+    );
+
+    let mut controller = vault.open_note(north).expect("open north");
+    controller
+        .set_draft("---\ntitle: North bed\n---\nSow beans and peas.\n")
+        .expect("draft");
+    controller.save_draft().expect("save");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("beds/north.md")).expect("published"),
+        "---\ntitle: North bed\n---\nSow beans and peas.\n",
+        "a save writes the file in place"
+    );
+    let after_save = vault.sync_folder(&edited.scan).expect("sync after save");
+    assert_eq!(
+        (after_save.added, after_save.changed),
+        (0, 0),
+        "Mneme's own write is not imported again"
+    );
+    vault
+        .create_note("Harvest", mneme_notes::Format::Markdown)
+        .expect("create");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("harvest.md")).expect("created"),
+        "# Harvest\n\n"
+    );
+}

@@ -737,6 +737,24 @@ The engine half is `mneme_doc::markdown` at `OnixResearch/mneme-core`
 | Notes are created and renamed within a format | format picker defaulting to `NoteIndex::preferred_format`; `Vault::create_note(title, format)`; rename refusal; image lines in the note's syntax | `markdown_notes_are_created_linked_and_renamed_within_their_format`; `ui/markdown` cases `rename-keeps-the-note-format`, `new-notes-follow-the-majority-format`; Xvfb creation from the picker | passed |
 | Source highlighting (modified) | `highlight::LineState::start(format)`; the shell highlighter's format setting | `markdown_lines_follow_markdown_syntax`, `a_markdown_fence_closes_only_with_its_own_character_at_least_as_long`, `the_source_highlighter_resumes_block_state_from_a_changed_line`; `ui/markdown` case `highlighting-labels-constructs` | passed |
 
+## Folder vaults (`add-folder-vaults`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-folder-vaults`; the baseline is
+[`openspec/specs/folder-vaults/spec.md`](../openspec/specs/folder-vaults/spec.md).
+The engine half is `mneme_store::payload::WorkingTree` and
+`Workspace::create_for_folder` at `OnixResearch/mneme-core`
+`df14bc41b8fe0a50c409367b23c6f49772281acb`.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| A folder opens in place | `Vault::ensure_folder`, `--folder`; the folder walk lists `.md`, `.markdown` and `.adoc` files outside hidden directories | `a_folder_vault_imports_files_in_place_and_follows_external_edits`; `ui/folder-vault` case `a-folder-opens-in-place`; Xvfb review | passed |
+| Hidden paths are never working files | `WorkingTree::admits` on every working path; walks skip hidden directories | engine `a_folder_workspace_keeps_notes_in_place_and_never_touches_hidden_paths` | passed |
+| Edits made elsewhere are imported | `mneme_notes::vault::scan::plan` over the walk and the index's source digests; `Vault::sync_folder` in batches with per-file fallback; sync at open and every third revalidation tick | `a_walk_sorts_files_into_added_changed_missing_and_unreadable`, `an_unchanged_file_keeps_its_digest_and_a_changed_one_is_read_again`; `ui/folder-vault` case `external-edits-are-imported`; Xvfb external edit and new file | passed |
+| Mneme's own writes are not read back | pending publications resumed before the walk; paths with a pending or failed newest publication skipped | `ui/folder-vault` case `own-writes-are-not-imported-again`; the save step of the desktop integration test | passed |
+| Refused files are reported until they change | `Scan::refusing` remembers the refused digest | `ui/folder-vault` case `a-refused-file-is-reported-until-it-changes` | passed |
+| Links may name a note by its file name | the resolver's file-name fallback | `a_file_name_resolves_only_when_no_title_or_path_matches`; `ui/folder-vault` case `obsidian-links-resolve-by-file-name`; Xvfb review | passed |
+
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
 Archived 2026-11-11 as
@@ -855,13 +873,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-one changes are archived.
 
 ## Open items and limits
 
-All twenty-nine product capabilities in
+All thirty product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty changes are implemented and
+have a registered required suite set. All forty-one changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -880,6 +898,7 @@ Open rows in this file, with the reason each is not a pass:
 | memory-retention, workspace-transactions | commit and snapshot cost per operation | still grows linearly with retained records (about 8 µs per record for a snapshot and 20 µs for a commit at 4,000 records); the [implementation decisions](implementation-decisions.md#current-mismatches-and-limits) record the measurement |
 | memory-retention, workspace-transactions | history entries per view | a view holds at most 1,000,000 history entries; `Workspace::revision_sequences()` refuses more than 1,000,000 revisions |
 | vault-index | index bounds and refresh cost | one index holds at most 100,000 notes and parses at most 512 KiB of each; each commit rereads the whole catalog in the background (about 0.67 s at 10,000 notes), and a note switch at 10,000 notes still takes 0.4–0.64 s because a snapshot read is linear in retained records |
+| folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
 | markdown-notes | Markdown subset | setext headings, reference links, HTML blocks, footnotes and lazy quote continuation are read as text; front matter is `key: value` lines, not YAML; a Markdown image's pinned target is not an include dependency |
 | note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |

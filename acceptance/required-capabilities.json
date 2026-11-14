@@ -559,6 +559,22 @@
       }
     },
     {
+      "capability": "folder-vaults",
+      "change": "add-folder-vaults",
+      "suites": [
+        "ui/folder-vault"
+      ],
+      "cases": {
+        "ui/folder-vault": [
+          "a-folder-opens-in-place",
+          "external-edits-are-imported",
+          "own-writes-are-not-imported-again",
+          "obsidian-links-resolve-by-file-name",
+          "a-refused-file-is-reported-until-it-changes"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

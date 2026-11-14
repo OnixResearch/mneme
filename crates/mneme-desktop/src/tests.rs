@@ -491,6 +491,7 @@ fn demo_state() -> (tempfile::TempDir, State) {
         workspace: temp.path().to_path_buf(),
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
+        is_folder: false,
     });
     (temp, state)
 }
@@ -1147,6 +1148,14 @@ fn arguments_accept_real_values_in_either_form() {
         assert_eq!(config.workspace, std::path::PathBuf::from("/tmp/ws"));
         assert_eq!(config.scope.to_string(), "project:cedar");
         assert!(config.document.is_none());
+        assert!(!config.is_folder);
+    }
+    let folder = parse(&["--folder", "/tmp/notes"]).expect("folder");
+    if let Startup::Run(config) = folder {
+        assert_eq!(config.workspace, std::path::PathBuf::from("/tmp/notes"));
+        assert!(config.is_folder, "--folder opens the folder in place");
+    } else {
+        assert!(matches!(folder, Startup::Run(_)), "{folder:?}");
     }
     assert!(matches!(
         parse(&["--workspace=/tmp/ws"]).expect("run"),
@@ -1811,6 +1820,7 @@ fn model_state() -> (tempfile::TempDir, State) {
         workspace: root,
         scope,
         document: None,
+        is_folder: false,
     });
     (temp, state)
 }
@@ -2852,6 +2862,7 @@ fn empty_workspace_config() -> (tempfile::TempDir, Config) {
         workspace: temp.path().to_path_buf(),
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
+        is_folder: false,
     };
     (temp, config)
 }
@@ -2883,6 +2894,7 @@ fn the_window_starts_before_the_workspace_is_opened() {
             workspace: temp.path().to_path_buf(),
             scope: parse_scope("project:cedar").expect("scope"),
             document: None,
+            is_folder: false,
         };
         drop(state);
         (temp, config)
@@ -2919,6 +2931,7 @@ fn a_workspace_that_cannot_be_opened_is_reported_after_a_background_start() {
         workspace: blocked,
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
+        is_folder: false,
     };
     let (mut state, _task) = State::with_dispatch(config.clone(), LoadDispatch::Background);
     deliver_boot(&mut state, config);

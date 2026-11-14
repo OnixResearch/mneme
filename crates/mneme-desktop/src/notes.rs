@@ -6,10 +6,19 @@
 //! the listing, wiki links, backlinks and search. Nothing here is a second
 //! source of truth: derived results are presentation state bound to one
 //! workspace revision and eligibility generation.
+//!
+//! A folder vault keeps its notes as files in an existing folder and its
+//! workspace in the folder's hidden `.mneme` directory; [`Vault::sync_folder`]
+//! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
+
+pub mod folder;
 
 /// Maximum title length accepted by note creation.
 pub const NOTE_TITLE_LIMIT: usize = 200;
+
+/// Note files one import commit carries at most.
+const FOLDER_IMPORT_BATCH: usize = 500;
 
 /// The vault inventory of one committed revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -277,6 +286,160 @@ impl Vault {
         &self.root
     }
 
+    /// Open the vault of an existing folder of notes in place, creating its
+    /// workspace in the folder's hidden `.mneme` directory on first use. The
+    /// files stay where they are; [`Vault::sync_folder`] imports them.
+    pub fn ensure_folder(
+        folder: impl AsRef<std::path::Path>,
+        actor: impl Into<String>,
+        scope: mneme_core::ScopeId,
+    ) -> Result<Self, crate::model::UiError> {
+        let folder = folder.as_ref();
+        if !folder.is_dir() {
+            return Err(crate::model::UiError::State(format!(
+                "{} is not a folder",
+                folder.display()
+            )));
+        }
+        let root = folder.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY);
+        if !root.join(mneme_store::LEDGER_FILE).exists() {
+            mneme_store::Workspace::create_for_folder(
+                folder,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )?;
+        }
+        Self::ensure(root, actor, scope)
+    }
+
+    /// The folder whose files are this vault's notes, when the vault keeps its
+    /// notes in place.
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        let tree = mneme_store::payload::WorkingTree::of(&self.root).ok()?;
+        (tree == mneme_store::payload::WorkingTree::Parent)
+            .then(|| tree.directory(&self.root))
+            .and_then(|folder| std::fs::canonicalize(folder).ok())
+    }
+
+    /// Bring a folder vault up to date with its files: walk the folder, compare
+    /// it with the committed notes, and import every added or changed note
+    /// file, in commits of at most 500 files. A file whose import fails is
+    /// reported and skipped until its bytes change; a committed note whose file
+    /// is gone is reported and stays committed.
+    pub fn sync_folder(
+        &self,
+        previous: &folder::Scan,
+    ) -> Result<folder::Report, crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        // Pending publications are written first, so a file Mneme has not yet
+        // replaced is never read back as an external edit.
+        if let Some(failure) = crate::model::opening::recover_workspace(
+            &mut workspace,
+            crate::model::opening::OpenRecovery::Publications,
+        ) {
+            return Err(crate::model::UiError::State(failure));
+        }
+        let unpublished = unpublished_paths(&workspace)?;
+        drop(workspace);
+        let mut scan = folder::walk(&self.root, previous)?;
+        let plan = mneme_notes::vault::scan::plan(&scan.found(), &self.index()?)
+            .map_err(|refusal| crate::model::UiError::State(refusal.reason()))?;
+        let members: Vec<mneme_doc::BatchDocument> = plan
+            .added
+            .iter()
+            .map(|path| (path, None))
+            .chain(
+                plan.changed
+                    .iter()
+                    .map(|located| (&located.path, Some(located.document))),
+            )
+            .filter(|(path, _)| !unpublished.contains(*path) && !scan.is_refused(path))
+            .map(|(path, document_id)| mneme_doc::BatchDocument {
+                path: path.clone(),
+                title: None,
+                document_id,
+            })
+            .collect();
+        let mut failed = Vec::with_capacity(members.len());
+        for batch in members.chunks(FOLDER_IMPORT_BATCH) {
+            for (path, reason) in self.import_folder_batch(batch)? {
+                scan = scan.refusing(&path);
+                failed.push((path, reason));
+            }
+        }
+        let imported = members
+            .iter()
+            .filter(|member| !failed.iter().any(|(path, _)| *path == member.path));
+        let (added, changed): (Vec<_>, Vec<_>) =
+            imported.partition(|member| member.document_id.is_none());
+        Ok(folder::Report {
+            added: added.len(),
+            changed: changed.len(),
+            missing: plan
+                .missing
+                .into_iter()
+                .map(|located| located.path)
+                .collect(),
+            failed,
+            scan,
+        })
+    }
+
+    /// Import one batch of note files as one commit. When the batch is refused,
+    /// each file is imported on its own and the files that still fail are
+    /// returned with their reason.
+    fn import_folder_batch(
+        &self,
+        batch: &[mneme_doc::BatchDocument],
+    ) -> Result<Vec<(String, String)>, crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let base = workspace.current_revision()?;
+        let members = batch
+            .iter()
+            .map(|member| member.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\u{0}");
+        let digest = mneme_core::ContentDigest::of_source_bytes(members.as_bytes());
+        let request = mneme_doc::BatchImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision: base,
+            idempotency_key: format!("ui-folder-{}-{}", base.to_hex(), digest.to_hex()),
+            documents: batch.to_vec(),
+            policy: import_policy(),
+            render_config: import_render_config(),
+        };
+        if mneme_doc::Documents::new(&mut workspace)
+            .import_working_files(request)
+            .is_ok()
+        {
+            return Ok(Vec::new());
+        }
+        let mut failed = Vec::with_capacity(batch.len());
+        for member in batch {
+            let base = workspace.current_revision()?;
+            let request = mneme_doc::ImportRequest {
+                actor: self.actor.clone(),
+                scope: self.scope.clone(),
+                base_revision: base,
+                idempotency_key: format!("ui-folder-{}-{}", base.to_hex(), member.path),
+                document_id: member.document_id,
+                path: member.path.clone(),
+                title: None,
+                policy: import_policy(),
+                render_config: import_render_config(),
+            };
+            if let Err(error) =
+                mneme_doc::Documents::new(&mut workspace).import_working_file(request)
+            {
+                failed.push((member.path.clone(), error.to_string()));
+            }
+        }
+        Ok(failed)
+    }
+
     /// The startup recovery failure reported by [`Vault::ensure`], if any.
     pub fn recovery(&self) -> Option<&str> {
         self.recovery.as_deref()
@@ -373,7 +536,7 @@ impl Vault {
         let base = workspace.current_revision()?;
         let digest = mneme_core::ContentDigest::of_source_bytes(initial.as_bytes());
         let idempotency_key = format!("ui-create-{}-{}-{}", path, base.to_hex(), digest.to_hex());
-        let working = self.root.join("working").join(&path);
+        let working = mneme_store::payload::working_directory(&self.root)?.join(&path);
         let mut needs_working_file_cleanup = false;
         match std::fs::read(&working) {
             Ok(bytes) if bytes == initial.as_bytes() => {}
@@ -397,20 +560,8 @@ impl Vault {
             document_id: None,
             path: path.clone(),
             title: Some(title),
-            policy: mneme_doc::DocumentPolicy {
-                allowed_roots: vec![String::new()],
-                max_depth: 8,
-                max_inputs: 64,
-                max_total_source_bytes: 4 * 1024 * 1024,
-                max_expanded_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
-            render_config: mneme_doc::RenderConfig {
-                version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
-                include_entity_metadata: true,
-                max_output_bytes: 8 * 1024 * 1024,
-                max_time_ms: 1_000,
-            },
+            policy: import_policy(),
+            render_config: import_render_config(),
         };
         let result = mneme_doc::Documents::new(&mut workspace).import_working_file(request.clone());
         let result = match result {
@@ -526,7 +677,7 @@ impl Vault {
                 "title and path are unchanged".to_owned(),
             ));
         }
-        let working_root = self.root.join("working");
+        let working_root = mneme_store::payload::working_directory(&self.root)?;
         let destination = working_root.join(path);
         if destination.exists() {
             let existing = std::fs::read(&destination)
@@ -673,6 +824,52 @@ impl mneme_notes::ports::CatalogSource for VaultCatalog<'_> {
     fn read_catalog(&self) -> Result<mneme_notes::ports::Catalog, Self::Error> {
         self.vault.catalog()
     }
+}
+
+/// The document policy notes are imported under.
+fn import_policy() -> mneme_doc::DocumentPolicy {
+    mneme_doc::DocumentPolicy {
+        allowed_roots: vec![String::new()],
+        max_depth: 8,
+        max_inputs: 64,
+        max_total_source_bytes: 4 * 1024 * 1024,
+        max_expanded_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+/// The preview configuration notes are imported under.
+fn import_render_config() -> mneme_doc::RenderConfig {
+    mneme_doc::RenderConfig {
+        version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
+        include_entity_metadata: true,
+        max_output_bytes: 8 * 1024 * 1024,
+        max_time_ms: 1_000,
+    }
+}
+
+/// Paths whose newest publication is still pending or failed: their files may
+/// hold bytes older than the committed source, so a sync does not read them as
+/// edits.
+fn unpublished_paths(
+    workspace: &mneme_store::Workspace,
+) -> Result<std::collections::BTreeSet<String>, crate::model::UiError> {
+    // Later intents replace earlier ones for the same path.
+    let newest: std::collections::BTreeMap<String, mneme_store::PublicationState> = workspace
+        .publication_intents()?
+        .into_iter()
+        .map(|intent| (intent.path, intent.state))
+        .collect();
+    Ok(newest
+        .into_iter()
+        .filter(|(_, state)| {
+            matches!(
+                state,
+                mneme_store::PublicationState::Pending | mneme_store::PublicationState::Failed
+            )
+        })
+        .map(|(path, _)| path)
+        .collect())
 }
 
 /// The labels of the revision one note catalog was read from.

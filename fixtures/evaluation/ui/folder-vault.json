@@ -1,0 +1,80 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/folder-vault",
+  "cases": [
+    {
+      "id": "a-folder-opens-in-place",
+      "expect": "a-folder-opens-in-place",
+      "value": {
+        "files": [
+          { "path": "Seed List.md", "source": "Peas and kale.\n" },
+          { "path": "beds/north.md", "source": "---\ntitle: North bed\n---\nSow [[Seed List]].\n" },
+          { "path": "journal/frost.adoc", "source": "= Frost\n\nCovered the beds.\n" }
+        ],
+        "ignored": [
+          { "path": ".obsidian/workspace.md", "source": "# Hidden\n" },
+          { "path": "photo.png", "source": "png" },
+          { "path": "notes.txt", "source": "plain text\n" }
+        ],
+        "titles": ["Frost", "North bed", "Seed List"]
+      }
+    },
+    {
+      "id": "external-edits-are-imported",
+      "expect": "external-edits-are-imported",
+      "value": {
+        "initial": [
+          { "path": "a.md", "source": "# A\n" },
+          { "path": "b.md", "source": "# B\n" }
+        ],
+        "edits": [
+          { "path": "a.md", "source": "# A\n\nEdited elsewhere.\n" },
+          { "path": "c/new.md", "source": "# C\n" }
+        ],
+        "removed": ["b.md"],
+        "added": 1,
+        "changed": 1,
+        "missing": ["b.md"]
+      }
+    },
+    {
+      "id": "own-writes-are-not-imported-again",
+      "expect": "own-writes-are-not-imported-again",
+      "value": {
+        "file": { "path": "plan.md", "source": "# Plan\n" },
+        "edited": "# Plan\n\nWritten by Mneme.\n"
+      }
+    },
+    {
+      "id": "obsidian-links-resolve-by-file-name",
+      "expect": "obsidian-links-resolve-by-file-name",
+      "value": {
+        "files": [
+          {
+            "path": "Projects/Garden Plan.md",
+            "source": "Grow [[Seed List]], see [[Garden Plan#Beds|the beds]] and ![[Frost Dates]].\n\n```\n[[In code]]\n```\n"
+          },
+          { "path": "Reference/Seed List.md", "source": "---\ntitle: Seeds to order\n---\nPeas.\n" },
+          { "path": "Reference/Frost Dates.md", "source": "Mid May.\n" },
+          { "path": ".obsidian/app.json", "source": "{}" }
+        ],
+        "from": "Projects/Garden Plan.md",
+        "links": [
+          ["Seed List", "Reference/Seed List.md"],
+          ["Garden Plan", "Projects/Garden Plan.md"],
+          ["Frost Dates", "Reference/Frost Dates.md"]
+        ]
+      }
+    },
+    {
+      "id": "a-refused-file-is-reported-until-it-changes",
+      "expect": "a-refused-file-is-reported-until-it-changes",
+      "value": {
+        "path": "bound.md",
+        "refused": "---\nentity-id: nope\n---\n# Bound\n",
+        "fixed": "---\ntitle: Bound\n---\n# Bound\n"
+      }
+    }
+  ]
+}

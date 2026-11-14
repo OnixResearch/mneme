@@ -9,10 +9,10 @@ source-first AsciiDoc and Markdown documents with bounded image preview, Datalog
 hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, vault index, note editing,
-Markdown notes, visual system and launcher).
+Markdown notes, folder vaults, visual system and launcher).
 All eleven tooling capabilities, including versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the twenty-nine product capabilities. The
+measurement, are archived alongside the thirty product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17

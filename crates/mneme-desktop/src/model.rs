@@ -3955,9 +3955,8 @@ fn verify_working_draft(
     source: &str,
     draft: &Draft,
 ) -> Result<(), UiError> {
-    let working = root
-        .join("working")
-        .join(draft.path.trim_start_matches('/'));
+    let working =
+        mneme_store::payload::working_directory(root)?.join(draft.path.trim_start_matches('/'));
     if let Ok(existing) = std::fs::read(&working)
         && existing != source.as_bytes()
         && existing != draft.source.as_bytes()

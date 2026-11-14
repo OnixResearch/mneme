@@ -4,7 +4,10 @@
 //! the vault listing, link resolution, outgoing links, backlinks and search for
 //! that committed revision without another storage read. It is a rebuildable
 //! projection labelled with its [`CatalogKey`](crate::ports::CatalogKey);
-//! nothing in it is a second source of truth.
+//! nothing in it is a second source of truth. Its [`scan`] module compares a
+//! folder of note files with it.
+
+pub mod scan;
 
 /// Notes one index holds at most. A larger scope is indexed up to the bound
 /// and every report built from it says that it is incomplete.
@@ -50,6 +53,8 @@ pub(crate) struct Entry {
     pub(crate) lower_title: String,
     pub(crate) lower_path: String,
     pub(crate) body: Body,
+    /// The digest of the committed source bytes, when they were readable.
+    pub(crate) digest: Option<mneme_core::ContentDigest>,
 }
 
 /// The outgoing links and backlinks of one note.
@@ -247,6 +252,12 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
     } = note;
     let display_path = path.clone().unwrap_or_else(|| format!("<{document}>"));
     let format = crate::Format::of_path(path.as_deref().unwrap_or_default());
+    let digest = match &text {
+        crate::ports::NoteText::Text(text) => {
+            Some(mneme_core::ContentDigest::of_source_bytes(text.as_bytes()))
+        }
+        crate::ports::NoteText::Unavailable(_) => None,
+    };
     let body = match text {
         crate::ports::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
             Body::Skipped("exceeds the index byte bound".to_owned())
@@ -270,6 +281,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         },
         path,
         body,
+        digest,
     }
 }
 

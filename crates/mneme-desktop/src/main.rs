@@ -92,7 +92,7 @@ enum PreviewImage {
     Unavailable,
 }
 
-const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>        Workspace root (default: $MNEME_WORKSPACE,\n                                $XDG_DATA_HOME/mneme, ~/.local/share/mneme,\n                                then ./mneme)\n      --scope <SCOPE>          Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>          Open one document by canonical record ID\n      --render-shell <DIR>     Render the shell headlessly for DIR and print\n                                the region evidence, then exit\n  -h, --help                   Print this help\n  -V, --version                Print version\n";
+const USAGE: &str = "Mneme — local knowledge workspace\n\nUsage: mneme-desktop [OPTIONS]\n\nOptions:\n      --workspace <DIR>        Workspace root (default: $MNEME_WORKSPACE,\n                                $XDG_DATA_HOME/mneme, ~/.local/share/mneme,\n                                then ./mneme)\n      --folder <DIR>           Open a folder of Markdown or AsciiDoc files in\n                                place, keeping the workspace in DIR/.mneme\n      --scope <SCOPE>          Scope to show, CLASS:LOCAL (default: user:default)\n      --document <ID>          Open one document by canonical record ID\n      --render-shell <DIR>     Render the shell headlessly for DIR and print\n                                the region evidence, then exit\n  -h, --help                   Print this help\n  -V, --version                Print version\n";
 
 #[derive(Debug)]
 enum Startup {
@@ -202,6 +202,7 @@ fn parse_arguments(arguments: impl Iterator<Item = String>) -> Result<Startup, S
     let mut scope = "user:default".to_owned();
     let mut document: Option<String> = None;
     let mut is_render_shell = false;
+    let mut is_folder = false;
     let mut arguments = arguments;
     while let Some(argument) = arguments.next() {
         let (name, inline) = match argument.split_once('=') {
@@ -221,6 +222,10 @@ fn parse_arguments(arguments: impl Iterator<Item = String>) -> Result<Startup, S
             "-h" | "--help" => return Ok(Startup::Help),
             "-V" | "--version" => return Ok(Startup::Version),
             "--workspace" => workspace = Some(std::path::PathBuf::from(take_value("--workspace")?)),
+            "--folder" => {
+                workspace = Some(std::path::PathBuf::from(take_value("--folder")?));
+                is_folder = true;
+            }
             "--scope" => scope = take_value("--scope")?,
             "--document" => document = Some(take_value("--document")?),
             "--render-shell" => {
@@ -239,6 +244,7 @@ fn parse_arguments(arguments: impl Iterator<Item = String>) -> Result<Startup, S
         workspace: workspace.unwrap_or_else(mneme_desktop::notes::default_workspace_path),
         scope,
         document,
+        is_folder,
     };
     Ok(if is_render_shell {
         Startup::RenderShell(config)
@@ -288,6 +294,8 @@ struct Config {
     workspace: std::path::PathBuf,
     scope: mneme_core::ScopeId,
     document: Option<mneme_core::RecordId>,
+    /// Whether `workspace` is a folder of notes opened in place.
+    is_folder: bool,
 }
 
 /// How the shell dispatches workspace reads.
@@ -383,6 +391,15 @@ struct State {
     /// The sidebar list's scrolled viewport, once the list reported one.
     sidebar_viewport: Option<mneme_notes::listing::Viewport>,
     new_note_title: String,
+    /// The last walk of a folder vault's files, so the next sync reads only
+    /// changed files; `None` when the vault does not keep its notes in a folder.
+    folder_scan: Option<mneme_desktop::notes::folder::Scan>,
+    /// Revalidation ticks since the last folder sync.
+    folder_ticks: u32,
+    /// The name of the folder a folder vault keeps its notes in.
+    folder_name: Option<String>,
+    /// What the last folder sync that changed or found something reported.
+    folder_status: String,
     /// The format the user picked for new notes; `None` follows the vault's
     /// preferred format.
     new_note_format: Option<mneme_notes::Format>,
@@ -1058,6 +1075,9 @@ struct BootResult {
     /// Whether no ledger existed before this start.
     was_missing: bool,
     opened: Result<Opened, String>,
+    /// The first sync of a folder vault, when the vault keeps its notes in a
+    /// folder.
+    synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
 }
 
 /// Open or create the workspace and index its notes.
@@ -1066,18 +1086,32 @@ struct BootResult {
 /// it off the UI thread.
 fn boot(config: Config) -> BootResult {
     let root = config.workspace;
-    let was_missing = !root.join(mneme_store::LEDGER_FILE).exists();
-    let opened = mneme_desktop::notes::Vault::ensure(&root, DESKTOP_ACTOR, config.scope)
-        .map_err(|error| error.to_string())
-        .map(|vault| {
-            let index = vault.index().map_err(|error| error.to_string());
-            Opened { vault, index }
-        });
+    let ledger = if config.is_folder {
+        root.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
+    } else {
+        root.clone()
+    };
+    let was_missing = !ledger.join(mneme_store::LEDGER_FILE).exists();
+    let vault = if config.is_folder {
+        mneme_desktop::notes::Vault::ensure_folder(&root, DESKTOP_ACTOR, config.scope)
+    } else {
+        mneme_desktop::notes::Vault::ensure(&root, DESKTOP_ACTOR, config.scope)
+    };
+    let mut synced = None;
+    let opened = vault.map_err(|error| error.to_string()).map(|vault| {
+        if config.is_folder {
+            let scan = mneme_desktop::notes::folder::Scan::empty();
+            synced = Some(vault.sync_folder(&scan).map_err(|error| error.to_string()));
+        }
+        let index = vault.index().map_err(|error| error.to_string());
+        Opened { vault, index }
+    });
     BootResult {
         root,
         requested: config.document,
         was_missing,
         opened,
+        synced,
     }
 }
 
@@ -1094,6 +1128,18 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     state.message.clear();
     state.vault_created = result.was_missing;
     state.recovery = vault.recovery().map(str::to_owned);
+    if let Some(folder) = vault.folder() {
+        state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
+        state.folder_name = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+    }
+    let synced = result
+        .synced
+        .map(|synced| apply_folder_report(state, synced));
+    if let Some(Some(summary)) = synced.as_ref() {
+        state.folder_status = summary.clone();
+    }
     state.vault = Some(vault);
     reads::apply_notes(state, index);
     let first = state.notes.first().map(|note| note.document);
@@ -1108,20 +1154,47 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         if let Some(recovery) = state.recovery.clone() {
             state.append_message(&format!("recovery: {recovery}"));
         }
+        if let Some(synced) = synced.flatten() {
+            state.append_message(&synced);
+        }
         return iced::Task::none();
     };
-    // The startup recovery failure survives the load result, which owns the
-    // header message from here on.
-    let announcement = NoteAnnouncement {
-        message: None,
-        settings: None,
-        suffix: state
+    // The startup recovery failure and the first folder sync survive the load
+    // result, which owns the header message from here on.
+    let suffix = [
+        state
             .recovery
             .as_ref()
             .map(|recovery| format!("recovery: {recovery}")),
+        synced.flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let announcement = NoteAnnouncement {
+        message: None,
+        settings: None,
+        suffix: (!suffix.is_empty()).then_some(suffix),
         is_focus_requested: false,
     };
     begin_note_load(state, document, announcement)
+}
+
+/// Keep a folder sync's walk for the next sync and return its status line,
+/// if it changed or found anything.
+fn apply_folder_report(
+    state: &mut State,
+    synced: Result<mneme_desktop::notes::folder::Report, String>,
+) -> Option<String> {
+    match synced {
+        Ok(report) => {
+            let summary = report.summary();
+            state.folder_scan = Some(report.scan);
+            summary
+        }
+        Err(error) => Some(format!("folder not synced: {error}")),
+    }
 }
 
 /// Read one note, its links and every panel. This runs off the UI thread.
@@ -2701,6 +2774,9 @@ fn handle_refresh(state: &mut State) -> iced::Task<Message> {
 /// The read never opens the workspace on the UI thread; its result decides
 /// whether a refresh command is dispatched (DesktopAudit-1, DesktopAudit-10).
 fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
+    if let Some(sync) = begin_folder_sync(state) {
+        return sync;
+    }
     if state.controller.is_none() {
         // There is no open note to compare: the poll stays silent.
         return iced::Task::none();
@@ -2711,6 +2787,27 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
         return iced::Task::none();
     }
     reads::begin_read(state, reads::ReadKind::Metadata, None)
+}
+
+/// Revalidation ticks between two syncs of a folder vault: about six seconds.
+const FOLDER_SYNC_TICKS: u32 = 3;
+
+/// Start a sync of a folder vault every [`FOLDER_SYNC_TICKS`] revalidations
+/// while no command runs.
+fn begin_folder_sync(state: &mut State) -> Option<iced::Task<Message>> {
+    let scan = state.folder_scan.clone()?;
+    if state.work.command.instruction.is_some() {
+        return None;
+    }
+    state.folder_ticks = state.folder_ticks.saturating_add(1);
+    if state.folder_ticks < FOLDER_SYNC_TICKS {
+        return None;
+    }
+    state.folder_ticks = 0;
+    Some(commands::begin_command(
+        state,
+        commands::CommandInstruction::FolderSync(Box::new(scan)),
+    ))
 }
 
 fn handle_commit_property(state: &mut State) -> Option<iced::Task<Message>> {

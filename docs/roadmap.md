@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty changes (twenty-nine product
+The admitted plan is complete: all forty-one changes (thirty product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -59,6 +59,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-vault-index](../openspec/changes/archive/2026-11-14-add-vault-index/proposal.md) | `vault-index` | `add-notes-vault`, `add-note-management`, `extract-headless-engine` | 13 |
 | [add-editor-essentials](../openspec/changes/archive/2026-11-14-add-editor-essentials/proposal.md) | `note-editing` | `add-vault-index`, `add-asciidoc-documents`, `fix-draft-custody` | 13 |
 | [add-markdown-notes](../openspec/changes/archive/2026-11-14-add-markdown-notes/proposal.md) | `markdown-notes` | `add-editor-essentials`, `add-vault-index`, `add-asciidoc-documents` | 13 |
+| [add-folder-vaults](../openspec/changes/archive/2026-11-14-add-folder-vaults/proposal.md) | `folder-vaults` | `add-markdown-notes`, `add-vault-index`, `fix-draft-custody` | 13 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -205,8 +206,12 @@ path's extension in the engine and the app. The engine reads front matter
 titles and bindings and renders, extracts and binds Markdown without includes
 or anchors; the app parses links, highlights, renders, creates and renames
 Markdown notes in their own syntax, defaulting new notes to the vault's
-majority format. Opening a folder of Markdown files in place and importing
-Obsidian vaults build on it.
+majority format.
+
+`add-folder-vaults` opens an existing folder of note files in place, with the
+workspace in its hidden `.mneme` directory, imports files other editors add or
+change about every six seconds, never reads back Mneme's own pending writes,
+and resolves Obsidian links by file name, so an Obsidian vault opens as it is.
 
 ## Deferred decisions
 

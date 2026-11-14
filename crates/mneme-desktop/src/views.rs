@@ -114,6 +114,10 @@ pub(super) fn sidebar(
     } else {
         format!("{} notes", state.notes_total)
     };
+    let summary = match state.folder_name.as_deref() {
+        Some(folder) => format!("{summary} · folder {folder}"),
+        None => summary,
+    };
     iced::widget::container(
         iced::widget::column![
             iced::widget::text("Notes")
@@ -143,6 +147,7 @@ pub(super) fn sidebar(
             iced::widget::text(summary)
                 .size(mneme_desktop::design::TEXT_SM)
                 .style(mneme_desktop::design::faint_text),
+            sidebar_folder_status(state),
             sidebar_new_note(state),
         ]
         .spacing(mneme_desktop::design::SPACE_SM)
@@ -271,6 +276,17 @@ fn sidebar_note_row(
     }))
     .on_press(Message::OpenNote(note.document))
     .into()
+}
+
+/// The last folder sync's report, under the note count of a folder vault.
+fn sidebar_folder_status(state: &State) -> iced::Element<'_, Message> {
+    if state.folder_status.is_empty() {
+        return iced::widget::space().height(0).into();
+    }
+    iced::widget::text(&state.folder_status)
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text)
+        .into()
 }
 
 fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {

@@ -93,6 +93,12 @@
       "description": "Markdown notes: format by path, engine titles, wiki links, highlighting, reading view, checklists, renames and the default format."
     },
     {
+      "id": "ui-folder-vault",
+      "suite": "ui/folder-vault",
+      "path": "ui/folder-vault.json",
+      "description": "Folder vaults: a folder opened in place, external edits imported, own writes not re-read, Obsidian links by file name, refused files reported."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

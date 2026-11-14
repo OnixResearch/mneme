@@ -14,6 +14,8 @@ pub(super) enum CommandInstruction {
     Document(DocumentInstruction),
     /// Changes the note list through the vault.
     Note(NoteInstruction),
+    /// Imports the files a folder vault's other editors added or changed.
+    FolderSync(Box<mneme_desktop::notes::folder::Scan>),
     /// Imports local image bytes for insertion into the open note draft.
     ImageImport {
         path: std::path::PathBuf,
@@ -30,6 +32,7 @@ impl CommandInstruction {
         match self {
             CommandInstruction::Document(instruction) => instruction.label(),
             CommandInstruction::Note(instruction) => instruction.label(),
+            CommandInstruction::FolderSync(_) => "reading the folder",
             CommandInstruction::ImageImport { .. } => "importing the image",
         }
     }
@@ -39,6 +42,7 @@ impl CommandInstruction {
         match self {
             CommandInstruction::Document(instruction) => instruction.panel(),
             CommandInstruction::Note(instruction) => instruction.panel(),
+            CommandInstruction::FolderSync(_) => Panel::Header,
             CommandInstruction::ImageImport { .. } => Panel::Image,
         }
     }
@@ -225,6 +229,8 @@ pub(super) enum CommandOutcome {
     },
     /// The image source committed; the note remains a local unsaved draft.
     ImageImported(mneme_doc::images::Imported),
+    /// A folder vault was compared with its files and brought up to date.
+    FolderSynced(Box<mneme_desktop::notes::folder::Report>),
     DraftInventory(mneme_desktop::model::DraftInventory),
 }
 
@@ -701,6 +707,11 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
         CommandInstruction::Note(instruction) => {
             run_note_command(&request.vault, subject, instruction)
         }
+        CommandInstruction::FolderSync(scan) => request
+            .vault
+            .sync_folder(&scan)
+            .map(|report| CommandOutcome::FolderSynced(Box::new(report)))
+            .map_err(|error| failure(error.to_string(), false)),
         CommandInstruction::ImageImport {
             path,
             scope,
@@ -759,7 +770,13 @@ pub(super) fn begin_command(
     state.work.command.generation = state.work.command.generation.saturating_add(1);
     let generation = state.work.command.generation;
     state.work.command.edit_mark = state.edit_sequence;
-    state.work.command.status = format!("{label} …");
+    // The periodic folder sync runs quietly; its result is reported only when
+    // it imported or found something.
+    state.work.command.status = if matches!(instruction, CommandInstruction::FolderSync(_)) {
+        String::new()
+    } else {
+        format!("{label} …")
+    };
     let request = CommandRequest {
         generation,
         document,
@@ -1038,6 +1055,22 @@ fn apply_failure_state(
     is_generation_changed
 }
 
+/// Keep a folder sync's walk, show what it found, and reload the note list
+/// when it imported notes.
+fn apply_folder_sync(
+    state: &mut State,
+    report: mneme_desktop::notes::folder::Report,
+) -> iced::Task<Message> {
+    let has_imported = report.added > 0 || report.changed > 0;
+    if let Some(summary) = apply_folder_report(state, Ok(report)) {
+        state.folder_status = summary;
+    }
+    if has_imported {
+        return reads::begin_read(state, reads::ReadKind::Notes, None);
+    }
+    iced::Task::none()
+}
+
 /// Apply one completed command, unless a newer command superseded it.
 pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::Task<Message> {
     let finished = state.work.command.instruction.take();
@@ -1101,6 +1134,7 @@ fn apply_command_result(
             }
             apply_image_import(state, imported, finished.as_ref())
         }
+        Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::DraftInventory(inventory)) => {
             if has_moved_note {
                 report_other_note(state, label, subject, None);

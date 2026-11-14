@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists forty implemented and archived changes: twenty-nine product
+lists forty-one implemented and archived changes: thirty product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -110,7 +110,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The forty archived baselines are under
+and an implementation task list. The forty-one archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -156,6 +156,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-vault-index](openspec/changes/archive/2026-11-14-add-vault-index/proposal.md) | Per-revision vault index: uncapped list, exhaustive backlinks and search at 10,000 notes |
 | [add-editor-essentials](openspec/changes/archive/2026-11-14-add-editor-essentials/proposal.md) | Undo and redo, find and replace, highlighting, link completion, autosave, tables and checklists |
 | [add-markdown-notes](openspec/changes/archive/2026-11-14-add-markdown-notes/proposal.md) | Markdown notes in the engine and the desktop: front matter, links, highlighting, reading view |
+| [add-folder-vaults](openspec/changes/archive/2026-11-14-add-folder-vaults/proposal.md) | Folders of note files opened in place, external edits imported, Obsidian links by file name |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -197,6 +198,7 @@ and
 [`openspec/specs/vault-index/spec.md`](openspec/specs/vault-index/spec.md),
 [`openspec/specs/note-editing/spec.md`](openspec/specs/note-editing/spec.md),
 [`openspec/specs/markdown-notes/spec.md`](openspec/specs/markdown-notes/spec.md),
+[`openspec/specs/folder-vaults/spec.md`](openspec/specs/folder-vaults/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -374,7 +376,7 @@ cargo run -p mneme-cli -- document preview /tmp/mneme-workspace <document-id>
 cargo run -p mneme-cli -- document bind /tmp/mneme-workspace <document-id> --entity <entity-id> --scope project:cedar --actor author --idempotency-key bind-1
 cargo run -p mneme-cli -- eval list
 cargo run -p mneme-cli -- eval run --allow-incomplete
-cargo run -p mneme-desktop -- [--workspace DIR] [--scope user:default] [--document <document-id>] [--render-shell DIR]
+cargo run -p mneme-desktop -- [--workspace DIR | --folder DIR] [--scope user:default] [--document <document-id>] [--render-shell DIR]
 ```
 
 These commands implement typed-record transport/validation/content identity, the
@@ -395,7 +397,10 @@ and Markdown highlighting, undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y), find 
 that renders tables and toggles checklist items, and a context
 panel with properties plus bounded tables, graphs, claim/evidence inspection,
 proposal decisions, checkpoint/resume context, and cancellable recall. Without
-`--document`, the first note in the scope opens. `--render-shell DIR` renders
+`--document`, the first note in the scope opens. `--folder DIR` opens a folder
+of Markdown or AsciiDoc files (an Obsidian vault, for example) in place: the
+workspace lives in `DIR/.mneme`, notes stay plain files in the folder, and
+files added or changed by other editors are imported about every six seconds. `--render-shell DIR` renders
 the shell headlessly, prints the region evidence and exits, which is how the
 shell is checked without a display server.
 

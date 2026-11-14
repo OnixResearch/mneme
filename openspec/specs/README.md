@@ -1,10 +1,10 @@
 # Baseline specifications
 
-All forty archived changes have populated baselines here: typed-records,
+All forty-one archived changes have populated baselines here: typed-records,
 workspace-transactions, evidence-memory, memory-retention, document-authoring,
 datalog-views, memory-retrieval, agent-memory-api, workspace-interface,
 notes-vault, note-management, vault-index, note-editing, markdown-notes,
-desktop-visual-system,
+folder-vaults, desktop-visual-system,
 desktop-launcher,
 octet-lint-gate, octet-workspace-gate, octet-all-lint-ratchet,
 memory-evaluation, memory-consolidation, prolog-reasoning,
