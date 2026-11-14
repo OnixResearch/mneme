@@ -87,6 +87,28 @@ offers rebase, discard, or save-as-a-copy rather than an overwrite
 (`a_draft_behind_an_unrelated_commit_rebases_instead_of_stranding`,
 `a_draft_that_conflicts_can_be_discarded_or_saved_as_a_copy`).
 
+The source editor also exposes **Find drafts**. This action runs
+`WorkspaceController::available_drafts()` through the existing background
+command lifecycle and stores its bounded result in shell state; rendering only
+reads that cache and does not inspect the filesystem. Each candidate shows its
+document ID, session (or `legacy`), version, artifact kind, and a short plain
+text source preview. Incomplete inventories and diagnostics are shown rather
+than presenting a partial list as complete. **Recover this exact version** is
+an explicit user action routed through
+`WorkspaceController::recover_draft(candidate)`. It is available only for
+persisted final versions; interrupted temporaries and quarantined artifacts are
+displayed for diagnosis, not recoverable as source. The current draft must be
+saved or discarded before selecting another. If newer source input arrives
+while recovery is running, the returned controller is not adopted and the
+typed editor text remains authoritative. Reopening the already-open document
+uses its existing controller's refresh path, preserving that window's session
+lease instead of opening a duplicate controller.
+
+Focused shell regressions: `shell_lists_and_explicitly_recovers_a_selected_draft_version`
+and `late_draft_recovery_does_not_replace_text_typed_while_it_runs`. These
+tests are source changes only in this integration slice; verification is owned
+by the integration parent.
+
 ## Interaction verification
 
 ### Pinned image attachments
@@ -660,6 +682,24 @@ typed and saved, a second note was created, a content search returned the first
 note, and a manual refresh ran. A save reached its final screen state within
 0.7 s of the key press. An unoptimized build renders each frame in software in
 about a second, so it is not a measure of this.
+
+## Session-owned draft recovery verification
+
+The issue-driven draft-custody candidate was exercised in two native Iced
+windows over the same synthetic workspace. Each window left different unsaved
+source in its own session/version artifact. After closing both windows and
+restarting, **Find drafts** displayed both candidates with session, version,
+artifact kind and text preview; discovery left both files byte-identical.
+Selecting **Recover this exact version** for session A restored its exact text.
+Saving committed those bytes to `working/draft-custody.adoc`, removed A's saved
+artifact and preserved session B's artifact byte-for-byte. The fresh native
+screen showed the committed source and its preview.
+
+The synthetic workspace and screenshots are retained outside the repository at
+`/tmp/mneme-draft-visual-20261113` and
+`/tmp/mneme-draft-visual-evidence-20261113`; the final observation is
+`restarted/saved-a-preserved-b.png`. These are runtime observations of the
+candidate, not evidence that its application-wide completion gates have passed.
 
 ## Known limitations and next work
 

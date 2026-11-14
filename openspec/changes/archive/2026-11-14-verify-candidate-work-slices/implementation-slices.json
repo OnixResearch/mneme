@@ -1,0 +1,42 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {
+      "task": "1.1",
+      "obligations": [
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Exact candidate profile identity",
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Exact candidate profile identity/scenario:Full profile retains kernel proof"
+      ],
+      "prerequisites": [
+        { "change": "project-versioned-openspec-work", "task": "1.1" }
+      ],
+      "verificationProfile": "bootstrap"
+    },
+    {
+      "task": "1.2",
+      "obligations": [
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Exact candidate profile identity/scenario:Changed candidate cannot reuse a local result",
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Bounded local gate observation",
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Bounded local gate observation/scenario:Gate failure remains a negative outcome",
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Bounded local gate observation/scenario:Timeout or cancellation terminates the worker"
+      ],
+      "prerequisites": [
+        { "change": "project-versioned-openspec-work", "task": "1.2" }
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.3",
+      "obligations": [
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Local observations never manufacture acceptance",
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Local observations never manufacture acceptance/scenario:Local report has no trusted acceptance",
+        "change:verify-candidate-work-slices:spec:candidate-slice-local-verification#requirement:Local observations never manufacture acceptance/scenario:Host capture or Kiln executor is unavailable"
+      ],
+      "prerequisites": [
+        { "change": "project-versioned-openspec-work", "task": "1.3" }
+      ],
+      "verificationProfile": "full-product"
+    }
+  ]
+}

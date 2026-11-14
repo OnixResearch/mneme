@@ -1,16 +1,24 @@
 # Architecture
 
-Status: implemented, 2026-11-13. Normative behavior lives in the
+Status: admitted plan complete, 2026-11-14. Normative behavior lives in the
 [OpenSpec changes and baselines](../README.md#openspec-changes); this document
-explains how the pieces fit together. Every product capability is implemented
-and archived: the typed-record contract, SQLite/blob workspace coordinator,
+explains how the pieces fit together. The archived baseline includes
+the typed-record contract, SQLite/blob workspace coordinator,
 attributed evidence/belief policy, scoped retention barriers and cleanup,
 source-first AsciiDoc documents with bounded image preview, Datalog projections,
 hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, visual system and launcher).
-All seven tooling capabilities, including headless-engine extraction, are
-archived. The decision rules are taken
+All eleven tooling capabilities, including versioned work projection,
+candidate-slice verification, hidden-answer evaluation and retained-workload
+measurement, are archived alongside the twenty-six product capabilities. The
+semantic retrieval and model extraction paths remain optional; measured reader
+results were identical to lexical retrieval, and all 28 model-extractor calls
+were malformed, so neither replaces the deterministic defaults. The #17
+manifest-reuse optimization was rejected after a ZFS p95 regression of 18.3%
+against a 10% limit; retained-state commit/snapshot cost remains open. These
+results do not claim general model quality or a performance improvement. The
+decision rules are taken
 from the pure `mneme-kernel` crate, whose translation is proved in Lean and
 whose baseline is `openspec/specs/verified-decision-kernel`. Open items are
 listed in the [README](../README.md) and where the affected capability is

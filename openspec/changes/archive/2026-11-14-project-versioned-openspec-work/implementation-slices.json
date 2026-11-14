@@ -1,0 +1,35 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {
+      "task": "1.1",
+      "obligations": [
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Deterministic source-bound work projection",
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Deterministic source-bound work projection/scenario:Archived baseline yields no invented work",
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Deterministic source-bound work projection/scenario:Changed task or specification invalidates its work version"
+      ],
+      "prerequisites": [],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.2",
+      "obligations": [
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Fail-closed slice mapping and readiness",
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Fail-closed slice mapping and readiness/scenario:Checked task remains unaccepted",
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Fail-closed slice mapping and readiness/scenario:Prerequisite receipt is unavailable"
+      ],
+      "prerequisites": [],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.3",
+      "obligations": [
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Deterministic source-bound work projection/scenario:Archived baseline yields no invented work",
+        "change:project-versioned-openspec-work:spec:versioned-work-projection#requirement:Fail-closed slice mapping and readiness/scenario:Checked task remains unaccepted"
+      ],
+      "prerequisites": [],
+      "verificationProfile": "slice"
+    }
+  ]
+}

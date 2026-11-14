@@ -5,8 +5,8 @@ and durable external memory for agents. This file is the recurring OMP loop
 prompt. Execute the work; do not merely propose another plan. Each invocation
 must advance a coherent, testable slice or record a concrete blocker. Continue
 across iterations until the whole OpenSpec plan is implemented and verified.
-The plan contains twenty-six changes: nineteen product capabilities and seven
-tooling capabilities. All twenty-six are implemented and archived.
+The plan contains thirty-seven changes: twenty-six product capabilities and
+eleven tooling capabilities. All thirty-seven are implemented and archived.
 On a complete plan, confirm that state and stop instead of inventing
 more scope. A first vertical slice is a
 milestone, not the finish line.
@@ -39,7 +39,7 @@ pass `nix flake check`. Use the same pinned Rust toolchain for the development
 shell, application derivations, and checks. Never substitute an unrelated host
 toolchain silently or leave fake dependency hashes in committed Nix expressions.
 
-Preserve the nineteen product capabilities, the seven tooling
+Preserve all twenty-six product capabilities, the eleven tooling
 capabilities, and their requirements. Do not make completion easier by deleting
 tasks, weakening scenarios, excluding difficult tests, returning hard-coded
 fixtures, or relabeling required work as deferred.

@@ -7,14 +7,22 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
-**Status: implemented.** [`docs/plan.json`](docs/plan.json)
-lists twenty-six changes: nineteen product capabilities and seven
-assurance-tooling capabilities. All twenty-six are archived with populated
-baselines. The backend is owned by private
+**Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
+lists thirty-seven implemented and archived changes: twenty-six product
+capabilities and eleven tooling capabilities. This status does not claim that
+every optional experiment improved results or that every declared performance
+acceptance was met. The backend is owned by
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core), preserving
 its history and pinning the application to one engine revision.
 Lexical recall weights stems by rarity and remains the default
-([results](docs/benchmarks.md)). The pure
+([results](docs/benchmarks.md)). The 2026-11-14 reader comparison found semantic
+retrieval identical to lexical on the measured sets, so semantic mode remains
+opt-in; the bounded model extractor produced malformed output in all 28 calls,
+so deterministic consolidation remains the default. Issue #17's workload driver
+and history-bound refusal are implemented, but the attempted manifest-reuse
+optimization was rejected after a 18.3% ZFS p95 regression against a 10% limit;
+commit/snapshot cost still grows with retained state. These measurements do not
+establish broader model quality or a performance improvement. The pure
 decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
@@ -36,10 +44,12 @@ their current evidence, and the [progress log](docs/implementation-progress.md)
 for the verification record and the open items listed below.
 
 Open items are stated where the affected capability is described, and collected
-here: commit and snapshot cost per operation still grows linearly with retained
+here: issue #17's commit and snapshot cost per operation still grows with retained
 records; a view holds at most 1,000,000 history entries; opt-in fused recall
 (lexical plus trigram vector) still ranks below lexical recall alone on
 LongMemEval_S and held-out SciFact [retrieval benchmarks](docs/benchmarks.md#weighted-auxiliary-fusion);
+the optional experiment in issue #5 remains blocked on Noble #37, and issues
+#3, #4, #6 and #18 remain externally blocked as recorded in the plan materials;
 image support does not include OCR, automatic captions or visual retrieval;
 the desktop refuses a
 second command while one runs and cannot cancel a dispatched one; native
@@ -91,8 +101,9 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. All twenty-six changes are archived with populated
-baselines under [`openspec/specs/`](openspec/specs/README.md).
+and an implementation task list. The thirty-seven archived baselines are under
+[`openspec/specs/`](openspec/specs/README.md); all changes and their archive
+paths are recorded in [`docs/plan.json`](docs/plan.json).
 
 | Change | Capability |
 | --- | --- |
@@ -122,6 +133,17 @@ baselines under [`openspec/specs/`](openspec/specs/README.md).
 | [add-beir-retrieval-benchmarks](openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks/proposal.md) | Shared-corpus BEIR evaluation with graded qrels and measured SciFact transfer |
 | [add-image-attachments](openspec/changes/archive/2026-11-13-add-image-attachments/proposal.md) | Exact retained PNG/JPEG images in notes, native/HTML preview and scoped MCP reads |
 | [extract-headless-engine](openspec/changes/archive/2026-11-13-extract-headless-engine/proposal.md) | Private standalone headless engine with pinned application integration and preserved verification |
+| [project-versioned-openspec-work](openspec/changes/archive/2026-11-14-project-versioned-openspec-work/proposal.md) | Versioned, source-bound projection of OpenSpec work and obligations |
+| [verify-candidate-work-slices](openspec/changes/archive/2026-11-14-verify-candidate-work-slices/proposal.md) | Bounded local verification of candidate work slices |
+| [add-authenticated-import](openspec/changes/archive/2026-11-14-add-authenticated-import/proposal.md) | Authenticated, policy-admitted imports that remain proposed and replay-safe |
+| [add-bounded-query-modes](openspec/changes/archive/2026-11-14-add-bounded-query-modes/proposal.md) | Explicit bounded Prolog query modes and truthful completeness |
+| [add-branching-memory-scenarios](openspec/changes/archive/2026-11-14-add-branching-memory-scenarios/proposal.md) | Isolated branching-memory scenarios with hidden-answer scoring |
+| [fix-draft-custody](openspec/changes/archive/2026-11-14-fix-draft-custody/proposal.md) | Session-owned draft recovery and forget-safe cleanup |
+| [add-typed-mcp-tools](openspec/changes/archive/2026-11-14-add-typed-mcp-tools/proposal.md) | Typed MCP read tools sharing the API command/result contract |
+| [evaluate-hidden-answer-models](openspec/changes/archive/2026-11-14-evaluate-hidden-answer-models/proposal.md) | Source-only, hidden-answer model evaluation with bounded accounting |
+| [add-semantic-retrieval](openspec/changes/archive/2026-11-14-add-semantic-retrieval/proposal.md) | Optional semantic retrieval with explicit fallback and availability |
+| [connect-bounded-model-extractor](openspec/changes/archive/2026-11-14-connect-bounded-model-extractor/proposal.md) | Bounded model extraction integrated with consolidation jobs |
+| [scale-retained-workloads](openspec/changes/archive/2026-11-14-scale-retained-workloads/proposal.md) | Retained-workload measurement and streaming history bound |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -150,7 +172,19 @@ Implemented baselines are
 [`openspec/specs/beir-retrieval-benchmarks`](openspec/specs/beir-retrieval-benchmarks/spec.md),
 [`openspec/specs/image-attachments`](openspec/specs/image-attachments/spec.md),
 and
-[`openspec/specs/headless-engine-extraction`](openspec/specs/headless-engine-extraction/spec.md);
+[`openspec/specs/headless-engine-extraction/spec.md`](openspec/specs/headless-engine-extraction/spec.md);
+[`openspec/specs/authenticated-import/spec.md`](openspec/specs/authenticated-import/spec.md),
+[`openspec/specs/bounded-query-modes/spec.md`](openspec/specs/bounded-query-modes/spec.md),
+[`openspec/specs/branching-memory-scenarios/spec.md`](openspec/specs/branching-memory-scenarios/spec.md),
+[`openspec/specs/draft-custody/spec.md`](openspec/specs/draft-custody/spec.md),
+[`openspec/specs/typed-mcp-tools/spec.md`](openspec/specs/typed-mcp-tools/spec.md),
+[`openspec/specs/hidden-answer-evaluation/spec.md`](openspec/specs/hidden-answer-evaluation/spec.md),
+[`openspec/specs/semantic-retrieval/spec.md`](openspec/specs/semantic-retrieval/spec.md),
+[`openspec/specs/bounded-model-extraction/spec.md`](openspec/specs/bounded-model-extraction/spec.md),
+[`openspec/specs/sustained-workload-scaling/spec.md`](openspec/specs/sustained-workload-scaling/spec.md),
+[`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
+and
+[`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
 their proposals live under `openspec/changes/archive/`.
 
 ## Run the desktop

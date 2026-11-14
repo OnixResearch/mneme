@@ -1,0 +1,61 @@
+diff --git a/crates/mneme-prolog/src/process.rs b/crates/mneme-prolog/src/process.rs
+--- a/crates/mneme-prolog/src/process.rs
++++ b/crates/mneme-prolog/src/process.rs
+@@ -1437,2 +1437,55 @@
+-    #[test]
+-    fn an_image_from_another_context_is_refused_before_start() {
++    #[test]
++    fn collect_unique_limit_counts_distinct_bindings_during_production() {
++        let metadata = metadata();
++        let (mut request, image) = paired();
++        request.mode = crate::QueryMode::Collect;
++        request.goal.terms = vec![crate::Term::Variable("X".to_owned())];
++        request.variables = vec![crate::QueryVariable {
++            name: "X".to_owned(),
++            role: crate::VariableRole::Output,
++        }];
++        request.limits.max_solutions = 1;
++        let identity = request
++            .protocol_identity(&metadata, &image)
++            .expect("request identity");
++        let repeated = format!(
++            "{}\t{}\tX=1",
++            crate::RESPONSE_ROW_PREFIX,
++            identity.request_digest
++        );
++        let distinct = format!(
++            "{}\t{}\tX=2",
++            crate::RESPONSE_ROW_PREFIX,
++            identity.request_digest
++        );
++        let body = format!(
++            "printf '%s\\n' '{repeated}' '{repeated}' '{repeated}' '{distinct}'\nwhile :; do :; done"
++        );
++        let (_temp, engine) = script(&body);
++        let limited = worker(
++            &engine,
++            &metadata,
++            &image,
++            &request,
++            &WorkerControl::new(),
++            WorkerLimits {
++                max_wall_ms: 1_000,
++                max_output_bytes: 4_096,
++            },
++        )
++        .expect("collect solution limit");
++        assert_eq!(limited.status, WorkerStatus::Partial);
++        assert!(limited.solution_limit_exceeded);
++        assert_eq!(
++            limited
++                .output
++                .lines()
++                .filter(|line| line.starts_with(crate::RESPONSE_ROW_PREFIX))
++                .count(),
++            4,
++            "duplicate rows must not spend the unique-binding cap"
++        );
++    }
++
++    #[test]
++    fn an_image_from_another_context_is_refused_before_start() {

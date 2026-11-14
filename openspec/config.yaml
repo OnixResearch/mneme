@@ -17,8 +17,11 @@ context: |
   registered suite against acceptance/required-capabilities.json and requires
   every required product capability to pass; the evaluation suites are
   correctness fixtures and measured runs, not benchmark results.
-  docs/plan.json lists twenty-six changes: nineteen product capabilities and
-  seven tooling capabilities. All twenty-six are implemented and archived.
+  docs/plan.json lists thirty-seven implemented and archived changes: twenty-six
+  product capabilities and eleven tooling capabilities. The archived baselines
+  include the issue-driven additions from 2026-11-14; completion does not claim
+  that optional experiments improved results or that every performance target
+  was met.
   Cargo and Nix must select the same exact private engine revision.
   The engine's crates/mneme-kernel is the pure decision core: shells take admission,
   publish, purge, cleanup, restore, isolation, claim, completeness, budget,

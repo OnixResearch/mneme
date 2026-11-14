@@ -1,9 +1,15 @@
 # Roadmap and dependency plan
 
-All nineteen product capabilities and seven tooling capabilities are
-implemented and archived, including `extract-headless-engine`.
-Weighted lexical ranking, weighted auxiliary fusion, BEIR benchmarks and image
-attachments were archived on 2026-11-13. Ranking measurements are in
+The admitted plan is complete: all thirty-seven changes (twenty-six product
+capabilities and eleven tooling capabilities) are implemented and archived.
+The eleven issue-driven changes were archived on 2026-11-14. The measured
+semantic reader arm was identical to lexical retrieval, so semantic retrieval
+remains opt-in; all 28 bounded model-extractor calls were malformed, so
+deterministic consolidation remains the default. The #17 manifest-reuse
+optimization was rejected after a ZFS p95 regression of 18.3% against the
+frozen 10% limit. The workload driver and streaming history bound are in place,
+but retained-state commit/snapshot cost still grows; no performance improvement
+is claimed. Ranking measurements are in
 [Retrieval benchmarks](benchmarks.md). Phase numbers describe implementation order, not
 dates, effort estimates or completed milestones, and a tooling capability never
 counts as planned product scope. The machine-readable dependency inventory is
@@ -39,6 +45,17 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-weighted-rank-fusion](../openspec/changes/archive/2026-11-13-add-weighted-rank-fusion/proposal.md) | `auxiliary-rank-fusion` | `add-hybrid-recall`, `add-weighted-lexical-ranking`, `add-external-retrieval-benchmarks` | 10 |
 | [add-image-attachments](../openspec/changes/archive/2026-11-13-add-image-attachments/proposal.md) | `image-attachments` | `add-canonical-workspace`, `add-evidence-memory`, `add-retention-and-retraction`, `add-asciidoc-documents`, `add-agent-memory-api`, `add-notes-vault` | 10 |
 | [extract-headless-engine](../openspec/changes/archive/2026-11-13-extract-headless-engine/proposal.md) | `headless-engine-extraction` (tooling) | `add-verified-decision-kernel`, `add-agent-memory-api`, `add-image-attachments`, `add-weighted-rank-fusion` | 11 |
+| [project-versioned-openspec-work](../openspec/changes/archive/2026-11-14-project-versioned-openspec-work/proposal.md) | `versioned-work-projection` (tooling) | `extract-headless-engine` | 12 |
+| [verify-candidate-work-slices](../openspec/changes/archive/2026-11-14-verify-candidate-work-slices/proposal.md) | `candidate-slice-local-verification` (tooling) | `project-versioned-openspec-work` | 12 |
+| [add-authenticated-import](../openspec/changes/archive/2026-11-14-add-authenticated-import/proposal.md) | `authenticated-import` | `add-evidence-memory`, `add-retention-and-retraction`, `extract-headless-engine` | 12 |
+| [add-bounded-query-modes](../openspec/changes/archive/2026-11-14-add-bounded-query-modes/proposal.md) | `bounded-query-modes` | `add-prolog-reasoning`, `add-agent-memory-api`, `extract-headless-engine` | 12 |
+| [add-branching-memory-scenarios](../openspec/changes/archive/2026-11-14-add-branching-memory-scenarios/proposal.md) | `branching-memory-scenarios` | `add-memory-evaluation`, `fix-draft-custody` | 12 |
+| [fix-draft-custody](../openspec/changes/archive/2026-11-14-fix-draft-custody/proposal.md) | `draft-custody` | `add-workspace-ui`, `add-retention-and-retraction`, `extract-headless-engine` | 12 |
+| [add-typed-mcp-tools](../openspec/changes/archive/2026-11-14-add-typed-mcp-tools/proposal.md) | `typed-mcp-tools` | `add-agent-memory-api`, `add-image-attachments`, `extract-headless-engine` | 12 |
+| [evaluate-hidden-answer-models](../openspec/changes/archive/2026-11-14-evaluate-hidden-answer-models/proposal.md) | `hidden-answer-evaluation` (tooling) | `add-memory-evaluation`, `extract-headless-engine` | 12 |
+| [add-semantic-retrieval](../openspec/changes/archive/2026-11-14-add-semantic-retrieval/proposal.md) | `semantic-retrieval` | `add-hybrid-recall`, `add-weighted-rank-fusion`, `evaluate-hidden-answer-models` | 12 |
+| [connect-bounded-model-extractor](../openspec/changes/archive/2026-11-14-connect-bounded-model-extractor/proposal.md) | `bounded-model-extraction` | `add-memory-consolidation`, `evaluate-hidden-answer-models` | 12 |
+| [scale-retained-workloads](../openspec/changes/archive/2026-11-14-scale-retained-workloads/proposal.md) | `sustained-workload-scaling` (tooling) | `add-canonical-workspace`, `add-memory-evaluation`, `extract-headless-engine` | 12 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -130,6 +147,37 @@ privileges.
 cancellation/resource bounds, explicit partial results, and proposals committed
 only after ordinary command validation. Datalog and Prolog cannot form an
 uncontrolled live feedback loop.
+
+## Phase 12: issue-driven slices
+
+The eleven issue-driven changes extend the archived product and tooling
+baselines: authenticated imports; explicit bounded query modes; branching
+evaluation scenarios; session-owned draft custody; typed MCP tools; optional
+semantic retrieval and bounded model extraction; hidden-answer model
+measurement; retained-workload measurement and history bounds; plus versioned
+OpenSpec work projection and candidate-slice local verification. Their exact
+dependency edges are listed in the table above and `plan.json`.
+
+The 2026-11-14 campaign recorded 340 application Rust tests, warnings-denied
+Clippy, scoped formatting, strict Octet clean, full-catalog Octet with 1,699
+accepted identities in the same ten families, and strict acceptance with 243
+cases passed and every required capability satisfied. The engine recorded 686
+Rust tests, warnings-denied Clippy, strict Octet clean, full-catalog Octet with 1,474 accepted
+identities and no new or stale findings, and 128 kernel theorems over 47
+functions with identical translation and standard axioms only. These are the
+reported campaign results; the final source-bound ten-gate controller result is
+recorded separately by the integration owner and is not claimed here.
+
+Measurements are bounded conclusions, not general quality claims: semantic
+retrieval matched lexical on the measured reader sets and remains opt-in; the
+model extractor returned malformed output in all 28 measured calls and does not
+replace deterministic consolidation. The #17 manifest-reuse candidate was
+rejected because ZFS p95 regressed 18.3% against a frozen 10% limit. The workload
+driver and history-bound refusal are implemented, but issue #17's performance
+improvement acceptance remains unmet: commit/snapshot cost still grows with
+retained state. Optional experiment #5 remains blocked on Noble #37; issues #3,
+#4, #6 and #18 also have external dependency blockers and are not claimed as
+implemented capabilities.
 
 ## Deferred decisions
 

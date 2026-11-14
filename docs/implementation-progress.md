@@ -2764,6 +2764,81 @@ workspace observations exactly.
 Only the new engine repository was pushed. This Mneme integration does not push
 the application repository or replace the workstation's installed application.
 
+## Issue campaign: 2026-11-14
+
+The user asked to work through the open issues of both repositories.
+`OnixResearch/mneme-core` had none; Mneme had sixteen open issues. Draft PR #7
+was not touched. Eleven issue-driven OpenSpec changes were implemented,
+verified and archived as `openspec/changes/archive/2026-11-14-<id>`:
+`project-versioned-openspec-work` (#1), `verify-candidate-work-slices` (#2),
+`add-authenticated-import` (#8), `add-bounded-query-modes` (#9),
+`add-branching-memory-scenarios` (#10), `fix-draft-custody` (#11, #12),
+`add-typed-mcp-tools` (#13), `evaluate-hidden-answer-models` (#14),
+`add-semantic-retrieval` (#15), `connect-bounded-model-extractor` (#16) and
+`scale-retained-workloads` (#17). `docs/plan.json` now lists 37 changes, all
+implemented and archived.
+
+Engine: `OnixResearch/mneme-core` commit
+`3a6096609c598c7031e7035878fef4daa41b7ee9` was pushed to `main` after 686 Rust
+tests, warnings-denied Clippy, strict Octet with zero findings, full-catalog
+Octet with 1,474 accepted identities (same ten families, zero new or stale) and
+the kernel proofs (128 theorems over 47 functions, identical translation,
+standard axioms only). The application pins it in all eleven Cargo Git
+dependencies, `Cargo.lock` and `flake.lock` (NAR hash
+`sha256-2ENVJdtFuB3aWMUjsFxIyoe6X+iHu7cylOkA45tuoYw=`).
+
+Model measurements used the host-pinned reader, extractor and embedding
+configurations; run directory
+`~/.cache/mneme-bench/issue-models-20261113/runs-2026-11-14T04-14-12-529Z`
+(reports, summaries and source tarballs stay outside the repository). Reader
+development: no memory 1/4, lexical, trigram and semantic 2/4 each, oracle 3/4;
+held-out: 1/3 against 2/3 for each memory arm, oracle 2/3. Semantic retrieval
+returned the same context as lexical, so it stays opt-in. All 28 extractor calls
+were malformed and the model consolidation arm failed, so deterministic
+consolidation stays the default. Details are in
+[benchmarks](benchmarks.md#host-pinned-model-experiments-2026-11-14). The
+retained-workload candidate was rejected (ZFS p95 +18.3% against a 10% budget);
+#17's performance-improvement acceptance remains unmet. Native two-window draft
+recovery was observed in real Iced windows and is recorded in
+[the UI evaluation](ui-evaluation.md).
+
+Lint: the first full-catalog measurement of the new application code found 46
+strict findings and 422 findings in families outside the accepted ten. All
+were fixed in source rather than accepted: experiment entry points became
+module-qualified (`reader::experiment::{runner,extractor,consolidation}::run`,
+`schema::Fixture`, `experiment/adapter.rs`), clock reads and counter
+saturation moved into the crate-private `experiment/measure.rs`, three suite
+modules lost underscores (`authimport.rs`, `modelconsolidation.rs`,
+`semanticrecall.rs`), and long functions, parameter lists, predicate names and
+imports were refactored without behavior changes. Strict Octet now reports zero
+findings; the renewed all-lint baseline holds 1,699 identities in the same ten
+families (1,044 retained, 655 added, 55 stale removed).
+
+The first controller run failed only `nix-checks`: the sandboxed Rust tests
+lacked `git` and `npm`, which the candidate-verification tests use to commit
+fixture repositories and run the profile's real first gate, and one extractor
+test worker replied without draining its request, racing the input writer.
+`rust-checks` now provides `pkgs.git` and `pkgs.nodejs_22`, and the worker reads
+its request like the other scripted workers. The sandboxed build then passed all
+340 Rust tests.
+
+The final controller run
+`.mneme-loop/verification/2026-11-14T09-26-37-308Z-32ad56df/` passed all ten
+gates and recorded `complete` at `2026-11-14T09:30:49.759Z`, bound to source
+fingerprint
+`62dbb71b0ad521a50149cabaa34b2e9ba0734527758287d89c1d72f27fc38e19`: OpenSpec
+and documentation checks, scoped rustfmt, warnings-denied Clippy, 340 Rust
+tests, doctests, the exact engine's `nix flake check`, its kernel proofs from
+the clean engine checkout at the pinned commit, strict acceptance with 243
+cases passed and every required capability satisfied, the Nix package, and
+`nix flake check` with both lint profiles and the sandboxed tests. Only
+x86_64-linux was checked.
+
+Remaining open issues: #1 and #2 keep their Kiln/Lattice-owned acceptance,
+capture and revalidation criteria; #17 needs a candidate that meets the frozen
+performance rule; #3 and #4 wait for Lattice #6/#7 and Kiln #45/#46; #5 and #6
+wait for Noble #37; #18 waits for the Cairn #2 producer and Octet #30.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

@@ -1,13 +1,13 @@
 # Implementation coverage
 
-Status: 2026-11-13. Coverage is recorded capability by capability. A row names
+Status: 2026-11-14. Coverage is recorded capability by capability. A row names
 the requirement or scenario, the implementation that owns it, and executable
 evidence with its current result. Module and test names are the ones in the tree
 at this commit. `limitation` means the behavior is narrower than the requirement
 or the cited instrument does not force the condition; a row may also say
 `passed with documented limits`. This file is a coverage record, not a benchmark
 or a completion claim; the open items are listed in
-[Incomplete capabilities](#incomplete-capabilities).
+[Open items and limits](#open-items-and-limits).
 
 Backend source/test paths and `proofs/kernel` in this map refer to the exact
 selected [mneme-core](https://github.com/OnixResearch/mneme-core) revision.
@@ -771,9 +771,9 @@ Archived 2026-11-13 as
 
 | Requirement and scenario | Implementation | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Independently owned engine; a headless consumer builds it | Private `OnixResearch/mneme-core` owns eleven libraries and proofs at `9056ed23267c132d349f54a937ffefad6b327265`; 75 relevant source commits and 128 crate/proof file identities preserved | Engine `nix flake check`, 616 Rust tests, strict/all-lint checks and `just proofs`; no frontend dependencies | passed on x86_64-linux |
+| Independently owned engine; a headless consumer builds it | Private `OnixResearch/mneme-core` owns eleven libraries and proofs at `3a6096609c598c7031e7035878fef4daa41b7ee9`; 75 relevant source commits and 128 crate/proof file identities preserved | Campaign: 686 Rust tests, warnings-denied Clippy, strict Octet clean, full-catalog Octet with 1,474 accepted identities and 0 new/0 stale, and `just proofs`; no frontend dependencies | reported for the selected engine revision; final source-bound controller result is in the progress log |
 | One immutable engine revision; application builds without a sibling | Cargo Git revisions, `flake.lock` NAR hash and Nix vendoring select the same source; old backend copies removed | `scripts/test-core-dependency.mjs` rejects divergent or local source pins; application Nix package builds in the sandbox; default consumer proof smoke used a writable locked-source copy, not a sibling | passed |
-| Verification coverage survives extraction; consumer verifies the selected engine | Completion controller retains exact engine checks/proofs plus all application gates and nineteen product capabilities | 128 theorems over 47 functions; 269 application Rust tests; 227 acceptance cases; baseline split preserves all 2,327 identities; packaged CLI/MCP replay and desktop render smoke | passed before archival; final source-bound controller result is in the progress log |
+| Verification coverage survives extraction; consumer verifies the selected engine | Completion controller retains exact engine checks/proofs plus all application gates and twenty-six product capabilities | 128 theorems over 47 functions; 340 application Rust tests; 243 acceptance cases, every required capability satisfied; baseline split preserves all 2,327 identities | campaign results reported; final source-bound controller result is in the progress log |
 
 ## Memory evaluation (`add-memory-evaluation`)
 
@@ -804,13 +804,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All twenty-six changes are archived.
+`openspec/specs/memory-evaluation/`. All thirty-seven changes are archived.
 
-## Incomplete capabilities
+## Open items and limits
 
-All nineteen product capabilities in
+All twenty-six product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All twenty-six changes are implemented and
+have a registered required suite set. All thirty-seven changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1121,3 +1121,80 @@ later `ui/*` suites are recorded above.
 | 3.1 | Guarded negation and aggregation are explicitly disabled in the initial profile; any advertised or requested feature is rejected; the negative-condition evaluator returns Established only for complete, ground, completed, unpruned, within-limit searches and Unknown otherwise | `evaluate_negative_guard`, `NegativeConditions`, `Feature::{GuardedNegation,Aggregation}` validation; tests `guarded_negation_and_aggregation_are_disabled`, `incomplete_or_pruned_conditions_never_establish_negative` | passed |
 | 3.2 | Plan proposals carry pinned base/scope/evidence and are accepted only through a separate compare-and-swap command; acceptance rechecks plan revision, base, preconditions, source digests, forgotten/pruned support, and idempotency; acceptance records a decision and never executes actions or applies effects | `mneme_prolog::execution::{PlanRegistry, PlanAcceptanceCommand, PlanOutcome}`; tests `acceptance_records_decision_without_executing_action`, `stale_base_and_changed_preconditions_conflict`, `erased_source_is_a_conflict`, `repeated_acceptance_returns_prior_outcome` | passed |
 | 4.1 | Conformance suites cover disabled capability while baseline workspace remains usable, allowlists/finite terms, mixed-revision images, denied cross-engine callbacks, timeout/cancellation with baseline responsiveness, plan conflicts/idempotency/no effects, transient output not reinserted, and rollback to baseline | `prolog/bounds` 4, `prolog/cancellation` 3, `prolog/proposals` 6 cases | passed for the adapter boundary; the cross-engine denial is the adapter's allowlist, not an engine sandbox, and certified proofs remain unavailable |
+
+## Issue-driven capabilities (archived 2026-11-14)
+
+The campaign's app verification reported 340 Rust tests, warnings-denied Clippy,
+scoped rustfmt, strict Octet clean, full-catalog Octet at 1,699 accepted
+identities in the same ten families, and strict acceptance with 243 cases passed
+and every required capability satisfied. The engine verification reported 686 Rust tests,
+warnings-denied Clippy, strict Octet clean, full-catalog Octet at 1,474 accepted
+identities with zero new and zero stale, and 128 kernel theorems over 47
+functions with identical translation and standard axioms only. The final
+source-bound ten-gate controller result is parent-owned and is not claimed here.
+
+### Versioned work projection (`project-versioned-openspec-work`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Produce deterministic, versioned, source-bound work identities; refuse invalid mappings, cycles and blocked prerequisites without claiming acceptance | `crates/mneme-cli/src/implementationcmd/{projection.rs,source.rs,implementationcmd.rs}` | `repeated_discovery_is_deterministic_and_source_bound`, `specification_and_profile_edits_invalidate_the_slice_version`, `checked_checkbox_changes_identity_without_issuing_acceptance`, `dependency_cycles_are_rejected_before_work_emission`, `partial_and_blocked_work_do_not_hide_independent_ready_work` | Implemented and archived; current repository projection still requires slice maps for every package before it can report projected work. |
+
+### Candidate-slice local verification (`verify-candidate-work-slices`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Run admitted profiles with bounds, timeout/cancel cleanup, retained logs and source-drift refusal; reports remain local observations, not external acceptance | `crates/mneme-cli/src/implementationcmd/{profile.rs,verify.rs}` | `admitted_catalog_keeps_all_ten_gates_and_kernel_proof_job`, `full_product_profile_cannot_drop_a_gate`, `timeout_kills_and_waits_for_the_gate_process_group`, `operator_cancellation_stops_the_current_gate`, `local_status_supports_partial_profiles_and_keeps_nonpass_states_distinct` | Implemented and archived; externally captured Lattice inventory and Kiln #46 executor are not claimed. |
+
+### Authenticated import (`add-authenticated-import`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Verify bounded signed bytes and current host policy, commit deterministic imports as proposed records, and make replay/forget barriers authoritative | Engine `mneme-memory/src/authenticated/import.rs`; CLI `crates/mneme-cli/src/authimportcmd.rs` | `tampered_source_assertion_audience_scope_and_external_identity_break_signature`, `valid_signature_does_not_bypass_current_key_scope_audience_or_time_policy`, `same_foreign_revision_with_changed_assertion_or_source_is_refused`, `valid_resigning_under_a_rotated_host_key_does_not_add_support`, `stale_precommit_plan_cannot_replay_import_after_forget_barrier`; CLI `synthetic_signed_bundle_import_is_local_bounded_and_remains_proposed` | Implemented and archived; imports remain proposed and are subject to forget. |
+
+### Bounded query modes (`add-bounded-query-modes`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Expose bounded mode-specific Prolog queries with explicit completeness, cancellation/timeout semantics, and shared API/CLI/MCP contracts | Engine `mneme-prolog/src/lib.rs`, `process.rs`; app `crates/mneme-cli/src/prologcmd.rs` | `ground_test_distinguishes_true_false_and_incomplete_unknown`, `enumerate_and_collect_report_duplicate_and_capped_bindings_truthfully`, `cancellation_and_timeout_causes_survive_output_limit_observations`, `solution_lines_outside_the_grammar_are_refused`; real-engine tests use pinned Scryer | Implemented and archived; the reasoning profile remains optional and uncertified. |
+
+### Branching memory scenarios (`add-branching-memory-scenarios`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Run bounded isolated scenario trees with hidden-answer separation, branch-specific identities, cleanup and truthful verifier outcomes | `crates/mneme-eval/src/branching.rs`; `crates/mneme-eval/src/suites/branching.rs` | `branching_contract_fixture_runs_real_isolated_scenarios`, `branching_runner_refuses_invalid_tree_links_and_excess_bounds`, `branching_runner_refuses_empty_fixture_envelopes`; fixture `fixtures/evaluation/evaluation/branching.json` | Implemented and archived; results are synthetic scenario evidence, not production user outcomes. |
+
+### Draft custody (`fix-draft-custody`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Bind drafts to owning sessions and exact versions; recover by explicit choice; fence stale writes and include forgotten draft leaves in cleanup | `crates/mneme-desktop/src/model/drafts.rs`; shell `crates/mneme-desktop/src/main.rs`, `views.rs`; engine coordinator lock | `independent_drafts_are_discoverable_and_recoverable_by_explicit_choice`, `draft_review_late_controller_adoption_keeps_only_the_newest_owned_text`, `stale_editor_cannot_recreate_draft_bytes_after_the_forget_barrier`, `symlinked_session_directory_is_not_followed_or_reported_complete`; native two-window evidence in `docs/ui-evaluation.md` | Implemented and archived; UI observation does not substitute for application-wide completion gates. |
+
+### Typed MCP tools (`add-typed-mcp-tools`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Advertise strict typed read tools and lower them to the shared API command/result path; refuse unsupported fields and mutation envelopes | `crates/mneme-cli/src/agentcmd/typed.rs` | `typed_mcp_read_tools_are_advertised_and_match_all_transports`, `typed_mcp_mutations_preserve_exact_values_replay_conflict_and_forget`, `typed_mcp_invalid_versions_fields_and_tags_are_structured`, `typed_mcp_refuses_escaped_duplicate_envelopes_before_mutation`; contract and smoke in `docs/api-evaluation.md` | Implemented and archived; measured tests do not establish configured semantic-backend MCP parity. |
+
+### Hidden-answer evaluation (`evaluate-hidden-answer-models`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Separate visible inputs from private scoring, execute bounded source-only reader arms, and retain costs and citations without exposing oracle labels | `crates/mneme-eval/src/reader.rs`, `experiment/{schema.rs,extractor.rs,adapter.rs,runner.rs}` | `private_scoring_digest_changes_without_changing_visible_input_digest`, `source_only_model_runner_executes_bounded_calls_without_question_or_label_inputs`, `reader_worker_receives_visible_json_and_returns_an_exact_source_citation`, `fabricated_and_ambiguous_quotes_are_rejected_before_scoring`; retained experiment record in `docs/benchmarks.md#host-pinned-model-experiments-2026-11-14` | Implemented and archived. Real model results are limited to the recorded host-pinned runs; no general model-quality claim. |
+
+### Semantic retrieval (`add-semantic-retrieval`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Keep semantic retrieval opt-in, validate vector identity and dimensions, expose fallback/unavailable states, and preserve lexical default behavior | Engine `mneme-recall/src/semantic.rs`, `engine.rs`; API integration through `ApiService::with_semantic_backend` | `malformed_wrong_model_dimension_and_zero_vectors_fail_closed`, `supervised_timeout_cancellation_and_unavailability_stay_distinct`, `semantic_mode_is_opt_in_and_unavailable_fallback_is_attributed`, `semantic_mode_without_backend_refuses_when_fallback_is_disabled`; measured comparison in `docs/benchmarks.md#host-pinned-model-experiments-2026-11-14` | Implemented and archived; semantic equaled lexical on measured sets, so it remains opt-in. |
+
+### Bounded model extraction (`connect-bounded-model-extractor`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Bound worker input/output/time/calls, reserve attempts durably, validate host-selected handles and exact source spans, and recheck current state before commit | Engine `mneme-recall/src/inference.rs`, `mneme-consolidation/src/extractor.rs`, `runner.rs`, adapter `consolidate_workspace_with_model` | `output_limit_terminates_a_worker_without_returning_partial_json`, `timeout_kills_worker_and_next_worker_remains_usable`, `source_instruction_text_is_data_and_only_host_selected_entity_handles_are_visible`, `interrupted_model_reservation_is_durable_and_not_automatically_replayed`, `forgotten_premises_suppress_in_flight_outputs`; measured 28-call result in `docs/benchmarks.md#host-pinned-model-experiments-2026-11-14` | Implemented and archived; all 28 measured calls were malformed, so deterministic consolidation remains the default. |
+
+### Sustained workload scaling (`scale-retained-workloads`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Measure retained workloads with an executable identity and bound history during streaming rather than decoding an over-limit payload | `crates/mneme-eval/examples/sustained.rs`; engine `mneme-store/src/coordinator/mod.rs` | `history_bound_refuses_before_decoding_an_over_budget_payload`; frozen candidate decision and 66 invocations in archived `openspec/changes/archive/2026-11-14-scale-retained-workloads/design.md` | Implemented and archived; manifest-reuse was rejected after ZFS p95 +18.3% against 10%; issue #17 performance acceptance remains unmet and commit/snapshot cost still grows with retained state. |

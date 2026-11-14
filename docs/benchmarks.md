@@ -13,6 +13,80 @@ The first LongMemEval and LMEB tables retain the equal-weight `rrf-k60-v1`
 fusion measurements. Current weighted-fusion results and the independent
 SciFact transfer check are in [Weighted auxiliary fusion](#weighted-auxiliary-fusion).
 
+## Sustained workload
+
+The synthetic driver in `crates/mneme-eval/examples/sustained.rs` measures
+retained-workspace behavior, not retrieval quality. It accepts three operations
+(`seed`, `measure`, `mixed`) and the checked-in configuration
+`fixtures/evaluation/workloads/sustained.json`: 4,000 live records, 20 extra
+historical revisions, two 4,096-byte sources, one scope, 40 repetitions, and
+four mixed-workload cycles. With the pinned development toolchain, run each
+phase against its own workspace and report file:
+
+```bash
+cargo run --locked -p mneme-eval --example sustained -- seed \
+  fixtures/evaluation/workloads/sustained.json /tmp/mneme-seed /tmp/seed.json
+cargo run --locked -p mneme-eval --example sustained -- measure \
+  fixtures/evaluation/workloads/sustained.json /tmp/mneme-measure /tmp/measure.json
+cargo run --locked -p mneme-eval --example sustained -- mixed \
+  fixtures/evaluation/workloads/sustained.json /tmp/mneme-mixed /tmp/mixed.json
+```
+
+These commands reproduce the driver's phase interface, not the retained A/B
+experiment's exact alternating orchestration. That run's source-bound argv,
+binary hashes, runtime identity, per-invocation reports and all samples are in
+`/home/brittonr/.cache/mneme-bench/sustained/2026-11-14T00-20-20-722Z/manifest.json`.
+Its frozen rule, summary and decision are retained alongside it in
+`decision.json` and `primary-summary.json`.
+
+The mixed trace exercises source/episode/proposed-claim recording, acceptance,
+correction, checkpoints, recall, explanation, deterministic proposed
+consolidation, forgetting, and cleanup resume. The retained run completed all
+66 seed/measure/mixed process invocations successfully. The rejected candidate
+was a commit-only `CommitSnapshot`: it retained full-record digests checked
+against the transaction's ledger rows and decoded envelopes or valid cached
+facts, then reused unchanged envelopes and digests without changing canonical
+manifest encoding. Baseline profiling had measured prior-snapshot construction
+at 33.7–52.1 ms and manifest construction at 25.4–46.6 ms for 4,000 records;
+those instrumented diagnostics are distinct from the uninstrumented A/B.
+
+Before candidate execution, the rule required each storage medium to improve
+pooled warm-private single-record commit median by at least 10% and regress p95
+by no more than 10%, over three alternating baseline/candidate pairs with all
+samples retained. Each arm/medium had 120 commit samples. The tested
+commit-only manifest-reuse candidate improved medians on both media, but the
+frozen decision was **reject** because the ZFS p95 limit failed:
+
+| Medium | Baseline median / p95 (ms) | Candidate median / p95 (ms) | Median improvement | p95 change | Rule |
+| --- | ---: | ---: | ---: | ---: | --- |
+| tmpfs | 113.017 / 139.141 | 88.182 / 104.549 | 21.97% | -24.86% | pass |
+| ZFS | 129.086 / 152.351 | 111.505 / 180.195 | 13.62% | +18.28% | fail |
+
+This is a rejection of the measured candidate, not an adopted optimization; the
+candidate was removed and no manifest-reuse implementation is claimed. The
+recorded host load was observed but not controlled, so the measurements do not
+establish that the code alone caused the ZFS tail regression.
+
+The history materializer is independently bounded by
+`MAX_HISTORY_REVISIONS = 1_000_000` in the engine's
+`crates/mneme-store/src/coordinator/mod.rs`. It refuses an over-budget history
+before decoding the next envelope, rather than returning a partial history
+map. Engine regression
+`history_bound_refuses_before_decoding_an_over_budget_payload` verifies both
+the exact-boundary result and pre-decode refusal using a deliberately missing
+over-budget blob. This bound is not a performance claim.
+
+The driver reports executable and lockfile identities, timings, success/outcome,
+ledger/WAL sizes and process peak RSS. Its explicitly unmeasured counters are
+allocator calls/bytes, cold kernel-cache state, per-phase bytes read/hashed,
+and SQLite VM steps/cache hits; the A/B manifest likewise notes these
+instrumentation gaps. The kernel block cache was not dropped, host CPU/memory
+load was not controlled, and recorded WAL/ledger sizes are final sizes rather
+than peak traffic. The optimization's performance acceptance for issue #17
+therefore remains **unmet**; the rejected candidate and this measurement do not
+close that issue. The frozen design and acceptance context are in
+[`scale-retained-workloads`](../openspec/changes/archive/2026-11-14-scale-retained-workloads/design.md).
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
@@ -317,6 +391,90 @@ repository and is not redistributed. The official BEIR archive has MD5
 
 See [primary research](references.md#retrieval-fusion-and-images-reviewed-2026-11-13)
 for the rank-fusion and image-model evidence guiding these choices.
+
+## Host-pinned model experiments (2026-11-14)
+
+These runs execute the hidden-answer reader (#14), the opt-in semantic arm
+(#15) and the bounded model extractor and consolidation comparison (#16) on the
+synthetic development fixture (`evaluation/reader-experiment.json`: 5
+questions, 4 sources) and held-out fixture
+(`evaluation/reader-experiment-held-out.json`: 4 questions, 3 sources). Each
+split has one unscored question, so 4 and 3 questions are scored.
+
+Configuration was frozen before either split ran, with no prompt or
+hyperparameter search: llama.cpp `cd959ba` (runtime SHA-256 `ea37d0f4…`),
+CPU only, 4 threads, no prompt cache. The reader and extractor model is Ornith
+1.0 9B Q8_0 (revision `3296bc7a`, artifact `sha256:d0e4bebaa8b3…`); the
+embedding model is nomic-embed-text v1.5 f16 (revision `0188c9bf`, artifact
+`sha256:f7af6f66802f…`). The binary SHA-256 is `2a188eec…`. The run directory
+`~/.cache/mneme-bench/issue-models-20261113/runs-2026-11-14T04-14-12-529Z`
+retains the binary, both source trees, model configs, runtime argv, all six
+content-free reports and `summary.json`. The host was also compiling other work,
+so wall times are recorded costs, not performance claims.
+
+### Reader arms
+
+| Split | Arm | Correct / scored | Shown context bytes | Serialized context bytes | Reader wall time (s) | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| development | no memory | 1/4 | 0 | 10 | 56.7 | 1,075 |
+| development | lexical | 2/4 | 934 | 3,726 | 127.1 | 2,354 |
+| development | lexical + trigram | 2/4 | 934 | 3,726 | 129.3 | 2,354 |
+| development | lexical + semantic | 2/4 | 934 | 3,726 | 140.5 | 2,359 |
+| development | oracle evidence | 3/4 | | | | |
+| held-out | no memory | 1/3 | 0 | 8 | 40.3 | 861 |
+| held-out | lexical | 2/3 | 287 | 1,824 | 76.0 | 1,569 |
+| held-out | lexical + trigram | 2/3 | 287 | 1,824 | 73.0 | 1,569 |
+| held-out | lexical + semantic | 2/3 | 287 | 1,824 | 79.6 | 1,569 |
+| held-out | oracle evidence | 2/3 | | | | |
+
+Every arm completed, and no citation failed exact resolution. On the
+development split, each memory arm produced two cited wrong answers (counted as
+unsupported); on held-out, none. The no-memory correct answer on each split is
+the correctly abstained unknown question.
+
+Semantic retrieval returned the same reader context and outcomes as lexical on
+both splits. Embedding cost was 5 document builds (534.8 ms, 550 tokens) and 5
+queries (108.0 ms, 52 tokens) on development, and 4 builds (549.9 ms, 272
+tokens) and 4 queries (82.6 ms, 41 tokens) on held-out. The cache never hit,
+because each question uses a fresh workspace.
+
+**Decision (#15): stop; semantic stays opt-in and lexical stays the default.**
+Semantic showed no benefit at extra cost. These fixtures are too small to
+separate the retrieval arms, so this is an inconclusive no-benefit result, not
+evidence that semantic retrieval cannot help.
+
+### Source-only extraction and consolidation
+
+All 28 supervised extractor calls returned `malformed`: 18 on development (8,802
+tokens, 676.3 s) and 10 on held-out (4,858 tokens, 347.8 s). No proposal was
+parsed, and the extractor reports withhold value-extraction metrics.
+
+A separate diagnostic request on the first development source (retained beside
+the reports) shows why. The model wrapped its object in a Markdown ```` ```json ````
+fence even though `response_format` is `json_object`, wrote an empty
+`uncertainty`, and gave an inclusive span end past the 49-byte source.
+
+| Split | Arm | Status | Correct / scored | Known correct | Unknown correct | Pending proposals | Extractor tokens | Model time (s) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| development | source-only lexical | complete | 2/4 | 1/3 | 1/1 | 0 | | |
+| development | deterministic | complete | 2/4 | 1/3 | 1/1 | 18 | | |
+| development | model | failed (`consolidation-failed`) | | | | 0 | 3,060 | 241.3 |
+| held-out | source-only lexical | complete | 2/3 | 1/2 | 1/1 | 0 | | |
+| held-out | deterministic | complete | 2/3 | 1/2 | 1/1 | 10 | | |
+| held-out | model | failed (`consolidation-failed`) | | | | 0 | 2,539 | 220.2 |
+
+Deterministic proposals stayed pending: hypothesis stance, unknown valid time,
+no acceptance. Visible source digests were identical before and after
+consolidation in every arm. Each model job stopped at its first malformed
+attempt (one call per question), committed nothing and retained its measured
+usage and elapsed time.
+
+**Decision (#16): stop; deterministic consolidation stays the default.** The
+frozen extractor configuration produced no schema-valid output. Requalifying it
+needs constrained structured decoding or an adapter change chosen on
+development data, followed by a fresh held-out run. Deterministic consolidation
+did not change downstream answers relative to source-only recall on these
+fixtures.
 
 ## Measurement limits
 

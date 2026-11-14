@@ -2,9 +2,11 @@
 
 The complete recurring prompt is
 [prompts/implement-mneme.md](../prompts/implement-mneme.md). It drove the
-OpenSpec capabilities through real Rust implementation, behavior checks, and
-archival. All twenty-six changes are archived. The same loop verifies the
-application and its exact pinned engine dependency.
+admitted OpenSpec capabilities through real Rust implementation, behavior
+checks, and archival. The current baseline records twenty-six archived changes;
+new selected changes are separately registered and must not be inferred from
+historical completion. The same loop verifies the application and its exact
+pinned engine dependency.
 
 ## Start
 
@@ -152,6 +154,77 @@ only when they pass; it rejects a specification-only state rather than
 announcing false completion. The last recorded run covers the committed source
 in [implementation-state.json](implementation-state.json), and a source change
 invalidates it.
+
+## Versioned work and candidate-local observations
+
+The Rust CLI adapter exposes three read/run interfaces after they appear in
+`mneme implementation --help`:
+
+```sh
+mneme implementation project --root .
+mneme implementation profile --root . slice
+mneme implementation profile --root . full-product
+```
+
+`project` emits `mneme.openspec-work-projection` v2. It binds the current plan,
+the shared `scripts/required-capabilities.mjs` inventory, active and archived
+OpenSpec package sources, task lines, requirement/scenario identities, slice
+maps, prerequisite work versions, and profile digests. Archived capabilities
+remain historical baseline; checked task boxes, progress files, and premature
+archives never create accepted work. Missing/ambiguous sources and dependency
+cycles fail closed. The projection's Kiln handoff remains blocked because
+Kiln's admitted `WorkSourceKind` has no OpenSpec source. The exact field-by-field
+comparison with Kiln's current `ImplementationWork`, `CandidateVerification`,
+`CiFact`, and `CiCheck` contracts—including their limits and fields Mneme
+deliberately does not synthesize—is in the active
+[projection design](../openspec/changes/archive/2026-11-14-project-versioned-openspec-work/design.md#handoff-and-limits).
+
+`profile` emits the exact admitted gate commands and source pins for `bootstrap`,
+`slice`, or `full-product`. The full-product profile retains all ten current
+gates, including the separate `node scripts/verify-core-dependency.mjs proofs`
+kernel-proof job. On a host other than x86_64-linux, proof execution is reported
+as unavailable, never as passed.
+
+The local runner executes the profile's fixed build/test commands on the
+invoking host with the invoking user's privileges; it is not a sandbox. Run it
+only on a candidate you trust. Invocation requires an externally pinned source
+inventory, profile, projection, selected slice ID, and work version. It does
+not manufacture the host capture. Use `mneme implementation verify --help` and
+`mneme implementation check --help` for the complete argument syntax. The
+verification command requires:
+
+- `--candidate-root`, `--candidate-inventory`, and
+  `--candidate-inventory-sha256` for the externally captured candidate and its
+  exact inventory bytes;
+- `--profile-file` and `--profile-sha256` for one emitted profile;
+- `--work-projection`, `--work-projection-sha256`, `--slice-id`, and
+  `--work-version` for the exact current projected slice;
+- `--artifact-dir` and `--report`, both outside the candidate source tree;
+- optional `--cancel-file`, a path outside the candidate and artifact trees.
+
+The profile, projection, and inventory digest arguments are SHA-256 of the
+exact corresponding file bytes; slice ID and work version come from the
+projection output. No sample candidate path or inventory is supplied because
+the Lattice capture owner has not provided that interface.
+
+The cancellation marker is optional. Creating it during a run requests
+cancellation; the runner kills and waits for the current process group, records
+a non-passing `cancelled` disposition, and does not start the next gate. Timeouts
+and combined stdout/stderr overflow are likewise bounded and non-passing.
+Successful commands retain separate logs, exact argv, exit/signal/timing data,
+and source/profile/work identities. `mneme implementation check` rehashes the
+report and logs and rechecks current candidate, projection, profile, and
+environment bindings.
+
+These are **local observations only**. The inventory's `captureReference` is a
+caller-supplied reference that Mneme does not verify as a Lattice host capture;
+all reports set `accepted=false` and contain no trusted receipt. Kiln #46 still
+needs an independent profile executor/result mapper, and Lattice still needs
+the host-owned capture and moved-target revalidation path. Until those owners
+admit those integrations, a local `passed` result does not mean Kiln acceptance,
+integration qualification, native UI evidence, or installed-application
+verification. Do not create an inventory by hand and describe it as a trusted
+capture.
 
 ## Primary OMP references
 

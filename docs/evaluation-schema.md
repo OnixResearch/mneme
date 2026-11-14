@@ -254,7 +254,7 @@ run does not), `reading-failure` (both fail) or `unscored`.
 
 ### Reader identity
 
-The reader is `mneme_eval::reader`: identity `mneme-exact-pattern-reader`,
+The reader is `mneme_eval::reader`: identity `mneme-known-pattern-contract`,
 revision `1`, temperature `0`, and an instructions digest computed from its
 documented rules. It receives one question and the retrieved candidates with
 their attribution — never a label, value or citation — and applies three rules
@@ -280,6 +280,130 @@ is reported over answerable known questions — known labels that declare at lea
 one evidence span — and is a property of the reader and the labels, not of the
 retrieval mode.
 
+## Model reader and source-only extractor experiments
+
+`mneme.reader-experiment` version `1` separates the public `visible` dataset from
+evaluator-only `private` expectations. The fixture's visible data contains one
+authorized scope, named entities, authored sources, and natural-language questions
+with recorded-time and valid-time cuts. The reader sees only a question and its
+actual context; the source-only extractor sees one source and host-resolved entity
+handles, never a question. Private expectations contain claim identities,
+known/unknown/unscored labels, expected evidence, and deliberately withheld future
+or cross-scope sources. Both the report's `taskInputDigest` and
+`authorizedCorpusDigest` exclude labels and withheld sources; each report also
+binds the exact fixture bytes with `fixtureFileDigest` and the evaluator-only
+expectations with `scoringKeyDigest`. These digests are report identities, never
+model inputs. Each executed model call additionally records SHA-256 of its exact
+serialized input bytes.
+
+`mneme_eval::reader::experiment::runner::run` runs one configured model
+reader under the same OpenAI-compatible chat-completions contract for no-memory,
+lexical-memory, lexical-plus-trigram, semantic-memory (only when explicitly
+configured), and the oracle replay. The fixed reader settings are
+`temperature=0`, `top_p=1`, `seed=42`, `max_tokens=256`, and JSON-object response
+format. The runner exposes `settings_digest()` alongside the prompt and
+output-schema digests so the operator must pin all three. It sends the model only
+the question and the arm's actual
+context. The no-memory arm receives an empty context. The oracle uses the same
+reader and wire contract, but supplies exact authored evidence spans instead of
+retrieved excerpts; expected values and labels are joined only after model output
+has been parsed. Input/output byte caps and a monotonic per-call deadline are
+explicit for every arm (the default output cap is 16 KiB and reader deadline is
+60 seconds); a CPU pilot may explicitly choose 120 seconds without changing the
+ordinary recall default of 500 ms.
+
+Reader output is accepted only from one chat-completion choice with a complete
+`stop` result (when a finish reason is present), then parsed against the strict
+answer/citation schema. A citation must identify a supplied context item and quote
+an unambiguous exact byte substring of its source span; up to 64 distinct
+citations may refer to one context item. Unknown answers require a present
+`answer: null` and no citations. A known answer is scored only when its value and
+authored evidence match; wrong answers and citations that resolve to context but
+do not support the label are counted as unsupported. Citations that fail exact
+context resolution make the invocation malformed instead of entering scoring.
+Abstentions and unscored questions are excluded from invalid-citation and
+unsupported-answer counts. A complete bounded recall response may omit top-k
+candidates or return a quote window shortened to its byte limit: exact returned
+source excerpts remain usable, while each question records the omitted-candidate
+plus clipped-window count and truncation state. Only a
+non-complete recall/mode result or an unusable exact source attribution makes
+that retrieval question incomplete. If no arm completes, the comparison still
+contains the intended condition with explicit per-arm missing reasons and no
+fabricated scores. The report separates the byte length of text actually shown
+(`contextTextBytes`) from the exact serialized context-array length
+(`contextSerializedBytes`), excluding index-only path hints. It retains every
+fused index version and fusion-policy
+identity in the arm report and complete-arm manifest; failed semantic legs retain
+their configuration, invocation counts, input digests, elapsed time, and
+available usage. Timeout, cancellation, unavailable worker, oversized output,
+malformed completion, or invalid citations produce incomplete arms without
+baseline metrics. The report retains content-free input/output digests, bounds,
+elapsed time, token telemetry when supplied, model/configuration identities, and
+revision/generation receipts; it never stores raw model input, output,
+credentials, or worker arguments.
+
+`mneme_eval::reader::experiment::extractor::run` is an independent source-only model experiment using
+the production `mneme_consolidation::model_extractor::ModelExtractor` and the
+same bounded inference seam. Each request contains one exact time-eligible source
+revision and host-resolved entity handles, never the task question, private label,
+expected value, future source, or cross-scope source. The evaluator scores parsed
+proposals only after invocation against the matching visible subject, the private
+evidence event/span, valid time, exact source bytes, and affirmative stance. A
+proposal from another or superseded source is not treated as a contradiction.
+Because the extractor never receives private predicate names, predicate-name
+guessing is not scored: `valueExtractionCoveredClaims` measures value-extraction
+coverage only, and `semanticSupportStatus` remains `pending`. Unsupported
+affirmative proposals for unknown labels are reported separately. A malformed
+citation or incomplete supervised invocation cannot yield a complete quality
+metric. The report binds fixture-file and scoring-key digests without exposing
+their contents. Model extraction has its own report, manifest, model identity,
+limits, and source-call receipts; an operator-supplied worker's license remains
+`unresolved` unless independently established. It does not reuse the known-pattern
+contract reader or authored-ingestion success counts.
+
+`mneme_eval::reader::experiment::consolidation::run` compares three production workspace conditions:
+raw source history with lexical recall, deterministic consolidation, and an
+optional configured model extractor. Each question gets an isolated workspace
+built from the same visible time-cut sources and visible entity roster. The
+reader identity, lexical recall limits, context/input/output bounds, wall-time
+limit, and review policy are shared across arms. A missing model configuration
+is an explicit unavailable arm, never a deterministic fallback attributed to a
+model. Consolidation proposals remain pending; the runner does not call an
+acceptance operation or construct records from private labels.
+
+The report binds the fixture bytes/manifest, visible task and corpus, private
+scoring-key digest, arm configuration, job/idempotency/policy identities, source
+preservation, committed proposal/evidence revisions, lifecycle counts, skipped
+input reason digests, and per-call input/output digests, limits, elapsed time,
+and available usage. Declared consolidation work, total operation wall time, and
+model-worker elapsed time are separate; unavailable costs remain absent rather
+than being reported as measured zero. Reader observations retain actual shown
+context bytes separately from serialized context and full reader-input bytes.
+Failure diagnostics are represented by stable codes and digests, not raw worker
+or source text.
+
+Only complete arms receive aggregate answer metrics. For the consolidation
+comparison, arm `complete` means every bounded job outcome and reader
+observation was measured, not that ranked recall established an exhaustive
+source extent. A job may therefore retain status `partial` with no skipped
+inputs while its arm remains complete; skipped inputs, failed jobs, and
+incomplete reader observations still block the arm metrics. Known answers are
+scored against the private key after the reader call; unknown questions require
+an explicit unknown answer, while unscored questions do not enter correctness,
+citation, abstention, or uncertainty metrics. Per-question time-cut results
+make correction handling auditable. Disputed/superseded lifecycle counts and
+uncertainty annotations preserve conflict/uncertainty outcomes without treating
+citation validity as semantic acceptance. These are measured fixture outcomes,
+not a general quality claim. The host-pinned development and held-out runs are
+recorded in [Host-pinned model experiments](benchmarks.md#host-pinned-model-experiments-2026-11-14).
+
+The established known-pattern reader and authored-ingestion history suites remain
+their existing deterministic contracts. Model reports use `runKind:
+model-experiment`, while fixture-authored histories retain the separate
+`authored-ingestion` identity. `development` and `held-out` fixtures stay separate
+in every report and manifest; a missing semantic backend is reported as an
+unavailable arm/baseline, not as a retrieval pass or a model result.
+
 ## Task continuation cases
 
 `evaluation/continuation` scores checkpoints and simulated interruptions without
@@ -296,6 +420,45 @@ Task success is granted only when the postcondition was checked and the
 simulated environment contains the expected value. A plan, self-reported
 observation, or unverified attempt is never sufficient; a failed independent
 postcondition overrides a claimed success and names the failing path.
+
+## Branching memory scenarios
+
+`evaluation/branching` uses the existing `mneme.fixture-file` envelope and a
+versioned scenario value with a nonzero seed, fixed logical clock, scope,
+bounded rooted branches, worker-visible observations, initial world, and a
+separate hidden oracle. The public runner
+`mneme_eval::branching::run_file(fixtures_root, fixture_path)` validates the
+whole fixture before executing it and returns a serializable
+`mneme.branching-report` version `1`; the ordinary suite runner uses the same
+implementation. The report is classified as `contract-fixture`.
+
+Each branch replays only its declared ancestor chain in a fresh repository and
+workspace. Failure, panic, cancellation, and timeout have distinct outcomes;
+replay checks compare semantic results while requiring fresh run and record
+identities. The report keeps the worker's visible observations separate from
+the hidden expected values and exposes observed API values, retention/source
+states, support-root counts, filesystem checks, local verifier output, and
+resume invariants.
+
+`fixed-transcript` cases exercise production correction and support revisions,
+pruning, forgetting, restarts, old-revision API reads, scope-denied access, and
+failure/isolation boundaries from authored observations. The
+`closed-loop` coding case compiles and runs a bounded local Rust candidate: the
+initial implementation is red, a repair is green, and changed candidate or
+requirement bytes are checked again rather than inheriting stale verifier
+evidence. The draft custody case uses the production session/version inventory
+and explicit recovery APIs. It injects an artifact after retention planning,
+requires independent file enumeration to detect the incomplete cleanup, then
+resumes cleanup and checks the physical draft tree again. Independent
+enumeration includes each session's empty `.owner.lock` file as a managed
+inventory leaf, while the draft reader treats that lock as metadata rather
+than a candidate.
+
+These are behavioral contract fixtures, not model-performance or external
+benchmark results. A completed scripted trajectory does not show that a model
+learned a better policy. Existing `evaluation/continuation` cases remain a
+separate read-only checkpoint projection with their own independent
+postcondition checks; the branching suite does not replace them.
 
 ## Baseline, ablation, and external-adapter contracts
 

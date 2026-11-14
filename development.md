@@ -6,7 +6,8 @@ eleven headless backend libraries from private
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core). The engine
 owns storage, memory, recall, documents, the transport-neutral agent API and
 the verified kernel; this repository owns UI, CLI/MCP transport and application
-acceptance. All twenty-six planned changes are implemented and archived; the
+acceptance. All thirty-seven changes in the admitted plan (twenty-six product
+and eleven tooling capabilities) are implemented and archived; the
 [implementation prompt](prompts/implement-mneme.md) records the project rules.
 
 ## Enter the shell

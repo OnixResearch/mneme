@@ -1,0 +1,13 @@
+## Profiles and source identities
+
+The profiles are versioned and bind the admitted gate definitions, exact engine revision, Rust toolchain, lockfiles, Rats revision/NAR hash, and Iced revision. Commands are extracted from the current local controller and checked against the reviewed ten-gate catalog; the full-product profile preserves every gate, including `node scripts/verify-core-dependency.mjs proofs`. The bootstrap profile is explicitly smaller and is not final-product evidence. The proof job is reported as unavailable rather than passed on hosts other than x86_64-linux.
+
+Every verification binds a candidate commit/tree and complete bounded source inventory, exact projection bytes, selected slice/work version, task line, mapping, requirement/scenario source digests, profile file and profile digest. The candidate must be a clean Git tree with the pinned base as an ancestor; the inventory path set must match tracked source (apart from the existing local-state exclusions). Source, profile, inventory, or projection drift prevents a passing observation.
+
+Each admitted command runs from the candidate root with explicit external Cargo target and temporary directories. Stdout/stderr are concurrently drained under a combined byte limit. The runner uses a monotonic deadline, an optional operator-created cancellation marker, and a dedicated process group; timeout, cancellation, or output overflow kills and waits for the process before another gate can start. A gate's nonzero exit, including 101, remains a failure. Logs and reports are written once under an external artifact directory and are rehashed by `check`.
+
+## Local observation is not acceptance
+
+The input candidate inventory is caller-pinned. Mneme verifies its current content claims but cannot prove that Lattice captured it or that the capture is immutable. The observation labels `captureReference` as unverified, sets `accepted` false, and emits no acceptance receipt. The projection handoff remains blocked because Kiln has no OpenSpec `WorkSourceKind`; repository-local checkboxes and clean gates never fill the Kiln `CiFact`/acceptance boundary.
+
+Kiln #46 currently supplies an envelope schema but no profile executor/result mapper. Lattice has no implementation-attempt workflow or host-owned capture path. Until those owners admit and implement the capture, executor, and moved-target revalidation contracts, local `passed` means only that the selected local gate commands completed successfully for the pinned local inputs. It does not qualify an integration target, a native UI runtime, an installed application, or an authoritative candidate acceptance.

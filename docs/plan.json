@@ -3,6 +3,135 @@
   "state": "complete",
   "changes": [
     {
+      "id": "project-versioned-openspec-work",
+      "capability": "versioned-work-projection",
+      "kind": "tooling",
+      "phase": 12,
+      "dependencies": [
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-project-versioned-openspec-work"
+    },
+    {
+      "id": "verify-candidate-work-slices",
+      "capability": "candidate-slice-local-verification",
+      "kind": "tooling",
+      "phase": 12,
+      "dependencies": [
+        "project-versioned-openspec-work"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-verify-candidate-work-slices"
+    },
+    {
+      "id": "add-authenticated-import",
+      "capability": "authenticated-import",
+      "phase": 12,
+      "dependencies": [
+        "add-evidence-memory",
+        "add-retention-and-retraction",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-authenticated-import"
+    },
+    {
+      "id": "add-bounded-query-modes",
+      "capability": "bounded-query-modes",
+      "phase": 12,
+      "dependencies": [
+        "add-prolog-reasoning",
+        "add-agent-memory-api",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-bounded-query-modes"
+    },
+    {
+      "id": "add-branching-memory-scenarios",
+      "capability": "branching-memory-scenarios",
+      "phase": 12,
+      "dependencies": [
+        "add-memory-evaluation",
+        "fix-draft-custody"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-branching-memory-scenarios"
+    },
+    {
+      "id": "fix-draft-custody",
+      "capability": "draft-custody",
+      "phase": 12,
+      "dependencies": [
+        "add-workspace-ui",
+        "add-retention-and-retraction",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-fix-draft-custody"
+    },
+    {
+      "id": "add-typed-mcp-tools",
+      "capability": "typed-mcp-tools",
+      "phase": 12,
+      "dependencies": [
+        "add-agent-memory-api",
+        "add-image-attachments",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-typed-mcp-tools"
+    },
+    {
+      "id": "evaluate-hidden-answer-models",
+      "capability": "hidden-answer-evaluation",
+      "kind": "tooling",
+      "phase": 12,
+      "dependencies": [
+        "add-memory-evaluation",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-evaluate-hidden-answer-models"
+    },
+    {
+      "id": "add-semantic-retrieval",
+      "capability": "semantic-retrieval",
+      "phase": 12,
+      "dependencies": [
+        "add-hybrid-recall",
+        "add-weighted-rank-fusion",
+        "evaluate-hidden-answer-models"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-semantic-retrieval"
+    },
+    {
+      "id": "connect-bounded-model-extractor",
+      "capability": "bounded-model-extraction",
+      "phase": 12,
+      "dependencies": [
+        "add-memory-consolidation",
+        "evaluate-hidden-answer-models"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-connect-bounded-model-extractor"
+    },
+    {
+      "id": "scale-retained-workloads",
+      "capability": "sustained-workload-scaling",
+      "kind": "tooling",
+      "phase": 12,
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-memory-evaluation",
+        "extract-headless-engine"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-scale-retained-workloads"
+    },
+    {
       "id": "add-preserves-record-model",
       "capability": "typed-records",
       "phase": 0,

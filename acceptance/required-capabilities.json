@@ -2,6 +2,47 @@
   "format": "mneme.required-capabilities",
   "version": 1,
   "capabilities": [
+    {"capability": "typed-mcp-tools", "change": "add-typed-mcp-tools", "suites": ["api/typed-tools"],
+     "cases": {"api/typed-tools": ["typed-recall-shares-api-result", "typed-future-contract-refused-before-fields"]}},
+    {"capability": "draft-custody", "change": "fix-draft-custody", "suites": ["ui/draft-custody"],
+     "cases": {"ui/draft-custody": ["independent-session-recovery-and-discard", "forget-fences-stale-draft-writes"]}},
+    {"capability": "bounded-query-modes", "change": "add-bounded-query-modes", "suites": ["prolog/modes"],
+     "cases": {"prolog/modes": ["ground-negative-requires-complete-input"]}},
+    {
+      "capability": "authenticated-import",
+      "change": "add-authenticated-import",
+      "suites": ["authenticated-import/transactions"],
+      "cases": {"authenticated-import/transactions": [
+        "trusted-import-remains-proposed-and-idempotent",
+        "invalid-signature-and-policy-no-mutation",
+        "forget-and-stale-policy-replay-refused"
+      ]}
+    },
+    {
+      "capability": "branching-memory-scenarios",
+      "change": "add-branching-memory-scenarios",
+      "suites": ["evaluation/branching"],
+      "cases": {"evaluation/branching": [
+        "branching-memory-contract", "branching-coding-task", "branching-draft-custody"
+      ]}
+    },
+    {
+      "capability": "semantic-retrieval",
+      "change": "add-semantic-retrieval",
+      "suites": ["recall/semantic"],
+      "cases": {"recall/semantic": [
+        "semantic-unavailable-does-not-claim-model", "semantic-no-fallback-refuses",
+        "semantic-fallback-is-lexical-with-reachable-control"
+      ]}
+    },
+    {
+      "capability": "bounded-model-extraction",
+      "change": "connect-bounded-model-extractor",
+      "suites": ["consolidation/model-extraction"],
+      "cases": {"consolidation/model-extraction": [
+        "declared-model-without-runtime-is-unavailable", "zero-model-call-budget-refuses-before-dispatch"
+      ]}
+    },
     {
       "capability": "image-attachments",
       "change": "add-image-attachments",

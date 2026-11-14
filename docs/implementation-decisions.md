@@ -1,10 +1,10 @@
 # Implementation decisions
 
-Status: 2026-11-13. Every product capability and every tooling capability is
+Status: 2026-11-14. Every product capability and every tooling capability is
 implemented and archived; there is no active change. The decisions below hold
 for the current tree. This file records decisions and their rationale, not
 evidence that a capability is complete; open items are listed in
-[the coverage map](implementation-coverage.md#incomplete-capabilities) and the
+[the coverage map](implementation-coverage.md#open-items-and-limits) and the
 recurring [progress log](implementation-progress.md). Executable results live in
 [implementation-coverage.md](implementation-coverage.md).
 
@@ -745,3 +745,40 @@ lexical recall.
   and authenticity are supplied by the restoring application. Shared payloads,
   working files, inaccessible copies, and storage-media deletion remain explicit
   limitations rather than complete-erasure claims.
+
+## Issue-driven campaign decisions (2026-11-14)
+
+- **Semantic retrieval stops short of default activation.** The measured reader
+  comparison was identical to lexical retrieval on the development and held-out
+  sets; semantic retrieval remains optional and lexical recall remains default.
+  This is a measured stop decision, not a claim that semantic retrieval cannot
+  help on other data.
+- **Model extraction stops short of replacing deterministic consolidation.** All
+  28 measured extractor calls returned malformed output. The bounded adapter
+  remains available as an opt-in path; deterministic consolidation stays the
+  default. No model-quality claim follows from these calls.
+- **Consolidation status `partial` is a measured outcome.** It records a job
+  whose work completed only partially, rather than translating the status to
+  success or failure; callers retain that distinction in reports and UI.
+- **Reasoning data status is `complete` independently of transport status
+  `ok`.** A successful transport does not establish that the reasoning result
+  completely searched its domain; the completeness field remains authoritative.
+- **Worker timeout reason precedence is cancellation, timeout, then observed
+  output limits.** A later output-limit observation cannot mask an earlier
+  cancellation or deadline expiry.
+- **Authenticated re-signing of an already-imported item is idempotent.** A
+  valid signature under a rotated host key does not add support or create a
+  second imported assertion for the same external identity/revision.
+- **Forget erases imported records.** Imported records participate in the
+  existing forget barrier and cleanup rather than receiving an exemption from
+  retention policy.
+- **Purging drafts may leave empty canonical draft directories.** Empty
+  directories are not retained draft content and their presence does not turn
+  successful content cleanup into an incomplete purge.
+- **Model-call budgets are per job and per experiment, not one shared pool.**
+  Job reservations enforce the job-local limit; experiment comparisons apply
+  their own declared budget so one job cannot silently consume another's
+  allowance.
+- **For UI evaluation suites, fixture expectation equals case id.** This
+  preserves an unambiguous case-to-expectation mapping instead of an inferred or
+  separately named expected value.
