@@ -157,7 +157,15 @@
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.desktop-file-utils ];
             doCheck = false;
-            postInstall = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+            # Prolog reasoning is on by default: the CLI names the pinned,
+            # conformance-tested Scryer engine unless the caller already set
+            # MNEME_SCRYER_PROLOG. Another engine path selects that engine; an
+            # empty value disables reasoning with the CLI's explicit refusal.
+            postInstall = ''
+              wrapProgram $out/bin/mneme \
+                --set-default MNEME_SCRYER_PROLOG "${pkgs.scryer-prolog}/bin/scryer-prolog"
+            ''
+            + pkgs.lib.optionalString pkgs.stdenv.isLinux ''
               wrapProgram $out/bin/mneme-desktop \
                 --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath nativeUiLibraries}"
               # The launcher entry. Its basename and StartupWMClass match the
@@ -325,6 +333,30 @@
             grep -q -- "--workspace <DIR>" help.txt
             ${self.packages.${system}.default}/bin/mneme-desktop --version > version.txt
             grep -q "mneme-desktop" version.txt
+            touch "$out"
+          '';
+          # The installed CLI reasons with the packaged engine when the caller sets
+          # nothing, and an explicitly empty engine variable still disables it.
+          cli-reasoning = pkgs.runCommand "mneme-cli-reasoning-check" { nativeBuildInputs = [ pkgs.jq ]; } ''
+            export HOME="$TMPDIR/home"
+            mkdir -p "$HOME"
+            unset MNEME_SCRYER_PROLOG
+            mneme=${self.packages.${system}.default}/bin/mneme
+            "$mneme" workspace init workspace > /dev/null
+            cat > program.json <<'EOF'
+            {"format":"mneme.preserves-tagged-json","version":1,"value":{"t":"dictionary","entries":[{"t":"entry","key":{"t":"symbol","v":"rules"},"value":{"t":"sequence","items":[]}}]}}
+            EOF
+            query=(memory prove workspace --scope user:default
+              --goal 'assertion("storage-engine", X, V)' --mode find-one --rules program.json)
+            "$mneme" "''${query[@]}" > reply.json
+            jq -e '.value.entries[] | select(.key.v == "status") | .value.v == "ok"' reply.json > /dev/null
+            jq -e '.value.entries[] | select(.key.v == "data") | .value.entries[]
+              | select(.key.v == "status") | .value.v == "complete"' reply.json > /dev/null
+            if env MNEME_SCRYER_PROLOG= "$mneme" "''${query[@]}" > disabled.json 2> disabled.txt; then
+              echo "an empty MNEME_SCRYER_PROLOG must disable reasoning" >&2
+              exit 1
+            fi
+            grep -q "MNEME_SCRYER_PROLOG must name the Prolog engine executable" disabled.txt
             touch "$out"
           '';
           # Formatting is cheap and needs no dependency closure.

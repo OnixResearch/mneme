@@ -155,8 +155,9 @@ nix flake check --no-write-lock-file
 `packages.default` and its alias `packages.desktop` build both binaries; the
 flake's `apps.default` and `apps.desktop` run `mneme-desktop`, `apps.cli` runs
 `mneme`, and `apps.octet` runs the pinned `cargo-octet`. The Nix checks are
-`documentation`, `loop-control`, `desktop-help`, `rust-format`, `rust-checks`,
-`octet` and `octet-all`. `rust-checks` runs locked Clippy and the full workspace
+`documentation`, `loop-control`, `desktop-help`, `cli-reasoning`, `rust-format`,
+`rust-checks`, `octet` and `octet-all`. `cli-reasoning` runs the packaged CLI's
+default Prolog engine and its explicit opt-out. `rust-checks` runs locked Clippy and the full workspace
 test suite inside the Nix build; `octet` runs the consumer deny profile and
 `octet-all` the full-catalog ratchet against `octet-baseline.json`. The kernel
 proof gate is not a Nix check: it is `just proofs`, and the completion controller
@@ -217,7 +218,8 @@ the alias `retention-audit`. `memory query` runs one bounded Datalog rule query,
 `memory consolidate` commits consolidation proposals as proposed assertions
 (nothing on that path accepts one), and `memory prove` runs one bounded Prolog
 query against the engine in `MNEME_SCRYER_PROLOG` and fails with an explicit
-message when that variable is unset. See the
+message when that variable is empty or unset. The packaged CLI and the
+development shell set it to the pinned Scryer 0.10.0 by default. See the
 [retention decisions](docs/implementation-decisions.md#memory-retention-decisions).
 `document import` validates the exact managed working-file bytes; use
 `document move`, `bind`, and `property` for localized mutations. Preview is a

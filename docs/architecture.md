@@ -296,11 +296,14 @@ first-proof explanations, runtime boundary and a reproduced gap in its
 recursive-value restriction. Every engine needs time/resource bounds and the
 same scope, completeness and provenance conformance checks.
 
-Prolog is optional and off by default. `mneme-prolog` reads a pinned, eligible
-snapshot and selected Datalog relations through an engine-neutral contract, and
-`mneme memory prove` runs one bounded query against the engine named by
-`MNEME_SCRYER_PROLOG`; without that variable the command fails with an explicit
-message. Requests run in a separate process with depth/work/time/output bounds,
+Prolog is optional: no other operation depends on it. The Nix package turns it
+on by default. `mneme-prolog` reads a pinned, eligible snapshot and selected
+Datalog relations through an engine-neutral contract, and `mneme memory prove`
+runs one bounded query against the engine named by `MNEME_SCRYER_PROLOG`, which
+the packaged CLI sets to the pinned Scryer 0.10.0 unless the caller already set
+it. With an empty or missing value the command fails with an explicit message.
+The agent API and MCP server do not configure an engine and report reasoning as
+unavailable. Requests run in a separate process with depth/work/time/output bounds,
 allowlisted predicates, no filesystem or network predicates, and cancellation.
 Results can be explanations or proposals and stay uncertified; effects require a
 separate validated command. The [Prolog evaluation](prolog-evaluation.md) records

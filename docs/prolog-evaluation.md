@@ -2,9 +2,13 @@
 
 Status: 2026-11-13. This records the engine-choice decision and what the
 implemented adapter does and does not provide. It is not a benchmark result.
-Prolog support is optional and off unless an engine is configured: the dev shell
-exports `MNEME_SCRYER_PROLOG` for the pinned Scryer 0.10.0, and `mneme memory
-prove` refuses to run without it instead of choosing a default engine.
+Prolog support is optional and, since 2026-11-14, on by default in the Nix
+package: the dev shell exports `MNEME_SCRYER_PROLOG` for the pinned Scryer
+0.10.0, and the packaged `mneme` wrapper sets it to that engine unless the
+caller already set it. An empty value turns reasoning off, and `mneme memory prove` refuses to run
+without an engine instead of guessing one. The default exists because this
+profile passed the conformance gates below; the `cli-reasoning` flake check
+runs the installed CLI without the variable and with it empty.
 
 ## Candidates
 
@@ -121,8 +125,9 @@ profile, and worker control. Querying does not alter canonical state or
 `--local VARIABLE` to use a declared variable in the goal while excluding it
 from readback. Duplicate or undeclared local names are refused. The command
 uses the same `ApiCommand::ReasonQuery` service operation as the typed API and
-MCP caller. The adapter remains disabled unless Scryer is configured; no mode
-falls back to another engine or an ordinary memory query.
+MCP caller. Only the CLI configures an engine: the packaged default supplies the
+pinned Scryer, while the agent API and MCP server report reasoning as
+unavailable. No mode falls back to another engine or an ordinary memory query.
 
 ## Allowlist and finite-term profile
 

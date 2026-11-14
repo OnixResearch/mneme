@@ -2839,6 +2839,32 @@ capture and revalidation criteria; #17 needs a candidate that meets the frozen
 performance rule; #3 and #4 wait for Lattice #6/#7 and Kiln #45/#46; #5 and #6
 wait for Noble #37; #18 waits for the Cairn #2 producer and Octet #30.
 
+## Prolog on by default: 2026-11-14
+
+At the user's request the Nix package turns bounded Prolog reasoning on by
+default. `packages.default` wraps `mneme` with
+`--set-default MNEME_SCRYER_PROLOG` naming the pinned, conformance-tested Scryer
+0.10.0, so the installed `mneme memory prove` runs without configuration. A
+caller-supplied path still selects another engine, and an empty value still
+produces the explicit refusal. No Rust source changed. The agent API and MCP
+server never configured an engine and still report `reasoning-enabled` false;
+exposing reasoning there would need an operator-owned profile and is not part
+of this change.
+
+The new `cli-reasoning` flake check runs the packaged CLI with the variable
+unset (a `find-one` query on a fresh workspace answers `ok` with data status
+`complete`) and with it empty (the explicit refusal). Before the wrapper, the
+same unset invocation of the installed package failed with
+`MNEME_SCRYER_PROLOG must name the Prolog engine executable`.
+
+The controller run
+`.mneme-loop/verification/2026-11-14T16-50-36-573Z-912f5d72/` passed all ten
+gates and recorded `complete` at `2026-11-14T16:54:48.723Z`, bound to source
+fingerprint
+`e0aae88ffb4c6e81f7c96bd4da5d7151ecf38aba21013d8890f580d9e9dcba5b`: 340 Rust
+tests, 243 acceptance cases, and nine application flake checks including
+`cli-reasoning`.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

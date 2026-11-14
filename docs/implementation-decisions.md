@@ -737,7 +737,11 @@ lexical recall.
 - The Prolog adapter is optional and uncertified: solutions carry no premise
   certificate, guarded negation and aggregation are disabled in the profile, and
   `mneme memory prove` fails with an explicit message when `MNEME_SCRYER_PROLOG`
-  is unset rather than falling back to another engine.
+  is empty or unset rather than falling back to another engine. On 2026-11-14,
+  at the user's request, the Nix package began setting that variable to the
+  pinned, conformance-tested Scryer 0.10.0 unless the caller sets it, so the
+  installed CLI reasons without configuration. An empty value still turns it
+  off. The agent API and MCP server still configure no engine.
 - The Nix application package contains both the CLI and the desktop shell. The
   shell needs a display server for the GUI; `--render-shell DIR` renders it
   headlessly for checks.

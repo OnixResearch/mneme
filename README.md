@@ -366,8 +366,8 @@ These commands implement typed-record transport/validation/content identity, the
 durable commit/read/recovery path, attributed evidence/belief explanation,
 scoped retention planning/cleanup and ledger export/restore, bounded Datalog
 queries, consolidation jobs that commit proposals, bounded Prolog queries
-against the engine named by `MNEME_SCRYER_PROLOG`, and source-first document
-import/binding/preview.
+against the engine named by `MNEME_SCRYER_PROLOG` (the packaged CLI defaults it
+to the pinned Scryer 0.10.0), and source-first document import/binding/preview.
 The desktop command opens the native notes shell: a vault sidebar with note
 creation and quick filter, a source editor with a rendered AsciiDoc-subset
 preview, `[[wiki-link]]` resolution with committed backlinks, and a context
@@ -377,9 +377,14 @@ proposal decisions, checkpoint/resume context, and cancellable recall. Without
 the shell headlessly, prints the region evidence and exits, which is how the
 shell is checked without a display server.
 
-The Prolog command requires a configured engine: without `MNEME_SCRYER_PROLOG`
-it fails with an explicit message instead of running, so Prolog support is
-optional and never silently absent. Its profile is positive, allowlisted and
+Prolog is on by default in the Nix package: its `mneme` wrapper sets
+`MNEME_SCRYER_PROLOG` to the pinned, conformance-tested Scryer 0.10.0 unless the
+caller already set it. Set the variable to another executable to select that
+engine, or to an empty value to turn reasoning off; without an engine the
+command fails with an explicit message instead of falling back. A Cargo build
+outside the development shell has no default engine. The agent API and MCP
+server do not configure an engine, so `reason.query` there reports reasoning as
+unavailable. The profile is positive, allowlisted and
 uncertified; [the Prolog evaluation](docs/prolog-evaluation.md) records what
 that means. Consolidation commits proposed assertions only; nothing on that
 path accepts one.
