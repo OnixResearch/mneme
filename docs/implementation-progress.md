@@ -3023,6 +3023,56 @@ x86_64-linux was checked.
 Next slice: folder vaults opened in place, external edits imported on refresh,
 and Obsidian vault import.
 
+## Folder vaults: 2026-11-14
+
+Archived `add-folder-vaults` (capability `folder-vaults`). `mneme-desktop
+--folder DIR` opens a folder of note files in place: the workspace lives in
+`DIR/.mneme` and the folder is the working tree.
+
+Engine (`OnixResearch/mneme-core` `df14bc41b8fe0a50c409367b23c6f49772281acb`,
+pushed): `mneme_store::payload::WorkingTree` records the layout in the
+workspace's `working-tree` file, every working-path operation resolves against
+it, a parent tree refuses paths through hidden directories or to hidden files,
+working-tree cleanup skips hidden directories, and
+`Workspace::create_for_folder` creates the hidden workspace. Engine gates:
+format, warnings-denied Clippy, 700 tests, doctests, strict Octet clean, and
+the full-catalog ratchet renewed to 1,500 identities with 0 new and 0 stale.
+
+App: the index records each committed source's digest;
+`mneme_notes::vault::scan::plan` sorts a walk into added, changed, missing and
+unreadable notes and refuses a partial index; the desktop walk reuses the
+digest of files whose size and modification time are unchanged;
+`Vault::sync_folder` resumes pending publications, skips paths whose newest
+publication is pending or failed, imports in batches of 500 with a per-file
+fallback, and remembers refused files until their bytes change. The shell
+syncs at open and on every third revalidation tick while idle, quietly, and
+shows the last report under the note count. Links resolve by file name when no
+title, path or path stem matches.
+
+Under Xvfb with a release build on an Obsidian-style folder (`.obsidian/`,
+notes without headings, a front matter title, a PNG): four notes were imported
+at open, titled by front matter or file name, with `.obsidian` and the PNG
+ignored; `[[Seed List]]` resolved to the note titled "Seeds to order" by file
+name and a callout rendered. A file edited and a file added by the shell while
+the window ran appeared within one sync, reported as "1 new from the folder ·
+1 updated from the folder", and a note created from the window was written to
+`harvest-log.md` in the folder.
+
+The controller run
+`.mneme-loop/verification/2026-11-14T23-30-59-085Z-5f42ebd7/` passed all ten
+gates and recorded `complete` at `2026-11-14T23:52:02.485Z`, bound to source
+fingerprint
+`327be355e9025ddb087c856d9c84b6af7db23b3934da01540c0910b2eb709134`: 402 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 270 cases passed (the new `ui/folder-vault` suite has five),
+the Nix package, and the application flake checks including both Octet
+profiles; the full-catalog baseline holds 1,889 identities with 0 new and 0
+stale. Only x86_64-linux was checked.
+
+Next slice: navigation and link maintenance — quick switcher, command palette,
+back and forward history, tabs, folder tree, tags, outline, rename that
+rewrites inbound links, embeds, heading links and delete through forget.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
