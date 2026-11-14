@@ -2966,6 +2966,63 @@ Octet profiles. Only x86_64-linux was checked.
 Next slice: Markdown as a first-class note format and folder vaults opened in
 place.
 
+## Markdown notes: 2026-11-14
+
+Archived `add-markdown-notes` (capability `markdown-notes`; `notes-vault` and
+`note-editing` modified). The note format follows the path: `.md` and
+`.markdown` are Markdown, everything else AsciiDoc, by the same rule in the
+engine (`mneme_doc::markdown::is_note_path`) and the app
+(`mneme_notes::Format::of_path`).
+
+Engine (`OnixResearch/mneme-core` `ea7e6726d55ad569d67b52948226f0222f1701f1`,
+pushed): `mneme_doc::markdown` reads front matter `title:` and `entity-id:`,
+falls back to the first `# ` heading outside fenced code, extracts Markdown
+paragraphs, patches only the front matter binding, and renders a restricted
+escaped preview; include resolution and anchor scanning are skipped for
+Markdown, the source is stored as `text/markdown`, and the processor version is
+`mneme-doc/0.3`. Engine gates: format, warnings-denied Clippy, 699 tests,
+doctests, strict Octet clean, and the full-catalog ratchet renewed to 1,498
+identities with 0 new and 0 stale.
+
+App: `linking::wiki_links(source, format)` and the index parse each note in its
+own format and offer `preferred_format`; `highlight::LineState::start(format)`
+highlights Markdown front matter, headings, lists, tasks, quotes, fences,
+rules, comments, links, images, tags and emphasis; `preview::parse_in` reads
+Markdown into the existing reading blocks (callouts become admonitions, image
+lines resolve pinned `mneme-image:` targets, and a box is shown only where the
+core toggle accepts the line). The sidebar picks the new note's format
+(default: the vault's majority), a rename cannot change a note's format, and an
+attached image is written in the note's syntax.
+
+Under Xvfb with a release build: a Markdown file imported through the CLI
+without a title was titled by its front matter; the editor showed
+`Source · Markdown` with highlighting; the preview rendered the hard break,
+nested checklist, ordered list, tip callout, quote, table, rule and fenced
+code with `[[not a link]]` intact; `[[Seed list]]` resolved and `[[Paris,
+France]]` stayed unresolved with its comma. A note created from the Markdown
+picker became `harvest-log.md` starting `# Harvest log`; typed text autosaved,
+its link resolved and the target showed it as a backlink; ticking the preview
+box committed `- [x] Mulch`.
+
+The pool reached the ZFS reserve during this slice. With the owner's approval
+the snapshots `zroot/home@zfs-auto-snap_daily-2026-11-09-00h00` and
+`daily-2026-11-10-00h00` were destroyed (about 89 GB), and unreferenced
+user-owned `/var/tmp` scratch older than three days was removed.
+
+The controller run
+`.mneme-loop/verification/2026-11-14T22-33-28-625Z-91b6c37f/` passed all ten
+gates and recorded `complete` at `2026-11-14T22:58:44.344Z`, bound to source
+fingerprint
+`7b2c2d65be53b5e1bf35c1071e1246ce35e7da662293ba3d5757f64ce6ccc16c`: 397 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 265 cases passed (the new `ui/markdown` suite has eight), the
+Nix package, and the application flake checks including both Octet profiles;
+the full-catalog baseline holds 1,862 identities with 0 new and 0 stale. Only
+x86_64-linux was checked.
+
+Next slice: folder vaults opened in place, external edits imported on refresh,
+and Obsidian vault import.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
