@@ -8,7 +8,7 @@
     # Private engine source is fetched during flake evaluation and content-pinned
     # by flake.lock. Cargo uses the same immutable Git revision.
     mnemeCore = {
-      url = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=9056ed23267c132d349f54a937ffefad6b327265";
+      url = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=3a6096609c598c7031e7035878fef4daa41b7ee9";
       flake = false;
     };
     crane.url = "github:ipetkov/crane";
@@ -345,6 +345,10 @@
                 nativeBuildInputs = [
                   rustToolchain
                   pkgs.pkg-config
+                  # Candidate-verification tests commit throwaway fixture repositories
+                  # and run the profile's real first gate, `npm run check`.
+                  pkgs.git
+                  pkgs.nodejs_22
                 ];
                 buildInputs = [
                   pkgs.openssl
