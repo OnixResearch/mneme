@@ -15,7 +15,7 @@ fn scope_with(class: &str, local: &str) -> Result<mneme_core::ScopeId, String> {
         .map_err(|error| format!("fixture scope {local:?} is invalid: {error}"))
 }
 
-fn scope() -> Result<mneme_core::ScopeId, String> {
+pub(super) fn scope() -> Result<mneme_core::ScopeId, String> {
     scope_with("project", "cedar")
 }
 
@@ -31,7 +31,9 @@ fn rev(byte: u8) -> mneme_core::RevisionId {
 const IMPORTED_SOURCE: &str =
     "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nExact source bytes.\n";
 
-fn decode<T: serde::de::DeserializeOwned>(case: &crate::cases::Case) -> Result<T, String> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(
+    case: &crate::cases::Case,
+) -> Result<T, String> {
     let value = case
         .value
         .as_ref()
@@ -1050,7 +1052,7 @@ struct NoteScopeExpectation {
     out_of_scope_title: String,
 }
 
-fn fresh_vault() -> Result<
+pub(super) fn fresh_vault() -> Result<
     (
         tempfile::TempDir,
         std::path::PathBuf,
@@ -1132,7 +1134,7 @@ fn note_creation(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
-fn save_note(
+pub(super) fn save_note(
     vault: &mneme_desktop::notes::Vault,
     document: mneme_core::RecordId,
     source: &str,
@@ -1904,7 +1906,7 @@ fn forget_source(
     Ok(())
 }
 
-fn load_and_run(
+pub(super) fn load_and_run(
     fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,

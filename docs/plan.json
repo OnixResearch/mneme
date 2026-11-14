@@ -443,6 +443,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-vault-index"
+    },
+    {
+      "id": "add-editor-essentials",
+      "capability": "note-editing",
+      "phase": 13,
+      "dependencies": [
+        "add-vault-index",
+        "add-asciidoc-documents",
+        "fix-draft-custody"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-editor-essentials"
     }
   ]
 }

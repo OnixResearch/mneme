@@ -2926,6 +2926,46 @@ Next slice: editor essentials (undo and redo, find and replace, AsciiDoc
 highlighting, `[[` link completion, autosave, tables and checklists in the
 preview).
 
+## Editor essentials: 2026-11-14
+
+`add-editor-essentials` is archived as
+`openspec/changes/archive/2026-11-14-add-editor-essentials` with the new
+`note-editing` baseline and the `notes-vault` preview requirement modified. The
+pure logic is `mneme_notes::editing` (undo history as value-returning state
+transitions, find and replace, the AsciiDoc line scanner, link completion,
+checklist toggles and the autosave policy); the catalog values moved into
+`mneme_notes::ports` to keep the core within its module file limit. The desktop
+`editing` module applies the results: Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, the
+Ctrl+F find and replace bar, a `Highlighter` over the core scanner, the `[[`
+completion list with Tab, Enter, Up, Down and Escape, and autosave that counts
+500 ms subscription ticks instead of reading the clock. The preview renders
+tables and checklist boxes that toggle their source line, and hides `//` line
+comments. Every change is persisted through the same draft path as typing, and
+every commit, including an autosave, is the ordinary save command.
+
+Under Xvfb with a release build the editor showed highlighted AsciiDoc, the
+completion list offering two notes with their paths, `[[Release Notes]]`
+inserted with Tab, the find bar reporting `1 of 1`, Ctrl+Z restoring the text
+before the completion, and the draft committed by autosave after the pause.
+
+Checks run for this slice: scoped rustfmt, warnings-denied Clippy, the core,
+desktop, evaluation and CLI tests, strict acceptance with 257 cases passed (the
+new `ui/editor` suite has seven), strict Octet clean, and the full-catalog Octet
+run with the renewed baseline of 1,799 accepted identities, 0 new and 0 stale,
+every new finding in an already accepted family.
+
+The controller run
+`.mneme-loop/verification/2026-11-14T21-06-05-231Z-21ee389d/` passed all ten
+gates and recorded `complete` at `2026-11-14T21:20:05.041Z`, bound to source
+fingerprint
+`a62aef3628468dd24340b547c43bf09f0e5fe3bb4169432bf8d0c3dcb76ebca4`: 387 Rust
+tests, the pinned engine's checks and kernel proofs, strict acceptance with 257
+cases passed, the Nix package, and the application flake checks including both
+Octet profiles. Only x86_64-linux was checked.
+
+Next slice: Markdown as a first-class note format and folder vaults opened in
+place.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

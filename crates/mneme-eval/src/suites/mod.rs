@@ -11,6 +11,7 @@ pub mod consolidation;
 pub mod continuation;
 pub mod datalog;
 pub mod documents;
+pub mod editor;
 pub mod evaluation;
 pub mod evidence;
 pub mod images;
@@ -98,6 +99,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/notes", ui::notes),
     ("ui/note-management", ui::note_management),
     ("ui/vault-index", ui::vault_index),
+    ("ui/editor", editor::essentials),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

@@ -1,0 +1,901 @@
+//! The source editor's shell: undo and redo, find and replace, `[[` link
+//! completion, checklist toggles, autosave and highlighting.
+//!
+//! Every decision is taken by `mneme_notes::editing`. This module reads the
+//! editor widget and the clock, applies the result to the widget, and persists
+//! the changed text through the same draft path as typing.
+
+use super::*;
+
+/// The find field, focused when the find bar opens.
+pub(super) const FOCUS_FIND: &str = "mneme.focus.find";
+
+/// Milliseconds between two autosave ticks.
+const AUTOSAVE_TICK_MILLIS: u64 = 500;
+
+/// How often the autosave timer asks whether to save.
+pub(super) const AUTOSAVE_TICK: std::time::Duration =
+    std::time::Duration::from_millis(AUTOSAVE_TICK_MILLIS);
+
+/// One editor command.
+#[derive(Debug, Clone)]
+pub(super) enum EditorMessage {
+    Undo,
+    Redo,
+    OpenFind,
+    CloseFind,
+    FindQuery(String),
+    ReplaceText(String),
+    ToggleCase,
+    FindNext,
+    FindPrevious,
+    ReplaceOne,
+    ReplaceAll,
+    CompletionUp,
+    CompletionDown,
+    AcceptCompletion,
+    PickCompletion(usize),
+    DismissCompletion,
+    ToggleTask(usize),
+    AutosaveTick,
+}
+
+/// Editor state kept beside the text widget.
+#[derive(Default)]
+pub(super) struct EditorState {
+    pub(super) undo: mneme_notes::editing::undo::Stack,
+    pub(super) find: Option<FindBar>,
+    pub(super) completion: Option<Completion>,
+    /// Autosave ticks since the user last changed the source; autosave
+    /// waits for a pause without reading the clock.
+    pub(super) idle_ticks: u64,
+    /// The edit sequence an automatic save was dispatched for.
+    pub(super) autosaved_sequence: Option<u64>,
+    pub(super) autosave_status: String,
+}
+
+/// The open find bar.
+pub(super) struct FindBar {
+    pub(super) query: String,
+    pub(super) replacement: String,
+    pub(super) case: mneme_notes::editing::find::Case,
+    pub(super) matches: mneme_notes::editing::find::Matches,
+    /// The match the editor selection shows.
+    pub(super) current: Option<usize>,
+    pub(super) message: String,
+}
+
+impl FindBar {
+    /// "3 of 12", "no matches" or the refusal.
+    pub(super) fn status(&self) -> String {
+        if !self.message.is_empty() {
+            return self.message.clone();
+        }
+        let total = self.matches.found.len();
+        let more = if self.matches.is_truncated { "+" } else { "" };
+        match self.current {
+            Some(index) => format!("{} of {total}{more}", index.saturating_add(1)),
+            None if total == 0 => "no matches".to_owned(),
+            None => format!("{total}{more} matches"),
+        }
+    }
+}
+
+/// An open `[[` completion and its candidates.
+pub(super) struct Completion {
+    pub(super) context: mneme_notes::editing::completion::Context,
+    pub(super) candidates: Vec<mneme_notes::editing::completion::Candidate>,
+    pub(super) selected: usize,
+}
+
+/// Apply one editor command.
+pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Message> {
+    match message {
+        EditorMessage::Undo => step_history(state, History::Undo),
+        EditorMessage::Redo => step_history(state, History::Redo),
+        EditorMessage::OpenFind => open_find(state),
+        EditorMessage::CloseFind => {
+            state.editing.find = None;
+            super::focus_source_editor(state)
+        }
+        EditorMessage::FindQuery(query) => {
+            if let Some(find) = state.editing.find.as_mut() {
+                find.query = query;
+            }
+            search(state, Direction::Here)
+        }
+        EditorMessage::ReplaceText(replacement) => {
+            if let Some(find) = state.editing.find.as_mut() {
+                find.replacement = replacement;
+            }
+            iced::Task::none()
+        }
+        EditorMessage::ToggleCase => {
+            if let Some(find) = state.editing.find.as_mut() {
+                find.case = match find.case {
+                    mneme_notes::editing::find::Case::Ignored => {
+                        mneme_notes::editing::find::Case::Matched
+                    }
+                    mneme_notes::editing::find::Case::Matched => {
+                        mneme_notes::editing::find::Case::Ignored
+                    }
+                };
+            }
+            search(state, Direction::Here)
+        }
+        EditorMessage::FindNext => search(state, Direction::Next),
+        EditorMessage::FindPrevious => search(state, Direction::Previous),
+        EditorMessage::ReplaceOne => replace_one(state),
+        EditorMessage::ReplaceAll => replace_all(state),
+        _ => update_completion(state, message),
+    }
+}
+
+/// Completion, checklist and autosave commands.
+fn update_completion(state: &mut State, message: EditorMessage) -> iced::Task<Message> {
+    match message {
+        EditorMessage::CompletionUp => move_completion(state, Direction::Previous),
+        EditorMessage::CompletionDown => move_completion(state, Direction::Next),
+        EditorMessage::AcceptCompletion => {
+            let selected = state
+                .editing
+                .completion
+                .as_ref()
+                .map_or(0, |completion| completion.selected);
+            accept_completion(state, selected)
+        }
+        EditorMessage::PickCompletion(index) => accept_completion(state, index),
+        EditorMessage::DismissCompletion => {
+            state.editing.completion = None;
+            iced::Task::none()
+        }
+        EditorMessage::ToggleTask(line) => toggle_task(state, line),
+        EditorMessage::AutosaveTick => autosave(state),
+        _ => iced::Task::none(),
+    }
+}
+
+/// Forget the previous note's history and editor overlays.
+fn reset(state: &mut State) {
+    state.editing.undo = mneme_notes::editing::undo::Stack::new();
+    state.editing.completion = None;
+    state.editing.idle_ticks = 0;
+    state.editing.autosaved_sequence = None;
+    state.editing.autosave_status.clear();
+    if let Some(find) = state.editing.find.as_mut() {
+        find.matches = mneme_notes::editing::find::Matches::none();
+        find.current = None;
+    }
+}
+
+/// Show a newly loaded note's source with a fresh history.
+pub(super) fn load_source(state: &mut State, source: &str) {
+    state.editor = iced::widget::text_editor::Content::with_text(source);
+    reset(state);
+}
+
+/// Perform one editor action, recording an edit in the undo history.
+pub(super) fn perform(state: &mut State, action: iced::widget::text_editor::Action) {
+    let iced::widget::text_editor::Action::Edit(edit) = &action else {
+        // A click or a caret move ends the open completion.
+        let should_close_completion = !matches!(
+            action,
+            iced::widget::text_editor::Action::Scroll { .. }
+                | iced::widget::text_editor::Action::Focus
+        );
+        state.editor.perform(action);
+        if should_close_completion {
+            state.editing.completion = None;
+        }
+        return;
+    };
+    let cursor = state.editor.cursor();
+    let kind = if cursor.selection.is_some() {
+        mneme_notes::editing::undo::Edit::Replace
+    } else {
+        edit_kind(edit)
+    };
+    let from = caret(cursor.position);
+    let before = state
+        .editing
+        .undo
+        .starts_step(kind, from)
+        .then(|| snapshot(state));
+    state.editor.perform(action);
+    let to = caret(state.editor.cursor().position);
+    record_edit(state, kind, from, to, || before.unwrap_or_default());
+    state.editing.idle_ticks = 0;
+}
+
+/// Record an edit in the undo history.
+fn record_edit(
+    state: &mut State,
+    kind: mneme_notes::editing::undo::Edit,
+    from: mneme_notes::editing::Caret,
+    to: mneme_notes::editing::Caret,
+    before: impl FnOnce() -> mneme_notes::editing::undo::Snapshot,
+) {
+    let history = std::mem::take(&mut state.editing.undo);
+    state.editing.undo = history.record(kind, from, to, before);
+}
+
+/// End the open undo run, so the next edit starts a new step.
+fn seal_history(state: &mut State) {
+    let history = std::mem::take(&mut state.editing.undo);
+    state.editing.undo = history.sealed();
+}
+
+/// Offer link completion for the caret after an edit.
+pub(super) fn refresh_completion(state: &mut State) {
+    let cursor = state.editor.cursor();
+    let context = cursor
+        .selection
+        .is_none()
+        .then(|| state.editor.line(cursor.position.line))
+        .flatten()
+        .and_then(|line| {
+            mneme_notes::editing::completion::context(&line.text, caret(cursor.position))
+        });
+    state.editing.completion = match (context, state.index.as_ref()) {
+        (Some(context), Some(index)) => {
+            let candidates = mneme_notes::editing::completion::candidates(index, &context.prefix);
+            (!candidates.is_empty()).then_some(Completion {
+                context,
+                candidates,
+                selected: 0,
+            })
+        }
+        _ => None,
+    };
+}
+
+/// The undo history's view of an editor edit.
+fn edit_kind(edit: &iced::widget::text_editor::Edit) -> mneme_notes::editing::undo::Edit {
+    match edit {
+        iced::widget::text_editor::Edit::Insert(character) => {
+            mneme_notes::editing::undo::Edit::Type {
+                is_word: character.is_alphanumeric(),
+            }
+        }
+        iced::widget::text_editor::Edit::Paste(_) => mneme_notes::editing::undo::Edit::Paste,
+        iced::widget::text_editor::Edit::Enter => mneme_notes::editing::undo::Edit::Break,
+        iced::widget::text_editor::Edit::Backspace | iced::widget::text_editor::Edit::Delete => {
+            mneme_notes::editing::undo::Edit::Delete
+        }
+        iced::widget::text_editor::Edit::Indent | iced::widget::text_editor::Edit::Unindent => {
+            mneme_notes::editing::undo::Edit::Replace
+        }
+    }
+}
+
+fn caret(position: iced::widget::text_editor::Position) -> mneme_notes::editing::Caret {
+    mneme_notes::editing::Caret {
+        line: position.line,
+        column: position.column,
+    }
+}
+
+fn position(caret: mneme_notes::editing::Caret) -> iced::widget::text_editor::Position {
+    iced::widget::text_editor::Position {
+        line: caret.line,
+        column: caret.column,
+    }
+}
+
+fn snapshot(state: &State) -> mneme_notes::editing::undo::Snapshot {
+    mneme_notes::editing::undo::Snapshot {
+        source: state.editor.text(),
+        caret: caret(state.editor.cursor().position),
+    }
+}
+
+/// Which way a history step goes.
+#[derive(Clone, Copy)]
+enum History {
+    Undo,
+    Redo,
+}
+
+fn step_history(state: &mut State, history: History) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let current = snapshot(state);
+    let stack = std::mem::take(&mut state.editing.undo);
+    let stepped = match history {
+        History::Undo => stack.undo(current),
+        History::Redo => stack.redo(current),
+    };
+    let restored = match stepped {
+        Ok(mneme_notes::editing::undo::Stepped { stack, restored }) => {
+            state.editing.undo = stack;
+            restored
+        }
+        Err(stack) => {
+            state.editing.undo = stack;
+            state.message = match history {
+                History::Undo => "nothing to undo".to_owned(),
+                History::Redo => "nothing to redo".to_owned(),
+            };
+            return iced::Task::none();
+        }
+    };
+    load_snapshot(state, &restored);
+    super::persist_editor_text(state)
+}
+
+/// Whether an open, available note can be edited.
+fn has_editable_note(state: &mut State) -> bool {
+    match state.controller.as_ref() {
+        Some(controller) if controller.state().unavailable.is_none() => true,
+        Some(_) => {
+            state.message = "the note is unavailable; it cannot be edited".to_owned();
+            false
+        }
+        None => false,
+    }
+}
+
+/// Show a source in the editor with its caret, clamped to the text.
+fn load_snapshot(state: &mut State, restored: &mneme_notes::editing::undo::Snapshot) {
+    state.editor = iced::widget::text_editor::Content::with_text(&restored.source);
+    let line = restored
+        .caret
+        .line
+        .min(state.editor.line_count().saturating_sub(1));
+    let length = state.editor.line(line).map_or(0, |text| text.text.len());
+    let column = restored.caret.column.min(length);
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line, column },
+        selection: None,
+    });
+    state.editing.completion = None;
+    state.editing.idle_ticks = 0;
+}
+
+/// Replace the whole source as one undo step and persist it.
+fn replace_source(
+    state: &mut State,
+    source: &str,
+    caret: mneme_notes::editing::Caret,
+) -> iced::Task<Message> {
+    let before = snapshot(state);
+    let from = before.caret;
+    record_edit(
+        state,
+        mneme_notes::editing::undo::Edit::Replace,
+        from,
+        caret,
+        || before,
+    );
+    load_snapshot(
+        state,
+        &mneme_notes::editing::undo::Snapshot {
+            source: source.to_owned(),
+            caret,
+        },
+    );
+    super::persist_editor_text(state)
+}
+
+fn open_find(state: &mut State) -> iced::Task<Message> {
+    let selected = state
+        .editor
+        .selection()
+        .filter(|text| !text.contains('\n') && !text.is_empty());
+    let find = state.editing.find.get_or_insert_with(|| FindBar {
+        query: String::new(),
+        replacement: String::new(),
+        case: mneme_notes::editing::find::Case::Ignored,
+        matches: mneme_notes::editing::find::Matches::none(),
+        current: None,
+        message: String::new(),
+    });
+    if let Some(selected) = selected {
+        find.query = selected;
+    }
+    let task = search(state, Direction::Here);
+    iced::Task::batch([task, iced::widget::operation::focus(FOCUS_FIND)])
+}
+
+/// Which match a search selects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    /// The first match at or after the selection's start.
+    Here,
+    Next,
+    Previous,
+}
+
+/// Rerun the find bar's query and select a match.
+fn search(state: &mut State, direction: Direction) -> iced::Task<Message> {
+    let source = state.editor.text();
+    let cursor = state.editor.cursor();
+    let Some(find) = state.editing.find.as_mut() else {
+        return iced::Task::none();
+    };
+    match mneme_notes::editing::find::matches(&source, &find.query, find.case) {
+        Ok(matches) => {
+            find.message.clear();
+            let start = cursor.selection.map_or(cursor.position, |selection| {
+                if (selection.line, selection.column)
+                    < (cursor.position.line, cursor.position.column)
+                {
+                    selection
+                } else {
+                    cursor.position
+                }
+            });
+            let start = caret(start);
+            let end = caret(cursor.position);
+            find.current = match direction {
+                Direction::Here => matches.next_from(start),
+                Direction::Next => matches.next_from(mneme_notes::editing::Caret {
+                    line: end.line,
+                    column: end.column.max(start.column.saturating_add(1)),
+                }),
+                Direction::Previous => matches.previous_from(start),
+            };
+            find.matches = matches;
+        }
+        Err(refusal) => {
+            find.matches = mneme_notes::editing::find::Matches::none();
+            find.current = None;
+            find.message = if find.query.is_empty() {
+                String::new()
+            } else {
+                refusal.reason()
+            };
+        }
+    }
+    let selected = find
+        .current
+        .and_then(|index| find.matches.found.get(index))
+        .copied();
+    if let Some(found) = selected {
+        state.editor.move_to(iced::widget::text_editor::Cursor {
+            position: position(found.end),
+            selection: Some(position(found.start)),
+        });
+    }
+    iced::Task::none()
+}
+
+/// Replace the selected match, then select the next one.
+fn replace_one(state: &mut State) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let Some(find) = state.editing.find.as_ref() else {
+        return iced::Task::none();
+    };
+    let cursor = state.editor.cursor();
+    let selected = find
+        .current
+        .and_then(|index| find.matches.found.get(index))
+        .copied()
+        .filter(|found| {
+            cursor.selection == Some(position(found.start))
+                && cursor.position == position(found.end)
+        });
+    let Some(found) = selected else {
+        return search(state, Direction::Here);
+    };
+    let replacement = find.replacement.clone();
+    let before = snapshot(state);
+    record_edit(
+        state,
+        mneme_notes::editing::undo::Edit::Replace,
+        found.start,
+        found.end,
+        || before,
+    );
+    state
+        .editor
+        .perform(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(replacement)),
+        ));
+    state.editing.idle_ticks = 0;
+    let persisted = super::persist_editor_text(state);
+    let next = search(state, Direction::Here);
+    iced::Task::batch([persisted, next])
+}
+
+fn replace_all(state: &mut State) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let Some(find) = state.editing.find.as_ref() else {
+        return iced::Task::none();
+    };
+    let source = state.editor.text();
+    let outcome =
+        mneme_notes::editing::find::replace_all(&source, &find.query, &find.replacement, find.case);
+    match outcome {
+        Ok((_, 0)) => {
+            state.message = "no matches to replace".to_owned();
+            iced::Task::none()
+        }
+        Ok((replaced, count)) => {
+            let caret = caret(state.editor.cursor().position);
+            let persisted = replace_source(state, &replaced, caret);
+            let found = search(state, Direction::Here);
+            state.message = format!("replaced {count} matches");
+            iced::Task::batch([persisted, found])
+        }
+        Err(refusal) => {
+            state.message = refusal.reason();
+            iced::Task::none()
+        }
+    }
+}
+
+fn move_completion(state: &mut State, direction: Direction) -> iced::Task<Message> {
+    if let Some(completion) = state.editing.completion.as_mut() {
+        let count = completion.candidates.len().max(1);
+        completion.selected = match direction {
+            Direction::Previous => completion
+                .selected
+                .checked_sub(1)
+                .unwrap_or(count.saturating_sub(1)),
+            Direction::Next | Direction::Here => completion
+                .selected
+                .saturating_add(1)
+                .checked_rem(count)
+                .unwrap_or(0),
+        };
+    }
+    iced::Task::none()
+}
+
+/// Replace the typed prefix with the chosen note's title and `]]`.
+fn accept_completion(state: &mut State, index: usize) -> iced::Task<Message> {
+    let Some(completion) = state.editing.completion.take() else {
+        return iced::Task::none();
+    };
+    let Some(candidate) = completion.candidates.get(index) else {
+        return iced::Task::none();
+    };
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let before = snapshot(state);
+    record_edit(
+        state,
+        mneme_notes::editing::undo::Edit::Replace,
+        completion.context.start,
+        completion.context.end,
+        || before,
+    );
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: position(completion.context.end),
+        selection: (completion.context.start != completion.context.end)
+            .then(|| position(completion.context.start)),
+    });
+    state
+        .editor
+        .perform(iced::widget::text_editor::Action::Edit(
+            iced::widget::text_editor::Edit::Paste(std::sync::Arc::new(candidate.insertion())),
+        ));
+    seal_history(state);
+    state.editing.idle_ticks = 0;
+    let persisted = super::persist_editor_text(state);
+    iced::Task::batch([persisted, super::focus_source_editor(state)])
+}
+
+/// Toggle the checklist item on a source line.
+fn toggle_task(state: &mut State, line: usize) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let source = state.editor.text();
+    match mneme_notes::editing::tasks::toggle(&source, line) {
+        Some(toggled) => {
+            let caret = caret(state.editor.cursor().position);
+            replace_source(state, &toggled, caret)
+        }
+        None => {
+            state.message = format!("line {} is not a checklist item", line.saturating_add(1));
+            iced::Task::none()
+        }
+    }
+}
+
+/// Save the draft once typing has paused, as the autosave policy decides.
+fn autosave(state: &mut State) -> iced::Task<Message> {
+    state.editing.idle_ticks = state.editing.idle_ticks.saturating_add(1);
+    let Some(controller) = state.controller.as_ref() else {
+        return iced::Task::none();
+    };
+    let document = controller.state();
+    let is_command_running = state.work.command.instruction.is_some();
+    let has_draft = document.draft.is_some();
+    let facts = mneme_notes::editing::autosave::Facts {
+        has_draft,
+        idle_millis: state
+            .editing
+            .idle_ticks
+            .saturating_mul(AUTOSAVE_TICK_MILLIS),
+        is_command_running,
+        is_unavailable: document.unavailable.is_some(),
+        is_stale: document
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.base_revision != document.revision),
+        has_failed: !is_command_running
+            && state.editing.autosaved_sequence == Some(state.edit_sequence),
+    };
+    match mneme_notes::editing::autosave::decide(facts) {
+        mneme_notes::editing::autosave::Decision::Save => {
+            state.editing.autosaved_sequence = Some(state.edit_sequence);
+            state.editing.autosave_status.clear();
+            seal_history(state);
+            super::handle_save(state)
+        }
+        mneme_notes::editing::autosave::Decision::Hold(hold) => {
+            state.editing.autosave_status = hold.reason().to_owned();
+            iced::Task::none()
+        }
+        mneme_notes::editing::autosave::Decision::Wait => {
+            if !has_draft {
+                state.editing.autosave_status.clear();
+            }
+            iced::Task::none()
+        }
+    }
+}
+
+/// The editor's key bindings: completion keys while a completion is open,
+/// the default bindings otherwise.
+pub(super) fn key_binding(
+    is_completing: bool,
+) -> impl Fn(iced::widget::text_editor::KeyPress) -> Option<iced::widget::text_editor::Binding<Message>>
+{
+    move |press| {
+        if is_completing
+            && press.modifiers.is_empty()
+            && let Some(message) = completion_key(&press.key)
+        {
+            return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
+                message,
+            )));
+        }
+        iced::widget::text_editor::Binding::from_key_press(press)
+    }
+}
+
+/// The completion command a plain key press means while completion is open.
+fn completion_key(key: &iced::keyboard::Key) -> Option<EditorMessage> {
+    let iced::keyboard::Key::Named(name) = key else {
+        return None;
+    };
+    let named = [
+        (
+            iced::keyboard::key::Named::Tab,
+            EditorMessage::AcceptCompletion,
+        ),
+        (
+            iced::keyboard::key::Named::Enter,
+            EditorMessage::AcceptCompletion,
+        ),
+        (
+            iced::keyboard::key::Named::ArrowUp,
+            EditorMessage::CompletionUp,
+        ),
+        (
+            iced::keyboard::key::Named::ArrowDown,
+            EditorMessage::CompletionDown,
+        ),
+        (
+            iced::keyboard::key::Named::Escape,
+            EditorMessage::DismissCompletion,
+        ),
+    ];
+    named
+        .into_iter()
+        .find(|(candidate, _)| candidate == name)
+        .map(|(_, message)| message)
+}
+
+/// A small text button in the editor strips.
+fn strip_button(label: &str, message: Option<Message>) -> iced::Element<'static, Message> {
+    iced::widget::button(iced::widget::text(label.to_owned()).size(mneme_desktop::design::TEXT_SM))
+        .padding([3, 8])
+        .style(mneme_desktop::design::ghost_button)
+        .on_press_maybe(message)
+        .into()
+}
+
+/// The find and replace bar above the editor, when it is open.
+pub(super) fn find_bar(state: &State) -> iced::Element<'_, Message> {
+    let Some(find) = state.editing.find.as_ref() else {
+        return iced::widget::space().height(0).into();
+    };
+    let has_matches = !find.matches.found.is_empty();
+    let case_label = match find.case {
+        mneme_notes::editing::find::Case::Ignored => "Aa: any case",
+        mneme_notes::editing::find::Case::Matched => "Aa: match case",
+    };
+    let editor = Message::Editor;
+    iced::widget::column![
+        iced::widget::row![
+            iced::widget::text_input("Find (Enter for next)", &find.query)
+                .id(FOCUS_FIND)
+                .on_input(move |query| editor(EditorMessage::FindQuery(query)))
+                .on_submit(editor(EditorMessage::FindNext))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::text_input_style)
+                .width(iced::Length::Fill),
+            iced::widget::text(find.status())
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+        ]
+        .spacing(mneme_desktop::design::SPACE_XS)
+        .align_y(iced::Alignment::Center),
+        iced::widget::text_input("Replace with", &find.replacement)
+            .on_input(move |replacement| editor(EditorMessage::ReplaceText(replacement)))
+            .on_submit(editor(EditorMessage::ReplaceOne))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::Fill),
+        iced::widget::row![
+            strip_button(
+                "Previous",
+                has_matches.then(|| editor(EditorMessage::FindPrevious))
+            ),
+            strip_button("Next", has_matches.then(|| editor(EditorMessage::FindNext))),
+            strip_button(case_label, Some(editor(EditorMessage::ToggleCase))),
+            strip_button(
+                "Replace",
+                has_matches.then(|| editor(EditorMessage::ReplaceOne))
+            ),
+            strip_button(
+                "Replace all",
+                has_matches.then(|| editor(EditorMessage::ReplaceAll))
+            ),
+            strip_button("Close", Some(editor(EditorMessage::CloseFind))),
+        ]
+        .spacing(2)
+        .wrap(),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .into()
+}
+
+/// The `[[` completion candidates under the editor, when a completion is open:
+/// each title with its path, the chosen one marked.
+pub(super) fn completion_strip(state: &State) -> iced::Element<'_, Message> {
+    let Some(completion) = state.editing.completion.as_ref() else {
+        return iced::widget::space().height(0).into();
+    };
+    let mut list = iced::widget::column![
+        iced::widget::text("Link to · Tab or Enter inserts · Up/Down chooses · Esc closes")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(2);
+    for (index, candidate) in completion.candidates.iter().enumerate() {
+        let selection = if index == completion.selected {
+            mneme_desktop::design::Selected::Yes
+        } else {
+            mneme_desktop::design::Selected::No
+        };
+        list = list.push(
+            iced::widget::button(
+                iced::widget::row![
+                    iced::widget::text(candidate.title.clone())
+                        .size(mneme_desktop::design::TEXT_SM),
+                    iced::widget::text(candidate.path.clone())
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .style(mneme_desktop::design::faint_text),
+                ]
+                .spacing(mneme_desktop::design::SPACE_SM),
+            )
+            .padding([2, 8])
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::selectable(selection))
+            .on_press(Message::Editor(EditorMessage::PickCompletion(index))),
+        );
+    }
+    iced::widget::container(list)
+        .padding(mneme_desktop::design::SPACE_XS)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
+}
+
+/// The autosave status under the editor, when there is one.
+pub(super) fn autosave_line(state: &State) -> iced::Element<'_, Message> {
+    let has_draft = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().draft.is_some());
+    if state.editing.autosave_status.is_empty() || !has_draft {
+        return iced::widget::space().height(0).into();
+    }
+    iced::widget::text(state.editing.autosave_status.clone())
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::faint_text)
+        .into()
+}
+
+/// Highlights the source editor line by line with the core AsciiDoc scanner.
+pub(super) struct SourceHighlighter {
+    /// The scanner state each line starts in, up to the next line to highlight.
+    starts: Vec<mneme_notes::editing::highlight::LineState>,
+    current: usize,
+}
+
+impl iced::advanced::text::Highlighter for SourceHighlighter {
+    type Settings = ();
+    type Highlight = mneme_notes::editing::highlight::Category;
+    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Highlight)>;
+
+    fn new(_settings: &Self::Settings) -> Self {
+        SourceHighlighter {
+            starts: vec![mneme_notes::editing::highlight::LineState::start()],
+            current: 0,
+        }
+    }
+
+    fn update(&mut self, _settings: &Self::Settings) {}
+
+    fn change_line(&mut self, line: usize) {
+        let line = line.min(self.starts.len().saturating_sub(1));
+        self.starts.truncate(line.saturating_add(1));
+        self.current = line;
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        let state = self.starts.get(self.current).copied().unwrap_or_default();
+        let (spans, next) = mneme_notes::editing::highlight::scan(state, line);
+        self.current = self.current.saturating_add(1);
+        self.starts.truncate(self.current);
+        self.starts.push(next);
+        spans
+            .into_iter()
+            .map(|span| (span.start..span.end, span.category))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.current
+    }
+}
+
+/// How the editor draws one highlighted range in the active theme.
+pub(super) fn source_format(
+    category: &mneme_notes::editing::highlight::Category,
+    theme: &iced::Theme,
+) -> iced::advanced::text::highlighter::Format<iced::Font> {
+    let palette = theme.palette();
+    let typeface = mneme_desktop::typeface::support();
+    let (color, font) = match category {
+        mneme_notes::editing::highlight::Category::Title
+        | mneme_notes::editing::highlight::Category::Heading => {
+            (Some(palette.primary), Some(typeface.bold()))
+        }
+        mneme_notes::editing::highlight::Category::Attribute
+        | mneme_notes::editing::highlight::Category::BlockTitle
+        | mneme_notes::editing::highlight::Category::Macro
+        | mneme_notes::editing::highlight::Category::Admonition => (Some(palette.warning), None),
+        mneme_notes::editing::highlight::Category::ListMarker
+        | mneme_notes::editing::highlight::Category::Task
+        | mneme_notes::editing::highlight::Category::Link => (Some(palette.primary), None),
+        mneme_notes::editing::highlight::Category::Delimiter => {
+            (Some(mneme_desktop::design::faint(theme)), None)
+        }
+        mneme_notes::editing::highlight::Category::Comment => (
+            Some(mneme_desktop::design::faint(theme)),
+            Some(typeface.italic()),
+        ),
+        mneme_notes::editing::highlight::Category::Verbatim
+        | mneme_notes::editing::highlight::Category::Monospace => {
+            (Some(palette.success), Some(typeface.monospace()))
+        }
+        mneme_notes::editing::highlight::Category::Strong => (None, Some(typeface.bold())),
+        mneme_notes::editing::highlight::Category::Emphasis => (None, Some(typeface.italic())),
+    };
+    iced::advanced::text::highlighter::Format { color, font }
+}

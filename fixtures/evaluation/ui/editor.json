@@ -1,0 +1,88 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/editor",
+  "cases": [
+    {
+      "id": "undo-groups-words-and-restores-exact-text",
+      "expect": "undo-groups-words-and-restores-exact-text",
+      "value": {
+        "typed": "alpha beta gamma",
+        "afterUndo": ["alpha beta ", "alpha ", ""]
+      }
+    },
+    {
+      "id": "find-counts-and-replaces-by-case",
+      "expect": "find-counts-and-replaces-by-case",
+      "value": {
+        "source": "Cat cat\r\ncAT dog",
+        "query": "cat",
+        "replacement": "fox",
+        "ignoringCase": 3,
+        "matchingCase": 1,
+        "replaced": "fox fox\r\nfox dog"
+      }
+    },
+    {
+      "id": "highlight-labels-asciidoc-constructs",
+      "expect": "highlight-labels-asciidoc-constructs",
+      "value": {
+        "source": "= Plan\n:toc: left\n== Tasks\n* [ ] write *it*\n----\n*verbatim*\n----\nNOTE: see [[Plan]]\n",
+        "lines": [
+          ["Title"],
+          ["Attribute"],
+          ["Heading"],
+          ["ListMarker", "Task", "Strong"],
+          ["Delimiter"],
+          ["Verbatim"],
+          ["Delimiter"],
+          ["Admonition", "Link"]
+        ]
+      }
+    },
+    {
+      "id": "link-completion-uses-the-vault-index",
+      "expect": "link-completion-uses-the-vault-index",
+      "value": {
+        "titles": ["Alpha", "Alphabet Soup", "Project Alpha", "Beta"],
+        "line": "see [[alph",
+        "prefix": "alph",
+        "candidates": ["Alpha", "Alphabet Soup", "Project Alpha"]
+      }
+    },
+    {
+      "id": "autosave-waits-for-a-pause-and-holds",
+      "expect": "autosave-waits-for-a-pause-and-holds",
+      "value": {
+        "cases": [
+          { "hasDraft": false, "idleMillis": 5000, "isCommandRunning": false, "isUnavailable": false, "isStale": false, "hasFailed": false, "decision": "wait" },
+          { "hasDraft": true, "idleMillis": 1999, "isCommandRunning": false, "isUnavailable": false, "isStale": false, "hasFailed": false, "decision": "wait" },
+          { "hasDraft": true, "idleMillis": 2000, "isCommandRunning": false, "isUnavailable": false, "isStale": false, "hasFailed": false, "decision": "save" },
+          { "hasDraft": true, "idleMillis": 2000, "isCommandRunning": true, "isUnavailable": false, "isStale": false, "hasFailed": false, "decision": "hold:busy" },
+          { "hasDraft": true, "idleMillis": 2000, "isCommandRunning": false, "isUnavailable": true, "isStale": false, "hasFailed": false, "decision": "hold:unavailable" },
+          { "hasDraft": true, "idleMillis": 2000, "isCommandRunning": false, "isUnavailable": false, "isStale": true, "hasFailed": false, "decision": "hold:stale" },
+          { "hasDraft": true, "idleMillis": 2000, "isCommandRunning": false, "isUnavailable": false, "isStale": false, "hasFailed": true, "decision": "hold:failed" }
+        ]
+      }
+    },
+    {
+      "id": "checklist-toggle-commits-only-the-box",
+      "expect": "checklist-toggle-commits-only-the-box",
+      "value": {
+        "title": "Tasks",
+        "source": "= Tasks\n\n* [ ] write\n* [x] test\n",
+        "line": 2,
+        "toggled": "= Tasks\n\n* [x] write\n* [x] test\n"
+      }
+    },
+    {
+      "id": "tables-preview-with-headers",
+      "expect": "tables-preview-with-headers",
+      "value": {
+        "source": "[%header]\n|===\n| Name | Owner\n| Plan | Ann\n| Ship | Bo\n|===\n",
+        "header": ["Name", "Owner"],
+        "rows": [["Plan", "Ann"], ["Ship", "Bo"]]
+      }
+    }
+  ]
+}

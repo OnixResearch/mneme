@@ -522,6 +522,24 @@
       }
     },
     {
+      "capability": "note-editing",
+      "change": "add-editor-essentials",
+      "suites": [
+        "ui/editor"
+      ],
+      "cases": {
+        "ui/editor": [
+          "undo-groups-words-and-restores-exact-text",
+          "find-counts-and-replaces-by-case",
+          "highlight-labels-asciidoc-constructs",
+          "link-completion-uses-the-vault-index",
+          "autosave-waits-for-a-pause-and-holds",
+          "checklist-toggle-commits-only-the-box",
+          "tables-preview-with-headers"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod editing;
 mod reads;
 mod views;
 
@@ -266,8 +267,20 @@ fn accept_value(flag: &str, value: String) -> Result<String, String> {
 /// Key chords do not come through a subscription: a keyboard subscription only
 /// sees presses no widget captured, and the text widgets capture every press
 /// that carries text. The shell's key layer claims them instead (see [`view`]).
-fn subscription(_state: &State) -> iced::Subscription<Message> {
-    iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate)
+fn subscription(state: &State) -> iced::Subscription<Message> {
+    let revalidate =
+        iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate);
+    let has_draft = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().draft.is_some());
+    if !has_draft {
+        return revalidate;
+    }
+    // Autosave asks on a short timer only while there is a draft to save.
+    let autosave = iced::time::every(editing::AUTOSAVE_TICK)
+        .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick));
+    iced::Subscription::batch([revalidate, autosave])
 }
 
 #[derive(Clone, Debug)]
@@ -443,6 +456,8 @@ struct State {
     work: Work,
     /// How many editor edits the user made; a command compares it on arrival.
     edit_sequence: u64,
+    /// Undo history, find bar, link completion and autosave state.
+    editing: editing::EditorState,
     message: String,
 }
 
@@ -683,6 +698,7 @@ enum Message {
     RebaseDraft,
     SaveAsCopy,
     Edit(iced::widget::text_editor::Action),
+    Editor(editing::EditorMessage),
     Save,
     Refresh,
     Revalidate,
@@ -802,23 +818,31 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
             return Some(Message::FocusNext(!modifiers.shift()));
         }
         if let iced::keyboard::Key::Character(character) = key {
-            return match character.to_lowercase().as_str() {
-                "s" if !modifiers.shift() => Some(Message::Save),
-                "r" if modifiers.shift() => Some(Message::Refresh),
-                "p" => Some(Message::Focus(FocusTarget::NoteFilter)),
-                "n" => Some(Message::Focus(FocusTarget::NewNote)),
-                "e" => Some(Message::TogglePreview),
-                "1" => Some(Message::Focus(FocusTarget::Editor)),
-                "2" => Some(Message::Focus(FocusTarget::PropertyName)),
-                "3" => Some(Message::Focus(FocusTarget::PropertyValue)),
-                "4" => Some(Message::Focus(FocusTarget::TableFilter)),
-                "5" => Some(Message::Focus(FocusTarget::GraphFilter)),
-                "6" => Some(Message::Focus(FocusTarget::RecallQuery)),
-                _ => None,
-            };
+            return control_shortcut(&character.to_lowercase(), *modifiers);
         }
     }
     None
+}
+
+/// The shortcut Ctrl and one character mean, with or without Shift.
+fn control_shortcut(character: &str, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
+    match (character, modifiers.shift()) {
+        ("s", false) => Some(Message::Save),
+        ("r", true) => Some(Message::Refresh),
+        ("z", true) | ("y", _) => Some(Message::Editor(editing::EditorMessage::Redo)),
+        ("z", false) => Some(Message::Editor(editing::EditorMessage::Undo)),
+        ("f", _) => Some(Message::Editor(editing::EditorMessage::OpenFind)),
+        ("p", _) => Some(Message::Focus(FocusTarget::NoteFilter)),
+        ("n", _) => Some(Message::Focus(FocusTarget::NewNote)),
+        ("e", _) => Some(Message::TogglePreview),
+        ("1", _) => Some(Message::Focus(FocusTarget::Editor)),
+        ("2", _) => Some(Message::Focus(FocusTarget::PropertyName)),
+        ("3", _) => Some(Message::Focus(FocusTarget::PropertyValue)),
+        ("4", _) => Some(Message::Focus(FocusTarget::TableFilter)),
+        ("5", _) => Some(Message::Focus(FocusTarget::GraphFilter)),
+        ("6", _) => Some(Message::Focus(FocusTarget::RecallQuery)),
+        _ => None,
+    }
 }
 
 /// Owned inputs for one note load that runs off the UI thread.
@@ -1428,7 +1452,7 @@ fn apply_note_load(
         state.recall = mneme_desktop::model::RecallSession::new();
         state.recall_message = "recall responses cleared: erasure generation changed".to_owned();
     }
-    state.editor = iced::widget::text_editor::Content::with_text(loaded.controller.draft_source());
+    editing::load_source(state, loaded.controller.draft_source());
     clear_attachment_preview(state);
     state.preview_source.clear();
     state.recovery = loaded.controller.state().recovery.clone();
@@ -2042,6 +2066,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::RebaseDraft => handle_draft_action(state, DraftAction::Rebase),
         Message::SaveAsCopy => handle_draft_action(state, DraftAction::SaveAsCopy),
         Message::Edit(action) => handle_edit(state, action),
+        Message::Editor(message) => editing::update(state, message),
         Message::Save => handle_save(state),
         Message::Refresh => handle_refresh(state),
         Message::Revalidate => handle_revalidate(state),
@@ -2498,12 +2523,22 @@ fn handle_edit(
     action: iced::widget::text_editor::Action,
 ) -> iced::Task<Message> {
     let is_edit = action.is_edit();
-    state.editor.perform(action);
+    editing::perform(state, action);
     if !is_edit {
         // Focus, click, drag, scroll, selection and cursor moves change the
         // editor view only; they must never persist a draft (DesktopAudit-9).
         return iced::Task::none();
     }
+    let task = persist_editor_text(state);
+    editing::refresh_completion(state);
+    task
+}
+
+/// Persist the editor's text as the open note's draft after a change.
+///
+/// Typing, undo and redo, replacements, completions and checklist toggles all
+/// change the text through this one path.
+fn persist_editor_text(state: &mut State) -> iced::Task<Message> {
     // A command in flight compares this counter, not the text: an edit made
     // while it ran must never be replaced by the command result (DesktopAudit-11).
     state.edit_sequence = state.edit_sequence.saturating_add(1);
@@ -2926,7 +2961,7 @@ fn claim_key(event: &iced::keyboard::Event) -> Option<mneme_desktop::keys::Claim
 }
 
 /// Every keyboard shortcut the shell listens for.
-const SHORTCUT_LEGEND: &str = "Ctrl+P filter · Ctrl+S save · Alt+1/2/3 links/properties/engine · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
+const SHORTCUT_LEGEND: &str = "Ctrl+P filter · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Alt+1/2/3 links/properties/engine · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
 
 /// Width of the shell render evidence surface.
 const SHELL_RENDER_WIDTH: u32 = 1200;

@@ -237,11 +237,11 @@ fn snippet_for(text: &str, needle: &str, query: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn note(byte: u8, title: &str, text: &str) -> crate::input::CatalogNote {
+    fn note(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {
         crate::vault::tests::note(byte, title, text)
     }
 
-    fn index(notes: Vec<crate::input::CatalogNote>) -> crate::vault::NoteIndex {
+    fn index(notes: Vec<crate::ports::CatalogNote>) -> crate::vault::NoteIndex {
         crate::vault::tests::index(notes)
     }
 
@@ -281,7 +281,7 @@ mod tests {
         assert!(!report.exhaustive);
 
         let mut broken = note(9, "Broken", "");
-        broken.text = crate::input::NoteText::Unavailable("source is erased".to_owned());
+        broken.text = crate::ports::NoteText::Unavailable("source is erased".to_owned());
         let partial = index(vec![note(1, "Alpha", "quick"), broken]);
         let report = run(&partial, "quick", SEARCH_RESULT_LIMIT).expect("search");
         assert_eq!(report.hits.len(), 1);
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn a_title_match_does_not_need_a_readable_source() {
         let mut broken = note(1, "Quick facts", "");
-        broken.text = crate::input::NoteText::Unavailable("pruned".to_owned());
+        broken.text = crate::ports::NoteText::Unavailable("pruned".to_owned());
         let index = index(vec![broken]);
         let report = run(&index, "quick", SEARCH_RESULT_LIMIT).expect("search");
         assert_eq!(report.hits[0].note.document, crate::vault::tests::id(1));

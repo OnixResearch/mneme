@@ -1,9 +1,9 @@
 //! The per-revision note index of one vault scope.
 //!
-//! One index is built from one [`Catalog`](crate::input::Catalog) and serves
+//! One index is built from one [`Catalog`](crate::ports::Catalog) and serves
 //! the vault listing, link resolution, outgoing links, backlinks and search for
 //! that committed revision without another storage read. It is a rebuildable
-//! projection labelled with its [`CatalogKey`](crate::input::CatalogKey);
+//! projection labelled with its [`CatalogKey`](crate::ports::CatalogKey);
 //! nothing in it is a second source of truth.
 
 /// Notes one index holds at most. A larger scope is indexed up to the bound
@@ -76,7 +76,7 @@ pub struct LinkReport {
 /// The note index of one scope at one committed revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteIndex {
-    key: crate::input::CatalogKey,
+    key: crate::ports::CatalogKey,
     entries: Vec<Entry>,
     positions: std::collections::BTreeMap<mneme_core::RecordId, usize>,
     resolver: crate::linking::Resolver,
@@ -88,8 +88,8 @@ pub struct NoteIndex {
 
 impl NoteIndex {
     /// Index one catalog.
-    pub fn build(catalog: crate::input::Catalog) -> NoteIndex {
-        let crate::input::Catalog { key, notes } = catalog;
+    pub fn build(catalog: crate::ports::Catalog) -> NoteIndex {
+        let crate::ports::Catalog { key, notes } = catalog;
         let total = notes.len();
         let mut entries: Vec<Entry> = notes.into_iter().map(entry).collect();
         entries.sort_by(listing_order);
@@ -99,7 +99,7 @@ impl NoteIndex {
     }
 
     /// The committed state this index describes.
-    pub fn key(&self) -> &crate::input::CatalogKey {
+    pub fn key(&self) -> &crate::ports::CatalogKey {
         &self.key
     }
 
@@ -189,7 +189,7 @@ impl NoteIndex {
 
     /// Derive positions, link names and backlinks from sorted entries.
     fn from_entries(
-        key: crate::input::CatalogKey,
+        key: crate::ports::CatalogKey,
         entries: Vec<Entry>,
         omitted: usize,
     ) -> NoteIndex {
@@ -219,8 +219,8 @@ impl NoteIndex {
 
 /// Index one catalog note: parse its source unless it is unreadable or over
 /// the source bound.
-fn entry(note: crate::input::CatalogNote) -> Entry {
-    let crate::input::CatalogNote {
+fn entry(note: crate::ports::CatalogNote) -> Entry {
+    let crate::ports::CatalogNote {
         document,
         title,
         path,
@@ -229,15 +229,15 @@ fn entry(note: crate::input::CatalogNote) -> Entry {
     } = note;
     let display_path = path.clone().unwrap_or_else(|| format!("<{document}>"));
     let body = match text {
-        crate::input::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
+        crate::ports::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
             Body::Skipped("exceeds the index byte bound".to_owned())
         }
-        crate::input::NoteText::Text(text) => Body::Indexed {
+        crate::ports::NoteText::Text(text) => Body::Indexed {
             lower: text.to_lowercase(),
             links: crate::linking::wiki_links(&text),
             text,
         },
-        crate::input::NoteText::Unavailable(reason) => Body::Skipped(reason),
+        crate::ports::NoteText::Unavailable(reason) => Body::Skipped(reason),
     };
     Entry {
         title_key: crate::linking::normalize(&title),
@@ -320,8 +320,8 @@ fn backlink_order(entries: &[Entry], left: usize, right: usize) -> std::cmp::Ord
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn key(revision: u8) -> crate::input::CatalogKey {
-        crate::input::CatalogKey {
+    pub(crate) fn key(revision: u8) -> crate::ports::CatalogKey {
+        crate::ports::CatalogKey {
             revision: mneme_core::WorkspaceRevisionId::from_bytes([revision; 16]),
             generation: 1,
             scope: mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default")
@@ -333,18 +333,18 @@ pub(crate) mod tests {
         mneme_core::RecordId::from_bytes([byte; 16])
     }
 
-    pub(crate) fn note(byte: u8, title: &str, text: &str) -> crate::input::CatalogNote {
-        crate::input::CatalogNote {
+    pub(crate) fn note(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {
+        crate::ports::CatalogNote {
             document: id(byte),
             title: title.to_owned(),
             path: Some(format!("{}.adoc", crate::linking::slug(title))),
-            text: crate::input::NoteText::Text(text.to_owned()),
+            text: crate::ports::NoteText::Text(text.to_owned()),
             has_draft: false,
         }
     }
 
-    pub(crate) fn index(notes: Vec<crate::input::CatalogNote>) -> NoteIndex {
-        NoteIndex::build(crate::input::Catalog { key: key(1), notes })
+    pub(crate) fn index(notes: Vec<crate::ports::CatalogNote>) -> NoteIndex {
+        NoteIndex::build(crate::ports::Catalog { key: key(1), notes })
     }
 
     fn titles(summaries: &[NoteSummary]) -> Vec<&str> {
@@ -392,7 +392,7 @@ pub(crate) mod tests {
     #[test]
     fn an_unreadable_or_oversized_note_makes_backlinks_incomplete() {
         let mut unreadable = note(2, "Broken", "");
-        unreadable.text = crate::input::NoteText::Unavailable("source is pruned".to_owned());
+        unreadable.text = crate::ports::NoteText::Unavailable("source is pruned".to_owned());
         let huge = note(3, "Huge", &"x".repeat(INDEX_SOURCE_LIMIT + 1));
         let index = index(vec![note(1, "Alpha", ""), unreadable, huge]);
         let alpha = index.links(id(1)).expect("alpha");

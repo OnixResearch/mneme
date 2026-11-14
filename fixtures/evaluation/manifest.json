@@ -81,6 +81,12 @@
       "description": "Per-revision vault index: uncapped listing, exhaustive backlinks and search, scope and erasure, list windows."
     },
     {
+      "id": "ui-editor",
+      "suite": "ui/editor",
+      "path": "ui/editor.json",
+      "description": "Editor essentials: undo, find and replace, highlighting, link completion, autosave, checklists and tables."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

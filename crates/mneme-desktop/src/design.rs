@@ -307,6 +307,18 @@ pub fn rule(theme: &iced::Theme) -> iced::widget::container::Style {
     }
 }
 
+/// One row of a previewed table, outlined with the subtle border.
+pub fn table_cell(theme: &iced::Theme) -> iced::widget::container::Style {
+    iced::widget::container::Style {
+        border: iced::Border {
+            color: border_color(theme),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..iced::widget::container::Style::default()
+    }
+}
+
 /// A forward action: accent fill with readable text.
 pub fn primary_button(
     theme: &iced::Theme,

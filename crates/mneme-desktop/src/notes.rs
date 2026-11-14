@@ -299,7 +299,7 @@ impl Vault {
     /// catalog and the catalog's labels describe that revision. The scope filter
     /// runs before any source is read, and a forgotten note never reaches the
     /// catalog.
-    pub fn catalog(&self) -> Result<mneme_notes::input::Catalog, crate::model::UiError> {
+    pub fn catalog(&self) -> Result<mneme_notes::ports::Catalog, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
         let sources = reads.list_sources_in(&self.scope);
@@ -310,8 +310,8 @@ impl Vault {
             .filter(|source| !is_forgotten(&suppressions, source.document_id))
             .map(|source| catalog_note(&drafts, source))
             .collect();
-        Ok(mneme_notes::input::Catalog {
-            key: mneme_notes::input::CatalogKey {
+        Ok(mneme_notes::ports::Catalog {
+            key: mneme_notes::ports::CatalogKey {
                 revision: reads.revision(),
                 generation: reads.eligibility_generation(),
                 scope: self.scope.clone(),
@@ -649,13 +649,13 @@ struct VaultCatalog<'a> {
 impl mneme_notes::ports::CatalogSource for VaultCatalog<'_> {
     type Error = crate::model::UiError;
 
-    fn read_catalog(&self) -> Result<mneme_notes::input::Catalog, Self::Error> {
+    fn read_catalog(&self) -> Result<mneme_notes::ports::Catalog, Self::Error> {
         self.vault.catalog()
     }
 }
 
 /// The labels of the revision one note catalog was read from.
-fn catalog_metadata(key: &mneme_notes::input::CatalogKey) -> crate::model::ViewMetadata {
+fn catalog_metadata(key: &mneme_notes::ports::CatalogKey) -> crate::model::ViewMetadata {
     crate::model::ViewMetadata {
         revision: key.revision,
         generation: key.generation,
@@ -670,13 +670,13 @@ fn catalog_metadata(key: &mneme_notes::input::CatalogKey) -> crate::model::ViewM
 fn catalog_note(
     drafts: &crate::model::DraftStore,
     source: mneme_doc::DocumentSource,
-) -> mneme_notes::input::CatalogNote {
+) -> mneme_notes::ports::CatalogNote {
     let text = match source.source.map(String::from_utf8) {
-        Some(Ok(text)) => mneme_notes::input::NoteText::Text(text),
-        Some(Err(_)) => mneme_notes::input::NoteText::Unavailable("source is not UTF-8".to_owned()),
-        None => mneme_notes::input::NoteText::Unavailable("source unavailable".to_owned()),
+        Some(Ok(text)) => mneme_notes::ports::NoteText::Text(text),
+        Some(Err(_)) => mneme_notes::ports::NoteText::Unavailable("source is not UTF-8".to_owned()),
+        None => mneme_notes::ports::NoteText::Unavailable("source unavailable".to_owned()),
     };
-    mneme_notes::input::CatalogNote {
+    mneme_notes::ports::CatalogNote {
         has_draft: drafts
             .load(source.document_id)
             .map(|draft| draft.is_some())

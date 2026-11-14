@@ -39,4 +39,5 @@ export const expectedCapabilities = {
   'add-image-attachments': 'image-attachments',
   'extract-headless-engine': 'headless-engine-extraction',
   'add-vault-index': 'vault-index',
+  'add-editor-essentials': 'note-editing',
 };

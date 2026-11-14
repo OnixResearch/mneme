@@ -670,7 +670,7 @@ limits.
 | Scoped vault inventory | `Documents::list_documents` (stable identity/revision/scope/title/path/entity, deterministic order); `Vault::notes` from the vault index under its 100,000-note bound, draft markers | `document_listing_is_deterministic_and_carries_scope`; `vault_lists_created_notes_deterministically_and_marks_drafts`, `vault_filters_by_scope`; `ui/notes` case `vault-lists-created-notes`; `ui/vault-index` case `backlinks-cover-a-large-vault` | passed |
 | Note creation through the coordinator | validated title/slug; collision refusal; exact working file; `import_working_file` with deterministic key; idempotent recovery lookup | `note_creation_refuses_collisions_and_invalid_titles_without_committing`; `ui/notes` case `note-creation-refuses-collision`; `shell_creates_and_opens_a_note`, `shell_refuses_empty_and_duplicate_titles` | passed |
 | Derived wiki links and backlinks | `mneme-notes::linking` parser skipping anchors, listing blocks, comments, monospace; normalized title/path resolution; unresolved/ambiguous labels; committed-source backlinks over every indexed note under the 512 KiB per-note bound | `wiki_links_skip_anchors_code_and_comments`; `links_and_backlinks_come_from_committed_sources_only`, `ambiguous_targets_are_reported_not_guessed`, `oversized_sources_are_skipped_and_labeled`; `ui/notes` cases `wiki-links-resolve`, `backlinks-are-committed-only` | passed |
-| Rendered AsciiDoc-subset preview | `mneme-desktop::preview` blocks/spans for headings, paragraphs, lists, code, quote, admonition, rule, inline emphasis/monospace/links; 512 KiB bound with explicit disable | `parses_headings_paragraphs_lists_and_code`, `parses_quotes_admonitions_and_rules`, `parses_inline_spans_and_wiki_links`, `comment_blocks_and_unsupported_macros_do_not_leak_content`; `ui/notes` cases `preview-parses-subset`, `preview-inline-spans` | passed |
+| Rendered AsciiDoc-subset preview | `mneme-desktop::preview` blocks/spans for headings, paragraphs, lists with checklist boxes, code, quote, admonition, rule, tables with header rows, inline emphasis/monospace/links; line comments hidden; 512 KiB bound with explicit disable | `parses_headings_paragraphs_lists_and_code`, `parses_quotes_admonitions_and_rules`, `parses_inline_spans_and_wiki_links`, `comment_blocks_and_unsupported_macros_do_not_leak_content`, `a_table_takes_its_columns_from_the_first_row_and_an_implicit_header`, `checklist_items_carry_their_state_and_source_line`, `line_comments_are_hidden_and_keep_the_paragraph_together`; `ui/notes` cases `preview-parses-subset`, `preview-inline-spans`; `ui/editor` case `tables-preview-with-headers` | passed |
 | Three-pane notes shell | persistent sidebar/editor/preview/context layout; note switching keeps vault; unavailable note clears dependent panes; `--document` optional | `notes_shell_renders_sidebar_editor_and_context`; `shell_creates_and_opens_a_note`; `save_conflict_keeps_the_draft_and_rendered_preview` | passed; the recorded Xvfb review with link navigation was a manual observation and left no artifact |
 | Vault interaction and failure states | Ctrl+P/Ctrl+N/Ctrl+E/Ctrl+S; draft conflict retention; unresolved/ambiguous/incomplete labels; scope denial keeps the previous authorized view | `preview_link_opens_the_resolved_note`, `save_conflict_keeps_the_draft_and_rendered_preview`, `out_of_scope_documents_are_denied`; `ui/notes` case `out-of-scope-note-denied` | passed with documented limits |
 
@@ -701,6 +701,21 @@ The measurements are in the change's design.
 | Functional core behind a port | `crates/mneme-notes` with no I/O; `core_source_scopes` in both Octet profiles | strict Octet clean; full-catalog Octet with the core scope declared, every finding in an accepted family | passed |
 | Uncapped, virtualized vault list | `listing::window` over fixed-height rows with spacers; sidebar viewport tracking | `mneme-notes` window tests; `ui/vault-index` case `list-window-covers-viewport`; Xvfb scroll to the last of 1,000 notes | passed |
 | Note opens without repeated startup recovery | `OpenRecovery::Publications` for notes opened through a vault whose startup recovery succeeded | `startup_recovery_runs_when_the_controller_opens_the_workspace`; `ui/vault-index` case `note-open-skips-repeated-startup-recovery` | passed |
+
+## Note editing (`add-editor-essentials`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-editor-essentials`; the baseline is
+[`openspec/specs/note-editing/spec.md`](../openspec/specs/note-editing/spec.md).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Undo and redo | `mneme_notes::editing::undo::Stack` (word, delete, break, paste and shell steps; 500 steps, 16 MiB); shell Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y persisting restored text as the draft | `undo` unit tests; `undo_and_redo_step_through_words_and_persist_each_step_as_the_draft`; `ui/editor` case `undo-groups-words-and-restores-exact-text` | passed |
+| Find and replace | `editing::find` (case modes, no overlap, one-line queries, 10,000-match label, line endings kept); Ctrl+F bar with navigation, replace one and replace all as one undo step | `find` unit tests; `find_selects_matches_in_order_and_replace_all_is_one_undo_step`; `ui/editor` case `find-counts-and-replaces-by-case` | passed |
+| Source highlighting | `editing::highlight::scan` with block state; shell `SourceHighlighter` and theme formats | `highlight` unit tests; `the_source_highlighter_resumes_block_state_from_a_changed_line`; `ui/editor` case `highlight-labels-asciidoc-constructs`; Xvfb review | passed |
+| Link completion | `editing::completion` context and ranking over the vault index; Tab, Enter, Up, Down, Escape bindings | `completion` unit tests; `link_completion_offers_vault_titles_and_inserts_the_chosen_one`; `ui/editor` case `link-completion-uses-the-vault-index` | passed |
+| Autosave | `editing::autosave::decide`; shell tick counting while a draft exists | `autosave` unit tests; `autosave_commits_a_draft_only_after_typing_pauses`, `autosave_holds_a_draft_based_on_an_older_revision`; `ui/editor` case `autosave-waits-for-a-pause-and-holds`; Xvfb autosaved commit | passed |
+| Checklist toggles | `editing::tasks::toggle` rewriting one byte; preview boxes toggling their line | `tasks` unit tests; `a_preview_checkbox_toggles_its_source_line_as_an_undoable_draft_edit`; `ui/editor` case `checklist-toggle-commits-only-the-box` | passed |
 
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
@@ -820,13 +835,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All thirty-eight changes are archived.
+`openspec/specs/memory-evaluation/`. All thirty-nine changes are archived.
 
 ## Open items and limits
 
-All twenty-seven product capabilities in
+All twenty-eight product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All thirty-eight changes are implemented and
+have a registered required suite set. All thirty-nine changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -845,6 +860,7 @@ Open rows in this file, with the reason each is not a pass:
 | memory-retention, workspace-transactions | commit and snapshot cost per operation | still grows linearly with retained records (about 8 µs per record for a snapshot and 20 µs for a commit at 4,000 records); the [implementation decisions](implementation-decisions.md#current-mismatches-and-limits) record the measurement |
 | memory-retention, workspace-transactions | history entries per view | a view holds at most 1,000,000 history entries; `Workspace::revision_sequences()` refuses more than 1,000,000 revisions |
 | vault-index | index bounds and refresh cost | one index holds at most 100,000 notes and parses at most 512 KiB of each; each commit rereads the whole catalog in the background (about 0.67 s at 10,000 notes), and a note switch at 10,000 notes still takes 0.4–0.64 s because a snapshot read is linear in retained records |
+| note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |
 | workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |
 | verified-decision-kernel | proof trusted base | the proofs cover the translation of the kernel only; the [README](../README.md#trusted-base-and-non-claims) lists the trusted base and non-claims |

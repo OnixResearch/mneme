@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists thirty-eight implemented and archived changes: twenty-seven product
+lists thirty-nine implemented and archived changes: twenty-eight product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -28,9 +28,11 @@ decision kernel from `add-verified-decision-kernel` is what the shells call at
 
 The application workspace owns `mneme-notes`, `mneme-desktop`, `mneme-eval` and
 `mneme-cli`. `mneme-notes` is the functional core of the notes experience (wiki
-links, the per-revision vault index, backlinks, search and list windows); it
-performs no I/O, reaches storage only through its `CatalogSource` port, and the
-Octet profiles check it as a core scope.
+links, the per-revision vault index, backlinks, search, list windows, and the
+editor's undo history, find and replace, highlighting, link completion,
+checklists and autosave policy); it performs no I/O, reaches storage only
+through its `CatalogSource` port, and the Octet profiles check it as a core
+scope.
 The engine repository owns eleven backend crates: `mneme-kernel` (pure,
 `no_std` decisions), `mneme-core`, `mneme-store`, `mneme-memory`,
 `mneme-retention`, `mneme-consolidation`, `mneme-prolog`, `mneme-doc`,
@@ -108,7 +110,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The thirty-eight archived baselines are under
+and an implementation task list. The thirty-nine archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -152,6 +154,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [connect-bounded-model-extractor](openspec/changes/archive/2026-11-14-connect-bounded-model-extractor/proposal.md) | Bounded model extraction integrated with consolidation jobs |
 | [scale-retained-workloads](openspec/changes/archive/2026-11-14-scale-retained-workloads/proposal.md) | Retained-workload measurement and streaming history bound |
 | [add-vault-index](openspec/changes/archive/2026-11-14-add-vault-index/proposal.md) | Per-revision vault index: uncapped list, exhaustive backlinks and search at 10,000 notes |
+| [add-editor-essentials](openspec/changes/archive/2026-11-14-add-editor-essentials/proposal.md) | Undo and redo, find and replace, highlighting, link completion, autosave, tables and checklists |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -191,6 +194,7 @@ and
 [`openspec/specs/bounded-model-extraction/spec.md`](openspec/specs/bounded-model-extraction/spec.md),
 [`openspec/specs/sustained-workload-scaling/spec.md`](openspec/specs/sustained-workload-scaling/spec.md),
 [`openspec/specs/vault-index/spec.md`](openspec/specs/vault-index/spec.md),
+[`openspec/specs/note-editing/spec.md`](openspec/specs/note-editing/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -381,7 +385,10 @@ The desktop command opens the native notes shell: a vault sidebar with note
 creation and quick filter that lists every note in the scope and renders only
 the rows on screen, a source editor with a rendered AsciiDoc-subset preview,
 `[[wiki-link]]` resolution with exhaustive committed backlinks and content
-search served from one per-revision index of the scope, and a context
+search served from one per-revision index of the scope, an editor with AsciiDoc
+highlighting, undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y), find and replace
+(Ctrl+F), `[[` link completion and autosave after a two-second pause, a preview
+that renders tables and toggles checklist items, and a context
 panel with properties plus bounded tables, graphs, claim/evidence inspection,
 proposal decisions, checkpoint/resume context, and cancellable recall. Without
 `--document`, the first note in the scope opens. `--render-shell DIR` renders

@@ -636,14 +636,19 @@ fn note_editor_body(
         iced::widget::text("Source")
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text),
+        editing::find_bar(state),
         iced::widget::text_editor(&state.editor)
             .id(FOCUS_EDITOR)
             .placeholder("AsciiDoc source")
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .on_action(Message::Edit)
+            .key_binding(editing::key_binding(state.editing.completion.is_some()))
+            .highlight_with::<editing::SourceHighlighter>((), editing::source_format)
             .style(mneme_desktop::design::editor_style)
             .padding(10)
             .height(iced::Length::Fill),
+        editing::completion_strip(state),
+        editing::autosave_line(state),
     ]
     .spacing(mneme_desktop::design::SPACE_XS)
     .height(iced::Length::Fill);
@@ -1422,26 +1427,12 @@ fn preview_block<'a>(
             .font(bold_font())
             .into(),
         mneme_desktop::preview::Block::Paragraph(spans) => rich_spans(spans),
-        mneme_desktop::preview::Block::List { kind, items } => {
-            let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
-            for (index, item) in items.iter().enumerate() {
-                let marker = match kind {
-                    mneme_desktop::preview::ListKind::Bullets => "•".to_owned(),
-                    mneme_desktop::preview::ListKind::Ordered => format!("{}.", index + 1),
-                };
-                list = list.push(
-                    iced::widget::row![
-                        iced::widget::space().width(iced::Length::Fixed(item.depth as f32 * 18.0)),
-                        iced::widget::text(marker)
-                            .size(mneme_desktop::design::TEXT_BODY)
-                            .style(mneme_desktop::design::muted_text),
-                        rich_spans(&item.spans),
-                    ]
-                    .spacing(mneme_desktop::design::SPACE_XS + 2.0),
-                );
-            }
-            list.into()
-        }
+        mneme_desktop::preview::Block::List { kind, items } => preview_list(*kind, items),
+        mneme_desktop::preview::Block::Table {
+            header,
+            rows,
+            is_truncated,
+        } => preview_table(header.as_deref(), rows, *is_truncated),
         mneme_desktop::preview::Block::Code { language, lines } => {
             code_block(language.as_ref(), lines)
         }
@@ -1470,6 +1461,101 @@ fn preview_block<'a>(
             .width(iced::Length::Fill)
             .style(mneme_desktop::design::rule)
             .into(),
+    }
+}
+
+/// A bulleted or numbered list; a checklist item shows a box that toggles its
+/// source line.
+fn preview_list(
+    kind: mneme_desktop::preview::ListKind,
+    items: &[mneme_desktop::preview::ListItem],
+) -> iced::Element<'static, Message> {
+    let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    for (index, item) in items.iter().enumerate() {
+        let marker: iced::Element<'static, Message> = match (item.task, kind) {
+            (Some(task), _) => iced::widget::checkbox(task.is_done)
+                .on_toggle(move |_| Message::Editor(editing::EditorMessage::ToggleTask(task.line)))
+                .size(14)
+                .into(),
+            (None, mneme_desktop::preview::ListKind::Bullets) => iced::widget::text("•")
+                .size(mneme_desktop::design::TEXT_BODY)
+                .style(mneme_desktop::design::muted_text)
+                .into(),
+            (None, mneme_desktop::preview::ListKind::Ordered) => {
+                iced::widget::text(format!("{}.", index + 1))
+                    .size(mneme_desktop::design::TEXT_BODY)
+                    .style(mneme_desktop::design::muted_text)
+                    .into()
+            }
+        };
+        list = list.push(
+            iced::widget::row![
+                iced::widget::space().width(iced::Length::Fixed(item.depth as f32 * 18.0)),
+                marker,
+                rich_spans(&item.spans),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS + 2.0)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    list.into()
+}
+
+/// A table: a bold header row when the source marks one, then body rows, each
+/// cell an equal share of the width.
+fn preview_table(
+    header: Option<&[Vec<mneme_desktop::preview::Span>]>,
+    rows: &[Vec<Vec<mneme_desktop::preview::Span>>],
+    is_truncated: bool,
+) -> iced::Element<'static, Message> {
+    let row_view = |cells: &[Vec<mneme_desktop::preview::Span>], is_header: bool| {
+        let mut row = iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+        for cell in cells {
+            let content: iced::Element<'static, Message> = if is_header {
+                let text: String = cell.iter().map(span_text).collect();
+                iced::widget::text(text)
+                    .size(mneme_desktop::design::TEXT_BODY)
+                    .font(bold_font())
+                    .into()
+            } else {
+                rich_spans(cell)
+            };
+            row = row.push(iced::widget::container(content).width(iced::Length::FillPortion(1)));
+        }
+        iced::widget::container(row)
+            .padding([4, 6])
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::table_cell)
+    };
+    let mut table = iced::widget::column![].spacing(0);
+    if let Some(header) = header {
+        table = table.push(row_view(header, true));
+    }
+    for row in rows {
+        table = table.push(row_view(row, false));
+    }
+    if is_truncated {
+        table = table.push(
+            iced::widget::text(format!(
+                "Table shortened to its first {} cells",
+                mneme_desktop::preview::TABLE_CELL_LIMIT
+            ))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text),
+        );
+    }
+    table.into()
+}
+
+/// The plain text of one inline span.
+fn span_text(span: &mneme_desktop::preview::Span) -> String {
+    match span {
+        mneme_desktop::preview::Span::Text(text)
+        | mneme_desktop::preview::Span::Strong(text)
+        | mneme_desktop::preview::Span::Emphasis(text)
+        | mneme_desktop::preview::Span::Code(text) => text.clone(),
+        mneme_desktop::preview::Span::Link { label, .. } => label.clone(),
+        mneme_desktop::preview::Span::LineBreak => " ".to_owned(),
     }
 }
 

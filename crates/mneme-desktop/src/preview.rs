@@ -14,6 +14,12 @@ pub const PREVIEW_SOURCE_LIMIT: usize = 512 * 1024;
 /// the rest of the paragraph.
 pub const LINK_LABEL_LIMIT: usize = 4096;
 
+/// Cells one table keeps; later cells are dropped and the table says so.
+pub const TABLE_CELL_LIMIT: usize = 4096;
+
+/// Columns one table lays out.
+pub const TABLE_COLUMN_LIMIT: usize = 32;
+
 /// The result of one bounded reading-view parse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseOutcome {
@@ -54,6 +60,13 @@ pub enum Block {
         caption: String,
     },
     Rule,
+    /// A `|===` table: an optional header row and body rows of inline cells.
+    Table {
+        header: Option<Vec<Vec<Span>>>,
+        rows: Vec<Vec<Vec<Span>>>,
+        /// Set when cells beyond [`TABLE_CELL_LIMIT`] were dropped.
+        is_truncated: bool,
+    },
 }
 
 /// A list family.
@@ -68,6 +81,16 @@ pub enum ListKind {
 pub struct ListItem {
     pub depth: usize,
     pub spans: Vec<Span>,
+    /// The checklist box, when the item is a checklist item.
+    pub task: Option<Task>,
+}
+
+/// A checklist box and the source line that toggles it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub is_done: bool,
+    /// The zero-based source line of the item.
+    pub line: usize,
 }
 
 /// A recognized admonition.
@@ -114,6 +137,7 @@ enum Pending {
     Quote,
     Source(Option<String>),
     Admonition(AdmonitionKind),
+    TableHeader,
 }
 
 /// Parse the documented subset into blocks. Unsupported lines are skipped.
@@ -132,11 +156,82 @@ pub fn parse_reporting(source: &str) -> ParseOutcome {
     let line_count = source.lines().count();
     parser.blocks.reserve(line_count);
     parser.paragraph.reserve(line_count);
-    for line in source.lines() {
+    for (index, line) in source.lines().enumerate() {
+        parser.line = index;
         parser.parse_line(line, &mut steps);
     }
     let blocks = parser.finish(&mut steps);
     ParseOutcome { blocks, steps }
+}
+
+/// An open `|===` table.
+#[derive(Default)]
+struct TableRows {
+    /// Cell texts in source order.
+    cells: Vec<String>,
+    /// The cell count of the first row line, which sets the column count.
+    columns: Option<usize>,
+    content_lines: usize,
+    /// The first row line is followed by a blank line: an implicit header.
+    has_implicit_header: bool,
+    /// A `[%header]` or `options="header"` attribute preceded the table.
+    has_explicit_header: bool,
+    is_truncated: bool,
+}
+
+impl TableRows {
+    fn push_line(&mut self, trimmed: &str, steps: &mut usize) {
+        *steps = steps.saturating_add(trimmed.len());
+        if trimmed.is_empty() {
+            if self.content_lines == 1 && self.cells.len() == self.columns.unwrap_or(0) {
+                self.has_implicit_header = true;
+            }
+            return;
+        }
+        self.content_lines = self.content_lines.saturating_add(1);
+        let Some(row) = trimmed.strip_prefix('|') else {
+            // A line without a leading `|` continues the previous cell.
+            if let Some(last) = self.cells.last_mut() {
+                last.push(' ');
+                last.push_str(trimmed);
+            }
+            return;
+        };
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        if self.columns.is_none() {
+            self.columns = Some(cells.len().clamp(1, TABLE_COLUMN_LIMIT));
+        }
+        for cell in cells {
+            if self.cells.len() >= TABLE_CELL_LIMIT {
+                self.is_truncated = true;
+                return;
+            }
+            self.cells.push(cell.to_owned());
+        }
+    }
+
+    fn into_block(self, steps: &mut usize) -> Block {
+        let columns = self.columns.unwrap_or(1);
+        let mut rows: Vec<Vec<Vec<Span>>> = self
+            .cells
+            .chunks(columns)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| parse_inline_counted(cell, steps))
+                    .collect()
+            })
+            .collect();
+        let header = if (self.has_implicit_header || self.has_explicit_header) && !rows.is_empty() {
+            Some(rows.remove(0))
+        } else {
+            None
+        };
+        Block::Table {
+            header,
+            rows,
+            is_truncated: self.is_truncated,
+        }
+    }
 }
 
 struct Parser {
@@ -145,8 +240,11 @@ struct Parser {
     list: Option<(ListKind, Vec<ListItem>)>,
     code: Option<(Option<String>, Vec<String>)>,
     quote: Option<Vec<String>>,
+    table: Option<TableRows>,
     is_in_comment: bool,
     pending: Pending,
+    /// The zero-based index of the line being parsed.
+    line: usize,
 }
 
 impl Parser {
@@ -157,15 +255,18 @@ impl Parser {
             list: None,
             code: None,
             quote: None,
+            table: None,
             is_in_comment: false,
             pending: Pending::None,
+            line: 0,
         }
     }
 
     fn parse_line(&mut self, line: &str, steps: &mut usize) {
         let trimmed = line.trim();
         *steps = steps.saturating_add(line.len());
-        if self.parse_code_line(line, trimmed, steps)
+        if self.parse_table_line(trimmed, steps)
+            || self.parse_code_line(line, trimmed, steps)
             || self.parse_quote_line(line, trimmed, steps)
             || self.parse_comment_line(trimmed)
             || self.parse_directive_line(trimmed, steps)
@@ -174,6 +275,36 @@ impl Parser {
             return;
         }
         self.parse_paragraph_line(trimmed, steps);
+    }
+
+    /// Collect a line of an open table, or open one at `|===`.
+    fn parse_table_line(&mut self, trimmed: &str, steps: &mut usize) -> bool {
+        let is_delimiter = is_table_delimiter(trimmed);
+        if self.table.is_some() {
+            if is_delimiter {
+                if let Some(table) = self.table.take() {
+                    let block = table.into_block(steps);
+                    self.blocks.push(block);
+                }
+            } else if let Some(table) = self.table.as_mut() {
+                table.push_line(trimmed, steps);
+            }
+            return true;
+        }
+        if !is_delimiter || self.code.is_some() || self.quote.is_some() || self.is_in_comment {
+            return false;
+        }
+        flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
+        flush_list(&mut self.list, &mut self.blocks);
+        let has_explicit_header = matches!(
+            std::mem::replace(&mut self.pending, Pending::None),
+            Pending::TableHeader
+        );
+        self.table = Some(TableRows {
+            has_explicit_header,
+            ..TableRows::default()
+        });
+        true
     }
 
     fn parse_code_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
@@ -225,12 +356,18 @@ impl Parser {
             self.is_in_comment = true;
             return true;
         }
+        if trimmed.starts_with("//") {
+            // A line comment is not rendered and does not end a paragraph.
+            return true;
+        }
         if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
             flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             let language = match std::mem::replace(&mut self.pending, Pending::None) {
                 Pending::Source(language) => language,
-                Pending::None | Pending::Quote | Pending::Admonition(_) => None,
+                Pending::None | Pending::Quote | Pending::Admonition(_) | Pending::TableHeader => {
+                    None
+                }
             };
             self.code = Some((language, Vec::new()));
             return true;
@@ -311,22 +448,28 @@ impl Parser {
 
     fn parse_list_item(&mut self, kind: ListKind, depth: usize, text: &str, steps: &mut usize) {
         flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
+        let (task, text) = match (kind, task_box(text)) {
+            (ListKind::Bullets, Some((is_done, rest))) => (
+                Some(Task {
+                    is_done,
+                    line: self.line,
+                }),
+                rest,
+            ),
+            _ => (None, text),
+        };
+        let item = ListItem {
+            depth,
+            spans: parse_inline_counted(text, steps),
+            task,
+        };
         match self.list.as_mut() {
             Some((current, items)) if *current == kind => {
-                items.push(ListItem {
-                    depth,
-                    spans: parse_inline_counted(text, steps),
-                });
+                items.push(item);
             }
             _ => {
                 flush_list(&mut self.list, &mut self.blocks);
-                self.list = Some((
-                    kind,
-                    vec![ListItem {
-                        depth,
-                        spans: parse_inline_counted(text, steps),
-                    }],
-                ));
+                self.list = Some((kind, vec![item]));
             }
         }
     }
@@ -363,8 +506,28 @@ impl Parser {
         if let Some(lines) = self.quote {
             self.blocks.push(Block::Quote(quote_lines(&lines, steps)));
         }
+        if let Some(table) = self.table {
+            self.blocks.push(table.into_block(steps));
+        }
         self.blocks
     }
+}
+
+/// `|===` or a longer run of `=` after the `|`.
+fn is_table_delimiter(trimmed: &str) -> bool {
+    trimmed
+        .strip_prefix('|')
+        .is_some_and(|rest| rest.len() >= 3 && rest.bytes().all(|byte| byte == b'='))
+}
+
+/// A checklist box at the start of a list item's text and the text after it.
+fn task_box(text: &str) -> Option<(bool, &str)> {
+    let is_done = match text.get(..4)? {
+        "[ ] " => false,
+        "[x] " | "[X] " | "[*] " => true,
+        _ => return None,
+    };
+    Some((is_done, text[4..].trim_start()))
 }
 
 fn quote_lines(lines: &[String], steps: &mut usize) -> Vec<Vec<Span>> {
@@ -528,6 +691,12 @@ fn parse_attribute_line(line: &str) -> Option<Pending> {
             .filter(|language| !language.is_empty())
             .map(str::to_owned);
         return Some(Pending::Source(language));
+    }
+    let has_header_option = inner.contains("%header")
+        || inner.contains("options=\"header\"")
+        || inner.contains("options=header");
+    if has_header_option {
+        return Some(Pending::TableHeader);
     }
     Some(Pending::None)
 }
@@ -1072,5 +1241,95 @@ Visible
             )),
             "the over-long macro must stay literal text: {spans:?}"
         );
+    }
+
+    /// One table row: a list of inline cells.
+    type Row = Vec<Vec<Span>>;
+
+    fn table(source: &str) -> (Option<Row>, Vec<Row>, bool) {
+        match parse(source).into_iter().next() {
+            Some(Block::Table {
+                header,
+                rows,
+                is_truncated,
+            }) => (header, rows, is_truncated),
+            other => panic!("expected a table, got {other:?}"),
+        }
+    }
+
+    fn cell_text(cell: &[Span]) -> String {
+        cell.iter()
+            .map(|span| match span {
+                Span::Text(text) | Span::Strong(text) | Span::Emphasis(text) | Span::Code(text) => {
+                    text.clone()
+                }
+                Span::Link { label, .. } => label.clone(),
+                Span::LineBreak => " ".to_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_table_takes_its_columns_from_the_first_row_and_an_implicit_header() {
+        let (header, rows, is_truncated) =
+            table("|===\n| Name | Owner\n\n| Plan | *Ann*\n| Ship\n| Bo\ncontinued\n|===\n");
+        let header = header.expect("implicit header");
+        assert_eq!(cell_text(&header[1]), "Owner");
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(&rows[0][1][0], Span::Strong(text) if text == "Ann"));
+        assert_eq!(cell_text(&rows[1][1]), "Bo continued");
+        assert!(!is_truncated);
+        let (no_header, body, _) = table("|===\n| a | b\n| c | d\n|===");
+        assert!(no_header.is_none());
+        assert_eq!(body.len(), 2);
+        let (explicit, _, _) = table("[%header]\n|===\n| a | b\n| c | d\n|===");
+        assert!(explicit.is_some());
+    }
+
+    #[test]
+    fn an_oversized_table_is_cut_and_labelled() {
+        let source = format!("|===\n{}|===\n", "| x\n".repeat(TABLE_CELL_LIMIT + 3));
+        let (_, rows, is_truncated) = table(&source);
+        assert_eq!(rows.len(), TABLE_CELL_LIMIT);
+        assert!(is_truncated);
+    }
+
+    #[test]
+    fn checklist_items_carry_their_state_and_source_line() {
+        let blocks = parse("= Tasks\n\n* [ ] write\n* [x] test\n* plain\n. [ ] ordered\n");
+        let Some(Block::List { items, .. }) = blocks.get(1) else {
+            panic!("expected a list, got {blocks:?}");
+        };
+        assert_eq!(
+            items[0].task,
+            Some(Task {
+                is_done: false,
+                line: 2
+            })
+        );
+        assert_eq!(
+            items[1].task,
+            Some(Task {
+                is_done: true,
+                line: 3
+            })
+        );
+        assert_eq!(items[2].task, None);
+        assert!(matches!(&items[0].spans[0], Span::Text(text) if text == "write"));
+        let Some(Block::List { items: ordered, .. }) = blocks.get(2) else {
+            panic!("expected an ordered list, got {blocks:?}");
+        };
+        assert_eq!(ordered[0].task, None, "only bullets are checklists");
+    }
+
+    #[test]
+    fn line_comments_are_hidden_and_keep_the_paragraph_together() {
+        let blocks = parse("first line\n// hidden note\nsecond line\n");
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert!(matches!(
+            &blocks[0],
+            Block::Paragraph(spans)
+                if matches!(&spans[0], Span::Text(text) if text == "first line second line")
+        ));
     }
 }

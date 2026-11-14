@@ -8,11 +8,11 @@ attributed evidence/belief policy, scoped retention barriers and cleanup,
 source-first AsciiDoc documents with bounded image preview, Datalog projections,
 hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
-desktop workspace (notes vault, note management, vault index, visual system and
-launcher).
+desktop workspace (notes vault, note management, vault index, note editing,
+visual system and launcher).
 All eleven tooling capabilities, including versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the twenty-seven product capabilities. The
+measurement, are archived alongside the twenty-eight product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17
@@ -384,6 +384,14 @@ revision, erasure generation and scope it was read from, shows links only from a
 index whose labels match the open note's view, rereads it after a commit or an
 observed revision change, and drops it when the erasure generation changes. The
 index is a rebuildable projection, never a second authority.
+
+The editor follows the same split. `mneme_notes::editing` decides undo steps,
+find and replace, highlighting categories, link completion, checklist toggles
+and when to autosave; the desktop's `editing` module reads the text widget,
+applies those results, and persists every change as the note's draft through
+the one path typing uses. Autosave counts subscription ticks instead of reading
+the clock, and a save it starts is the ordinary save command, so conflicts,
+stale drafts and erasure follow the existing rules.
 
 CLI and local stdio MCP expose record, accept, recall, explain, revise, resume,
 forget and proposal inspection; the CLI also exposes retention, document,
