@@ -23,7 +23,7 @@ async function fixture(t, { implemented = true } = {}) {
   };
   await mkdir(path.join(root, 'scripts'), { recursive: true });
   await mkdir(bin);
-  for (const file of ['loop-state.mjs', 'loop-stop.sh']) {
+  for (const file of ['loop-state.mjs', 'loop-stop.sh', 'experiments.mjs', 'required-capabilities.mjs']) {
     await copyFile(path.join(project, 'scripts', file), path.join(root, 'scripts', file));
   }
   const state = {
@@ -47,6 +47,9 @@ async function fixture(t, { implemented = true } = {}) {
     if (implemented) await put(`openspec/specs/${change.capability}/spec.md`, spec);
   }
   await put('docs/plan.json', JSON.stringify(plan));
+  await put('docs/experiments.json', JSON.stringify({
+    formatVersion: 1, state: 'proposal-only', completionScope: 'optional', changes: [],
+  }));
   // The acceptance manifest the controller pins: every product capability with
   // at least one required suite and the cases that suite must hold. Entries
   // marked `kind: "tooling"` carry none.
@@ -97,6 +100,28 @@ if (command === process.env.MNEME_TEST_FAIL) process.exit(Number(process.env.MNE
 
 function expectExit(result, code) {
   assert.equal(result.status, code, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+}
+
+async function registerOptional(f) {
+  const experiment = {
+    id: 'add-optional-inet-compute', capability: 'inet-compute',
+    dependencies: [
+      'add-hybrid-recall', 'add-retention-and-retraction',
+      'add-agent-memory-api', 'add-memory-evaluation',
+    ], status: 'planned',
+  };
+  const inventory = {
+    formatVersion: 1, state: 'proposal-only', completionScope: 'optional', changes: [experiment],
+  };
+  const base = `openspec/changes/${experiment.id}`;
+  const spec = '# Optional fixture\n\n### Requirement: Keep scope optional\n\nThe experiment SHALL remain optional.\n\n#### Scenario: Baseline remains independent\n\n- **WHEN** baseline completion is checked\n- **THEN** unfinished optional tasks do not become required.\n';
+  await f.put('docs/experiments.json', JSON.stringify(inventory));
+  await f.put(`${base}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-13\n');
+  await f.put(`${base}/proposal.md`, `Optional capability: \`${experiment.capability}\`. Prerequisites: ${experiment.dependencies.join(', ')}.\n`);
+  await f.put(`${base}/design.md`, 'No runtime is included in this fixture.\n');
+  await f.put(`${base}/tasks.md`, '# Tasks\n- [ ] 1.1 Implement the blocked experiment\n');
+  await f.put(`${base}/specs/${experiment.capability}/spec.md`, spec);
+  return { experiment, inventory, base };
 }
 
 test('an unfinished repository cannot verify or stop as complete', async (t) => {
@@ -234,6 +259,76 @@ test('dropping planned scope or leaving unchecked archived tasks cannot complete
   const unchecked = f.run(['verify']);
   expectExit(unchecked, 1);
   assert.match(unchecked.stderr, /no unchecked tasks/);
+});
+
+test('a registered unfinished experiment is excluded but its source remains fingerprinted', async (t) => {
+  const f = await fixture(t);
+  const optional = await registerOptional(f);
+  expectExit(f.run(['verify']), 0);
+  expectExit(f.run(['stop']), 0);
+
+  const originalInventory = await readFile(path.join(f.root, 'docs/experiments.json'), 'utf8');
+  optional.experiment.dependencies = ['add-image-attachments'];
+  await f.put('docs/experiments.json', JSON.stringify(optional.inventory));
+  const changedInventory = f.run(['stop']);
+  expectExit(changedInventory, 1);
+  assert.match(changedInventory.stdout, /source changed/);
+  await f.put('docs/experiments.json', originalInventory);
+  expectExit(f.run(['stop']), 0);
+
+  await f.put(`${optional.base}/design.md`, 'Optional source changed after verification.\n');
+  const changedOptionalSource = f.run(['stop']);
+  expectExit(changedOptionalSource, 1);
+  assert.match(changedOptionalSource.stdout, /source changed/);
+});
+
+test('optional registration cannot replace an omitted required owner', async (t) => {
+  const f = await fixture(t);
+  const optional = await registerOptional(f);
+  const plan = JSON.parse(await readFile(path.join(f.root, 'docs/plan.json'), 'utf8'));
+  const owner = plan.changes.find((change) => change.id === 'add-preserves-record-model');
+  plan.changes = plan.changes.filter((change) => change.id !== owner.id);
+  optional.experiment.id = owner.id;
+  optional.experiment.capability = owner.capability;
+  await f.put('docs/plan.json', JSON.stringify(plan));
+  await f.put('docs/experiments.json', JSON.stringify(optional.inventory));
+  const result = f.run(['verify']);
+  expectExit(result, 1);
+  assert.match(result.stderr, /Required scope missing/);
+  assert.match(result.stderr, /collides with reserved required scope|collides with required ownership/);
+  await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
+});
+
+test('an optional archive suffix does not duplicate a required archive', async (t) => {
+  const f = await fixture(t);
+  const id = 'try-add-hybrid-recall';
+  const capability = 'hybrid-trial';
+  const archivePath = `openspec/changes/archive/2026-11-13-${id}`;
+  const spec = '# Trial\n\n### Requirement: Bound the trial\nThe trial SHALL be bounded.\n\n#### Scenario: Trial completes\n- **WHEN** it completes\n- **THEN** required ownership is unchanged.\n';
+  await f.put('docs/experiments.json', JSON.stringify({
+    formatVersion: 1, state: 'complete', completionScope: 'optional',
+    changes: [{ id, capability, dependencies: ['add-hybrid-recall'], status: 'implemented', archivePath }],
+  }));
+  await f.put(`${archivePath}/.openspec.yaml`, 'schema: spec-driven\ncreated: 2026-11-13\n');
+  await f.put(`${archivePath}/proposal.md`, 'Capability: `hybrid-trial`; prerequisite add-hybrid-recall.\n');
+  await f.put(`${archivePath}/design.md`, 'Synthetic independent optional archive.\n');
+  await f.put(`${archivePath}/tasks.md`, '# Tasks\n- [x] 1.1 Complete the trial\n');
+  await f.put(`${archivePath}/specs/${capability}/spec.md`, spec);
+  await f.put(`openspec/specs/${capability}/spec.md`, spec);
+  expectExit(f.run(['verify']), 0);
+  assert.equal((await f.getState()).status, 'complete');
+  expectExit(f.run(['stop']), 0);
+});
+
+test('unknown archive paths remain outside the optional allowlist', async (t) => {
+  const f = await fixture(t);
+  await registerOptional(f);
+  await f.put('openspec/changes/archive/2026-11-13-add-unknown/tasks.md', '# Unknown\n');
+  await f.put('openspec/changes/archive/2026-11-13-stray', 'not an owned archive directory\n');
+  const result = f.run(['verify']);
+  expectExit(result, 1);
+  assert.match(result.stderr, /Unlisted archive: openspec\/changes\/archive\/2026-11-13-add-unknown/);
+  await assert.rejects(readFile(f.calls), { code: 'ENOENT' });
 });
 
 test('the acceptance manifest must require every product capability with suites', async (t) => {

@@ -8,6 +8,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { auditOptionalChange, directoryEntries, loadOptionalPlanning } from './experiments.mjs';
+import { expectedCapabilities } from './required-capabilities.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const statePath = 'docs/implementation-state.json';
@@ -15,34 +17,6 @@ const progressPath = 'docs/implementation-progress.md';
 const acceptancePath = 'acceptance/required-capabilities.json';
 const ratsVendorPath = 'vendor/rats';
 const fingerprintAlgorithm = 'sha256-source-v1';
-const expectedCapabilities = {
-  'add-preserves-record-model': 'typed-records',
-  'add-canonical-workspace': 'workspace-transactions',
-  'add-evidence-memory': 'evidence-memory',
-  'add-retention-and-retraction': 'memory-retention',
-  'add-datalog-views': 'datalog-views',
-  'add-hybrid-recall': 'memory-retrieval',
-  'add-memory-consolidation': 'memory-consolidation',
-  'add-prolog-reasoning': 'prolog-reasoning',
-  'add-asciidoc-documents': 'document-authoring',
-  'add-agent-memory-api': 'agent-memory-api',
-  'add-workspace-ui': 'workspace-interface',
-  'add-memory-evaluation': 'memory-evaluation',
-  'add-notes-vault': 'notes-vault',
-  'add-note-management': 'note-management',
-  'add-desktop-visual-system': 'desktop-visual-system',
-  'add-desktop-launcher': 'desktop-launcher',
-  'add-octet-lint-gate': 'octet-lint-gate',
-  'expand-octet-full-workspace': 'octet-workspace-gate',
-  'add-octet-all-lint-ratchet': 'octet-all-lint-ratchet',
-  'add-verified-decision-kernel': 'verified-decision-kernel',
-  'add-external-retrieval-benchmarks': 'external-retrieval-benchmarks',
-  'add-weighted-lexical-ranking': 'lexical-relevance',
-  'add-beir-retrieval-benchmarks': 'beir-retrieval-benchmarks',
-  'add-weighted-rank-fusion': 'auxiliary-rank-fusion',
-  'add-image-attachments': 'image-attachments',
-  'extract-headless-engine': 'headless-engine-extraction',
-};
 
 // A plan entry marked `"kind": "tooling"` is repository assurance or lint
 // tooling, not a product capability, so it carries no acceptance suites.
@@ -251,6 +225,8 @@ async function completionAudit() {
   if (plan.formatVersion !== 1 || plan.state !== 'complete' || !Array.isArray(plan.changes)) {
     errors.push('docs/plan.json must have formatVersion 1, state complete and a changes array');
   }
+  const optionalPlanning = await loadOptionalPlanning(root, plan, expectedCapabilities);
+  errors.push(...optionalPlanning.errors);
   const changes = Array.isArray(plan.changes) ? plan.changes : [];
   const ids = changes.map((change) => change.id);
   if (new Set(ids).size !== ids.length) errors.push('Plan contains duplicate change IDs');
@@ -260,12 +236,19 @@ async function completionAudit() {
       errors.push(`Required scope missing: ${id} / ${capability}`);
     }
   }
-  let archiveEntries = [];
-  if (await exists('openspec/changes/archive')) archiveEntries = await readdir(path.join(root, 'openspec/changes/archive'));
+  const archiveDirectories = await directoryEntries(root, 'openspec/changes/archive');
+  const archiveEntries = archiveDirectories.map((entry) => entry.name);
+  const optionalPaths = new Set();
+  if (optionalPlanning.trusted) {
+    for (const change of optionalPlanning.optional.values()) {
+      const audit = await auditOptionalChange(root, change, archiveDirectories);
+      errors.push(...audit.errors);
+      if (!audit.errors.length && audit.base) optionalPaths.add(audit.base);
+    }
+  }
   for (const entry of archiveEntries) {
     const archive = `openspec/changes/archive/${entry}`;
-    if ((await lstat(path.join(root, archive))).isDirectory()
-      && !changes.some((change) => change.archivePath === archive)) {
+    if (!changes.some((change) => change.archivePath === archive) && !optionalPaths.has(archive)) {
       errors.push(`Unlisted archive: ${archive}`);
     }
   }
@@ -285,7 +268,8 @@ async function completionAudit() {
       continue;
     }
     if (await exists(`openspec/changes/${id}`)) errors.push(`${id}: active directory still exists`);
-    if (archiveEntries.filter((entry) => entry.endsWith(`-${id}`)).length !== 1) {
+    if (archiveEntries.filter((entry) => /^\d{4}-\d{2}-\d{2}-/.test(entry)
+      && entry.slice(11) === id).length !== 1) {
       errors.push(`${id}: requires exactly one archive`);
     }
     for (const artifact of ['.openspec.yaml', 'proposal.md', 'design.md', 'tasks.md', `specs/${capability}/spec.md`]) {
@@ -380,12 +364,14 @@ async function completionAudit() {
   if (await exists('openspec/changes')) {
     const entries = await readdir(path.join(root, 'openspec/changes'), { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isDirectory() && entry.name !== 'archive') errors.push(`Active change remains: ${entry.name}`);
+      if (entry.name !== 'archive' && !optionalPaths.has(`openspec/changes/${entry.name}`)) {
+        errors.push(`Active change remains: ${entry.name}`);
+      }
     }
     async function checkRemainingTasks(directory) {
       for (const entry of await readdir(path.join(root, directory), { withFileTypes: true })) {
         const child = `${directory}/${entry.name}`;
-        if (entry.isDirectory()) await checkRemainingTasks(child);
+        if (entry.isDirectory() && !optionalPaths.has(child)) await checkRemainingTasks(child);
         else if (entry.name === 'tasks.md' && /^\s*[-*+] \[ \]\s+/m.test(await read(child))) {
           errors.push(`Unchecked tasks remain in ${child}`);
         }

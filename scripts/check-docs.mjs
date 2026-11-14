@@ -1,6 +1,8 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { auditOptionalChange, directoryEntries, loadOptionalPlanning } from './experiments.mjs';
+import { expectedCapabilities } from './required-capabilities.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const errors = [];
@@ -128,6 +130,8 @@ for (const [file, markdown] of texts) {
 }
 
 const plan = JSON.parse(await read('docs/plan.json'));
+const optionalPlanning = await loadOptionalPlanning(root, plan, expectedCapabilities);
+for (const error of optionalPlanning.errors) fail(error);
 if (plan.formatVersion !== 1) fail('docs/plan.json: unsupported formatVersion');
 if (!['proposal-only', 'active', 'complete'].includes(plan.state)) fail('docs/plan.json: unsupported state');
 const changes = new Map();
@@ -224,14 +228,27 @@ function visit(id, chain = []) {
 for (const id of changes.keys()) visit(id);
 
 const changeRoot = path.join(root, 'openspec/changes');
+const archiveEntries = await directoryEntries(root, 'openspec/changes/archive');
+const optionalPaths = new Set();
+const optionalBaselines = new Set();
+if (optionalPlanning.trusted) {
+  for (const change of optionalPlanning.optional.values()) {
+    const audit = await auditOptionalChange(root, change, archiveEntries);
+    for (const error of audit.errors) fail(error);
+    if (!audit.errors.length && audit.base) {
+      optionalPaths.add(audit.base);
+      if (change.status === 'implemented') {
+        optionalBaselines.add(`openspec/specs/${change.capability}/spec.md`);
+      }
+    }
+  }
+}
 for (const entry of await readdir(changeRoot, { withFileTypes: true })) {
-  if (entry.isDirectory() && entry.name !== 'archive' && !changes.has(entry.name)) {
+  if (entry.name !== 'archive' && !changes.has(entry.name)
+    && !optionalPaths.has(`openspec/changes/${entry.name}`)) {
     fail(`Unlisted active change: ${entry.name}`);
   }
 }
-const archiveRoot = path.join(changeRoot, 'archive');
-const archiveEntries = (await exists(archiveRoot))?.isDirectory()
-  ? await readdir(archiveRoot, { withFileTypes: true }) : [];
 
 // A later archived change may retire a requirement an earlier one added. The
 // baseline then no longer carries it, so the earlier archive's promise is
@@ -341,7 +358,8 @@ for (const change of changes.values()) {
 
 if (plan.state === 'proposal-only') {
   if (completedTasks) fail(`Proposal-only plan contains ${completedTasks} completed implementation tasks`);
-  const baselines = files.filter((file) => /^openspec\/specs\/.+\/spec\.md$/.test(relative(file)));
+  const baselines = files.filter((file) => /^openspec\/specs\/.+\/spec\.md$/.test(relative(file))
+    && !optionalBaselines.has(relative(file)));
   if (baselines.length) fail('Proposal-only plan unexpectedly contains implemented baseline specs');
 }
 
@@ -351,5 +369,6 @@ if (errors.length) {
 } else {
   console.log(`Documentation checks passed: ${markdownFiles.length} Markdown files, ${links} local links.`);
   console.log(`Plan: ${changes.size} changes, ${capabilities.size} capabilities, acyclic dependencies.`);
+  console.log(`Optional experiments: ${optionalPlanning.optional.size}.`);
   console.log(`Specifications: ${requirements} requirements, ${scenarios} scenarios, ${tasks} tasks (${completedTasks} completed).`);
 }
