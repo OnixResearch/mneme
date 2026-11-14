@@ -55,7 +55,7 @@ fn workspace_config() -> mneme_store::WorkspaceConfig {
 
 /// The document policy this suite imports under, stated field by field rather
 /// than inherited from another crate's default.
-fn document_policy() -> mneme_doc::DocumentPolicy {
+pub(super) fn document_policy() -> mneme_doc::DocumentPolicy {
     mneme_doc::DocumentPolicy {
         allowed_roots: vec![String::new()],
         max_depth: 8,
@@ -67,7 +67,7 @@ fn document_policy() -> mneme_doc::DocumentPolicy {
 }
 
 /// The preview render configuration this suite imports under.
-fn render_config() -> mneme_doc::RenderConfig {
+pub(super) fn render_config() -> mneme_doc::RenderConfig {
     mneme_doc::RenderConfig {
         version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
         include_entity_metadata: true,
@@ -86,7 +86,7 @@ fn retention_policy() -> mneme_retention::Policy {
     }
 }
 
-fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
+pub(super) fn open_workspace(root: &std::path::Path) -> Result<mneme_store::Workspace, String> {
     mneme_store::Workspace::open(root, workspace_config()).map_err(|error| error.to_string())
 }
 
@@ -961,7 +961,7 @@ fn launcher_ensure_case(case: &crate::cases::Case) -> Result<(), String> {
     let vault = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?)
         .map_err(|error| error.to_string())?;
     vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     if !root.join(mneme_store::LEDGER_FILE).exists() {
         return Err("the ensured workspace has no ledger".to_owned());
@@ -1085,7 +1085,7 @@ fn vault_listing(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault) = fresh_vault()?;
     for title in &expectation.titles {
         vault
-            .create_note(title)
+            .create_note(title, mneme_notes::Format::AsciiDoc)
             .map_err(|error| format!("cannot create {title}: {error}"))?;
     }
     let listing = vault.notes().map_err(|error| error.to_string())?;
@@ -1120,10 +1120,13 @@ fn note_creation(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: CreationExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| format!("cannot create {}: {error}", expectation.title))?;
     for title in &expectation.rejected_titles {
-        if vault.create_note(title).is_ok() {
+        if vault
+            .create_note(title, mneme_notes::Format::AsciiDoc)
+            .is_ok()
+        {
             return Err(format!("creating {title:?} a second time was accepted"));
         }
     }
@@ -1153,10 +1156,10 @@ fn wiki_links(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: LinksExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.alpha_title)
+        .create_note(&expectation.alpha_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note(&expectation.beta_title)
+        .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(&vault, beta, &expectation.beta_source)?;
     let links = vault.links_for(beta).map_err(|error| error.to_string())?;
@@ -1185,13 +1188,13 @@ fn committed_backlinks(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: BacklinksExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.alpha_title)
+        .create_note(&expectation.alpha_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note(&expectation.beta_title)
+        .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let gamma = vault
-        .create_note(&expectation.gamma_title)
+        .create_note(&expectation.gamma_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(&vault, beta, &expectation.beta_source)?;
     let mut gamma_controller = vault.open_note(gamma).map_err(|error| error.to_string())?;
@@ -1318,11 +1321,14 @@ fn out_of_scope_note(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: NoteScopeExpectation = decode(case)?;
     let (_temp, root, vault) = fresh_vault()?;
     vault
-        .create_note(&expectation.in_scope_title)
+        .create_note(&expectation.in_scope_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let beta = other
-        .create_note(&expectation.out_of_scope_title)
+        .create_note(
+            &expectation.out_of_scope_title,
+            mneme_notes::Format::AsciiDoc,
+        )
         .map_err(|error| error.to_string())?;
     if vault.links_for(beta).is_ok() {
         return Err("links for an out-of-scope note were served".to_owned());
@@ -1449,7 +1455,7 @@ fn rename_preserves(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: RenameExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(&vault, alpha, &expectation.source)?;
     let original = vault
@@ -1481,10 +1487,10 @@ fn rename_collision(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: RenameCollisionExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.alpha_title)
+        .create_note(&expectation.alpha_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note(&expectation.beta_title)
+        .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     if vault
         .rename_note(beta, &expectation.beta_title, &expectation.occupied_path)
@@ -1515,7 +1521,7 @@ fn archive_restore(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ArchiveExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let source = vault
         .open_note(alpha)
@@ -1554,10 +1560,10 @@ fn archive_collision(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ArchiveCollisionExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.alpha_title)
+        .create_note(&expectation.alpha_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let beta = vault
-        .create_note(&expectation.beta_title)
+        .create_note(&expectation.beta_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     vault
         .rename_note(beta, &expectation.beta_title, &expectation.occupied_path)
@@ -1576,7 +1582,7 @@ fn search_fields(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SearchFieldsExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(&vault, alpha, &expectation.source)?;
     let title = vault
@@ -1623,7 +1629,7 @@ fn search_bounds(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, root, vault) = fresh_vault()?;
     for title in &expectation.titles {
         let document = vault
-            .create_note(title)
+            .create_note(title, mneme_notes::Format::AsciiDoc)
             .map_err(|error| format!("cannot create {title}: {error}"))?;
         save_note(&vault, document, &format!("= {title}\n\nquick match\n"))?;
     }
@@ -1675,7 +1681,7 @@ fn search_scope_isolated(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SearchScopeExpectation = decode(case)?;
     let (_temp, root, vault) = fresh_vault()?;
     let cedar = vault
-        .create_note(&expectation.in_scope_title)
+        .create_note(&expectation.in_scope_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(
         &vault,
@@ -1687,7 +1693,10 @@ fn search_scope_isolated(case: &crate::cases::Case) -> Result<(), String> {
     )?;
     let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let birch = other
-        .create_note(&expectation.out_of_scope_title)
+        .create_note(
+            &expectation.out_of_scope_title,
+            mneme_notes::Format::AsciiDoc,
+        )
         .map_err(|error| error.to_string())?;
     save_note(
         &other,
@@ -1713,7 +1722,7 @@ fn repeated_save(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: RepeatedSaveExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let mut controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
     let sources = [
@@ -1749,7 +1758,7 @@ fn second_archive(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SecondArchiveExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let first = vault
         .archive_note(alpha)
@@ -1786,7 +1795,7 @@ fn stale_rebase(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: StaleRebaseExpectation = decode(case)?;
     let (_temp, _root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let mut controller = vault.open_note(alpha).map_err(|error| error.to_string())?;
     controller
@@ -1794,7 +1803,7 @@ fn stale_rebase(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     for title in &expectation.unrelated_titles {
         vault
-            .create_note(title)
+            .create_note(title, mneme_notes::Format::AsciiDoc)
             .map_err(|error| format!("cannot create {title}: {error}"))?;
     }
     if controller
@@ -1825,7 +1834,7 @@ fn stale_rebase(case: &crate::cases::Case) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     for title in &expectation.unrelated_titles {
         vault
-            .create_note(&format!("{title} two"))
+            .create_note(&format!("{title} two"), mneme_notes::Format::AsciiDoc)
             .map_err(|error| format!("cannot create {title} two: {error}"))?;
     }
     if discard
@@ -1849,7 +1858,7 @@ fn erased_note(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ErasedNoteExpectation = decode(case)?;
     let (_temp, root, vault) = fresh_vault()?;
     let alpha = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let source = {
         let mut workspace = open_workspace(&root)?;
@@ -1867,7 +1876,7 @@ fn erased_note(case: &crate::cases::Case) -> Result<(), String> {
         return Err("an erased note was opened".to_owned());
     }
     vault
-        .create_note(&expectation.unrelated_title)
+        .create_note(&expectation.unrelated_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let listing = vault.notes().map_err(|error| error.to_string())?;
     if listing.total != 1
@@ -2182,12 +2191,12 @@ fn index_scope(case: &crate::cases::Case) -> Result<(), String> {
     let hub_title = &expectation.hub_title;
     let link = format!("See [[{hub_title}]].");
     let hub = vault
-        .create_note(hub_title)
+        .create_note(hub_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let mut linkers = Vec::with_capacity(2);
     for title in [&expectation.linker_title, &expectation.forgotten_title] {
         let document = vault
-            .create_note(title)
+            .create_note(title, mneme_notes::Format::AsciiDoc)
             .map_err(|error| error.to_string())?;
         save_note(&vault, document, &format!("= {title}\n\n{link}\n"))?;
         linkers.push(document);
@@ -2195,7 +2204,7 @@ fn index_scope(case: &crate::cases::Case) -> Result<(), String> {
     let other = mneme_desktop::notes::Vault::open(&root, "ui-eval", other_scope()?);
     let foreign_title = &expectation.other_scope_title;
     let foreign = other
-        .create_note(foreign_title)
+        .create_note(foreign_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(&other, foreign, &format!("= {foreign_title}\n\n{link}\n"))?;
     let forgotten = linkers[1];
@@ -2235,11 +2244,11 @@ fn skipped_backlink_source(case: &crate::cases::Case) -> Result<(), String> {
     let hub_title = &expectation.hub_title;
     let link = format!("See [[{hub_title}]].");
     let hub = vault
-        .create_note(hub_title)
+        .create_note(hub_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let linker_title = &expectation.linker_title;
     let linker = vault
-        .create_note(linker_title)
+        .create_note(linker_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     save_note(&vault, linker, &format!("= {linker_title}\n\n{link}\n"))?;
     import_oversized_note(&root, &expectation.oversized_title, &link)?;
@@ -2264,11 +2273,11 @@ fn commit_refresh(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault) = fresh_vault()?;
     let target_title = &expectation.target_title;
     let target = vault
-        .create_note(target_title)
+        .create_note(target_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let editor_title = &expectation.editor_title;
     let editor = vault
-        .create_note(editor_title)
+        .create_note(editor_title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let before = vault.links_for(target).map_err(|error| error.to_string())?;
     if !before.backlinks.is_empty() {
@@ -2341,7 +2350,7 @@ fn note_open_recovery(case: &crate::cases::Case) -> Result<(), String> {
     let ensured = mneme_desktop::notes::Vault::ensure(&root, "ui-eval", scope()?)
         .map_err(|error| error.to_string())?;
     let note = ensured
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     let staging = root.join(mneme_store::payload::STAGING_DIRECTORY);
     std::fs::create_dir_all(&staging).map_err(|error| error.to_string())?;

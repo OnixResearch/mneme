@@ -383,6 +383,9 @@ struct State {
     /// The sidebar list's scrolled viewport, once the list reported one.
     sidebar_viewport: Option<mneme_notes::listing::Viewport>,
     new_note_title: String,
+    /// The format the user picked for new notes; `None` follows the vault's
+    /// preferred format.
+    new_note_format: Option<mneme_notes::Format>,
     show_archived: bool,
     archived_count: usize,
     rename_title: String,
@@ -397,6 +400,8 @@ struct State {
     preview: Vec<mneme_desktop::preview::Block>,
     /// Source text of the cached preview; an unchanged draft reuses the blocks.
     preview_source: String,
+    /// The format the cached preview was read in.
+    preview_format: Option<mneme_notes::Format>,
     /// Number of preview parses performed, so tests can prove reuse.
     preview_parses: usize,
     preview_limited: bool,
@@ -579,18 +584,24 @@ impl State {
             return;
         };
         let source = controller.draft_source();
+        let format = mneme_notes::Format::of_path(&controller.state().path);
         if source.len() > mneme_desktop::preview::PREVIEW_SOURCE_LIMIT {
             self.preview.clear();
             self.preview_source.clear();
             self.preview_limited = true;
             return;
         }
-        if !self.preview_limited && self.preview_source == source {
-            // The draft text is unchanged: reuse the parsed blocks instead of
-            // re-parsing on every non-edit editor action (DesktopAudit-6).
+        if !self.preview_limited
+            && self.preview_source == source
+            && self.preview_format == Some(format)
+        {
+            // The draft text and its format are unchanged: reuse the parsed
+            // blocks instead of re-parsing on every non-edit editor action
+            // (DesktopAudit-6).
             return;
         }
-        self.preview = mneme_desktop::preview::parse(source);
+        self.preview = mneme_desktop::preview::parse_in(format, source);
+        self.preview_format = Some(format);
         self.preview_source.clear();
         self.preview_source.push_str(source);
         self.preview_parses = self.preview_parses.saturating_add(1);
@@ -675,6 +686,7 @@ enum Message {
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
+    NewNoteFormat(mneme_notes::Format),
     ImagePath(String),
     ImageCaption(String),
     AttachImage,
@@ -1951,6 +1963,10 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
             state.new_note_title = title;
             iced::Task::none()
         }
+        Message::NewNoteFormat(format) => {
+            state.new_note_format = Some(format);
+            iced::Task::none()
+        }
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
@@ -2487,10 +2503,30 @@ fn handle_create_note(state: &mut State) -> Option<iced::Task<Message>> {
     // The field is cleared when the note exists: a refused title stays so it
     // can be corrected.
     let title = state.new_note_title.trim().to_owned();
+    let format = new_note_format(state);
     Some(commands::begin_command(
         state,
-        commands::CommandInstruction::Note(commands::NoteInstruction::Create { title }),
+        commands::CommandInstruction::Note(commands::NoteInstruction::Create { title, format }),
     ))
+}
+
+/// The format a new note is created in: the user's pick, otherwise the
+/// vault's preferred format once the index is loaded, otherwise AsciiDoc.
+fn new_note_format(state: &State) -> mneme_notes::Format {
+    state
+        .new_note_format
+        .or_else(|| state.index.as_ref().map(|index| index.preferred_format()))
+        .unwrap_or(mneme_notes::Format::AsciiDoc)
+}
+
+/// The format of the open note, read from its path.
+fn open_note_format(state: &State) -> mneme_notes::Format {
+    state
+        .controller
+        .as_ref()
+        .map_or(mneme_notes::Format::AsciiDoc, |controller| {
+            mneme_notes::Format::of_path(&controller.state().path)
+        })
 }
 
 fn handle_toggle_preview(state: &mut State) -> Option<iced::Task<Message>> {

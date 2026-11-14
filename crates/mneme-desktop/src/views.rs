@@ -274,12 +274,35 @@ fn sidebar_note_row(
 }
 
 fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
+    let chosen = new_note_format(state);
+    let mut formats = iced::widget::row![
+        iced::widget::text("Format")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .align_y(iced::Alignment::Center);
+    for format in mneme_notes::Format::ALL {
+        formats = formats.push(
+            iced::widget::button(
+                iced::widget::text(format.label()).size(mneme_desktop::design::TEXT_SM),
+            )
+            .padding([3, 8])
+            .style(mneme_desktop::design::selectable(if format == chosen {
+                mneme_desktop::design::Selected::Yes
+            } else {
+                mneme_desktop::design::Selected::No
+            }))
+            .on_press(Message::NewNoteFormat(format)),
+        );
+    }
     iced::widget::column![
         iced::widget::text_input("New note title (Ctrl+N)", &state.new_note_title)
             .id(FOCUS_NEW_NOTE)
             .on_input(Message::NewNoteTitle)
             .on_submit(Message::CreateNote)
             .style(mneme_desktop::design::text_input_style),
+        formats,
         iced::widget::button(
             iced::widget::container(iced::widget::text("Create note")).center_x(iced::Length::Fill)
         )
@@ -631,19 +654,23 @@ fn note_editor_body(
     state: &State,
     _layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    let format = open_note_format(state);
     let editor = iced::widget::column![
         draft_recovery_section(state),
-        iced::widget::text("Source")
+        iced::widget::text(format!("Source · {}", format.label()))
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text),
         editing::find_bar(state),
         iced::widget::text_editor(&state.editor)
             .id(FOCUS_EDITOR)
-            .placeholder("AsciiDoc source")
+            .placeholder(match format {
+                mneme_notes::Format::AsciiDoc => "AsciiDoc source",
+                mneme_notes::Format::Markdown => "Markdown source",
+            })
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .on_action(Message::Edit)
             .key_binding(editing::key_binding(state.editing.completion.is_some()))
-            .highlight_with::<editing::SourceHighlighter>((), editing::source_format)
+            .highlight_with::<editing::SourceHighlighter>(format, editing::source_format)
             .style(mneme_desktop::design::editor_style)
             .padding(10)
             .height(iced::Length::Fill),
@@ -1137,10 +1164,16 @@ fn property_settings_section(state: &State) -> iced::Element<'_, Message> {
         iced::widget::text("Path")
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text),
-        iced::widget::text_input("notes/name.adoc", &state.rename_path)
-            .on_input(Message::RenamePath)
-            .style(mneme_desktop::design::text_input_style)
-            .width(iced::Length::Fill),
+        iced::widget::text_input(
+            match open_note_format(state) {
+                mneme_notes::Format::AsciiDoc => "notes/name.adoc",
+                mneme_notes::Format::Markdown => "notes/name.md",
+            },
+            &state.rename_path
+        )
+        .on_input(Message::RenamePath)
+        .style(mneme_desktop::design::text_input_style)
+        .width(iced::Length::Fill),
         iced::widget::row![
             iced::widget::button("Rename")
                 .padding([5, 10])

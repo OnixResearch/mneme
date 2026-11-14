@@ -1,12 +1,15 @@
-//! AsciiDoc source highlighting, one line at a time.
+//! AsciiDoc and Markdown source highlighting, one line at a time.
 //!
 //! [`scan`] takes the state a line starts in, returns the highlighted byte
 //! ranges of that line and the state the next line starts in, so an editor can
-//! rehighlight from any changed line onward. Listing (`----`), literal
-//! (`....`) and passthrough (`++++`) blocks are verbatim, and comment blocks
-//! (`////`) are comments, until the same delimiter closes them. Every marker the
-//! scanner looks for is ASCII, so every range starts and ends on a character
-//! boundary.
+//! rehighlight from any changed line onward. The state carries the note's
+//! [`Format`](crate::Format). In AsciiDoc, listing (`----`), literal (`....`)
+//! and passthrough (`++++`) blocks are verbatim, and comment blocks (`////`)
+//! are comments, until the same delimiter closes them. In Markdown, fenced code
+//! is verbatim until a fence of the same character at least as long closes it,
+//! and front matter between `---` lines on the first line is an attribute
+//! block. Every marker the scanner looks for is ASCII, so every range starts
+//! and ends on a character boundary.
 
 /// What a highlighted range is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -41,9 +44,23 @@ pub enum Category {
 }
 
 impl LineState {
-    /// The state the first line of a source starts in: outside every block.
-    pub fn start() -> LineState {
-        LineState { open: None }
+    /// The state the first line of a source in `format` starts in: outside
+    /// every block.
+    pub fn start(format: crate::Format) -> LineState {
+        LineState {
+            format,
+            open: None,
+            is_first_line: true,
+        }
+    }
+
+    /// The state after a line that leaves `open` open.
+    fn after(self, open: Option<Fence>) -> LineState {
+        LineState {
+            format: self.format,
+            open,
+            is_first_line: false,
+        }
     }
 }
 
@@ -55,10 +72,13 @@ pub struct Span {
     pub category: Category,
 }
 
-/// The delimited block a line starts inside, if any.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// The format of the source and the delimited block a line starts inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LineState {
+    format: crate::Format,
     open: Option<Fence>,
+    /// Only the first line of a Markdown source can open front matter.
+    is_first_line: bool,
 }
 
 /// An open verbatim or comment block and the delimiter that closes it.
@@ -74,24 +94,34 @@ const BLOCK_MACROS: [&str; 5] = ["image::", "include::", "video::", "audio::", "
 
 /// Highlight one line that starts in `state`.
 pub fn scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
-    let whole = |category| {
-        if line.is_empty() {
-            Vec::new()
-        } else {
-            vec![Span {
-                start: 0,
-                end: line.len(),
-                category,
-            }]
-        }
-    };
+    match state.format {
+        crate::Format::AsciiDoc => asciidoc_scan(state, line),
+        crate::Format::Markdown => markdown_scan(state, line),
+    }
+}
+
+/// One span over the whole line, or none for an empty line.
+fn whole_line(line: &str, category: Category) -> Vec<Span> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    vec![Span {
+        start: 0,
+        end: line.len(),
+        category,
+    }]
+}
+
+/// Highlight one AsciiDoc line that starts in `state`.
+fn asciidoc_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
+    let whole = |category| whole_line(line, category);
     if let Some(fence) = state.open {
         if delimiter(line).is_some_and(|(character, length)| {
             character == fence.character && length == fence.length
         }) {
-            return (whole(Category::Delimiter), LineState::start());
+            return (whole(Category::Delimiter), state.after(None));
         }
-        return (whole(fence.category), state);
+        return (whole(fence.category), state.after(Some(fence)));
     }
     if let Some((character, length)) = delimiter(line) {
         let category = match character {
@@ -104,9 +134,232 @@ pub fn scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
             length,
             category,
         });
-        return (whole(Category::Delimiter), LineState { open });
+        return (whole(Category::Delimiter), state.after(open));
     }
-    (block_line(line), LineState::start())
+    (block_line(line), state.after(None))
+}
+
+/// Highlight one Markdown line that starts in `state`.
+fn markdown_scan(state: LineState, line: &str) -> (Vec<Span>, LineState) {
+    if let Some(fence) = state.open {
+        if markdown_closes(fence, line) {
+            return (whole_line(line, Category::Delimiter), state.after(None));
+        }
+        return (whole_line(line, fence.category), state.after(Some(fence)));
+    }
+    if state.is_first_line && line.trim_end() == "---" {
+        let front_matter = Fence {
+            character: b'-',
+            length: 3,
+            category: Category::Attribute,
+        };
+        return (
+            whole_line(line, Category::Delimiter),
+            state.after(Some(front_matter)),
+        );
+    }
+    if let Some(fence) = markdown_fence(line) {
+        return (
+            whole_line(line, Category::Delimiter),
+            state.after(Some(fence)),
+        );
+    }
+    (markdown_line(line), state.after(None))
+}
+
+/// A code fence: three or more backticks or tildes, then an optional info string.
+fn markdown_fence(line: &str) -> Option<Fence> {
+    let trimmed = line.trim_start().as_bytes();
+    let character = *trimmed.first().filter(|byte| matches!(byte, b'`' | b'~'))?;
+    let length = trimmed
+        .iter()
+        .take_while(|byte| **byte == character)
+        .count();
+    (length >= 3).then_some(Fence {
+        character,
+        length,
+        category: Category::Verbatim,
+    })
+}
+
+/// Whether `line` closes `fence`: front matter closes at `---` or `...`, code
+/// at a run of the fence character at least as long and nothing else.
+fn markdown_closes(fence: Fence, line: &str) -> bool {
+    let trimmed = line.trim();
+    if fence.category == Category::Attribute {
+        return trimmed == "---" || trimmed == "...";
+    }
+    trimmed.len() >= fence.length && trimmed.bytes().all(|byte| byte == fence.character)
+}
+
+/// Highlight a Markdown line outside fenced code and front matter.
+fn markdown_line(line: &str) -> Vec<Span> {
+    let trimmed = line.trim_start();
+    let level = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    let after_hashes = &trimmed[level..];
+    if (1..=6).contains(&level) && (after_hashes.is_empty() || after_hashes.starts_with(' ')) {
+        let category = if level == 1 {
+            Category::Title
+        } else {
+            Category::Heading
+        };
+        return whole_line(line, category);
+    }
+    if is_markdown_rule(trimmed) {
+        return whole_line(line, Category::Delimiter);
+    }
+    if trimmed.starts_with("<!--") {
+        return whole_line(line, Category::Comment);
+    }
+    let mut spans = Vec::new();
+    let mut body = 0;
+    let indent = line.len().saturating_sub(trimmed.len());
+    if trimmed.starts_with('>') {
+        spans.push(Span {
+            start: indent,
+            end: indent.saturating_add(1),
+            category: Category::ListMarker,
+        });
+        body = indent.saturating_add(1);
+    } else if let Some(marker_end) =
+        markdown_list_marker(trimmed).map(|end| indent.saturating_add(end))
+    {
+        spans.push(Span {
+            start: indent,
+            end: marker_end,
+            category: Category::ListMarker,
+        });
+        body = marker_end.saturating_add(1);
+        if let Some(task_end) = task_box(line, body) {
+            spans.push(Span {
+                start: body,
+                end: task_end,
+                category: Category::Task,
+            });
+            body = task_end;
+        }
+    }
+    spans.extend(markdown_inline(line, body));
+    spans
+}
+
+/// A thematic break: three or more `-`, `*` or `_`, optionally spaced.
+fn is_markdown_rule(trimmed: &str) -> bool {
+    let mut marks = trimmed.bytes().filter(|byte| *byte != b' ');
+    let Some(first) = marks
+        .next()
+        .filter(|first| matches!(first, b'-' | b'*' | b'_'))
+    else {
+        return false;
+    };
+    let mut count: u32 = 1;
+    for mark in marks {
+        if mark != first {
+            return false;
+        }
+        count = count.saturating_add(1);
+    }
+    count >= 3
+}
+
+/// The end of a Markdown list marker followed by a space: `-`, `*`, `+`, or
+/// digits and `.` or `)`.
+fn markdown_list_marker(trimmed: &str) -> Option<usize> {
+    let bytes = trimmed.as_bytes();
+    let length = match bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            matches!(bytes.get(digits), Some(b'.' | b')')).then_some(digits.saturating_add(1))?
+        }
+        _ => return None,
+    };
+    (bytes.get(length) == Some(&b' ')).then_some(length)
+}
+
+/// The inline Markdown spans in `line[from..]`.
+fn markdown_inline(line: &str, from: usize) -> Vec<Span> {
+    // A construct is at least two bytes long, which bounds the span count.
+    let mut spans = Vec::with_capacity(line.len().saturating_sub(from) / 2);
+    let mut resume_at = from;
+    for (index, _) in line.char_indices() {
+        if index < resume_at {
+            continue;
+        }
+        if let Some((end, category)) = markdown_inline_at(line, index) {
+            spans.push(Span {
+                start: index,
+                end,
+                category,
+            });
+            resume_at = end;
+        }
+    }
+    spans
+}
+
+/// The inline Markdown construct that starts at `index`: its end and category.
+fn markdown_inline_at(line: &str, index: usize) -> Option<(usize, Category)> {
+    let rest = &line[index..];
+    let is_word_start = index == 0 || !line.as_bytes()[index - 1].is_ascii_alphanumeric();
+    if rest.starts_with("[[") {
+        return Some((index + rest.find("]]")? + 2, Category::Link));
+    }
+    if rest.starts_with('[') || rest.starts_with("![") {
+        let label_end = rest.find("](")?;
+        let close = label_end + rest[label_end..].find(')')? + 1;
+        let category = if rest.starts_with('!') {
+            Category::Macro
+        } else {
+            Category::Link
+        };
+        return Some((index + close, category));
+    }
+    if is_word_start && (rest.starts_with("https://") || rest.starts_with("http://")) {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        return Some((index + end, Category::Link));
+    }
+    if is_word_start && rest.starts_with('#') {
+        let name = rest[1..]
+            .find(|character: char| {
+                !(character.is_alphanumeric() || matches!(character, '-' | '_' | '/'))
+            })
+            .unwrap_or(rest.len() - 1);
+        return (name > 0).then_some((index + 1 + name, Category::Attribute));
+    }
+    if let Some(inner) = rest.strip_prefix('`') {
+        let close = inner.find('`')?;
+        return (close > 0).then_some((index + close + 2, Category::Monospace));
+    }
+    markdown_emphasis_at(line, index)
+}
+
+/// Strong (`**`, `__`) or emphasis (`*`, `_`) text that starts at `index`.
+/// Underscores only open at the start of a word, as in `snake_case`.
+fn markdown_emphasis_at(line: &str, index: usize) -> Option<(usize, Category)> {
+    let rest = &line[index..];
+    let (marker, category) = [
+        ("**", Category::Strong),
+        ("__", Category::Strong),
+        ("*", Category::Emphasis),
+        ("_", Category::Emphasis),
+    ]
+    .into_iter()
+    .find(|(marker, _)| rest.starts_with(marker))?;
+    let is_word_start = index == 0 || !line.as_bytes()[index - 1].is_ascii_alphanumeric();
+    if marker.starts_with('_') && !is_word_start {
+        return None;
+    }
+    let inner = &rest[marker.len()..];
+    if inner.is_empty() || inner.starts_with(' ') {
+        return None;
+    }
+    let close = inner.find(marker)?;
+    (close > 0 && !inner[..close].ends_with(' '))
+        .then_some((index + close + marker.len() * 2, category))
 }
 
 /// A delimiter line: four or more of one block character, `--`, or `|===`.
@@ -345,7 +598,12 @@ mod tests {
 
     /// The highlighted text and category of every span of every line.
     fn lines(source: &str) -> Vec<Named> {
-        let mut state = LineState::start();
+        lines_in(crate::Format::AsciiDoc, source)
+    }
+
+    /// `lines` for a source in `format`.
+    fn lines_in(format: crate::Format, source: &str) -> Vec<Named> {
+        let mut state = LineState::start(format);
         source
             .lines()
             .map(|line| {
@@ -449,16 +707,87 @@ mod tests {
 
     #[test]
     fn every_range_lies_on_character_boundaries_in_order() {
-        let line = "* [ ] café *très* `naïve` [[Été]] — https://ex.fr/é";
-        let (spans, _) = scan(LineState::start(), line);
-        let mut previous_end = 0;
-        for span in &spans {
-            assert!(line.is_char_boundary(span.start));
-            assert!(line.is_char_boundary(span.end));
-            assert!(span.start >= previous_end);
-            assert!(span.start < span.end);
-            previous_end = span.end;
+        for format in crate::Format::ALL {
+            let line = "* [ ] café *très* `naïve` [[Été]] — https://ex.fr/é";
+            let (spans, _) = scan(LineState::start(format), line);
+            let mut previous_end = 0;
+            for span in &spans {
+                assert!(line.is_char_boundary(span.start));
+                assert!(line.is_char_boundary(span.end));
+                assert!(span.start >= previous_end);
+                assert!(span.start < span.end);
+                previous_end = span.end;
+            }
+            assert_eq!(spans.len(), 6, "{}", format.label());
         }
-        assert_eq!(spans.len(), 6);
+    }
+
+    #[test]
+    fn markdown_lines_follow_markdown_syntax() {
+        let highlighted = lines_in(
+            crate::Format::Markdown,
+            "---\ntitle: Plan\n---\n# Plan\n## Steps\n- [ ] ship **it** now #urgent\n> quoted [[Note]]\n1. see [site](https://example.com) and ![chart](c.png)\n```rust\nlet x = *y*;\n```\n***\n<!-- hidden -->\nsnake_case and _em_ `code`\n---",
+        );
+        assert_eq!(highlighted[0], named(&[("---", Category::Delimiter)]));
+        assert_eq!(
+            highlighted[1],
+            named(&[("title: Plan", Category::Attribute)])
+        );
+        assert_eq!(highlighted[2], named(&[("---", Category::Delimiter)]));
+        assert_eq!(highlighted[3], named(&[("# Plan", Category::Title)]));
+        assert_eq!(highlighted[4], named(&[("## Steps", Category::Heading)]));
+        assert_eq!(
+            highlighted[5],
+            named(&[
+                ("-", Category::ListMarker),
+                ("[ ]", Category::Task),
+                ("**it**", Category::Strong),
+                ("#urgent", Category::Attribute),
+            ])
+        );
+        assert_eq!(
+            highlighted[6],
+            named(&[(">", Category::ListMarker), ("[[Note]]", Category::Link)])
+        );
+        assert_eq!(
+            highlighted[7],
+            named(&[
+                ("1.", Category::ListMarker),
+                ("[site](https://example.com)", Category::Link),
+                ("![chart](c.png)", Category::Macro),
+            ])
+        );
+        assert_eq!(highlighted[8], named(&[("```rust", Category::Delimiter)]));
+        assert_eq!(
+            highlighted[9],
+            named(&[("let x = *y*;", Category::Verbatim)])
+        );
+        assert_eq!(highlighted[10], named(&[("```", Category::Delimiter)]));
+        assert_eq!(highlighted[11], named(&[("***", Category::Delimiter)]));
+        assert_eq!(
+            highlighted[12],
+            named(&[("<!-- hidden -->", Category::Comment)])
+        );
+        assert_eq!(
+            highlighted[13],
+            named(&[
+                ("_em_", Category::Emphasis),
+                ("`code`", Category::Monospace)
+            ])
+        );
+        assert_eq!(
+            highlighted[14],
+            named(&[("---", Category::Delimiter)]),
+            "a later --- is a rule, not front matter"
+        );
+    }
+
+    #[test]
+    fn a_markdown_fence_closes_only_with_its_own_character_at_least_as_long() {
+        let highlighted = lines_in(crate::Format::Markdown, "````\n```\n~~~~\n`````\nafter *x*");
+        assert_eq!(highlighted[1], named(&[("```", Category::Verbatim)]));
+        assert_eq!(highlighted[2], named(&[("~~~~", Category::Verbatim)]));
+        assert_eq!(highlighted[3], named(&[("`````", Category::Delimiter)]));
+        assert_eq!(highlighted[4], named(&[("*x*", Category::Emphasis)]));
     }
 }

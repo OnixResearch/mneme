@@ -73,3 +73,35 @@ multiple occurrence mappings; the copies are not independent corroboration.
 Generated metadata and rendered HTML are excluded from extraction. Evidence can
 cite a document's `SourceRevision` directly with a validated span; later source
 revisions do not move the pinned citation.
+
+## Markdown notes
+
+A note whose path ends in `.md` or `.markdown`, in any letter case, is
+Markdown; the same exact-bytes, revision and preview rules apply. The engine
+module is `mneme_doc::markdown` and the desktop reading view is
+`mneme_desktop::preview::parse_in`.
+
+- Front matter is the block between a first line `---` and the next `---` or
+  `...` line, read as `key: value` lines. `title:` sets the title and
+  `entity-id:` the literal binding, validated like `:entity-id:`; other keys
+  are kept and not interpreted. Binding a note rewrites only that line, adding
+  front matter when there is none.
+- Without a front matter title, the first `# ` heading outside fenced code is
+  the title; a title given to the import still wins.
+- There are no includes or anchors: `include::` lines are text and `[[...]]`
+  is a wiki link whose target may contain commas.
+- Recognized blocks: ATX headings, paragraphs with hard breaks (two trailing
+  spaces or a backslash), `-`, `*`, `+` and numbered lists nested by
+  indentation with `[ ]`/`[x]` boxes, fenced code with ```` ``` ```` or `~~~`,
+  block quotes and `> [!kind]` callouts, pipe tables with a separator row,
+  thematic breaks, and an image alone on its line. HTML comments are hidden.
+- Recognized inline spans: `**strong**`, `*emphasis*` (an underscore inside a
+  word is text), `` `code` ``, links such as `[label](https://example.com)`
+  (a relative note path in parentheses is percent-decoded and resolved like a
+  wiki link), `[[wiki links]]`, autolinks, bare URLs and backslash escapes.
+- Raw HTML is escaped, links keep only `http`, `https`, `mailto` or
+  scheme-less targets, and images are never fetched; an attached image is
+  written as `![caption](mneme-image:…)` and shown from its pinned source.
+- Not read: setext headings, reference links, HTML blocks, footnotes and lazy
+  continuation of quotes; such lines render as text and stay exact in the
+  source.

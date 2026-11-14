@@ -87,6 +87,12 @@
       "description": "Editor essentials: undo, find and replace, highlighting, link completion, autosave, checklists and tables."
     },
     {
+      "id": "ui-markdown",
+      "suite": "ui/markdown",
+      "path": "ui/markdown.json",
+      "description": "Markdown notes: format by path, engine titles, wiki links, highlighting, reading view, checklists, renames and the default format."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

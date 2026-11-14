@@ -15,6 +15,7 @@ pub mod editor;
 pub mod evaluation;
 pub mod evidence;
 pub mod images;
+pub mod markdown;
 pub mod modelconsolidation;
 pub mod prolog;
 pub mod ranking;
@@ -100,6 +101,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/note-management", ui::note_management),
     ("ui/vault-index", ui::vault_index),
     ("ui/editor", editor::essentials),
+    ("ui/markdown", markdown::notes),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

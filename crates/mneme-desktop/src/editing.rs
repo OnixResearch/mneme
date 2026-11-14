@@ -819,26 +819,34 @@ pub(super) fn autosave_line(state: &State) -> iced::Element<'_, Message> {
         .into()
 }
 
-/// Highlights the source editor line by line with the core AsciiDoc scanner.
+/// Highlights the source editor line by line with the core scanner for the
+/// open note's format, which is the highlighter's setting.
 pub(super) struct SourceHighlighter {
+    format: mneme_notes::Format,
     /// The scanner state each line starts in, up to the next line to highlight.
     starts: Vec<mneme_notes::editing::highlight::LineState>,
     current: usize,
 }
 
 impl iced::advanced::text::Highlighter for SourceHighlighter {
-    type Settings = ();
+    type Settings = mneme_notes::Format;
     type Highlight = mneme_notes::editing::highlight::Category;
     type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Highlight)>;
 
-    fn new(_settings: &Self::Settings) -> Self {
+    fn new(settings: &Self::Settings) -> Self {
         SourceHighlighter {
-            starts: vec![mneme_notes::editing::highlight::LineState::start()],
+            format: *settings,
+            starts: vec![mneme_notes::editing::highlight::LineState::start(*settings)],
             current: 0,
         }
     }
 
-    fn update(&mut self, _settings: &Self::Settings) {}
+    /// A note in another format is highlighted again from its first line.
+    fn update(&mut self, settings: &Self::Settings) {
+        if *settings != self.format {
+            *self = Self::new(settings);
+        }
+    }
 
     fn change_line(&mut self, line: usize) {
         let line = line.min(self.starts.len().saturating_sub(1));
@@ -847,7 +855,11 @@ impl iced::advanced::text::Highlighter for SourceHighlighter {
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let state = self.starts.get(self.current).copied().unwrap_or_default();
+        let state = self
+            .starts
+            .get(self.current)
+            .copied()
+            .unwrap_or_else(|| mneme_notes::editing::highlight::LineState::start(self.format));
         let (spans, next) = mneme_notes::editing::highlight::scan(state, line);
         self.current = self.current.saturating_add(1);
         self.starts.truncate(self.current);

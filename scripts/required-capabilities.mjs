@@ -40,4 +40,5 @@ export const expectedCapabilities = {
   'extract-headless-engine': 'headless-engine-extraction',
   'add-vault-index': 'vault-index',
   'add-editor-essentials': 'note-editing',
+  'add-markdown-notes': 'markdown-notes',
 };

@@ -1,0 +1,128 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/markdown",
+  "cases": [
+    {
+      "id": "the-path-extension-chooses-the-format",
+      "expect": "the-path-extension-chooses-the-format",
+      "value": {
+        "paths": [
+          { "path": "notes/plan.md", "format": "Markdown" },
+          { "path": "Plan.MARKDOWN", "format": "Markdown" },
+          { "path": "notes/plan.adoc", "format": "AsciiDoc" },
+          { "path": "notes/plan.mdx", "format": "AsciiDoc" },
+          { "path": "md.d/plan", "format": "AsciiDoc" },
+          { "path": "notes/.md", "format": "AsciiDoc" }
+        ],
+        "title": "Garden plan",
+        "created": [
+          { "format": "AsciiDoc", "path": "garden-plan.adoc", "source": "= Garden plan\n\n" },
+          { "format": "Markdown", "path": "garden-plan.md", "source": "# Garden plan\n\n" }
+        ]
+      }
+    },
+    {
+      "id": "the-engine-titles-notes-and-keeps-literal-lines",
+      "expect": "the-engine-titles-notes-and-keeps-literal-lines",
+      "value": {
+        "files": [
+          {
+            "path": "notes/harvest.md",
+            "source": "---\ntitle: Harvest log\ntags: [garden]\n---\n# Heading below\n\ninclude::missing.adoc[]\n",
+            "indexedTitle": "Harvest log"
+          },
+          {
+            "path": "notes/plain.md",
+            "source": "Intro line\n\n```\n# not a title\n```\n## Second level\n# Real title\n",
+            "indexedTitle": "Real title"
+          },
+          {
+            "path": "notes/untitled.md",
+            "source": "just text\n",
+            "indexedTitle": "untitled"
+          }
+        ]
+      }
+    },
+    {
+      "id": "wiki-links-follow-the-note-syntax",
+      "expect": "wiki-links-follow-the-note-syntax",
+      "value": {
+        "titles": ["Seed list", "Paris, France"],
+        "source": "# Linking note\n\nSow [[Seed list]] near [[Paris, France|Paris]].\n\n----\n\n[[Missing note]]\n\n```\n[[Fenced]]\n```\n`[[Inline code]]`\n",
+        "links": [
+          ["Seed list", "Seed list"],
+          ["Paris, France", "Paris, France"],
+          ["Missing note", null]
+        ]
+      }
+    },
+    {
+      "id": "highlighting-labels-constructs",
+      "expect": "highlighting-labels-constructs",
+      "value": {
+        "source": "---\ntitle: Plan\n---\n# Plan\n- [ ] write **it** #todo\n> see [[Plan]]\n```\n*verbatim*\n```\n---\n",
+        "lines": [
+          ["Delimiter"],
+          ["Attribute"],
+          ["Delimiter"],
+          ["Title"],
+          ["ListMarker", "Task", "Strong", "Attribute"],
+          ["ListMarker", "Link"],
+          ["Delimiter"],
+          ["Verbatim"],
+          ["Delimiter"],
+          ["Delimiter"]
+        ]
+      }
+    },
+    {
+      "id": "the-reading-view-renders-blocks",
+      "expect": "the-reading-view-renders-blocks",
+      "value": {
+        "source": "---\ntitle: Hidden\n---\n# Plan\n\nSome **bold** text.\n\n- [ ] first\n- [x] second\n\n1. one\n2. two\n\n```rust\nfn main() {}\n```\n\n> [!tip] Water early\n\n> plain quote\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\n---\n\n![Chart](charts/c.png)\n",
+        "blocks": [
+          "heading1",
+          "paragraph",
+          "bullets:2:tasks2",
+          "ordered:2:tasks0",
+          "code:rust",
+          "admonition:tip",
+          "quote",
+          "table:1x2",
+          "rule",
+          "image:unpinned"
+        ]
+      }
+    },
+    {
+      "id": "checklist-toggle-commits-only-the-box",
+      "expect": "checklist-toggle-commits-only-the-box",
+      "value": {
+        "title": "Chores",
+        "source": "# Chores\n\n- [ ] water\n- [x] weed\n",
+        "line": 2,
+        "toggled": "# Chores\n\n- [x] water\n- [x] weed\n"
+      }
+    },
+    {
+      "id": "rename-keeps-the-note-format",
+      "expect": "rename-keeps-the-note-format",
+      "value": {
+        "title": "Seed list",
+        "refusedPath": "seed-list.adoc",
+        "acceptedPath": "garden/seed-list.md"
+      }
+    },
+    {
+      "id": "new-notes-follow-the-majority-format",
+      "expect": "new-notes-follow-the-majority-format",
+      "value": {
+        "markdownTitles": ["One", "Two"],
+        "asciidocTitles": ["Three"],
+        "preferred": "Markdown"
+      }
+    }
+  ]
+}

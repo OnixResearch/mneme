@@ -455,6 +455,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-editor-essentials"
+    },
+    {
+      "id": "add-markdown-notes",
+      "capability": "markdown-notes",
+      "phase": 13,
+      "dependencies": [
+        "add-editor-essentials",
+        "add-vault-index",
+        "add-asciidoc-documents"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-markdown-notes"
     }
   ]
 }

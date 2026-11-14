@@ -717,6 +717,26 @@ Archived 2026-11-14 as
 | Autosave | `editing::autosave::decide`; shell tick counting while a draft exists | `autosave` unit tests; `autosave_commits_a_draft_only_after_typing_pauses`, `autosave_holds_a_draft_based_on_an_older_revision`; `ui/editor` case `autosave-waits-for-a-pause-and-holds`; Xvfb autosaved commit | passed |
 | Checklist toggles | `editing::tasks::toggle` rewriting one byte; preview boxes toggling their line | `tasks` unit tests; `a_preview_checkbox_toggles_its_source_line_as_an_undoable_draft_edit`; `ui/editor` case `checklist-toggle-commits-only-the-box` | passed |
 
+## Markdown notes (`add-markdown-notes`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-markdown-notes`; the baseline is
+[`openspec/specs/markdown-notes/spec.md`](../openspec/specs/markdown-notes/spec.md).
+The engine half is `mneme_doc::markdown` at `OnixResearch/mneme-core`
+`ea7e6726d55ad569d67b52948226f0222f1701f1`.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| The path chooses the note format | `mneme_doc::markdown::is_note_path`; `mneme_notes::Format::of_path` | engine `note_paths_are_recognized_by_extension`; `the_extension_chooses_the_format_like_the_engine`; `ui/markdown` case `the-path-extension-chooses-the-format` | passed |
+| Markdown titles and bindings come from front matter | `markdown::parse_header` routed from the engine's source header | engine `front_matter_supplies_title_and_binding_before_the_first_heading`, `invalid_and_repeated_bindings_are_refused`; `ui/markdown` case `the-engine-titles-notes-and-keeps-literal-lines` | passed |
+| Markdown sources have no includes or anchors | include resolution, anchor scanning and extraction routed by path; `text/markdown` media type | engine `markdown_notes_bind_through_front_matter_and_keep_links_as_text`, `paragraphs_skip_front_matter_code_headings_tables_and_rules` | passed |
+| Markdown binding patches only front matter | `markdown::patch_entity` verified by re-parsing | engine `the_binding_patch_inserts_replaces_and_removes_only_its_line` and the import binding test | passed |
+| Restricted Markdown preview in the engine | `markdown::render` within the preview budget; processor `mneme-doc/0.3` | engine `the_preview_renders_blocks_and_escapes_everything_else`, `unmatched_markers_render_literally_and_output_is_bounded` | passed |
+| Wiki links follow the note's syntax | `linking::wiki_links(source, format)`; the index parses each note in its format | `markdown_links_skip_fences_but_not_rules_or_commas`, `each_note_links_in_its_own_format_and_the_majority_format_is_preferred`, `markdown_notes_are_created_linked_and_renamed_within_their_format`; `ui/markdown` case `wiki-links-follow-the-note-syntax` | passed |
+| Markdown reading view | `preview::parse_in` and the `preview::markdown` reader | `blocks_cover_headings_lists_tasks_code_quotes_tables_and_rules`, `inline_markup_links_and_escapes`, `unmatched_markers_scan_linearly`, `a_lone_image_line_keeps_its_pinned_target_and_escaped_caption`; `ui/markdown` cases `the-reading-view-renders-blocks`, `checklist-toggle-commits-only-the-box`; Xvfb review | passed |
+| Notes are created and renamed within a format | format picker defaulting to `NoteIndex::preferred_format`; `Vault::create_note(title, format)`; rename refusal; image lines in the note's syntax | `markdown_notes_are_created_linked_and_renamed_within_their_format`; `ui/markdown` cases `rename-keeps-the-note-format`, `new-notes-follow-the-majority-format`; Xvfb creation from the picker | passed |
+| Source highlighting (modified) | `highlight::LineState::start(format)`; the shell highlighter's format setting | `markdown_lines_follow_markdown_syntax`, `a_markdown_fence_closes_only_with_its_own_character_at_least_as_long`, `the_source_highlighter_resumes_block_state_from_a_changed_line`; `ui/markdown` case `highlighting-labels-constructs` | passed |
+
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
 Archived 2026-11-11 as
@@ -835,13 +855,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All thirty-nine changes are archived.
+`openspec/specs/memory-evaluation/`. All forty changes are archived.
 
 ## Open items and limits
 
-All twenty-eight product capabilities in
+All twenty-nine product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All thirty-nine changes are implemented and
+have a registered required suite set. All forty changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -860,6 +880,7 @@ Open rows in this file, with the reason each is not a pass:
 | memory-retention, workspace-transactions | commit and snapshot cost per operation | still grows linearly with retained records (about 8 µs per record for a snapshot and 20 µs for a commit at 4,000 records); the [implementation decisions](implementation-decisions.md#current-mismatches-and-limits) record the measurement |
 | memory-retention, workspace-transactions | history entries per view | a view holds at most 1,000,000 history entries; `Workspace::revision_sequences()` refuses more than 1,000,000 revisions |
 | vault-index | index bounds and refresh cost | one index holds at most 100,000 notes and parses at most 512 KiB of each; each commit rereads the whole catalog in the background (about 0.67 s at 10,000 notes), and a note switch at 10,000 notes still takes 0.4–0.64 s because a snapshot read is linear in retained records |
+| markdown-notes | Markdown subset | setext headings, reference links, HTML blocks, footnotes and lazy quote continuation are read as text; front matter is `key: value` lines, not YAML; a Markdown image's pinned target is not an include dependency |
 | note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |
 | workspace-interface, notes-vault, note-management, desktop-visual-system, desktop-launcher | native screen-reader support | the pinned Iced fork exposes no native accessibility tree; keyboard, labels and textual cues are the supported path |

@@ -349,7 +349,8 @@ impl Vault {
         crate::model::WorkspaceController::open_from(request)
     }
 
-    /// Create a new note and return its canonical document identity.
+    /// Create a new note in `format` and return its canonical document
+    /// identity.
     ///
     /// The working file is the source of truth for the import. A pre-existing
     /// working file is reused only when it is byte-identical to the initial
@@ -358,10 +359,15 @@ impl Vault {
     /// the attempt was based on and the initial bytes, so creating a title that
     /// an earlier, since-moved note used is a new command; a working file this
     /// attempt created is removed when the import fails.
-    pub fn create_note(&self, title: &str) -> Result<mneme_core::RecordId, crate::model::UiError> {
+    pub fn create_note(
+        &self,
+        title: &str,
+        format: mneme_notes::Format,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
-        let path = format!("{}.adoc", mneme_notes::linking::slug(&title));
-        let initial = format!("= {title}\n\n");
+        let slug = mneme_notes::linking::slug(&title);
+        let path = format!("{slug}.{}", format.extension());
+        let initial = format.initial_source(&title);
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         ensure_available(&path, &mut workspace)?;
         let base = workspace.current_revision()?;
@@ -441,6 +447,21 @@ impl Vault {
     ) -> Result<NoteChange, crate::model::UiError> {
         let title = validate_title(title)?;
         let path = validate_note_path(path)?;
+        // The source bytes move unchanged, so the path must keep naming the
+        // format they are written in.
+        let current = self.scoped_document(document)?.path.unwrap_or_default();
+        let (from, to) = (
+            mneme_notes::Format::of_path(&current),
+            mneme_notes::Format::of_path(&path),
+        );
+        if from != to {
+            return Err(crate::model::UiError::State(format!(
+                "a {} note cannot be renamed to a {} path; keep its .{} extension",
+                from.label(),
+                to.label(),
+                from.extension()
+            )));
+        }
         self.move_note(document, &path, Some(title))
     }
 
@@ -846,7 +867,9 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp");
         let root = temp.path().join("vault");
         let vault = Vault::ensure(&root, "ui-test", scope()).expect("create missing");
-        vault.create_note("First").expect("first note");
+        vault
+            .create_note("First", mneme_notes::Format::AsciiDoc)
+            .expect("first note");
         assert_eq!(vault.notes().expect("notes").total, 1);
         assert!(root.join(mneme_store::LEDGER_FILE).exists());
 

@@ -142,13 +142,50 @@ pub fn is_archived_path(path: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty())
 }
 
-/// Extract `[[target]]`, `[[target|alias]]`, and `[[target#heading]]` links.
+/// Extract `[[target]]`, `[[target|alias]]`, and `[[target#heading]]` links
+/// from a source in `format`.
 ///
-/// AsciiDoc inline anchors use `[[id,text]]`; a comma without an alias pipe is
-/// treated as an anchor and skipped. Fenced listing blocks, comment blocks, and
-/// inline monospace spans are not link sources. A target repeated with the same
-/// label is reported once.
-pub fn wiki_links(source: &str) -> Vec<WikiLink> {
+/// Inline monospace spans are never link sources, and a target repeated with
+/// the same label is reported once. In AsciiDoc, inline anchors use
+/// `[[id,text]]`, so a comma without an alias pipe is an anchor and skipped,
+/// and listing, literal and comment blocks are not link sources. In Markdown a
+/// comma belongs to the target and fenced code is not a link source.
+pub fn wiki_links(source: &str, format: crate::Format) -> Vec<WikiLink> {
+    match format {
+        crate::Format::AsciiDoc => asciidoc_links(source),
+        crate::Format::Markdown => markdown_links(source),
+    }
+}
+
+/// The links of a Markdown source: every line outside fenced code, which opens
+/// and closes with three backticks or three tildes.
+fn markdown_links(source: &str) -> Vec<WikiLink> {
+    let mut links = Vec::with_capacity(source.lines().count());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut fence: Option<&'static str> = None;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| trimmed.starts_with(marker));
+        match (fence, marker) {
+            (Some(open), Some(found)) if open == found => fence = None,
+            (None, Some(found)) => fence = Some(found),
+            (Some(_), _) => {}
+            (None, None) => {
+                for link in line_links(&strip_monospace(trimmed), crate::Format::Markdown) {
+                    if seen.insert(format!("{}\u{0}{}", normalize(&link.target), link.label)) {
+                        links.push(link);
+                    }
+                }
+            }
+        }
+    }
+    links
+}
+
+/// The links of an AsciiDoc source.
+fn asciidoc_links(source: &str) -> Vec<WikiLink> {
     let mut links = Vec::with_capacity(source.lines().count());
     let mut seen = std::collections::BTreeSet::new();
     let mut is_in_code = false;
@@ -172,7 +209,7 @@ pub fn wiki_links(source: &str) -> Vec<WikiLink> {
         if is_in_code {
             continue;
         }
-        for link in line_links(&strip_monospace(trimmed)) {
+        for link in line_links(&strip_monospace(trimmed), crate::Format::AsciiDoc) {
             let key = format!("{}\u{0}{}", normalize(&link.target), link.label);
             if seen.insert(key) {
                 links.push(link);
@@ -186,7 +223,7 @@ pub fn wiki_links(source: &str) -> Vec<WikiLink> {
 ///
 /// A link runs from the first `[[` to the first `]]` after it; an unclosed
 /// `[[` ends the line.
-fn line_links(line: &str) -> Vec<WikiLink> {
+fn line_links(line: &str, format: crate::Format) -> Vec<WikiLink> {
     // A link takes at least five bytes: `[[`, one target character, `]]`.
     let mut links = Vec::with_capacity(line.len() / 5);
     let mut rest = line;
@@ -194,7 +231,7 @@ fn line_links(line: &str) -> Vec<WikiLink> {
         let Some((raw, after)) = opened.split_once("]]") else {
             break;
         };
-        if let Some(link) = parse_wiki_target(raw) {
+        if let Some(link) = parse_wiki_target(raw, format) {
             links.push(link);
         }
         rest = after;
@@ -222,12 +259,13 @@ fn strip_monospace(line: &str) -> String {
     output
 }
 
-fn parse_wiki_target(raw: &str) -> Option<WikiLink> {
+fn parse_wiki_target(raw: &str, format: crate::Format) -> Option<WikiLink> {
     let raw = raw.trim();
     if raw.is_empty() || raw.contains('\n') {
         return None;
     }
-    if raw.contains(',') && !raw.contains('|') {
+    let is_anchor = format == crate::Format::AsciiDoc && raw.contains(',') && !raw.contains('|');
+    if is_anchor {
         return None;
     }
     let (target, label) = match raw.split_once('|') {
@@ -300,12 +338,39 @@ mod tests {
 [[Same]] and [[Same]]
 ";
         assert_eq!(
-            wiki_links(source),
+            wiki_links(source, crate::Format::AsciiDoc),
             vec![
                 link("Target Note", "Target Note"),
                 link("alias", "target note"),
                 link("Other", "Other"),
                 link("Same", "Same"),
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_links_skip_fences_but_not_rules_or_commas() {
+        let source = "\
+[[Paris, France]]
+----
+[[Between Rules]]
+----
+```text
+[[InFence]]
+~~~
+[[StillFenced]]
+```
+`[[Inline]]` ![[Embedded]]
+~~~
+[[InTildes]]
+~~~
+";
+        assert_eq!(
+            wiki_links(source, crate::Format::Markdown),
+            vec![
+                link("Paris, France", "Paris, France"),
+                link("Between Rules", "Between Rules"),
+                link("Embedded", "Embedded"),
             ]
         );
     }
@@ -323,7 +388,7 @@ mod tests {
 A quoted line still links [[InParagraph]]
 ";
         assert_eq!(
-            wiki_links(source),
+            wiki_links(source, crate::Format::AsciiDoc),
             vec![
                 link("Visible", "Visible"),
                 link("InParagraph", "InParagraph")
@@ -334,7 +399,7 @@ A quoted line still links [[InParagraph]]
     #[test]
     fn an_unclosed_link_ends_the_line_without_dropping_earlier_links() {
         assert_eq!(
-            wiki_links("[[One]] then [[unclosed\n[[Two]]"),
+            wiki_links("[[One]] then [[unclosed\n[[Two]]", crate::Format::AsciiDoc),
             vec![link("One", "One"), link("Two", "Two")]
         );
     }

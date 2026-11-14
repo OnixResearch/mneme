@@ -124,6 +124,24 @@ impl NoteIndex {
         self.entry(document).map(|entry| &entry.summary)
     }
 
+    /// The format a new note defaults to: Markdown when more than half of the
+    /// indexed notes are Markdown, otherwise AsciiDoc.
+    pub fn preferred_format(&self) -> crate::Format {
+        let markdown = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                crate::Format::of_path(entry.path.as_deref().unwrap_or_default())
+                    == crate::Format::Markdown
+            })
+            .count();
+        if markdown.saturating_mul(2) > self.entries.len() {
+            crate::Format::Markdown
+        } else {
+            crate::Format::AsciiDoc
+        }
+    }
+
     /// Resolve one link target against every indexed note.
     pub fn resolve(&self, target: &str) -> crate::linking::Resolution {
         self.resolver.resolve(target)
@@ -228,13 +246,14 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         has_draft,
     } = note;
     let display_path = path.clone().unwrap_or_else(|| format!("<{document}>"));
+    let format = crate::Format::of_path(path.as_deref().unwrap_or_default());
     let body = match text {
         crate::ports::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
             Body::Skipped("exceeds the index byte bound".to_owned())
         }
         crate::ports::NoteText::Text(text) => Body::Indexed {
             lower: text.to_lowercase(),
-            links: crate::linking::wiki_links(&text),
+            links: crate::linking::wiki_links(&text, format),
             text,
         },
         crate::ports::NoteText::Unavailable(reason) => Body::Skipped(reason),
@@ -387,6 +406,40 @@ pub(crate) mod tests {
         let beta = index.links(id(2)).expect("beta");
         assert_eq!(titles(&beta.backlinks), vec!["Gamma"]);
         assert!(index.links(id(9)).is_none());
+    }
+
+    /// `note` at a Markdown path.
+    fn markdown_note(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {
+        let mut note = note(byte, title, text);
+        note.path = Some(format!("{}.md", crate::linking::slug(title)));
+        note
+    }
+
+    #[test]
+    fn each_note_links_in_its_own_format_and_the_majority_format_is_preferred() {
+        let source = "[[Lyon, France]]\n----\n[[Nice]]\n----\n";
+        let mixed = index(vec![
+            markdown_note(1, "Paris", source),
+            note(2, "Lyon, France", source),
+            note(3, "Nice", ""),
+        ]);
+        let paris = mixed.links(id(1)).expect("paris");
+        let targets: Vec<_> = paris.outgoing.iter().map(|link| link.resolved).collect();
+        assert_eq!(targets, vec![Some(id(2)), Some(id(3))]);
+        let lyon = mixed.links(id(2)).expect("lyon");
+        assert!(lyon.outgoing.is_empty(), "AsciiDoc anchor and listing");
+        assert_eq!(titles(&lyon.backlinks), vec!["Paris"]);
+        assert_eq!(mixed.preferred_format(), crate::Format::AsciiDoc);
+        let mostly_markdown = index(vec![
+            markdown_note(1, "Paris", ""),
+            markdown_note(2, "Lyon", ""),
+            note(3, "Nice", ""),
+        ]);
+        assert_eq!(mostly_markdown.preferred_format(), crate::Format::Markdown);
+        assert_eq!(
+            index(Vec::new()).preferred_format(),
+            crate::Format::AsciiDoc
+        );
     }
 
     #[test]

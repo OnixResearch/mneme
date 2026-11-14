@@ -481,8 +481,12 @@ fn demo_state() -> (tempfile::TempDir, State) {
         "ui-test",
         parse_scope("project:cedar").expect("scope"),
     );
-    vault.create_note("Alpha").expect("alpha");
-    vault.create_note("Beta").expect("beta");
+    vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
+    vault
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     let state = State::new(Config {
         workspace: temp.path().to_path_buf(),
         scope: parse_scope("project:cedar").expect("scope"),
@@ -1379,7 +1383,7 @@ fn background_refresh_preserves_editor_text_and_cursor() {
         .vault
         .clone()
         .expect("vault")
-        .create_note("Gamma")
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
         .expect("external note");
     let _ = update(&mut state, Message::Revalidate);
     assert_eq!(state.editor.cursor(), before);
@@ -2689,7 +2693,9 @@ fn a_failed_table_cell_commit_is_reported_in_the_table_panel() {
     let header = state.message.clone();
     // The page the edit names is from an older revision: another commit landed.
     let vault = state.vault.clone().expect("vault");
-    vault.create_note("Gamma").expect("external commit");
+    vault
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
+        .expect("external commit");
     let _ = update(&mut state, Message::TableValue("carol".to_owned()));
     let _ = update(&mut state, Message::CommitTableCell);
     assert!(
@@ -3065,7 +3071,9 @@ fn refresh_reports_why_it_ran() {
     let _ = update(&mut state, Message::Refresh);
     assert_eq!(state.message, "refreshed canonical state");
     let vault = state.vault.clone().expect("vault");
-    vault.create_note("Gamma").expect("external commit");
+    vault
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
+        .expect("external commit");
     let _ = update(&mut state, Message::Revalidate);
     assert_eq!(
         state.message,
@@ -3355,7 +3363,9 @@ fn typing_during_a_background_revalidation_refresh_stays() {
     let (_temp, mut state) = demo_state();
     state.work.dispatch = LoadDispatch::Background;
     let vault = state.vault.clone().expect("vault");
-    vault.create_note("Gamma").expect("external commit");
+    vault
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
+        .expect("external commit");
     let _read = update(&mut state, Message::Revalidate);
     let generation = state.work.reads.generation(reads::ReadKind::Metadata);
     deliver_read(&mut state, reads::ReadKind::Metadata, generation, None);
@@ -3692,7 +3702,7 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
             .map(|(_, category)| category)
             .collect::<Vec<_>>()
     };
-    let mut highlighter = editing::SourceHighlighter::new(&());
+    let mut highlighter = editing::SourceHighlighter::new(&mneme_notes::Format::AsciiDoc);
     let verbatim = vec![mneme_notes::editing::highlight::Category::Verbatim];
     assert_eq!(
         categories(&mut highlighter, "----"),
@@ -3711,4 +3721,21 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
     // A change past the highlighted lines resumes from the last known state.
     highlighter.change_line(99);
     assert_eq!(highlighter.current_line(), 2);
+    // Opening a Markdown note restarts from its first line in Markdown, where
+    // `----` is a rule and a backtick fence opens verbatim text.
+    highlighter.update(&mneme_notes::Format::Markdown);
+    assert_eq!(highlighter.current_line(), 0);
+    assert_eq!(
+        categories(&mut highlighter, "```"),
+        vec![mneme_notes::editing::highlight::Category::Delimiter]
+    );
+    assert_eq!(categories(&mut highlighter, "*code*"), verbatim);
+    let _ = categories(&mut highlighter, "```");
+    assert_eq!(
+        categories(&mut highlighter, "*em* **strong**"),
+        vec![
+            mneme_notes::editing::highlight::Category::Emphasis,
+            mneme_notes::editing::highlight::Category::Strong
+        ]
+    );
 }

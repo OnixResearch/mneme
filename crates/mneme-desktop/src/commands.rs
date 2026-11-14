@@ -155,8 +155,14 @@ pub(super) enum ProposalDecision {
 /// One command that changes the note list through the vault.
 #[derive(Clone)]
 pub(super) enum NoteInstruction {
-    Create { title: String },
-    Rename { title: String, path: String },
+    Create {
+        title: String,
+        format: mneme_notes::Format,
+    },
+    Rename {
+        title: String,
+        path: String,
+    },
     Archive,
     Restore,
 }
@@ -587,8 +593,9 @@ fn run_document_command(
 fn create_command(
     vault: &mneme_desktop::notes::Vault,
     title: &str,
+    format: mneme_notes::Format,
 ) -> Result<CommandOutcome, CommandFailure> {
-    match vault.create_note(title) {
+    match vault.create_note(title, format) {
         Ok(document) => Ok(CommandOutcome::Opened {
             document,
             announcement: NoteAnnouncement {
@@ -632,7 +639,7 @@ fn run_note_command(
     instruction: NoteInstruction,
 ) -> Result<CommandOutcome, CommandFailure> {
     match instruction {
-        NoteInstruction::Create { title } => create_command(vault, &title),
+        NoteInstruction::Create { title, format } => create_command(vault, &title, format),
         NoteInstruction::Rename { title, path } => {
             let document = open_document(document)?;
             move_command(
@@ -900,7 +907,7 @@ fn apply_document_command(
 /// Text typed into the field while the command ran is the next title and
 /// stays.
 fn clear_created_title(state: &mut State, finished: Option<&CommandInstruction>) {
-    let Some(CommandInstruction::Note(NoteInstruction::Create { title })) = finished else {
+    let Some(CommandInstruction::Note(NoteInstruction::Create { title, .. })) = finished else {
         return;
     };
     if state.new_note_title.trim() == title.as_str() {
@@ -945,10 +952,11 @@ fn apply_image_import(
             return iced::Task::none();
         }
     };
-    let macro_line = format!(
-        "image::{}[{caption}]",
-        mneme_doc::images::target(imported.pin)
-    );
+    let target = mneme_doc::images::target(imported.pin);
+    let macro_line = match open_note_format(state) {
+        mneme_notes::Format::AsciiDoc => format!("image::{target}[{caption}]"),
+        mneme_notes::Format::Markdown => format!("![{caption}]({target})"),
+    };
     let current = state.editor.text();
     let source = append_image_macro(current.as_str(), &macro_line);
     state.editor = iced::widget::text_editor::Content::with_text(&source);

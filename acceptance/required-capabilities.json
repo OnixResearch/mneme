@@ -540,6 +540,25 @@
       }
     },
     {
+      "capability": "markdown-notes",
+      "change": "add-markdown-notes",
+      "suites": [
+        "ui/markdown"
+      ],
+      "cases": {
+        "ui/markdown": [
+          "the-path-extension-chooses-the-format",
+          "the-engine-titles-notes-and-keeps-literal-lines",
+          "wiki-links-follow-the-note-syntax",
+          "highlighting-labels-constructs",
+          "the-reading-view-renders-blocks",
+          "checklist-toggle-commits-only-the-box",
+          "rename-keeps-the-note-format",
+          "new-notes-follow-the-majority-format"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

@@ -5,14 +5,14 @@ Status: admitted plan complete, 2026-11-14. Normative behavior lives in the
 explains how the pieces fit together. The archived baseline includes
 the typed-record contract, SQLite/blob workspace coordinator,
 attributed evidence/belief policy, scoped retention barriers and cleanup,
-source-first AsciiDoc documents with bounded image preview, Datalog projections,
+source-first AsciiDoc and Markdown documents with bounded image preview, Datalog projections,
 hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation, the optional bounded Prolog adapter, the local
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, vault index, note editing,
-visual system and launcher).
+Markdown notes, visual system and launcher).
 All eleven tooling capabilities, including versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the twenty-eight product capabilities. The
+measurement, are archived alongside the twenty-nine product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17
@@ -73,7 +73,7 @@ flowchart TD
     Agent["CLI and local MCP"] --> API
     API --> Core["Deterministic domain core"]
     Core --> Coordinator["Workspace coordinator"]
-    Files["AsciiDoc working files"] -->|"validated import"| Coordinator
+    Files["AsciiDoc and Markdown working files"] -->|"validated import"| Coordinator
     Coordinator --> Store["Committed manifest and immutable blobs"]
     Store --> Views["Datalog projections"]
     Store --> Search["Lexical and optional vector indexes"]
@@ -89,7 +89,7 @@ Prolog cannot publish live facts into a running Datalog evaluation.
 
 | Datum | Authority | Derived or working forms |
 | --- | --- | --- |
-| Authored prose | Exact AsciiDoc bytes captured by an accepted revision | Working file edits, rendered HTML, extracted text |
+| Authored prose | Exact AsciiDoc or Markdown bytes captured by an accepted revision | Working file edits, rendered HTML, extracted text |
 | Attached images | Exact PNG/JPEG source revision and retained blob | Bounded decoded pixels and authorized HTML data; authored captions remain note text |
 | Entity metadata and relations | Validated typed records in the committed revision | Property panels, tables, export files |
 | Source identity | Stable source ID plus exact revision and content identity | Filename, URL, display title |
@@ -352,8 +352,10 @@ unavailability shown.
 
 ## Document and interface design
 
-AsciiDoc remains the editable source. Stable entity bindings and explicit anchors
-connect prose to structured records. Metadata edits affect their structured
+AsciiDoc and Markdown remain the editable source; a note's path extension
+chooses its format. Stable entity bindings and explicit anchors connect prose to
+structured records; a Markdown note binds through its front matter and has no
+anchors. Metadata edits affect their structured
 authority and deliberate localized source bindings; they do not round-trip the
 entire document through a lossy AST.
 

@@ -1,9 +1,13 @@
-//! A bounded, safe AsciiDoc-subset reading view.
+//! A bounded, safe AsciiDoc-subset and Markdown reading view.
 //!
 //! This is presentation state for the desktop shell, not a canonical document
 //! parser. It recognizes the subset documented in the notes shell and skips
 //! unsupported constructs without emitting raw markup or executing anything.
+//! [`parse_in`] reads a note in its own format; Markdown is read by the
+//! `markdown` submodule into the same blocks.
 #![forbid(unsafe_code)]
+
+mod markdown;
 
 /// Sources above this bound are not previewed; the editor still shows them.
 pub const PREVIEW_SOURCE_LIMIT: usize = 512 * 1024;
@@ -143,6 +147,19 @@ enum Pending {
 /// Parse the documented subset into blocks. Unsupported lines are skipped.
 pub fn parse(source: &str) -> Vec<Block> {
     parse_reporting(source).blocks
+}
+
+/// Parse a note's source in its format into blocks.
+pub fn parse_in(format: mneme_notes::Format, source: &str) -> Vec<Block> {
+    parse_reporting_in(format, source).blocks
+}
+
+/// Parse a note's source in its format and report the scanner work it took.
+pub fn parse_reporting_in(format: mneme_notes::Format, source: &str) -> ParseOutcome {
+    match format {
+        mneme_notes::Format::AsciiDoc => parse_reporting(source),
+        mneme_notes::Format::Markdown => markdown::parse(source),
+    }
 }
 
 /// Parse the documented subset and report the scanner work it took.

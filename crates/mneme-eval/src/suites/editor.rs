@@ -186,7 +186,8 @@ fn find_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn highlight_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: HighlightExpectation = super::ui::decode(case)?;
-    let mut state = mneme_notes::editing::highlight::LineState::start();
+    let mut state =
+        mneme_notes::editing::highlight::LineState::start(mneme_notes::Format::AsciiDoc);
     let mut observed = Vec::with_capacity(expectation.lines.len());
     for line in expectation.source.lines() {
         let (spans, next) = mneme_notes::editing::highlight::scan(state, line);
@@ -209,7 +210,7 @@ fn completion_case(case: &crate::cases::Case) -> Result<(), String> {
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     for title in &expectation.titles {
         vault
-            .create_note(title)
+            .create_note(title, mneme_notes::Format::AsciiDoc)
             .map_err(|error| format!("cannot create {title}: {error}"))?;
     }
     let caret = mneme_notes::editing::Caret {
@@ -263,7 +264,7 @@ fn checklist_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ChecklistExpectation = super::ui::decode(case)?;
     let (_temp, _root, vault) = super::ui::fresh_vault()?;
     let note = vault
-        .create_note(&expectation.title)
+        .create_note(&expectation.title, mneme_notes::Format::AsciiDoc)
         .map_err(|error| error.to_string())?;
     super::ui::save_note(&vault, note, &expectation.source)?;
     let tasks = |source: &str| -> Vec<(usize, bool)> {

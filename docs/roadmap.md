@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all thirty-nine changes (twenty-eight product
+The admitted plan is complete: all forty changes (twenty-nine product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -58,6 +58,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [scale-retained-workloads](../openspec/changes/archive/2026-11-14-scale-retained-workloads/proposal.md) | `sustained-workload-scaling` (tooling) | `add-canonical-workspace`, `add-memory-evaluation`, `extract-headless-engine` | 12 |
 | [add-vault-index](../openspec/changes/archive/2026-11-14-add-vault-index/proposal.md) | `vault-index` | `add-notes-vault`, `add-note-management`, `extract-headless-engine` | 13 |
 | [add-editor-essentials](../openspec/changes/archive/2026-11-14-add-editor-essentials/proposal.md) | `note-editing` | `add-vault-index`, `add-asciidoc-documents`, `fix-draft-custody` | 13 |
+| [add-markdown-notes](../openspec/changes/archive/2026-11-14-add-markdown-notes/proposal.md) | `markdown-notes` | `add-editor-essentials`, `add-vault-index`, `add-asciidoc-documents` | 13 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -198,6 +199,14 @@ and redo by word, find and replace, AsciiDoc highlighting, `[[` completion from
 the vault index and autosave after a two-second pause, with tables and
 checklists in the preview. The logic is the pure `mneme_notes::editing` module;
 every change still becomes a draft and every commit is the ordinary save.
+
+`add-markdown-notes` makes Markdown a note format beside AsciiDoc, chosen by the
+path's extension in the engine and the app. The engine reads front matter
+titles and bindings and renders, extracts and binds Markdown without includes
+or anchors; the app parses links, highlights, renders, creates and renames
+Markdown notes in their own syntax, defaulting new notes to the vault's
+majority format. Opening a folder of Markdown files in place and importing
+Obsidian vaults build on it.
 
 ## Deferred decisions
 

@@ -79,8 +79,12 @@ fn forget_source(root: &std::path::Path, scope: mneme_core::ScopeId, source: mne
 fn vault_lists_created_notes_deterministically_and_marks_drafts() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
-    vault.create_note("beta").expect("beta");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
+    vault
+        .create_note("beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     let listing = vault.notes().expect("notes");
     assert_eq!(
         listing
@@ -111,9 +115,11 @@ fn vault_lists_created_notes_deterministically_and_marks_drafts() {
 #[test]
 fn vault_filters_by_scope() {
     let temp = workspace();
-    vault(temp.path()).create_note("Cedar note").expect("cedar");
+    vault(temp.path())
+        .create_note("Cedar note", mneme_notes::Format::AsciiDoc)
+        .expect("cedar");
     mneme_desktop::notes::Vault::open(temp.path(), "ui-test", other_scope())
-        .create_note("Birch note")
+        .create_note("Birch note", mneme_notes::Format::AsciiDoc)
         .expect("birch");
     let listing = vault(temp.path()).notes().expect("notes");
     assert_eq!(listing.notes.len(), 1);
@@ -121,10 +127,63 @@ fn vault_filters_by_scope() {
 }
 
 #[test]
+fn markdown_notes_are_created_linked_and_renamed_within_their_format() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let garden = vault
+        .create_note("Garden plan", mneme_notes::Format::Markdown)
+        .expect("garden");
+    let seeds = vault
+        .create_note("Seed list", mneme_notes::Format::AsciiDoc)
+        .expect("seeds");
+    let mut controller = vault.open_note(garden).expect("open garden");
+    assert_eq!(controller.state().path, "garden-plan.md");
+    assert_eq!(controller.draft_source(), "# Garden plan\n\n");
+    controller
+        .set_draft(
+            "# Garden plan\n\nSow [[Seed list]] and [[Paris, France]].\n\n```\n[[Fenced]]\n```\n",
+        )
+        .expect("draft");
+    controller.save_draft().expect("save garden");
+    let index = vault.index().expect("index");
+    assert_eq!(
+        index.note(garden).map(|note| note.title.as_str()),
+        Some("Garden plan"),
+        "the engine reads the Markdown heading as the title"
+    );
+    let links = vault.links_for(garden).expect("links");
+    let targets: Vec<_> = links
+        .outgoing
+        .iter()
+        .map(|link| (link.target.as_str(), link.resolved))
+        .collect();
+    assert_eq!(
+        targets,
+        vec![("Seed list", Some(seeds)), ("Paris, France", None)],
+        "a comma belongs to a Markdown target and fenced code holds no links"
+    );
+    let refused = vault.rename_note(garden, "Garden plan", "garden-plan.adoc");
+    assert!(
+        matches!(&refused, Err(mneme_desktop::model::UiError::State(message)) if message.contains("Markdown")),
+        "{refused:?}"
+    );
+    vault
+        .rename_note(garden, "Garden", "plans/garden.md")
+        .expect("rename within Markdown");
+    assert_eq!(
+        vault.index().expect("index").preferred_format(),
+        mneme_notes::Format::AsciiDoc,
+        "one of two notes is Markdown"
+    );
+}
+
+#[test]
 fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
     let temp = workspace();
     let vault = vault(temp.path());
-    vault.create_note("Alpha").expect("alpha");
+    vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let records = mneme_store::Workspace::open(
         temp.path(),
         mneme_store::WorkspaceConfig::new(
@@ -139,19 +198,19 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
     .len();
 
     assert!(matches!(
-        vault.create_note("Alpha"),
+        vault.create_note("Alpha", mneme_notes::Format::AsciiDoc),
         Err(mneme_desktop::model::UiError::Conflict(_))
     ));
     assert!(matches!(
-        vault.create_note(""),
+        vault.create_note("", mneme_notes::Format::AsciiDoc),
         Err(mneme_desktop::model::UiError::State(_))
     ));
     assert!(matches!(
-        vault.create_note("bad\u{7}title"),
+        vault.create_note("bad\u{7}title", mneme_notes::Format::AsciiDoc),
         Err(mneme_desktop::model::UiError::State(_))
     ));
     assert!(matches!(
-        vault.create_note(&"x".repeat(201)),
+        vault.create_note(&"x".repeat(201), mneme_notes::Format::AsciiDoc),
         Err(mneme_desktop::model::UiError::State(_))
     ));
     assert_eq!(
@@ -173,7 +232,7 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
     // A slug that already has a committed document is a collision even when
     // the requested title differs in case or punctuation.
     assert!(matches!(
-        vault.create_note("alpha!"),
+        vault.create_note("alpha!", mneme_notes::Format::AsciiDoc),
         Err(mneme_desktop::model::UiError::Conflict(_))
     ));
 }
@@ -182,10 +241,18 @@ fn note_creation_refuses_collisions_and_invalid_titles_without_committing() {
 fn links_and_backlinks_come_from_committed_sources_only() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
-    let beta = vault.create_note("Beta").expect("beta");
-    let gamma = vault.create_note("Gamma").expect("gamma");
-    let delta = vault.create_note("Delta").expect("delta");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
+    let beta = vault
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
+    let gamma = vault
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
+        .expect("gamma");
+    let delta = vault
+        .create_note("Delta", mneme_notes::Format::AsciiDoc)
+        .expect("delta");
 
     let mut beta_controller = vault.open_note(beta).expect("open beta");
     beta_controller
@@ -239,7 +306,9 @@ fn links_and_backlinks_come_from_committed_sources_only() {
 fn ambiguous_targets_are_reported_not_guessed() {
     let temp = workspace();
     let vault = vault(temp.path());
-    vault.create_note("Duplicate").expect("first");
+    vault
+        .create_note("Duplicate", mneme_notes::Format::AsciiDoc)
+        .expect("first");
     // A second committed document with the same title at another path.
     write_note(
         temp.path(),
@@ -289,7 +358,9 @@ fn ambiguous_targets_are_reported_not_guessed() {
             },
         })
         .expect("second document");
-    let linker = vault.create_note("Linker").expect("linker");
+    let linker = vault
+        .create_note("Linker", mneme_notes::Format::AsciiDoc)
+        .expect("linker");
     let mut controller = vault.open_note(linker).expect("open linker");
     controller
         .set_draft("= Linker\n\nSee [[Duplicate]].\n")
@@ -308,7 +379,9 @@ fn ambiguous_targets_are_reported_not_guessed() {
 fn oversized_sources_are_skipped_and_labeled() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let mut huge = format!(
         "= Huge\n\n{}\n[[Alpha]]\n",
         "x".repeat(mneme_notes::vault::INDEX_SOURCE_LIMIT)
@@ -368,9 +441,13 @@ fn oversized_sources_are_skipped_and_labeled() {
 fn out_of_scope_documents_are_denied() {
     let temp = workspace();
     let cedar = vault(temp.path());
-    let alpha = cedar.create_note("Alpha").expect("alpha");
+    let alpha = cedar
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let out = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", other_scope());
-    let beta = out.create_note("Beta").expect("beta");
+    let beta = out
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     assert!(matches!(
         cedar.links_for(beta),
         Err(mneme_desktop::model::UiError::Denied)
@@ -388,7 +465,9 @@ fn out_of_scope_documents_are_denied() {
 fn rename_preserves_identity_source_and_working_file() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let original = vault.open_note(alpha).expect("open").state().source.clone();
     let change = vault
         .rename_note(alpha, "Renamed note", "notes/renamed.adoc")
@@ -421,7 +500,9 @@ fn rename_preserves_identity_source_and_working_file() {
 fn archive_and_restore_are_reversible_path_moves() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let source = vault.open_note(alpha).expect("open").state().source.clone();
     let archived = vault.archive_note(alpha).expect("archive");
     assert_eq!(archived.document, alpha);
@@ -454,8 +535,12 @@ fn archive_and_restore_are_reversible_path_moves() {
 fn archive_collision_is_refused_without_overwriting() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
-    let beta = vault.create_note("Beta").expect("beta");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
+    let beta = vault
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     vault
         .rename_note(beta, "Beta", "archive/alpha.adoc")
         .expect("beta occupies archive path");
@@ -474,7 +559,9 @@ fn archive_collision_is_refused_without_overwriting() {
 fn search_matches_title_path_and_committed_source_with_snippets() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let mut controller = vault.open_note(alpha).expect("open");
     controller
         .set_draft("= Alpha\n\nThe quick brown fox jumps.\n")
@@ -514,13 +601,17 @@ fn search_matches_title_path_and_committed_source_with_snippets() {
 fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let mut controller = vault.open_note(alpha).expect("open");
     controller
         .set_draft("= Alpha\n\nquick match\n")
         .expect("draft");
     controller.save_draft().expect("save");
-    let beta = vault.create_note("Beta").expect("beta");
+    let beta = vault
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     let mut controller = vault.open_note(beta).expect("open beta");
     controller
         .set_draft("= Beta\n\nquick match too\n")
@@ -591,7 +682,9 @@ fn search_bounds_are_labeled_and_oversized_sources_are_skipped() {
 fn a_draft_behind_an_unrelated_commit_can_still_be_saved() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let mut controller = vault.open_note(alpha).expect("open alpha");
     let unchanged = controller.state().source.clone();
     controller
@@ -601,7 +694,9 @@ fn a_draft_behind_an_unrelated_commit_can_still_be_saved() {
         controller.state().draft.is_none(),
         "a click that does not change the text must not create a draft"
     );
-    vault.create_note("Beta").expect("beta");
+    vault
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     controller
         .set_draft("= Alpha\n\nnew words\n")
         .expect("draft");
@@ -618,7 +713,9 @@ fn a_draft_behind_an_unrelated_commit_can_still_be_saved() {
 fn a_second_archive_moves_the_committed_path() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     assert_eq!(
         vault.archive_note(alpha).expect("archive").path,
         "archive/alpha.adoc"
@@ -642,9 +739,13 @@ fn a_second_archive_moves_the_committed_path() {
 fn a_title_can_be_created_again_after_its_note_moved() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Gamma").expect("gamma");
+    let alpha = vault
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
+        .expect("gamma");
     vault.archive_note(alpha).expect("archive gamma");
-    let recreated = vault.create_note("Gamma").expect("re-create gamma");
+    let recreated = vault
+        .create_note("Gamma", mneme_notes::Format::AsciiDoc)
+        .expect("re-create gamma");
     assert_ne!(recreated, alpha);
     assert_eq!(
         vault.open_note(recreated).expect("open").state().path,
@@ -661,8 +762,12 @@ fn a_title_can_be_created_again_after_its_note_moved() {
 fn a_forgotten_note_leaves_the_vault() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
-    vault.create_note("Beta").expect("beta");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
+    vault
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     assert_eq!(vault.notes().expect("notes").total, 2);
     let source = document_source(temp.path(), alpha);
     forget_source(temp.path(), scope(), source);
@@ -676,9 +781,13 @@ fn a_forgotten_note_leaves_the_vault() {
 fn scans_never_read_out_of_scope_sources() {
     let temp = workspace();
     let cedar = vault(temp.path());
-    let alpha = cedar.create_note("Alpha").expect("alpha");
+    let alpha = cedar
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     let birch = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", other_scope());
-    let beta = birch.create_note("Beta").expect("beta");
+    let beta = birch
+        .create_note("Beta", mneme_notes::Format::AsciiDoc)
+        .expect("beta");
     let source = document_source(temp.path(), beta);
     forget_source(temp.path(), other_scope(), source);
 
@@ -696,7 +805,9 @@ fn scans_never_read_out_of_scope_sources() {
 fn draft_link_resolution_uses_the_whole_committed_scope() {
     let temp = workspace();
     let vault = vault(temp.path());
-    let alpha = vault.create_note("Alpha").expect("alpha");
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::AsciiDoc)
+        .expect("alpha");
     assert_eq!(
         vault.resolve_draft_link(" ALPHA ").expect("resolved title"),
         mneme_notes::linking::Resolution::Resolved(alpha)
