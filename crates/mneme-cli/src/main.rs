@@ -17,6 +17,7 @@ mod benchmarkcmd;
 mod consolidatecmd;
 mod datalogcmd;
 mod documentcmd;
+mod exchangecmd;
 mod imagecmd;
 mod implementationcmd;
 mod memorycmd;
@@ -72,6 +73,11 @@ enum Command {
     Image {
         #[command(subcommand)]
         command: imagecmd::Command,
+    },
+    /// Signed exchange of authored records between device workspaces.
+    Exchange {
+        #[command(subcommand)]
+        command: exchangecmd::Command,
     },
     /// Shared local agent memory API and stdio MCP.
     Agent {
@@ -756,6 +762,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Eval { command } => eval(command),
         Command::Document { command } => documentcmd::run(command),
         Command::Image { command } => imagecmd::run(command),
+        Command::Exchange { command } => exchangecmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
         Command::Implementation { command } => implementationcmd::run(command),
     }

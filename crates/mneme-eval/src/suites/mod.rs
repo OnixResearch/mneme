@@ -20,6 +20,7 @@ pub mod documents;
 pub mod editor;
 pub mod evaluation;
 pub mod evidence;
+pub mod exchange;
 pub mod exporting;
 pub mod folders;
 pub mod glancing;
@@ -137,6 +138,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/structured", structured::views),
     ("ui/tasks", tasks::run_suite),
     ("ui/sync", syncing::conflicts),
+    ("ui/exchange", exchange::run),
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
     ("ui/rich", rich::suite),

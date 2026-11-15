@@ -153,6 +153,12 @@
       "description": "A folder shared by a file-sync tool: copies recognised by name, reported with their differences, settled three ways, unsaved changes protected, unfinished merges listed, the workspace ignored."
     },
     {
+      "id": "ui-exchange",
+      "suite": "ui/exchange",
+      "path": "ui/exchange.json",
+      "description": "Two workspaces exchange signed memory records through a shared folder in either order, propagate forget barriers, refuse unknown signers, and retain retraction decisions for review."
+    },
+    {
       "id": "ui-reach",
       "suite": "ui/reach",
       "path": "ui/reach.json",
