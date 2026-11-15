@@ -3310,6 +3310,46 @@ x86_64-linux was checked.
 
 Next slice: #23, pasting and dropping images and files into notes.
 
+## Paste and drop: 2026-11-14
+
+Archived `add-paste-and-drop` (capability `paste-and-drop`); it closes #23, is
+app-only, and adds the `arboard` clipboard crate (Cargo.lock gained it and
+`wl-clipboard-rs` with their dependencies).
+
+`notes::transfer` sorts dropped and copied files by extension and reads the
+system clipboard for copied files and images, encoding pixels as PNG after a
+bound equal to the image import's. `outline::insert_part` adds text as a part
+of its own after the part holding a line. The image import command now imports
+a batch in order, each image on the revision the previous one left, stopping
+at the first failure; its macros go after the caret's part, or at the end of a
+note being read, as one undoable edit, and the draft is rebased as before.
+Dropped images join a queue that starts whenever no command runs; dropped note
+files open when the folder vault holds them and are otherwise imported by
+`Vault::import_note`; other files are refused. Ctrl+V in an editor attaches a
+clipboard image or copied files and pastes text otherwise. Image outcomes go
+to the status line unless the attach form is open.
+
+Under Xvfb with a release build: an image put on the X11 clipboard with
+`xclip` and pasted into an open AsciiDoc paragraph appeared rendered right
+after it with the caption "Pasted image" and was committed to the file; a
+copied PNG file (`text/uri-list`) pasted into a Markdown note attached as
+"Seedlings" without opening the attach form; pasted text went into the open
+part; and a real drag from `dragon-drop` onto the window attached "Trellis" at
+the end of the note being read.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T04-58-42-594Z-d5a7159b/` passed all ten
+gates and recorded `complete` at `2026-11-15T05:14:04.108Z`, bound to source
+fingerprint
+`87b19458c7cdfd4e34b7d626330800ad7a4d172a2bd14daa10c5b5eb22eced0f`: 464 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 307 cases passed (`ui/attach` has four), the Nix package with
+the new crates, and the application flake checks including both Octet
+profiles; the full-catalog baseline holds 2,146 identities with 0 new and 0
+stale. Only x86_64-linux was checked.
+
+Next slice: #24, rendering math, diagrams, footnotes and highlighted code.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
