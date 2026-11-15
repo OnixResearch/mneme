@@ -44,6 +44,21 @@
       ]}
     },
     {
+      "capability": "note-assistant",
+      "change": "add-note-assistant",
+      "suites": ["ui/assist"],
+      "cases": {"ui/assist": [
+        "answer-lists-and-cites-retrieved-note",
+        "answer-without-citation-says-so",
+        "empty-retrieval-says-so-without-worker",
+        "unconfigured-assistant-does-not-dispatch",
+        "worker-timeout-is-reported",
+        "malformed-worker-output-is-reported",
+        "draft-is-a-proposal-without-commit",
+        "summary-is-a-proposal-without-commit"
+      ]}
+    },
+    {
       "capability": "image-attachments",
       "change": "add-image-attachments",
       "suites": ["images/attachments"],

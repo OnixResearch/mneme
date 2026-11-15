@@ -395,6 +395,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         label: "Clip URL…",
         message: Message::Navigation(Action::ClipUrl),
     });
+    commands.push(Command {
+        label: "Ask…",
+        message: Message::AssistantOpen,
+    });
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
@@ -599,7 +603,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 12] {
+fn note_commands(state: &State) -> [Command; 14] {
     [
         Command {
             label: "Save note",
@@ -658,6 +662,14 @@ fn note_commands(state: &State) -> [Command; 12] {
         Command {
             label: "Find draft versions…",
             message: Message::Navigation(Action::ShowDraftVersions),
+        },
+        Command {
+            label: "Summarize note",
+            message: Message::AssistantSummarize,
+        },
+        Command {
+            label: "Draft from selection",
+            message: Message::AssistantDraftSelection,
         },
     ]
 }
@@ -1220,7 +1232,7 @@ fn open_clip_form(state: &mut State) -> iced::Task<Message> {
         state.message = "web clipping is not configured; create web-clipper.json in Mneme's configuration directory".to_owned();
         return iced::Task::none();
     };
-    match mneme_desktop::notes::clip::Settings::read(directory) {
+    match mneme_desktop::notes::workers::clip::Settings::read(directory) {
         Ok(Some(_)) => {
             state.is_clip_form_open = true;
             state.clip_url.clear();

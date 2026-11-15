@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/assist",
+  "cases": [
+    { "id": "answer-lists-and-cites-retrieved-note", "expect": "answer-lists-and-cites-retrieved-note", "value": {} },
+    { "id": "answer-without-citation-says-so", "expect": "answer-without-citation-says-so", "value": {} },
+    { "id": "empty-retrieval-says-so-without-worker", "expect": "empty-retrieval-says-so-without-worker", "value": {} },
+    { "id": "unconfigured-assistant-does-not-dispatch", "expect": "unconfigured-assistant-does-not-dispatch", "value": {} },
+    { "id": "worker-timeout-is-reported", "expect": "worker-timeout-is-reported", "value": {} },
+    { "id": "malformed-worker-output-is-reported", "expect": "malformed-worker-output-is-reported", "value": {} },
+    { "id": "draft-is-a-proposal-without-commit", "expect": "draft-is-a-proposal-without-commit", "value": {} },
+    { "id": "summary-is-a-proposal-without-commit", "expect": "summary-is-a-proposal-without-commit", "value": {} }
+  ]
+}

@@ -12,13 +12,13 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
-pub mod clip;
 pub mod daily;
 pub mod folder;
 pub mod graph;
 pub mod pins;
 pub mod prefs;
 pub mod transfer;
+pub mod workers;
 
 /// Maximum title length accepted by note creation.
 pub const NOTE_TITLE_LIMIT: usize = 200;

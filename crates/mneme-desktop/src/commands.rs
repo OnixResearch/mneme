@@ -288,7 +288,7 @@ pub(super) enum CommandInstruction {
     /// Fetch one URL the user submitted and commit its readable page as a new note.
     WebClip {
         url: String,
-        settings: mneme_desktop::notes::clip::Settings,
+        settings: mneme_desktop::notes::workers::clip::Settings,
     },
 }
 
@@ -1019,14 +1019,15 @@ fn import_file_command(
 fn web_clip_command(
     vault: &mneme_desktop::notes::Vault,
     url: &str,
-    settings: &mneme_desktop::notes::clip::Settings,
+    settings: &mneme_desktop::notes::workers::clip::Settings,
 ) -> Result<CommandOutcome, CommandFailure> {
-    let page =
-        mneme_desktop::notes::clip::fetch(settings, url).map_err(|error| failure(error, false))?;
-    let captured =
-        mneme_desktop::notes::clip::captured_now().map_err(|error| failure(error, false))?;
-    let clipped = mneme_desktop::notes::clip::import_html(&page.html, &page.final_url, &captured)
+    let page = mneme_desktop::notes::workers::clip::fetch(settings, url)
         .map_err(|error| failure(error, false))?;
+    let captured = mneme_desktop::notes::workers::clip::captured_now()
+        .map_err(|error| failure(error, false))?;
+    let clipped =
+        mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, &captured)
+            .map_err(|error| failure(error, false))?;
     let document = vault
         .create_note_from_source(
             &clipped.title,

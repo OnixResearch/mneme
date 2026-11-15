@@ -38,7 +38,9 @@ pub fn pages(
     super::ui::load_and_run(fixtures, "ui/clip", "web-clipper", run_case)
 }
 
-fn fetch_case(expectation: &Expectation) -> Result<mneme_desktop::notes::clip::Page, String> {
+fn fetch_case(
+    expectation: &Expectation,
+) -> Result<mneme_desktop::notes::workers::clip::Page, String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
     let response = response_json(expectation)?;
     let settings = fake_settings(directory.path(), &response)?;
@@ -46,7 +48,7 @@ fn fetch_case(expectation: &Expectation) -> Result<mneme_desktop::notes::clip::P
         .url
         .as_deref()
         .ok_or_else(|| "fixture has no request URL".to_owned())?;
-    let page = mneme_desktop::notes::clip::fetch(&settings, url)?;
+    let page = mneme_desktop::notes::workers::clip::fetch(&settings, url)?;
     let request_path = directory.path().join("request.json");
     let request: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&request_path).map_err(|error| error.to_string())?)
@@ -85,7 +87,7 @@ fn response_json(expectation: &Expectation) -> Result<Vec<u8>, String> {
 fn fake_settings(
     directory: &std::path::Path,
     response: &[u8],
-) -> Result<mneme_desktop::notes::clip::Settings, String> {
+) -> Result<mneme_desktop::notes::workers::clip::Settings, String> {
     let script = directory.join("fetcher.sh");
     let request = directory.join("request.json");
     let response = std::str::from_utf8(response)
@@ -109,7 +111,7 @@ fn fake_settings(
         serde_json::to_vec(&configuration).map_err(|error| error.to_string())?,
     )
     .map_err(|error| error.to_string())?;
-    mneme_desktop::notes::clip::Settings::read(directory)?
+    mneme_desktop::notes::workers::clip::Settings::read(directory)?
         .ok_or_else(|| "fake fetcher configuration was not loaded".to_owned())
 }
 
@@ -119,7 +121,8 @@ fn article_case(expectation: &Expectation) -> Result<(), String> {
         .captured
         .as_deref()
         .ok_or_else(|| "fixture has no capture time".to_owned())?;
-    let imported = mneme_desktop::notes::clip::import_html(&page.html, &page.final_url, captured)?;
+    let imported =
+        mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
     if imported.title != expectation.title.as_deref().unwrap_or_default() {
         return Err(format!("page title was {:?}", imported.title));
     }
@@ -142,7 +145,8 @@ fn source_case(expectation: &Expectation) -> Result<(), String> {
         .captured
         .as_deref()
         .ok_or_else(|| "fixture has no capture time".to_owned())?;
-    let imported = mneme_desktop::notes::clip::import_html(&page.html, &page.final_url, captured)?;
+    let imported =
+        mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, captured)?;
     let (_temporary, _root, vault) = super::ui::fresh_vault()?;
     let document = vault
         .create_note_from_source(
@@ -213,7 +217,7 @@ fn refusal_case(expectation: &Expectation) -> Result<(), String> {
 
 fn absent_case() -> Result<(), String> {
     let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let settings = mneme_desktop::notes::clip::Settings::read(directory.path())?;
+    let settings = mneme_desktop::notes::workers::clip::Settings::read(directory.path())?;
     if settings.is_some() || directory.path().join("web-clipper.json").exists() {
         return Err("an absent fetcher was created or treated as configured".to_owned());
     }
