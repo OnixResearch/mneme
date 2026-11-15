@@ -1,7 +1,7 @@
 use super::*;
 
-fn empty_document() -> mneme_desktop::canvas::Document {
-    mneme_desktop::canvas::Document {
+fn empty_document() -> mneme_desktop::model::canvas::Document {
+    mneme_desktop::model::canvas::Document {
         nodes: Vec::new(),
         edges: Vec::new(),
         extra: std::collections::BTreeMap::new(),
@@ -45,7 +45,7 @@ fn edits_are_saved_and_one_undo_restores_previous_bytes() {
     );
     let path = folder.path().join("Map.canvas");
     let saved =
-        mneme_desktop::canvas::Store::read(folder.path(), "Map.canvas").expect("saved file");
+        mneme_desktop::model::canvas::Store::read(folder.path(), "Map.canvas").expect("saved file");
     let edited = state.canvas.text.text();
     assert_eq!(saved.nodes[0].text.as_deref(), Some(edited.as_str()));
     assert!(
@@ -54,7 +54,7 @@ fn edits_are_saved_and_one_undo_restores_previous_bytes() {
     );
     let _ = update(&mut state, Message::Canvas(CanvasAction::Undo));
     let restored =
-        mneme_desktop::canvas::Store::read(folder.path(), "Map.canvas").expect("undo file");
+        mneme_desktop::model::canvas::Store::read(folder.path(), "Map.canvas").expect("undo file");
     assert_eq!(restored.nodes[0].text.as_deref(), Some("New text"));
 }
 
@@ -118,20 +118,21 @@ fn spatial_view_draws_file_text_group_and_edge() {
     document
         .connect(
             &file,
-            mneme_desktop::canvas::Side::Right,
+            mneme_desktop::model::canvas::Side::Right,
             &text,
-            mneme_desktop::canvas::Side::Left,
+            mneme_desktop::model::canvas::Side::Left,
         )
         .expect("edge");
     document
         .connect(
             &text,
-            mneme_desktop::canvas::Side::Right,
+            mneme_desktop::model::canvas::Side::Right,
             &group,
-            mneme_desktop::canvas::Side::Left,
+            mneme_desktop::model::canvas::Side::Left,
         )
         .expect("group edge");
-    mneme_desktop::canvas::Store::create(folder.path(), "Map.canvas", &document).expect("save");
+    mneme_desktop::model::canvas::Store::create(folder.path(), "Map.canvas", &document)
+        .expect("save");
     state.canvas.document = Some(document);
     state.canvas.path = "Map.canvas".to_owned();
     state.canvas.mode = CanvasMode::Drawing;

@@ -430,6 +430,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     }
     if has_note {
         commands.extend(note_commands(state));
+        commands.extend(note_export_commands());
         commands.extend(view_commands());
     }
     commands.extend(bookmark_commands(state));
@@ -632,7 +633,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 15] {
+fn note_commands(state: &State) -> [Command; 13] {
     [
         Command {
             label: "Save note",
@@ -685,14 +686,6 @@ fn note_commands(state: &State) -> [Command; 15] {
             message: Message::Navigation(Action::InsertTemplate),
         },
         Command {
-            label: "Export note as HTML…",
-            message: Message::OpenExport(ExportKind::NoteHtml),
-        },
-        Command {
-            label: "Export note as PDF…",
-            message: Message::OpenExport(ExportKind::NotePdf),
-        },
-        Command {
             label: "Find draft versions…",
             message: Message::Navigation(Action::ShowDraftVersions),
         },
@@ -703,6 +696,20 @@ fn note_commands(state: &State) -> [Command; 15] {
         Command {
             label: "Draft from selection",
             message: Message::AssistantDraftSelection,
+        },
+    ]
+}
+
+/// The commands that export the open note.
+fn note_export_commands() -> [Command; 2] {
+    [
+        Command {
+            label: "Export note as HTML…",
+            message: Message::OpenExport(ExportKind::NoteHtml),
+        },
+        Command {
+            label: "Export note as PDF…",
+            message: Message::OpenExport(ExportKind::NotePdf),
         },
     ]
 }

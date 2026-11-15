@@ -1023,23 +1023,11 @@ pub(super) fn begin_images(state: &mut State) -> iced::Task<Message> {
         });
     let pixel_budget = super::MAX_PREVIEW_IMAGE_BYTES.saturating_sub(cached_bytes);
     if pixel_budget == 0 {
-        for target in &pending {
-            state
-                .attachments
-                .cache
-                .insert(target.clone(), super::PreviewImage::Unavailable);
-        }
-        cancel_images(state);
+        mark_images_unavailable(state, &pending);
         return iced::Task::none();
     }
     let Some(vault) = state.vault.clone() else {
-        for target in &pending {
-            state
-                .attachments
-                .cache
-                .insert(target.clone(), super::PreviewImage::Unavailable);
-        }
-        cancel_images(state);
+        mark_images_unavailable(state, &pending);
         return iced::Task::none();
     };
     let images = pending
@@ -1065,6 +1053,17 @@ pub(super) fn begin_images(state: &mut State) -> iced::Task<Message> {
         history_action: None,
     };
     dispatch_read(state, request)
+}
+
+/// Show every pending image as unavailable and stop reading images.
+fn mark_images_unavailable(state: &mut State, pending: &[String]) {
+    for target in pending {
+        state
+            .attachments
+            .cache
+            .insert(target.clone(), super::PreviewImage::Unavailable);
+    }
+    cancel_images(state);
 }
 
 fn dispatch_read(state: &mut State, request: ReadRequest) -> iced::Task<Message> {

@@ -463,11 +463,11 @@ struct CanvasPane {
     directory: Option<std::path::PathBuf>,
     mode: CanvasMode,
     path: String,
-    document: Option<mneme_desktop::canvas::Document>,
+    document: Option<mneme_desktop::model::canvas::Document>,
     selected: Option<String>,
     note_query: String,
     text: iced::widget::text_editor::Content,
-    undo: Vec<mneme_desktop::canvas::Document>,
+    undo: Vec<mneme_desktop::model::canvas::Document>,
     message: String,
 }
 
@@ -705,7 +705,10 @@ impl State {
             Some(config.workspace.clone())
         } else {
             config.settings.as_deref().map(|directory| {
-                mneme_desktop::canvas::Store::workspace_directory(directory, &config.workspace)
+                mneme_desktop::model::canvas::Store::workspace_directory(
+                    directory,
+                    &config.workspace,
+                )
             })
         };
         if let Some(directory) = config.settings.as_deref() {
@@ -954,9 +957,9 @@ enum CanvasAction {
     },
     Connect {
         from: String,
-        from_side: mneme_desktop::canvas::Side,
+        from_side: mneme_desktop::model::canvas::Side,
         to: String,
-        to_side: mneme_desktop::canvas::Side,
+        to_side: mneme_desktop::model::canvas::Side,
     },
     TextEdit(iced::widget::text_editor::Action),
 }
@@ -1482,9 +1485,9 @@ fn boot(config: Config) -> BootResult {
     let canvas_directory = if is_folder {
         Some(root.clone())
     } else {
-        settings
-            .as_deref()
-            .map(|directory| mneme_desktop::canvas::Store::workspace_directory(directory, &root))
+        settings.as_deref().map(|directory| {
+            mneme_desktop::model::canvas::Store::workspace_directory(directory, &root)
+        })
     };
     let ledger = if config.is_folder {
         root.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
@@ -3039,12 +3042,12 @@ fn create_canvas(state: &mut State) -> iced::Task<Message> {
             "canvas storage is unavailable; configure a user settings directory".to_owned();
         return iced::Task::none();
     };
-    let document = mneme_desktop::canvas::Document {
+    let document = mneme_desktop::model::canvas::Document {
         nodes: Vec::new(),
         edges: Vec::new(),
         extra: std::collections::BTreeMap::new(),
     };
-    match mneme_desktop::canvas::Store::create(directory, &state.canvas.path, &document) {
+    match mneme_desktop::model::canvas::Store::create(directory, &state.canvas.path, &document) {
         Ok(_) => {
             state.canvas.document = Some(document);
             state.canvas.mode = CanvasMode::Drawing;
@@ -3063,7 +3066,7 @@ fn load_canvas(state: &mut State) -> iced::Task<Message> {
             "canvas storage is unavailable; configure a user settings directory".to_owned();
         return iced::Task::none();
     };
-    match mneme_desktop::canvas::Store::read(directory, &state.canvas.path) {
+    match mneme_desktop::model::canvas::Store::read(directory, &state.canvas.path) {
         Ok(document) => {
             state.canvas.document = Some(document);
             state.canvas.mode = CanvasMode::Drawing;
@@ -3076,7 +3079,10 @@ fn load_canvas(state: &mut State) -> iced::Task<Message> {
     iced::Task::none()
 }
 
-fn save_canvas_candidate(state: &mut State, document: mneme_desktop::canvas::Document) -> bool {
+fn save_canvas_candidate(
+    state: &mut State,
+    document: mneme_desktop::model::canvas::Document,
+) -> bool {
     let Some(directory) = state.canvas.directory.as_deref() else {
         state.canvas.message = "canvas storage is unavailable".to_owned();
         return false;
@@ -3089,7 +3095,7 @@ fn save_canvas_candidate(state: &mut State, document: mneme_desktop::canvas::Doc
         return true;
     }
     if let Err(error) =
-        mneme_desktop::canvas::Store::write(directory, &state.canvas.path, &document)
+        mneme_desktop::model::canvas::Store::write(directory, &state.canvas.path, &document)
     {
         state.canvas.message = error;
         return false;
@@ -3112,7 +3118,7 @@ fn undo_canvas(state: &mut State) -> iced::Task<Message> {
         state.canvas.message = "canvas storage is unavailable".to_owned();
         return iced::Task::none();
     };
-    match mneme_desktop::canvas::Store::write(directory, &state.canvas.path, &previous) {
+    match mneme_desktop::model::canvas::Store::write(directory, &state.canvas.path, &previous) {
         Ok(()) => {
             state.canvas.undo.pop();
             state.canvas.document = Some(previous);
@@ -3221,7 +3227,7 @@ fn open_canvas_file(state: &mut State, path: &str) -> iced::Task<Message> {
 
 fn edit_canvas(
     state: &mut State,
-    change: impl FnOnce(&mut mneme_desktop::canvas::Document) -> Result<(), String>,
+    change: impl FnOnce(&mut mneme_desktop::model::canvas::Document) -> Result<(), String>,
 ) -> iced::Task<Message> {
     let Some(mut document) = state.canvas.document.clone() else {
         state.canvas.message = "open a canvas before changing it".to_owned();

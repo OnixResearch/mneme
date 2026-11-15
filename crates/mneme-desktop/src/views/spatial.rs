@@ -79,7 +79,7 @@ fn prompt(state: &State, is_new: bool) -> iced::Element<'_, Message> {
     .spacing(mneme_desktop::design::SPACE_MD);
     if !is_new {
         let choices = match state.canvas.directory.as_deref() {
-            Some(directory) => match mneme_desktop::canvas::Store::files(directory) {
+            Some(directory) => match mneme_desktop::model::canvas::Store::files(directory) {
                 Ok(files) => file_choices(files),
                 Err(error) => iced::widget::text(error).into(),
             },
@@ -197,20 +197,20 @@ enum Drag {
     },
     Move {
         id: String,
-        start: mneme_desktop::canvas::Point,
-        delta: mneme_desktop::canvas::Point,
+        start: mneme_desktop::model::canvas::Point,
+        delta: mneme_desktop::model::canvas::Point,
     },
     Resize {
         id: String,
         width: f64,
         height: f64,
-        start: mneme_desktop::canvas::Point,
-        delta: mneme_desktop::canvas::Point,
+        start: mneme_desktop::model::canvas::Point,
+        delta: mneme_desktop::model::canvas::Point,
     },
     Connect {
         id: String,
-        side: mneme_desktop::canvas::Side,
-        current: mneme_desktop::canvas::Point,
+        side: mneme_desktop::model::canvas::Side,
+        current: mneme_desktop::model::canvas::Point,
     },
 }
 
@@ -234,7 +234,7 @@ impl Default for CanvasCamera {
 }
 
 struct CanvasProgram<'a> {
-    document: &'a mneme_desktop::canvas::Document,
+    document: &'a mneme_desktop::model::canvas::Document,
     index: Option<&'a mneme_notes::vault::NoteIndex>,
     selected: Option<&'a str>,
 }
@@ -251,7 +251,7 @@ impl CanvasProgram<'_> {
         let bounds = node.bounds();
         let handle = screen_point(
             camera,
-            mneme_desktop::canvas::Point {
+            mneme_desktop::model::canvas::Point {
                 x: bounds.x + bounds.width,
                 y: bounds.y + bounds.height,
             },
@@ -262,7 +262,7 @@ impl CanvasProgram<'_> {
                 width: bounds.width,
                 height: bounds.height,
                 start: world,
-                delta: mneme_desktop::canvas::Point { x: 0.0, y: 0.0 },
+                delta: mneme_desktop::model::canvas::Point { x: 0.0, y: 0.0 },
             };
         }
         if border_distance(bounds, world) * f64::from(camera.zoom) <= 14.0 {
@@ -275,7 +275,7 @@ impl CanvasProgram<'_> {
         Drag::Move {
             id: node.id.clone(),
             start: world,
-            delta: mneme_desktop::canvas::Point { x: 0.0, y: 0.0 },
+            delta: mneme_desktop::model::canvas::Point { x: 0.0, y: 0.0 },
         }
     }
 
@@ -410,8 +410,8 @@ impl CanvasProgram<'_> {
     fn visible_bounds(
         &self,
         camera: &CanvasCamera,
-        node: &mneme_desktop::canvas::Node,
-    ) -> mneme_desktop::canvas::Bounds {
+        node: &mneme_desktop::model::canvas::Node,
+    ) -> mneme_desktop::model::canvas::Bounds {
         let mut bounds = node.bounds();
         match camera.drag.as_ref() {
             Some(Drag::Move { id, delta, .. }) if id == &node.id => {
@@ -441,7 +441,7 @@ impl CanvasProgram<'_> {
         &self,
         frame: &mut iced::widget::canvas::Frame,
         camera: &CanvasCamera,
-        edge: &mneme_desktop::canvas::Edge,
+        edge: &mneme_desktop::model::canvas::Edge,
         ink: iced::Color,
         area: iced::Size,
     ) {
@@ -460,7 +460,7 @@ impl CanvasProgram<'_> {
             from_bounds.anchor(
                 edge.from_side
                     .as_deref()
-                    .and_then(mneme_desktop::canvas::Side::parse),
+                    .and_then(mneme_desktop::model::canvas::Side::parse),
                 to_center,
             ),
         );
@@ -469,7 +469,7 @@ impl CanvasProgram<'_> {
             to_bounds.anchor(
                 edge.to_side
                     .as_deref()
-                    .and_then(mneme_desktop::canvas::Side::parse),
+                    .and_then(mneme_desktop::model::canvas::Side::parse),
                 from_center,
             ),
         );
@@ -504,7 +504,7 @@ impl CanvasProgram<'_> {
         &self,
         frame: &mut iced::widget::canvas::Frame,
         camera: &CanvasCamera,
-        node: &mneme_desktop::canvas::Node,
+        node: &mneme_desktop::model::canvas::Node,
         theme: &iced::Theme,
         area: iced::Size,
     ) {
@@ -554,7 +554,7 @@ impl CanvasProgram<'_> {
         &self,
         frame: &mut iced::widget::canvas::Frame,
         rect: iced::Rectangle,
-        node: &mneme_desktop::canvas::Node,
+        node: &mneme_desktop::model::canvas::Node,
         ink: iced::Color,
     ) {
         let path = node.file.as_deref().unwrap_or_default();
@@ -689,14 +689,14 @@ impl iced::widget::canvas::Program<Message> for CanvasProgram<'_> {
     }
 }
 
-fn world_point(camera: &CanvasCamera, point: iced::Point) -> mneme_desktop::canvas::Point {
-    mneme_desktop::canvas::Point {
+fn world_point(camera: &CanvasCamera, point: iced::Point) -> mneme_desktop::model::canvas::Point {
+    mneme_desktop::model::canvas::Point {
         x: f64::from((point.x - camera.offset.x) / camera.zoom),
         y: f64::from((point.y - camera.offset.y) / camera.zoom),
     }
 }
 
-fn screen_point(camera: &CanvasCamera, point: mneme_desktop::canvas::Point) -> iced::Point {
+fn screen_point(camera: &CanvasCamera, point: mneme_desktop::model::canvas::Point) -> iced::Point {
     iced::Point::new(
         point.x as f32 * camera.zoom + camera.offset.x,
         point.y as f32 * camera.zoom + camera.offset.y,
@@ -704,18 +704,18 @@ fn screen_point(camera: &CanvasCamera, point: mneme_desktop::canvas::Point) -> i
 }
 
 fn difference(
-    point: mneme_desktop::canvas::Point,
-    start: mneme_desktop::canvas::Point,
-) -> mneme_desktop::canvas::Point {
-    mneme_desktop::canvas::Point {
+    point: mneme_desktop::model::canvas::Point,
+    start: mneme_desktop::model::canvas::Point,
+) -> mneme_desktop::model::canvas::Point {
+    mneme_desktop::model::canvas::Point {
         x: point.x - start.x,
         y: point.y - start.y,
     }
 }
 
 fn border_distance(
-    bounds: mneme_desktop::canvas::Bounds,
-    point: mneme_desktop::canvas::Point,
+    bounds: mneme_desktop::model::canvas::Bounds,
+    point: mneme_desktop::model::canvas::Point,
 ) -> f64 {
     [
         (point.x - bounds.x).abs(),
@@ -728,7 +728,7 @@ fn border_distance(
     .unwrap_or(f64::INFINITY)
 }
 
-fn delta_moved(delta: mneme_desktop::canvas::Point, zoom: f32) -> bool {
+fn delta_moved(delta: mneme_desktop::model::canvas::Point, zoom: f32) -> bool {
     (delta.x.hypot(delta.y) * f64::from(zoom)) >= 2.0
 }
 
@@ -736,18 +736,21 @@ fn integer(value: f64) -> i64 {
     value.round().clamp(-1_000_000.0, 1_000_000.0) as i64
 }
 
-fn center(bounds: mneme_desktop::canvas::Bounds) -> mneme_desktop::canvas::Point {
-    mneme_desktop::canvas::Point {
+fn center(bounds: mneme_desktop::model::canvas::Bounds) -> mneme_desktop::model::canvas::Point {
+    mneme_desktop::model::canvas::Point {
         x: bounds.x + bounds.width / 2.0,
         y: bounds.y + bounds.height / 2.0,
     }
 }
 
-fn rectangle(camera: &CanvasCamera, bounds: mneme_desktop::canvas::Bounds) -> iced::Rectangle {
+fn rectangle(
+    camera: &CanvasCamera,
+    bounds: mneme_desktop::model::canvas::Bounds,
+) -> iced::Rectangle {
     iced::Rectangle::new(
         screen_point(
             camera,
-            mneme_desktop::canvas::Point {
+            mneme_desktop::model::canvas::Point {
                 x: bounds.x,
                 y: bounds.y,
             },
@@ -869,7 +872,7 @@ fn draw_arrow(
 fn draw_text_node(
     frame: &mut iced::widget::canvas::Frame,
     rect: iced::Rectangle,
-    node: &mneme_desktop::canvas::Node,
+    node: &mneme_desktop::model::canvas::Node,
     ink: iced::Color,
 ) {
     let text = node.text.as_deref().unwrap_or_default();
@@ -889,7 +892,7 @@ fn draw_text_node(
 fn draw_group_node(
     frame: &mut iced::widget::canvas::Frame,
     rect: iced::Rectangle,
-    node: &mneme_desktop::canvas::Node,
+    node: &mneme_desktop::model::canvas::Node,
     ink: iced::Color,
 ) {
     draw_text(

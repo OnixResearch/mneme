@@ -943,7 +943,7 @@ impl Vault {
         }
         let canvas_rewrite = match (self.canvas_directory.as_deref(), path != current_path) {
             (Some(directory), true) => Some(
-                crate::canvas::Store::plan_rewrite(directory, &current_path, path)
+                crate::model::canvas::Store::plan_rewrite(directory, &current_path, path)
                     .map_err(crate::model::UiError::State)?,
             ),
             (Some(_), false) | (None, _) => None,
@@ -984,7 +984,7 @@ impl Vault {
             ));
         }
         if let Some(rewrite) = canvas_rewrite
-            && let Err(error) = crate::canvas::Store::apply_rewrite(rewrite)
+            && let Err(error) = crate::model::canvas::Store::apply_rewrite(rewrite)
         {
             return Err(crate::model::UiError::State(format!(
                 "the move to {path} was committed but canvas references were not fully updated: {error}"
