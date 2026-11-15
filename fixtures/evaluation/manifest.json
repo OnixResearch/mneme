@@ -141,6 +141,18 @@
       "description": "Pasting and dropping: files sorted by kind, clipboard images encoded within the bound, images placed after the caret's part, and a note file from elsewhere imported as a note."
     },
     {
+      "id": "ui-templates",
+      "suite": "ui/templates",
+      "path": "ui/templates.json",
+      "description": "Templates: filled new notes, front-matter-free insertion bodies, retained unknown variables, and exclusion from ordinary projections."
+    },
+    {
+      "id": "ui-daily",
+      "suite": "ui/daily",
+      "path": "ui/daily.json",
+      "description": "Daily notes: idempotent creation, filled templates, nearest earlier and later notes, date-only links, and safe per-vault paths."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

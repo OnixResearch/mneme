@@ -1,0 +1,63 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/daily",
+  "cases": [
+    {
+      "id": "open-today-twice-opens-one-daily-note",
+      "expect": "open-today-twice-opens-one-daily-note",
+      "value": {
+        "date": "2026-11-15",
+        "folder": "journal",
+        "dateFormat": "YYYY-MM-DD",
+        "title": "2026-11-15",
+        "source": "# 2026-11-15\n",
+        "expectedPath": "journal/2026-11-15.md"
+      }
+    },
+    {
+      "id": "daily-notes-fill-the-daily-template",
+      "expect": "daily-notes-fill-the-daily-template",
+      "value": {
+        "date": "2026-11-15",
+        "folder": "journal",
+        "dateFormat": "YYYY-MM-DD",
+        "template": "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}}\n",
+        "moment": {"year": 2026, "month": 11, "day": 15, "hour": 9, "minute": 7},
+        "expectedSource": "---\ntags: [daily]\n---\n# 2026-11-15\n\n2026-11-15 at 09:07\n"
+      }
+    },
+    {
+      "id": "previous-and-next-skip-missing-days",
+      "expect": "previous-and-next-skip-missing-days",
+      "value": {
+        "anchor": "2026-11-15",
+        "folder": "journal",
+        "dateFormat": "YYYY-MM-DD",
+        "dates": ["2026-11-12", "2026-11-19"],
+        "expectedPrevious": "2026-11-12",
+        "expectedNext": "2026-11-19"
+      }
+    },
+    {
+      "id": "date-only-links-resolve-to-journal-notes",
+      "expect": "date-only-links-resolve-to-journal-notes",
+      "value": {
+        "date": "2026-11-15",
+        "source": "[[2026-11-15]]\n",
+        "expectedTargetTitle": "2026-11-15"
+      }
+    },
+    {
+      "id": "daily-settings-name-safe-vault-relative-paths",
+      "expect": "daily-settings-name-safe-vault-relative-paths",
+      "value": {
+        "folder": "journal/notes",
+        "dateFormat": "YYYY/MM/DD",
+        "date": "2026-11-15",
+        "expectedPath": "journal/notes/2026/11/15.md",
+        "unsafeFolder": "../outside"
+      }
+    }
+  ]
+}

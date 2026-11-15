@@ -9,9 +9,11 @@
 //! leave in such a folder, and [`properties`] reads and writes the properties
 //! it records for each note.
 
+pub mod calendar;
 pub mod properties;
 pub mod scan;
 pub mod sync;
+pub mod templates;
 
 /// Notes one index holds at most. A larger scope is indexed up to the bound
 /// and every report built from it says that it is incomplete.
@@ -148,6 +150,10 @@ impl NoteIndex {
             .filter(|entry| {
                 crate::Format::of_path(entry.path.as_deref().unwrap_or_default())
                     == crate::Format::Markdown
+                    && !entry
+                        .path
+                        .as_deref()
+                        .is_some_and(crate::vault::templates::is_path)
             })
             .count();
         if markdown.saturating_mul(2) > self.entries.len() {
@@ -191,12 +197,25 @@ impl NoteIndex {
             .map(|entry| &entry.summary)
     }
 
+    /// Whether `document` lives under the vault's templates folder.
+    pub fn is_template(&self, document: mneme_core::RecordId) -> bool {
+        self.entry(document)
+            .and_then(|entry| entry.path.as_deref())
+            .is_some_and(crate::vault::templates::is_path)
+    }
+
     /// Notes whose committed source holds an unfinished git merge, in listing
     /// order.
     pub fn unmerged(&self) -> Vec<&NoteSummary> {
         self.entries
             .iter()
-            .filter(|entry| entry.is_unmerged)
+            .filter(|entry| {
+                entry.is_unmerged
+                    && !entry
+                        .path
+                        .as_deref()
+                        .is_some_and(crate::vault::templates::is_path)
+            })
             .map(|entry| &entry.summary)
             .collect()
     }
@@ -213,7 +232,17 @@ impl NoteIndex {
     /// first, then by name.
     pub fn tags(&self) -> Vec<(String, u32)> {
         let mut counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
-        for tag in self.entries.iter().flat_map(|entry| entry.tags.iter()) {
+        for tag in self
+            .entries
+            .iter()
+            .filter(|entry| {
+                !entry
+                    .path
+                    .as_deref()
+                    .is_some_and(crate::vault::templates::is_path)
+            })
+            .flat_map(|entry| entry.tags.iter())
+        {
             let count = counts.entry(tag.as_str()).or_insert(0);
             *count = count.saturating_add(1);
         }
@@ -231,7 +260,13 @@ impl NoteIndex {
         let tag = tag.trim().trim_start_matches('#').to_lowercase();
         self.entries
             .iter()
-            .filter(|entry| entry.tags.contains(&tag))
+            .filter(|entry| {
+                entry.tags.contains(&tag)
+                    && !entry
+                        .path
+                        .as_deref()
+                        .is_some_and(crate::vault::templates::is_path)
+            })
             .map(|entry| &entry.summary)
             .collect()
     }
@@ -261,27 +296,36 @@ impl NoteIndex {
                 positions
                     .iter()
                     .filter_map(|position| self.entries.get(*position))
+                    .filter(|source| {
+                        !source
+                            .path
+                            .as_deref()
+                            .is_some_and(crate::vault::templates::is_path)
+                    })
                     .map(|source| source.summary.clone())
                     .collect()
             })
             .unwrap_or_default();
         let skipped: Vec<String> = self
-            .entries
-            .iter()
+            .ordinary_entries()
             .filter(|other| other.summary.document != document)
             .filter_map(|other| match &other.body {
                 Body::Skipped(reason) => Some(format!("{}: {reason}", other.summary.title)),
                 Body::Indexed { .. } => None,
             })
             .collect();
-        let others = self.entries.len().saturating_sub(1);
+        let others = self
+            .ordinary_entries()
+            .filter(|entry| entry.summary.document != document)
+            .count();
+        let total_in_scope = self.ordinary_entries().count();
         let is_truncated = self.is_truncated();
         Some(LinkReport {
             outgoing,
             outgoing_unavailable,
             backlinks,
             scanned: others.saturating_sub(skipped.len()),
-            total_in_scope: self.total(),
+            total_in_scope,
             exhaustive: skipped.is_empty() && !is_truncated,
             skipped,
             truncated: is_truncated,
@@ -291,6 +335,15 @@ impl NoteIndex {
     /// Every indexed note, for the search and listing modules.
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    fn ordinary_entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|entry| {
+            !entry
+                .path
+                .as_deref()
+                .is_some_and(crate::vault::templates::is_path)
+        })
     }
 
     fn entry(&self, document: mneme_core::RecordId) -> Option<&Entry> {
@@ -574,6 +627,48 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(tagged, vec!["Beans", "Plan"]);
         assert_eq!(index.source(id(2)), Some("#Beans and #garden"));
+    }
+
+    #[test]
+    fn templates_stay_openable_but_leave_note_views_search_and_graph() {
+        let mut template = markdown_note(
+            1,
+            "Daily",
+            "---\ntags: [daily]\n---\nneedle from template\n",
+        );
+        template.path = Some("templates/Daily.md".to_owned());
+        let ordinary = note(2, "Project", "= Project\n\nneedle from note\n");
+        let index = index(vec![template, ordinary]);
+        assert!(index.is_template(id(1)));
+        assert_eq!(
+            index.note(id(1)).map(|note| note.title.as_str()),
+            Some("Daily")
+        );
+        assert!(index.tags().is_empty());
+        assert!(index.tagged("daily").is_empty());
+        let view = crate::listing::query::parse("from: #daily\n").expect("view");
+        assert!(crate::listing::query::run(&index, &view).rows.is_empty());
+        let search = crate::search::run(&index, "needle", 20).expect("search");
+        assert_eq!(search.hits.len(), 1);
+        assert_eq!(search.hits[0].note.document, id(2));
+        assert_eq!(search.scanned, 1);
+        assert_eq!(crate::listing::graph::whole(&index).total, 1);
+        assert_eq!(
+            crate::listing::ranking::summaries(&index, "Daily")[0].document,
+            id(1),
+            "the switcher still opens templates"
+        );
+    }
+
+    #[test]
+    fn date_only_wikilinks_resolve_to_nested_daily_note_paths() {
+        let source = markdown_note(1, "Source", "[[2026-11-15]]\n");
+        let mut daily = markdown_note(2, "2026-11-15", "# 2026-11-15\n");
+        daily.path = Some("journal/2026-11-15.md".to_owned());
+        let index = index(vec![source, daily]);
+        let links = index.links(id(1)).expect("source");
+        assert_eq!(links.outgoing.len(), 1);
+        assert_eq!(links.outgoing[0].resolved, Some(id(2)));
     }
 
     #[test]

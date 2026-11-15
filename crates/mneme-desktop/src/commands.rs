@@ -188,6 +188,20 @@ pub(super) enum NoteInstruction {
         title: String,
         format: mneme_notes::Format,
     },
+    CreateFromTemplate {
+        title: String,
+        format: mneme_notes::Format,
+        source: String,
+        unknown_variables: Vec<String>,
+        is_utc_fallback: bool,
+    },
+    OpenDaily {
+        title: String,
+        path: String,
+        source: String,
+        unknown_variables: Vec<String>,
+        is_utc_fallback: bool,
+    },
     Rename {
         title: String,
         path: String,
@@ -218,6 +232,8 @@ impl NoteInstruction {
     fn label(&self) -> &'static str {
         match self {
             NoteInstruction::Create { .. } => "creating the note",
+            NoteInstruction::CreateFromTemplate { .. } => "creating a note from a template",
+            NoteInstruction::OpenDaily { .. } => "opening today's note",
             NoteInstruction::Rename { .. } => "renaming the note",
             NoteInstruction::Archive => "archiving the note",
             NoteInstruction::Restore => "restoring the note",
@@ -235,6 +251,8 @@ impl NoteInstruction {
     fn panel(&self) -> Panel {
         match self {
             NoteInstruction::Create { .. }
+            | NoteInstruction::CreateFromTemplate { .. }
+            | NoteInstruction::OpenDaily { .. }
             | NoteInstruction::Delete
             | NoteInstruction::SetProperty { .. }
             | NoteInstruction::ImportFile(_)
@@ -700,6 +718,82 @@ fn create_command(
     }
 }
 
+struct TemplateNote {
+    title: String,
+    format: mneme_notes::Format,
+    source: String,
+    unknown_variables: Vec<String>,
+    is_utc_fallback: bool,
+}
+
+fn create_from_template_command(
+    vault: &mneme_desktop::notes::Vault,
+    note: TemplateNote,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .create_note_from_source(&note.title, note.format, &note.source)
+        .map(|document| CommandOutcome::Opened {
+            document,
+            announcement: NoteAnnouncement {
+                message: Some(format!("created note from template \"{}\"", note.title)),
+                settings: None,
+                suffix: template_status(&note.unknown_variables, note.is_utc_fallback),
+                is_focus_requested: true,
+            },
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+struct DailyNote {
+    title: String,
+    path: String,
+    source: String,
+    unknown_variables: Vec<String>,
+    is_utc_fallback: bool,
+}
+
+fn daily_command(
+    vault: &mneme_desktop::notes::Vault,
+    note: DailyNote,
+) -> Result<CommandOutcome, CommandFailure> {
+    let (document, is_created) = vault
+        .open_or_create_daily(&note.title, &note.path, &note.source)
+        .map_err(|error| failure(error.to_string(), false))?;
+    let message = if is_created {
+        format!("created today's note · {}", note.path)
+    } else {
+        format!("opened today's note · {}", note.path)
+    };
+    let unknown = if is_created {
+        note.unknown_variables.as_slice()
+    } else {
+        &[]
+    };
+    Ok(CommandOutcome::Opened {
+        document,
+        announcement: NoteAnnouncement {
+            message: Some(message),
+            settings: None,
+            suffix: template_status(unknown, note.is_utc_fallback),
+            is_focus_requested: true,
+        },
+    })
+}
+
+fn template_status(unknown_variables: &[String], is_utc_fallback: bool) -> Option<String> {
+    let mut details = Vec::with_capacity(2);
+    if !unknown_variables.is_empty() {
+        details.push(format!(
+            "unknown template variables left as written: {}",
+            unknown_variables.join(", ")
+        ));
+    }
+    if is_utc_fallback {
+        details.push("local time zone unavailable; using UTC".to_owned());
+    }
+    (!details.is_empty()).then(|| details.join(" · "))
+}
+
 /// Announce one renamed, archived or restored note.
 fn move_command(
     document: mneme_core::RecordId,
@@ -741,22 +835,43 @@ fn run_note_command(
 ) -> Result<CommandOutcome, CommandFailure> {
     match instruction {
         NoteInstruction::Create { title, format } => create_command(vault, &title, format),
+        NoteInstruction::CreateFromTemplate {
+            title,
+            format,
+            source,
+            unknown_variables,
+            is_utc_fallback,
+        } => create_from_template_command(
+            vault,
+            TemplateNote {
+                title,
+                format,
+                source,
+                unknown_variables,
+                is_utc_fallback,
+            },
+        ),
+        NoteInstruction::OpenDaily {
+            title,
+            path,
+            source,
+            unknown_variables,
+            is_utc_fallback,
+        } => daily_command(
+            vault,
+            DailyNote {
+                title,
+                path,
+                source,
+                unknown_variables,
+                is_utc_fallback,
+            },
+        ),
         NoteInstruction::Rename { title, path } => {
-            let document = open_document(document)?;
-            move_command(
-                document,
-                "renamed",
-                vault.rename_note(document, &title, &path),
-            )
+            rename_note_command(vault, document, &title, &path)
         }
-        NoteInstruction::Archive => {
-            let document = open_document(document)?;
-            move_command(document, "archived", vault.archive_note(document))
-        }
-        NoteInstruction::Restore => {
-            let document = open_document(document)?;
-            move_command(document, "restored", vault.restore_note(document))
-        }
+        NoteInstruction::Archive => archive_note_command(vault, document),
+        NoteInstruction::Restore => restore_note_command(vault, document),
         NoteInstruction::Delete => {
             let document = open_document(document)?;
             vault
@@ -782,25 +897,69 @@ fn run_note_command(
         NoteInstruction::Settle {
             conflict,
             resolution,
-        } => vault
-            .settle_conflict(&conflict, resolution)
-            .map(|message| CommandOutcome::FolderChanged {
-                settled: Some(conflict.copy),
-                message,
-            })
-            .map_err(|error| failure(error.to_string(), false)),
-        NoteInstruction::IgnoreWorkspace => vault
-            .ignore_workspace()
-            .map(|written| CommandOutcome::FolderChanged {
-                settled: None,
-                message: if written.is_empty() {
-                    "git and Syncthing already leave the workspace alone".to_owned()
-                } else {
-                    format!("the workspace is now ignored in {}", written.join(" and "))
-                },
-            })
-            .map_err(|error| failure(error.to_string(), false)),
+        } => settle_command(vault, conflict, resolution),
+        NoteInstruction::IgnoreWorkspace => ignore_workspace_command(vault),
     }
+}
+
+fn rename_note_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: Option<mneme_core::RecordId>,
+    title: &str,
+    path: &str,
+) -> Result<CommandOutcome, CommandFailure> {
+    let document = open_document(document)?;
+    move_command(
+        document,
+        "renamed",
+        vault.rename_note(document, title, path),
+    )
+}
+
+fn archive_note_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: Option<mneme_core::RecordId>,
+) -> Result<CommandOutcome, CommandFailure> {
+    let document = open_document(document)?;
+    move_command(document, "archived", vault.archive_note(document))
+}
+
+fn restore_note_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: Option<mneme_core::RecordId>,
+) -> Result<CommandOutcome, CommandFailure> {
+    let document = open_document(document)?;
+    move_command(document, "restored", vault.restore_note(document))
+}
+
+fn settle_command(
+    vault: &mneme_desktop::notes::Vault,
+    conflict: mneme_notes::vault::sync::Conflict,
+    resolution: mneme_desktop::notes::folder::Resolution,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .settle_conflict(&conflict, resolution)
+        .map(|message| CommandOutcome::FolderChanged {
+            settled: Some(conflict.copy),
+            message,
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+fn ignore_workspace_command(
+    vault: &mneme_desktop::notes::Vault,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .ignore_workspace()
+        .map(|written| CommandOutcome::FolderChanged {
+            settled: None,
+            message: if written.is_empty() {
+                "git and Syncthing already leave the workspace alone".to_owned()
+            } else {
+                format!("the workspace is now ignored in {}", written.join(" and "))
+            },
+        })
+        .map_err(|error| failure(error.to_string(), false))
 }
 
 /// Import images in order, each committed on the revision the previous one
@@ -1110,6 +1269,89 @@ fn image_line(state: &State) -> usize {
     } else {
         state.editor.cursor().position.line
     }
+}
+
+pub(super) fn insert_template(
+    state: &mut State,
+    body: &str,
+    unknown_variables: &[String],
+    is_utc_fallback: bool,
+) -> iced::Task<Message> {
+    if state.controller.is_none() {
+        state.message = "open a note to insert a template".to_owned();
+        return iced::Task::none();
+    }
+    if body.is_empty() {
+        state.message = "the template has no body to insert".to_owned();
+        return iced::Task::none();
+    }
+    let current = state.editor.text();
+    let format = open_note_format(state);
+    let (source, caret) = match state.editing.writing {
+        editing::Writing::Rendered => {
+            let (source, line) = mneme_notes::editing::outline::insert_part(
+                &current,
+                format,
+                image_line(state),
+                body,
+            );
+            (source, mneme_notes::editing::Caret { line, column: 0 })
+        }
+        editing::Writing::Source => {
+            let cursor = state.editor.cursor().position;
+            let offset = source_offset(&current, cursor);
+            let mut source = String::with_capacity(current.len().saturating_add(body.len()));
+            source.push_str(current.get(..offset).unwrap_or_default());
+            source.push_str(body);
+            source.push_str(current.get(offset..).unwrap_or_default());
+            let caret = caret_after(&source, offset.saturating_add(body.len()));
+            (source, caret)
+        }
+    };
+    if state.editing.writing == editing::Writing::Rendered {
+        editing::leave_part(state);
+    }
+    let persisted = editing::replace_source(state, &source, caret);
+    state.append_message("template inserted");
+    if !unknown_variables.is_empty() {
+        state.append_message(&format!(
+            "unknown template variables left as written: {}",
+            unknown_variables.join(", ")
+        ));
+    }
+    if is_utc_fallback {
+        state.append_message("local time zone unavailable; using UTC");
+    }
+    persisted
+}
+
+fn source_offset(source: &str, position: iced::widget::text_editor::Position) -> usize {
+    let line_start = source
+        .split_inclusive('\n')
+        .take(position.line)
+        .fold(0_usize, |offset, line| offset.saturating_add(line.len()))
+        .min(source.len());
+    let line = source
+        .get(line_start..)
+        .unwrap_or_default()
+        .split('\n')
+        .next()
+        .unwrap_or_default();
+    let column = line
+        .char_indices()
+        .nth(position.column)
+        .map_or(line.len(), |(offset, _)| offset);
+    line_start.saturating_add(column).min(source.len())
+}
+
+fn caret_after(source: &str, offset: usize) -> mneme_notes::editing::Caret {
+    let prefix = source.get(..offset.min(source.len())).unwrap_or_default();
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count();
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .map_or(0, |line| line.chars().count());
+    mneme_notes::editing::Caret { line, column }
 }
 
 /// The image macro line of each committed image in `format`, with its caption.

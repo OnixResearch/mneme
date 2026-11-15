@@ -53,6 +53,7 @@ fn neighbours(
     let mut pairs: Vec<(mneme_core::RecordId, mneme_core::RecordId)> = index
         .link_pairs()
         .into_iter()
+        .filter(|(source, target)| !index.is_template(*source) && !index.is_template(*target))
         .flat_map(|(source, target)| [(source, target), (target, source)])
         .collect();
     pairs.sort_unstable();
@@ -72,6 +73,13 @@ pub fn around(
     center: mneme_core::RecordId,
     depth: u32,
 ) -> Drawing {
+    if index.is_template(center) {
+        return Drawing {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            total: 0,
+        };
+    }
     let adjacent = neighbours(index);
     let mut reached = Vec::with_capacity(GRAPH_NODE_LIMIT);
     reached.push(center);
@@ -101,6 +109,7 @@ pub fn whole(index: &crate::vault::NoteIndex) -> Drawing {
     let mut notes: Vec<(usize, &crate::vault::NoteSummary)> = index
         .notes()
         .filter(|note| !crate::linking::is_archived_path(&note.path))
+        .filter(|note| !crate::vault::templates::is_path(&note.path))
         .map(|note| {
             (
                 adjacent

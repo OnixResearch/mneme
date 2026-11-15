@@ -240,6 +240,7 @@ pub(crate) fn compared(
 ) -> Vec<Conflicted> {
     conflicts
         .into_iter()
+        .filter(|conflict| !mneme_notes::vault::templates::is_path(&conflict.original))
         .enumerate()
         .map(|(position, conflict)| {
             let comparison = if position < CONFLICT_COMPARE_LIMIT {
