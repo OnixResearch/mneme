@@ -23,6 +23,168 @@ pub enum Kind {
     /// `true` or `false`.
     Checkbox,
     List,
+    /// One or more wiki links to notes in the same vault.
+    Link,
+}
+
+/// Related notes accepted by one relation property at most.
+pub const RELATION_LIMIT: usize = 100;
+
+/// Whether `value` satisfies the property's declared kind.
+pub fn validate(value: &str, kind: Kind) -> Result<(), String> {
+    if value.contains(['\n', '\r']) {
+        return Err("value must be one line".to_owned());
+    }
+    let value = value.trim();
+    match kind {
+        Kind::Text => Ok(()),
+        Kind::Number => value
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())
+            .map(|_| ())
+            .ok_or_else(|| "expected a finite number".to_owned()),
+        Kind::Date => is_valid_date(value)
+            .then_some(())
+            .ok_or_else(|| "expected a real date in YYYY-MM-DD form".to_owned()),
+        Kind::Checkbox => matches!(value, "true" | "false")
+            .then_some(())
+            .ok_or_else(|| "expected true or false".to_owned()),
+        Kind::List => list_items(value)
+            .map(|_| ())
+            .ok_or_else(|| "expected a comma-separated list of nonempty values".to_owned()),
+        Kind::Link => links(value).map(|_| ()),
+    }
+}
+
+/// Parse one or more wiki links from a comma-separated relation property.
+///
+/// Link titles are kept exactly as authored; the resolver applies vault link
+/// normalization. This parser never accepts arbitrary paths or URLs.
+pub fn links(value: &str) -> Result<Vec<String>, String> {
+    let mut rest = value.trim();
+    if rest.is_empty() {
+        return Err("expected at least one wiki link".to_owned());
+    }
+    let capacity = value
+        .bytes()
+        .filter(|byte| *byte == b',')
+        .count()
+        .saturating_add(1)
+        .min(RELATION_LIMIT);
+    let mut targets = Vec::with_capacity(capacity);
+    loop {
+        let Some(after_open) = rest.strip_prefix("[[") else {
+            return Err("expected wiki links such as [[Project]]".to_owned());
+        };
+        let Some(end) = after_open.find("]]") else {
+            return Err("a wiki link is missing its closing ]]".to_owned());
+        };
+        let target = &after_open[..end];
+        let target = target.trim();
+        if target.is_empty() || target.contains(['[', ']']) {
+            return Err("a wiki link needs one plain note title".to_owned());
+        }
+        targets.push(target.to_owned());
+        if targets.len() > RELATION_LIMIT {
+            return Err(format!(
+                "a relation can hold at most {RELATION_LIMIT} links"
+            ));
+        }
+        rest = after_open[end.saturating_add(2)..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let Some(after_separator) = rest.strip_prefix(',') else {
+            return Err("expected wiki links separated by commas".to_owned());
+        };
+        rest = after_separator.trim_start();
+        if rest.is_empty() {
+            return Err("expected a wiki link after the comma".to_owned());
+        }
+    }
+    Ok(targets)
+}
+
+fn list_items(value: &str) -> Option<Vec<&str>> {
+    let value = value
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(value)
+        .trim();
+    if value.is_empty() {
+        return Some(Vec::new());
+    }
+    let items: Vec<&str> = value.split(',').map(str::trim).collect();
+    items.iter().all(|item| !item.is_empty()).then_some(items)
+}
+
+fn is_valid_date(value: &str) -> bool {
+    let Some(date) = value.get(..10) else {
+        return false;
+    };
+    let bytes = date.as_bytes();
+    let is_digit = |position: usize| bytes.get(position).is_some_and(u8::is_ascii_digit);
+    if bytes.len() != 10
+        || !(0..4).all(is_digit)
+        || bytes.get(4) != Some(&b'-')
+        || !(5..7).all(is_digit)
+        || bytes.get(7) != Some(&b'-')
+        || !(8..10).all(is_digit)
+    {
+        return false;
+    }
+    if value.len() > 10
+        && (!matches!(value.as_bytes().get(10), Some(&b'T' | &b' '))
+            || !is_valid_time(value.get(11..).unwrap_or_default()))
+    {
+        return false;
+    }
+    let year = date.get(..4).and_then(|part| part.parse::<u32>().ok());
+    let month = date.get(5..7).and_then(|part| part.parse::<u32>().ok());
+    let day = date.get(8..10).and_then(|part| part.parse::<u32>().ok());
+    let (Some(year), Some(month), Some(day)) = (year, month, day) else {
+        return false;
+    };
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 400 == 0 || year % 4 == 0 && year % 100 != 0 => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+fn is_valid_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let is_digit = |position: usize| bytes.get(position).is_some_and(u8::is_ascii_digit);
+    let has_minutes = bytes.len() == 5 || bytes.len() == 8;
+    let has_seconds = bytes.len() == 8;
+    bytes.len() >= 5
+        && has_minutes
+        && is_digit(0)
+        && is_digit(1)
+        && bytes.get(2) == Some(&b':')
+        && is_digit(3)
+        && is_digit(4)
+        && (!has_seconds || bytes.get(5) == Some(&b':') && is_digit(6) && is_digit(7))
+        && bytes
+            .get(..2)
+            .and_then(|part| std::str::from_utf8(part).ok())
+            .and_then(|hour| hour.parse::<u8>().ok())
+            .is_some_and(|hour| hour < 24)
+        && bytes
+            .get(3..5)
+            .and_then(|part| std::str::from_utf8(part).ok())
+            .and_then(|minute| minute.parse::<u8>().ok())
+            .is_some_and(|minute| minute < 60)
+        && (!has_seconds
+            || bytes
+                .get(6..8)
+                .and_then(|part| std::str::from_utf8(part).ok())
+                .and_then(|second| second.parse::<u8>().ok())
+                .is_some_and(|second| second < 60))
 }
 
 /// One property of a note.
@@ -112,6 +274,9 @@ fn kind_of(value: &str, is_list: bool) -> Kind {
     if is_date(value) {
         return Kind::Date;
     }
+    if links(value).is_ok() {
+        return Kind::Link;
+    }
     Kind::Text
 }
 
@@ -125,17 +290,7 @@ fn is_number(value: &str) -> bool {
 }
 
 fn is_date(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    let is_digit = |position: usize| bytes.get(position).is_some_and(u8::is_ascii_digit);
-    bytes.len() >= 10
-        && (0..4).all(is_digit)
-        && bytes.get(4) == Some(&b'-')
-        && (5..7).all(is_digit)
-        && bytes.get(7) == Some(&b'-')
-        && (8..10).all(is_digit)
-        && bytes
-            .get(10)
-            .is_none_or(|separator| matches!(separator, b'T' | b' '))
+    is_valid_date(value)
 }
 
 /// A scalar without surrounding quotes; decode the common double-quoted escapes.
@@ -224,6 +379,8 @@ fn markdown(source: &str) -> Vec<Property> {
             .collect();
         let (value, is_list) = if value.is_empty() && !items.is_empty() {
             (items.join(", "), true)
+        } else if value.starts_with("[[") && value.ends_with("]]") {
+            (value.to_owned(), false)
         } else if let Some(inner) = value
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
@@ -451,6 +608,35 @@ mod tests {
             )
             .as_deref(),
             Some("= Plan\n:status: done\n\nBody\n")
+        );
+    }
+
+    #[test]
+    fn declared_kinds_refuse_values_with_specific_reasons() {
+        assert!(validate("12.5", Kind::Number).is_ok());
+        assert_eq!(
+            validate("NaN", Kind::Number),
+            Err("expected a finite number".to_owned())
+        );
+        assert!(validate("2024-02-29", Kind::Date).is_ok());
+        assert!(validate("2025-02-29", Kind::Date).is_err());
+        assert!(validate("2024-02-29T23:59:59", Kind::Date).is_ok());
+        assert!(validate("2024-02-29T24:00", Kind::Date).is_err());
+        assert!(validate("2024-02-29T12:60", Kind::Date).is_err());
+        assert!(validate("false", Kind::Checkbox).is_ok());
+        assert!(validate("maybe", Kind::Checkbox).is_err());
+        assert!(validate("one, two", Kind::List).is_ok());
+        assert!(validate("one,,two", Kind::List).is_err());
+        assert_eq!(links("[[A]], [[B]]").expect("links"), vec!["A", "B"]);
+        assert!(links("[[A]],").is_err());
+        assert!(validate("/tmp/a.png", Kind::Link).is_err());
+        assert!(validate("[[A]]", Kind::Link).is_ok());
+        assert_eq!(
+            shown(&of_source(
+                "---\nchildren: [[A]], [[B]]\n---\n",
+                crate::Format::Markdown
+            )),
+            vec![("children", "[[A]], [[B]]", Kind::Link)]
         );
     }
 }

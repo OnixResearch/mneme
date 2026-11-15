@@ -119,6 +119,7 @@ fn kind_named(kind: mneme_notes::vault::properties::Kind) -> &'static str {
         mneme_notes::vault::properties::Kind::Date => "date",
         mneme_notes::vault::properties::Kind::Checkbox => "checkbox",
         mneme_notes::vault::properties::Kind::List => "list",
+        mneme_notes::vault::properties::Kind::Link => "link",
     }
 }
 

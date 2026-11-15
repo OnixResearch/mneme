@@ -49,6 +49,7 @@ export const expectedCapabilities = {
   'add-canvas': 'canvas',
   'add-notes-first-surface': 'notes-first-surface',
   'add-structured-views': 'structured-views',
+  'add-richer-views': 'richer-views',
   'add-vault-tasks': 'vault-tasks',
   'add-vault-sync': 'vault-sync',
   'add-record-exchange': 'record-exchange',
