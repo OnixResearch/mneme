@@ -415,6 +415,10 @@ struct State {
     /// The open vault's settings in the configuration directory, when there
     /// is one and it could be read.
     prefs: Option<mneme_desktop::notes::prefs::Store>,
+    /// The window's own settings, which remember the zoom, theme and sidebar.
+    window_prefs: Option<mneme_desktop::notes::prefs::Store>,
+    /// Why the window settings could not be read, until the boot reports it.
+    window_problem: Option<String>,
     /// The note index of the newest catalog read; listing, links, backlinks,
     /// search and link resolution are derived from it without another read.
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
@@ -585,6 +589,9 @@ impl State {
     fn with_dispatch(config: Config, dispatch: LoadDispatch) -> (Self, iced::Task<Message>) {
         let mut state = State::initial();
         state.work.dispatch = dispatch;
+        if let Some(directory) = config.settings.as_deref() {
+            recall_window(&mut state, directory);
+        }
         match dispatch {
             LoadDispatch::Inline => {
                 let task = apply_boot(&mut state, boot(config));
@@ -1356,19 +1363,81 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     iced::Task::batch([begin_note_load(state, document, announcement), inbox])
 }
 
-/// Keep the vault's settings store, or return why it could not be read.
+/// The settings section that remembers the window between runs.
+const WINDOW_SECTION: &str = "window";
+
+/// What the window remembers between runs.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Remembered {
+    zoom_percent: u16,
+    is_dark: bool,
+    /// `list` or `folders`.
+    sidebar: String,
+}
+
+/// Apply the zoom, theme and sidebar the window settings remember; a damaged
+/// settings file leaves the defaults and is reported once the vault opens.
+fn recall_window(state: &mut State, directory: &std::path::Path) {
+    match mneme_desktop::notes::prefs::Store::window(directory) {
+        Ok(store) => {
+            if let Some(remembered) = store.section::<Remembered>(WINDOW_SECTION) {
+                if let Some(zoom) = mneme_desktop::design::Zoom::of_percent(remembered.zoom_percent)
+                {
+                    state.zoom = zoom;
+                }
+                state.dark = remembered.is_dark;
+                state.navigation.sidebar = if remembered.sidebar == "folders" {
+                    navigation::SidebarMode::Folders
+                } else {
+                    navigation::SidebarMode::List
+                };
+            }
+            state.window_prefs = Some(store);
+        }
+        Err(error) => {
+            state.window_problem = Some(format!("{error}; the window starts with its defaults"));
+        }
+    }
+}
+
+/// Write the zoom, theme and sidebar to the window settings, when there are
+/// any; a failed write is reported and the window keeps working.
+fn remember_window(state: &mut State) {
+    let remembered = Remembered {
+        zoom_percent: state.zoom.percent(),
+        is_dark: state.dark,
+        sidebar: match state.navigation.sidebar {
+            navigation::SidebarMode::List => "list",
+            navigation::SidebarMode::Folders => "folders",
+        }
+        .to_owned(),
+    };
+    let Some(store) = state.window_prefs.as_mut() else {
+        return;
+    };
+    if let Err(error) = store.put(WINDOW_SECTION, &remembered) {
+        state.message = format!("window settings not saved: {error}");
+    }
+}
+
+/// Keep the vault's settings store, and return why it or the window's
+/// settings could not be read.
 fn adopt_prefs(
     state: &mut State,
     prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
 ) -> Option<String> {
-    match prefs {
+    let vault_problem = match prefs {
         Some(Ok(store)) => {
             state.prefs = Some(store);
             None
         }
         Some(Err(error)) => Some(format!("{error}; settings are kept for this session only")),
         None => None,
-    }
+    };
+    [vault_problem, state.window_problem.take()]
+        .into_iter()
+        .flatten()
+        .reduce(|first, second| format!("{first} · {second}"))
 }
 
 /// Keep a folder sync's walk for the next sync and return its status line,
@@ -2273,6 +2342,7 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         }
         Message::ToggleTheme => {
             state.dark = !state.dark;
+            remember_window(state);
             iced::Task::none()
         }
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
@@ -2383,6 +2453,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Syncing(message) => navigation::syncing(state, message),
         Message::Zoom(change) => {
             change_zoom(state, change);
+            remember_window(state);
             iced::Task::none()
         }
         Message::FileDropped(path) => handle_drop(state, path),

@@ -50,4 +50,5 @@ export const expectedCapabilities = {
   'add-rendered-editing': 'rendered-editing',
   'add-paste-and-drop': 'paste-and-drop',
   'add-hover-preview': 'hover-preview',
+  'add-keyboard-access': 'keyboard-access',
 };

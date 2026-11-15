@@ -478,6 +478,111 @@ fn note_commands(state: &State) -> [Command; 11] {
     ]
 }
 
+/// Palette commands for what the window otherwise offers only to a pointer:
+/// moving board cards, settling sync conflicts, removing the open note's
+/// properties and opening a note drawn in the graph.
+pub(super) fn pointer_commands(state: &State) -> Vec<(String, Message)> {
+    let mut commands = board_commands(state);
+    commands.extend(conflict_commands(state));
+    commands.extend(state.note_properties.iter().map(|property| {
+        (
+            format!("Remove property “{}”", property.name),
+            Message::Structured(Structured::RemoveProperty(property.name.clone())),
+        )
+    }));
+    if state.navigation.link_graph.is_some()
+        && let Some(graph) = state.link_graph.as_ref()
+    {
+        commands.extend(graph.nodes.iter().map(|node| {
+            (
+                format!("Open “{}” from the graph", node.title),
+                Message::OpenNote(node.document),
+            )
+        }));
+    }
+    commands
+}
+
+/// Moving each card of the open note's boards to each other lane.
+fn board_commands(state: &State) -> Vec<(String, Message)> {
+    state
+        .views
+        .iter()
+        .filter_map(|(definition, shown)| Some((definition, shown.as_ref().ok()?)))
+        .flat_map(|(definition, shown)| {
+            let group = mneme_notes::listing::query::parse(definition)
+                .ok()
+                .and_then(|view| view.group)
+                .unwrap_or_default();
+            shown.lanes.iter().flat_map(move |lane| {
+                let group = group.clone();
+                lane.rows.iter().flat_map(move |row| {
+                    let group = group.clone();
+                    shown
+                        .lanes
+                        .iter()
+                        .filter(move |other| other.value != lane.value)
+                        .map(move |other| card_move(row, other, &group))
+                })
+            })
+        })
+        .collect()
+}
+
+/// The command moving `row`'s card to the lane `other` of a board grouped by
+/// `group`.
+fn card_move(
+    row: &mneme_notes::listing::query::Row,
+    other: &mneme_notes::listing::query::Lane,
+    group: &str,
+) -> (String, Message) {
+    let place = if other.value.is_empty() {
+        format!("no {group}")
+    } else {
+        other.value.clone()
+    };
+    (
+        format!("Move card “{}” to {place}", row.note.title),
+        Message::Structured(Structured::MoveCard {
+            document: row.note.document,
+            name: group.to_owned(),
+            value: other.value.clone(),
+        }),
+    )
+}
+
+/// Comparing and settling each note a sync tool kept two versions of.
+fn conflict_commands(state: &State) -> Vec<(String, Message)> {
+    let mut commands = Vec::with_capacity(state.conflicts.len().saturating_mul(4));
+    for item in &state.conflicts {
+        let (note, copy) = (&item.conflict.original, &item.conflict.copy);
+        commands.push((
+            format!("Show differences for “{note}”"),
+            Message::Syncing(Syncing::Compare(copy.clone())),
+        ));
+        for (label, resolution) in [
+            (
+                "Keep this version of",
+                mneme_desktop::notes::folder::Resolution::KeepCurrent,
+            ),
+            (
+                "Use the other version of",
+                mneme_desktop::notes::folder::Resolution::UseOther,
+            ),
+            (
+                "Keep both versions of",
+                mneme_desktop::notes::folder::Resolution::KeepBoth,
+            ),
+        ] {
+            commands.push((
+                format!("{label} “{note}”"),
+                Message::Syncing(Syncing::Settle(copy.clone(), resolution)),
+            ));
+        }
+    }
+    commands
+}
+
 /// Whether the open note is archived.
 fn is_open_note_archived(state: &State) -> bool {
     state
@@ -508,17 +613,21 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
             })
             .unwrap_or_default(),
         PickerKind::Palette => {
-            let commands = commands(state);
+            let mut entries: Vec<(String, Message)> = commands(state)
+                .into_iter()
+                .map(|command| (command.label.to_owned(), command.message))
+                .collect();
+            entries.extend(pointer_commands(state));
             let order = {
-                let labels: Vec<&str> = commands.iter().map(|command| command.label).collect();
+                let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
                 mneme_notes::listing::ranking::labels(&labels, &picker.query)
             };
-            let mut slots: Vec<Option<Command>> = commands.into_iter().map(Some).collect();
+            let mut slots: Vec<Option<(String, Message)>> = entries.into_iter().map(Some).collect();
             order
                 .into_iter()
                 .take(PICKER_ROWS)
                 .filter_map(|position| slots.get_mut(position)?.take())
-                .map(|command| (command.label.to_owned(), String::new(), command.message))
+                .map(|(label, message)| (label, String::new(), message))
                 .collect()
         }
     }
@@ -546,7 +655,11 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             Some(document) => close_tab(state, document),
             None => iced::Task::none(),
         },
-        Action::SetSidebar(mode) => change(state, |navigator| navigator.sidebar = mode),
+        Action::SetSidebar(mode) => {
+            let task = change(state, |navigator| navigator.sidebar = mode);
+            super::remember_window(state);
+            task
+        }
         Action::ToggleFolder(path) => change(state, |navigator| {
             if !navigator.collapsed.remove(&path) {
                 navigator.collapsed.insert(path);

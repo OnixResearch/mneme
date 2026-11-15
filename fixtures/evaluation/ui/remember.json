@@ -1,0 +1,53 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/remember",
+  "cases": [
+    {
+      "id": "window-settings-survive-a-restart",
+      "expect": "window-settings-survive-a-restart",
+      "value": {
+        "section": "window",
+        "value": {
+          "zoomPercent": 125,
+          "isDark": false,
+          "sidebar": "folders"
+        }
+      }
+    },
+    {
+      "id": "a-damaged-settings-file-is-refused-and-kept",
+      "expect": "a-damaged-settings-file-is-refused-and-kept",
+      "value": {
+        "contents": [
+          "not json",
+          "{\"format\": \"something else\", \"sections\": {}}",
+          "{\"format\": \"mneme.vault-settings\", \"sections\": []}"
+        ]
+      }
+    },
+    {
+      "id": "the-zoom-is-remembered-by-percent",
+      "expect": "the-zoom-is-remembered-by-percent",
+      "value": {
+        "levels": [
+          80,
+          90,
+          100,
+          110,
+          125,
+          150,
+          175,
+          200
+        ],
+        "refused": [
+          0,
+          75,
+          105,
+          201,
+          65535
+        ]
+      }
+    }
+  ]
+}

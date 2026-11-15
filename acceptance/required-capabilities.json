@@ -704,6 +704,20 @@
       }
     },
     {
+      "capability": "keyboard-access",
+      "change": "add-keyboard-access",
+      "suites": [
+        "ui/remember"
+      ],
+      "cases": {
+        "ui/remember": [
+          "window-settings-survive-a-restart",
+          "a-damaged-settings-file-is-refused-and-kept",
+          "the-zoom-is-remembered-by-percent"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

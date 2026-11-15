@@ -1,15 +1,17 @@
-//! Settings kept for each vault in the user's configuration directory.
+//! Settings kept in the user's configuration directory.
 //!
-//! The store never writes inside a workspace directory. It is one JSON file
-//! per vault under `<configuration directory>/vaults/`, named by a digest of
-//! the vault's root path, holding named sections that features read and
-//! replace independently. A section that does not decode as the feature's
-//! shape reads as absent, so an older or newer layout never blocks the window.
+//! The store never writes inside a workspace directory. Each vault has one
+//! JSON file under `<configuration directory>/vaults/`, named by a digest of
+//! the vault's root path, and the window's own settings, which hold for every
+//! vault, are in `<configuration directory>/window.json`. A file holds named
+//! sections that features read and replace independently. A section that does
+//! not decode as the feature's shape reads as absent, so an older or newer
+//! layout never blocks the window.
 
 /// The file's format name, checked on reading.
 const FORMAT: &str = "mneme.vault-settings";
 
-/// One vault's settings: named JSON sections, written whole on every change.
+/// One settings file: named JSON sections, written whole on every change.
 #[derive(Debug, Clone)]
 pub struct Store {
     file: std::path::PathBuf,
@@ -40,9 +42,21 @@ impl Store {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let digest =
             mneme_core::ContentDigest::of_source_bytes(root.as_os_str().as_encoded_bytes());
-        let file = directory
-            .join("vaults")
-            .join(format!("{}.json", digest.to_hex()));
+        Store::read(
+            directory
+                .join("vaults")
+                .join(format!("{}.json", digest.to_hex())),
+        )
+    }
+
+    /// Open the window's own settings under `directory`, which hold for every
+    /// vault; missing and damaged files are handled as [`Store::open`] does.
+    pub fn window(directory: &std::path::Path) -> Result<Store, String> {
+        Store::read(directory.join("window.json"))
+    }
+
+    /// Read the settings file `file`: missing is empty, damaged is an error.
+    fn read(file: std::path::PathBuf) -> Result<Store, String> {
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

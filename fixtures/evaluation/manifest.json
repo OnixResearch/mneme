@@ -147,6 +147,12 @@
       "description": "Link hover cards: a section link's card, the committed and bounded start of a note, why a card shows no note, and which links have cards."
     },
     {
+      "id": "ui-remember",
+      "suite": "ui/remember",
+      "path": "ui/remember.json",
+      "description": "Remembered window settings: the window settings survive a restart outside any workspace, damaged files are refused and kept, and the zoom is remembered by percent."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

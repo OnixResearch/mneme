@@ -26,6 +26,7 @@ pub mod prolog;
 pub mod ranking;
 pub mod reach;
 pub mod recall;
+pub mod remembering;
 pub mod rendering;
 pub mod reporting;
 pub mod retention;
@@ -120,6 +121,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/rendered", rendering::parts),
     ("ui/attach", attaching::files),
     ("ui/glance", glancing::cards),
+    ("ui/remember", remembering::window),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

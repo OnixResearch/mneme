@@ -62,6 +62,14 @@ impl Zoom {
         Zoom(ZOOM_DEFAULT)
     }
 
+    /// The level of `percent`, when it is one of [`ZOOM_PERCENTS`].
+    pub fn of_percent(percent: u16) -> Option<Zoom> {
+        ZOOM_PERCENTS
+            .iter()
+            .position(|level| *level == percent)
+            .map(Zoom)
+    }
+
     /// The level in percent.
     pub fn percent(self) -> u16 {
         ZOOM_PERCENTS.get(self.0).copied().unwrap_or(100)

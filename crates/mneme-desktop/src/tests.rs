@@ -4854,3 +4854,99 @@ fn a_note_card_from_the_links_or_graph_shows_the_start_of_the_note() {
     assert!(card.contains("Greens"), "{card}");
     assert!(card.contains("Browns"), "{card}");
 }
+
+/// Run the palette command labelled `label` among those for pointer-only
+/// actions; false when the palette does not offer it.
+fn run_pointer_command(state: &mut State, label: &str) -> bool {
+    let Some((_, message)) = navigation::pointer_commands(state)
+        .into_iter()
+        .find(|(offered, _)| offered == label)
+    else {
+        return false;
+    };
+    let _ = update(state, message);
+    true
+}
+
+#[test]
+fn board_moves_and_property_removal_run_from_the_palette() {
+    let (_temp, mut state, _board, beds) = board_state();
+    assert!(run_pointer_command(&mut state, "Move card “Beds” to done"));
+    assert_eq!(
+        lanes_of(&state),
+        vec![
+            ("todo".to_owned(), Vec::new()),
+            ("done".to_owned(), vec!["Beds".to_owned()]),
+        ]
+    );
+    let _ = update(&mut state, Message::OpenNote(beds));
+    assert!(run_pointer_command(&mut state, "Remove property “status”"));
+    assert!(
+        state.note_properties.is_empty(),
+        "{:?}",
+        state.note_properties
+    );
+    assert!(
+        !state.editor.text().contains("status:"),
+        "{}",
+        state.editor.text()
+    );
+}
+
+/// A shell over the demo workspace whose settings live in `settings`.
+fn state_with_settings(workspace: &std::path::Path, settings: &std::path::Path) -> State {
+    State::new(Config {
+        workspace: workspace.to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: None,
+        is_folder: false,
+        settings: Some(settings.to_path_buf()),
+    })
+}
+
+#[test]
+fn the_window_remembers_zoom_theme_and_sidebar_between_runs() {
+    let (temp, _) = demo_state();
+    let settings = tempfile::tempdir().expect("settings");
+    let mut state = state_with_settings(temp.path(), settings.path());
+    assert!(state.dark);
+    let _ = update(&mut state, Message::ToggleTheme);
+    let _ = update(&mut state, Message::Zoom(ZoomChange::In));
+    navigate(
+        &mut state,
+        navigation::Action::SetSidebar(navigation::SidebarMode::Folders),
+    );
+    let restarted = state_with_settings(temp.path(), settings.path());
+    assert!(!restarted.dark);
+    assert_eq!(restarted.zoom.percent(), 110);
+    assert_eq!(
+        restarted.navigation.sidebar,
+        navigation::SidebarMode::Folders
+    );
+    assert!(
+        !temp.path().join("window.json").exists(),
+        "nothing is written into the workspace"
+    );
+}
+
+#[test]
+fn a_damaged_window_settings_file_leaves_the_defaults_and_says_so() {
+    let (temp, _) = demo_state();
+    let settings = tempfile::tempdir().expect("settings");
+    std::fs::write(settings.path().join("window.json"), "not json").expect("write");
+    let state = state_with_settings(temp.path(), settings.path());
+    assert!(state.dark);
+    assert_eq!(state.zoom.percent(), 100);
+    assert!(
+        state
+            .message
+            .contains("the window starts with its defaults"),
+        "{}",
+        state.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(settings.path().join("window.json")).expect("read"),
+        "not json",
+        "the damaged file is left for the reader to inspect"
+    );
+}
