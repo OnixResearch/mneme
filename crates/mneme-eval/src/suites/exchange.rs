@@ -329,16 +329,14 @@ fn authenticated(
     path: &std::path::Path,
     issuer: &str,
     secret: &[u8; 32],
-) -> Result<mneme_memory::exchange::AuthenticatedExchangeBundle, String> {
-    let policy =
-        mneme_memory::exchange::ExchangePolicy::new([mneme_memory::exchange::ExchangePeer {
-            issuer: issuer.to_owned(),
-            public_key: mneme_memory::exchange::exchange_public_key(secret),
-        }])
-        .map_err(|error| error.to_string())?;
+) -> Result<mneme_memory::exchange::AuthenticatedBundle, String> {
+    let policy = mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
+        issuer: issuer.to_owned(),
+        public_key: mneme_memory::exchange::public_key(secret),
+    }])
+    .map_err(|error| error.to_string())?;
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    mneme_memory::exchange::authenticate_exchange_json(&bytes, &policy)
-        .map_err(|error| error.to_string())
+    mneme_memory::exchange::authenticate_json(&bytes, &policy).map_err(|error| error.to_string())
 }
 
 fn import_bundle(
@@ -532,11 +530,11 @@ fn untrusted_case(case: &crate::cases::Case) -> Result<(), String> {
         &[0x64; 32],
     )?;
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    let policy = mneme_memory::exchange::ExchangePolicy::new(std::iter::empty())
+    let policy = mneme_memory::exchange::Policy::new(std::iter::empty())
         .map_err(|error| error.to_string())?;
-    let result = mneme_memory::exchange::authenticate_exchange_json(&bytes, &policy);
+    let result = mneme_memory::exchange::authenticate_json(&bytes, &policy);
     let observed = match result {
-        Err(mneme_memory::exchange::ExchangeError::UntrustedIssuer) => "untrusted",
+        Err(mneme_memory::exchange::Error::UntrustedIssuer) => "untrusted",
         Err(_) => "other-refusal",
         Ok(_) => "accepted",
     };

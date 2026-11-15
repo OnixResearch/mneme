@@ -59,7 +59,7 @@ fn empty_peer_map() -> std::collections::BTreeMap<String, String> {
 struct BundleFile {
     path: std::path::PathBuf,
     issuer: String,
-    bundle: mneme_memory::exchange::AuthenticatedExchangeBundle,
+    bundle: mneme_memory::exchange::AuthenticatedBundle,
 }
 
 /// Execute one exchange command.
@@ -113,7 +113,7 @@ fn export(
     let digest = mneme_core::ContentDigest::of_source_bytes(document.as_bytes()).to_hex();
     let output = device_directory.join(format!("{digest}.json"));
     write_immutable(&output, document.as_bytes())?;
-    let public_key = mneme_memory::exchange::exchange_public_key(&secret);
+    let public_key = mneme_memory::exchange::public_key(&secret);
     crate::print_json(&serde_json::json!({
         "issuer": device,
         "publicKey": hex_bytes(&public_key),
@@ -143,13 +143,13 @@ fn import(
             let public_key = decode_public_key(encoded).ok_or_else(|| {
                 crate::CliError::Message(format!("trusted key for {issuer:?} is invalid"))
             })?;
-            Ok(mneme_memory::exchange::ExchangePeer {
+            Ok(mneme_memory::exchange::Peer {
                 issuer: issuer.clone(),
                 public_key,
             })
         })
         .collect::<Result<Vec<_>, crate::CliError>>()?;
-    let policy = mneme_memory::exchange::ExchangePolicy::new(peers).map_err(exchange_error)?;
+    let policy = mneme_memory::exchange::Policy::new(peers).map_err(exchange_error)?;
     let files = collect_bundle_files(folder, device)?;
     let mut bundles = authenticate_files(files, &policy)?;
     bundles.sort_by(|left, right| {
@@ -192,12 +192,11 @@ fn trust(issuer: &str, public_key: &str) -> Result<std::process::ExitCode, crate
     let key = decode_public_key(public_key).ok_or_else(|| {
         crate::CliError::Message("public key must be 32-byte hexadecimal text".to_owned())
     })?;
-    let _policy =
-        mneme_memory::exchange::ExchangePolicy::new([mneme_memory::exchange::ExchangePeer {
-            issuer: issuer.to_owned(),
-            public_key: key,
-        }])
-        .map_err(exchange_error)?;
+    let _policy = mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
+        issuer: issuer.to_owned(),
+        public_key: key,
+    }])
+    .map_err(exchange_error)?;
     let path = exchange_config_directory()?.join("trust.json");
     create_private_directory(path.parent().ok_or_else(|| {
         crate::CliError::Message("exchange trust file has no parent directory".to_owned())
@@ -215,12 +214,12 @@ fn trust(issuer: &str, public_key: &str) -> Result<std::process::ExitCode, crate
 
 fn authenticate_files(
     files: Vec<(std::path::PathBuf, String, Vec<u8>)>,
-    policy: &mneme_memory::exchange::ExchangePolicy,
+    policy: &mneme_memory::exchange::Policy,
 ) -> Result<Vec<BundleFile>, crate::CliError> {
     files
         .into_iter()
         .map(|(path, directory_issuer, bytes)| {
-            let bundle = mneme_memory::exchange::authenticate_exchange_json(&bytes, policy)
+            let bundle = mneme_memory::exchange::authenticate_json(&bytes, policy)
                 .map_err(exchange_error)?;
             if bundle.issuer() != directory_issuer {
                 return Err(crate::CliError::Message(format!(
