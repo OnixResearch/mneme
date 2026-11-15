@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists sixty-four implemented and archived changes: fifty-three product
+lists sixty-eight implemented and archived changes: fifty-seven product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -114,7 +114,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The sixty-four archived baselines are under
+and an implementation task list. The sixty-eight archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -184,6 +184,10 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-graph-import](openspec/changes/archive/2026-11-15-add-graph-import/proposal.md) | Importing Logseq graphs and Notion exports with links, properties, database views and reports |
 | [add-canvas](openspec/changes/archive/2026-11-15-add-canvas/proposal.md) | Creating Obsidian-compatible canvases with note, text, group and connected cards |
 | [add-search-operators](openspec/changes/archive/2026-11-15-add-search-operators/proposal.md) | Searching vaults with bounded operators and reviewing one-revision replacements across notes |
+| [add-rich-rendering](openspec/changes/archive/2026-11-15-add-rich-rendering/proposal.md) | Rendering TeX math, footnotes, diagrams and highlighted code in notes |
+| [add-keys-and-spelling](openspec/changes/archive/2026-11-15-add-keys-and-spelling/proposal.md) | Spellcheck, Vim mode and remappable keyboard shortcuts |
+| [add-richer-views](openspec/changes/archive/2026-11-15-add-richer-views/proposal.md) | Editing property cells and adding typed list, gallery, calendar, formula and relation views |
+| [add-record-exchange](openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | Exchanging signed memory records across devices with reviewable imports and forget barriers |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -249,6 +253,10 @@ and
 [`openspec/specs/graph-import/spec.md`](openspec/specs/graph-import/spec.md),
 [`openspec/specs/canvas/spec.md`](openspec/specs/canvas/spec.md),
 [`openspec/specs/search-operators/spec.md`](openspec/specs/search-operators/spec.md),
+[`openspec/specs/rich-rendering/spec.md`](openspec/specs/rich-rendering/spec.md),
+[`openspec/specs/keys-and-spelling/spec.md`](openspec/specs/keys-and-spelling/spec.md),
+[`openspec/specs/richer-views/spec.md`](openspec/specs/richer-views/spec.md),
+[`openspec/specs/record-exchange/spec.md`](openspec/specs/record-exchange/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -472,6 +480,27 @@ files added or changed by other editors are imported about every six seconds;
 tool, with each device keeping its own workspace. `--render-shell DIR` renders
 the shell headlessly, prints the region evidence and exits, which is how the
 shell is checked without a display server.
+
+The 2026-11-15 gap review against Obsidian, Logseq and Notion added: hover
+cards for wiki links, Links-tab entries and graph notes; palette commands for
+every pointer-only action and a window that remembers its zoom, theme and
+sidebar; graph filters, tag or folder groups and a local graph depth;
+contrast-checked theme files; bookmarks of notes, headings and searches; note
+aliases and a list of unlinked mentions; templates under `templates/` and daily
+notes (Ctrl+Alt+D); task lists and an agenda (`layout: tasks`,
+`group: agenda`); HTML and PDF export of a note and static-site export of a
+folder or tag; a web clipper and a note assistant that run only through an
+operator-configured worker; each note's version history with comparison and
+restore (the History tab); Logseq graph and Notion export import; JSON Canvas
+boards; search operators (`tag:`, `path:`, `file:`, `line:`, `task:open`,
+quoted phrases, `OR`, `-term` and a bounded regex subset) with a reviewed
+replacement across notes in one revision; highlighted code, footnotes, TeX
+math and Mermaid flowcharts and sequence diagrams in the rendered view;
+spellchecking with a Hunspell dictionary, an optional Vim mode and remappable
+shortcuts; editable table cells, typed properties, formulas, rollups and list,
+gallery and calendar views; and signed exchange of memory records between
+devices with `mneme exchange`. Each feature's limits are listed in
+[the coverage record](docs/implementation-coverage.md#open-items-and-limits).
 
 Prolog is on by default in the Nix package: its `mneme` wrapper sets
 `MNEME_SCRYER_PROLOG` to the pinned, conformance-tested Scryer 0.10.0 unless the

@@ -20,6 +20,7 @@ pub mod documents;
 pub mod editor;
 pub mod evaluation;
 pub mod evidence;
+pub mod exchange;
 pub mod exporting;
 pub mod folders;
 pub mod glancing;
@@ -42,6 +43,7 @@ pub mod rendering;
 pub mod reporting;
 pub mod retention;
 pub mod rich;
+pub mod richviews;
 pub mod semanticrecall;
 pub mod structured;
 pub mod syncing;
@@ -135,8 +137,10 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/navigation", navigation::wayfinding),
     ("ui/inbox", inbox::review),
     ("ui/structured", structured::views),
+    ("ui/views", richviews::run),
     ("ui/tasks", tasks::run_suite),
     ("ui/sync", syncing::conflicts),
+    ("ui/exchange", exchange::run),
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
     ("ui/rich", rich::suite),

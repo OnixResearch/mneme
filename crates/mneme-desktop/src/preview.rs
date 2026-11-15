@@ -7,13 +7,11 @@
 //! `markdown` submodule into the same blocks.
 #![forbid(unsafe_code)]
 
-pub mod code;
-pub mod diagram;
 pub mod export;
 mod markdown;
-pub mod math;
 pub mod pointer;
 pub mod queries;
+pub mod rich;
 pub mod transclusion;
 
 /// Sources above this bound are not previewed; the editor still shows them.
@@ -69,17 +67,17 @@ pub enum Block {
     Code {
         language: Option<String>,
         lines: Vec<String>,
-        highlighted: Option<Vec<Vec<code::Span>>>,
+        highlighted: Option<Vec<Vec<rich::code::Span>>>,
         highlight_error: Option<String>,
     },
     Math {
         source: String,
-        layout: Result<math::Layout, String>,
+        layout: Result<rich::math::Layout, String>,
         is_display: bool,
     },
     Diagram {
         source: String,
-        drawing: Result<diagram::Drawing, String>,
+        drawing: Result<rich::diagram::Drawing, String>,
     },
     Footnotes {
         entries: Vec<FootnoteEntry>,
@@ -225,7 +223,7 @@ pub enum Span {
     },
     Math {
         source: String,
-        layout: Result<math::Layout, String>,
+        layout: Result<rich::math::Layout, String>,
     },
     FootnoteReference {
         label: String,
@@ -1011,7 +1009,7 @@ fn code_block(language: Option<String>, lines: Vec<String>, steps: &mut usize) -
                 total.saturating_add(line.len()).saturating_add(1)
             });
             *steps = steps.saturating_add(work);
-            match code::highlight(name, &lines) {
+            match rich::code::highlight(name, &lines) {
                 Ok(Some(report)) => (Some(report.lines), None),
                 Ok(None) => (None, None),
                 Err(reason) => (None, Some(reason.to_owned())),
@@ -1029,20 +1027,20 @@ fn code_block(language: Option<String>, lines: Vec<String>, steps: &mut usize) -
 
 fn diagram_block(lines: Vec<String>, steps: &mut usize) -> Block {
     let source = lines.join("\n");
-    let outcome = diagram::parse(&source);
+    let outcome = rich::diagram::parse(&source);
     *steps = steps.saturating_add(outcome.steps);
     let drawing = outcome.result.and_then(|model| {
         let layout_steps = match &model {
-            diagram::Model::Flowchart { nodes, edges, .. } => {
+            rich::diagram::Model::Flowchart { nodes, edges, .. } => {
                 nodes.len().saturating_add(edges.len())
             }
-            diagram::Model::Sequence {
+            rich::diagram::Model::Sequence {
                 participants,
                 events,
             } => participants.len().saturating_add(events.len()),
         };
         *steps = steps.saturating_add(layout_steps);
-        diagram::layout(&model)
+        rich::diagram::layout(&model)
     });
     Block::Diagram { source, drawing }
 }
@@ -1054,7 +1052,7 @@ fn math_block(kind: &str, lines: &[String], steps: &mut usize, is_unclosed: bool
     let layout = if is_unclosed {
         Err("malformed formula: unclosed AsciiDoc math block".to_owned())
     } else {
-        let outcome = math::layout(&body);
+        let outcome = rich::math::layout(&body);
         *steps = steps.saturating_add(outcome.steps);
         outcome.result
     };
@@ -1406,14 +1404,14 @@ fn parse_dollar_math(
     if characters.get(index + 1) == Some(&'$') {
         return None;
     }
-    let close = bounded_delimiter(characters, index + 1, '$', math::SOURCE_LIMIT, steps);
+    let close = bounded_delimiter(characters, index + 1, '$', rich::math::SOURCE_LIMIT, steps);
     let inner_end = close.unwrap_or(characters.len());
     let raw_end = close.map_or(characters.len(), |end| end + 1);
     let raw: String = characters[index..raw_end].iter().collect();
     let inner: String = characters[index + 1..inner_end].iter().collect();
     flush_text(text_run, spans);
     if let Some(close) = close {
-        let outcome = math::layout(&inner);
+        let outcome = rich::math::layout(&inner);
         *steps = steps.saturating_add(outcome.steps);
         spans.push(Span::Math {
             source: raw,
@@ -1448,7 +1446,8 @@ fn parse_asciidoc_macro(input: AsciidocMacro<'_>) -> Option<usize> {
         steps,
     } = input;
     let body_start = index.saturating_add(prefix.chars().count());
-    let Some(close) = bounded_delimiter(characters, body_start, ']', math::SOURCE_LIMIT, steps)
+    let Some(close) =
+        bounded_delimiter(characters, body_start, ']', rich::math::SOURCE_LIMIT, steps)
     else {
         let raw: String = characters[index..].iter().collect();
         flush_text(text_run, spans);
@@ -1483,7 +1482,7 @@ fn parse_asciidoc_macro(input: AsciidocMacro<'_>) -> Option<usize> {
             reason: None,
         });
     } else {
-        let outcome = math::layout(&body);
+        let outcome = rich::math::layout(&body);
         *steps = steps.saturating_add(outcome.steps);
         spans.push(Span::Math {
             source: raw,
@@ -1524,7 +1523,7 @@ pub(super) fn markdown_math(rest: &str, steps: &mut usize) -> Option<(usize, Spa
     let mut is_escaped = false;
     for (index, character) in rest.char_indices().skip(1) {
         *steps = steps.saturating_add(1);
-        if index > math::SOURCE_LIMIT {
+        if index > rich::math::SOURCE_LIMIT {
             break;
         }
         if !is_escaped && character == '$' {
@@ -1545,7 +1544,7 @@ pub(super) fn markdown_math(rest: &str, steps: &mut usize) -> Option<(usize, Spa
     let layout = match error {
         Some(reason) => Err(reason.to_owned()),
         None => {
-            let outcome = math::layout(inner);
+            let outcome = rich::math::layout(inner);
             *steps = steps.saturating_add(outcome.steps);
             outcome.result
         }

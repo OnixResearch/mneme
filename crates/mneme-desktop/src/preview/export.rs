@@ -256,7 +256,10 @@ mod tests {
             .find(|file| file.path.starts_with("paper-"))
             .expect("note page");
         let html = String::from_utf8(page.bytes.clone()).expect("HTML text");
-        assert!(html.contains("<sup><a href=\"#fn-1\">1</a></sup>"), "{html}");
+        assert!(
+            html.contains("<sup><a href=\"#fn-1\">1</a></sup>"),
+            "{html}"
+        );
         assert!(html.contains("<li id=\"fn-1\" value=\"1\">The source.</li>"));
         assert!(html.contains("<code class=\"math\">$x^2$</code>"));
         assert!(html.contains("<pre class=\"diagram\">flowchart TD\nA --&gt; B</pre>"));

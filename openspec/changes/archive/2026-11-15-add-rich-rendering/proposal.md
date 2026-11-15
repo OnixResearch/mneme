@@ -22,5 +22,5 @@ The desktop preview parser and shell views change. No engine, dependency, vault-
 ## Dependencies
 
 - Issue [#24](https://github.com/OnixResearch/mneme/issues/24).
-- [Rendered editing](../archive/2026-11-14-add-rendered-editing/proposal.md) supplies the reader surface and part scroll state.
-- [AsciiDoc documents](../archive/2026-11-10-add-asciidoc-documents/proposal.md) supplies the existing source-block and inline-macro parser.
+- [Rendered editing](../2026-11-14-add-rendered-editing/proposal.md) supplies the reader surface and part scroll state.
+- [AsciiDoc documents](../2026-11-10-add-asciidoc-documents/proposal.md) supplies the existing source-block and inline-macro parser.

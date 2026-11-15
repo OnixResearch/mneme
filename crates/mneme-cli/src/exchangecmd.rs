@@ -1,0 +1,627 @@
+//! Device-key custody, peer trust, and shared-folder record exchange.
+
+use super::*;
+
+const TRUST_SCHEMA: &str = "mneme-record-exchange-trust-v1";
+const MAX_TRUST_BYTES: u64 = 64 * 1024;
+const MAX_EXCHANGE_FILES: usize = 4_096;
+const MAX_EXCHANGE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+
+/// Commands for a device's signed exchange directory.
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    /// Export this workspace's authored records to its device directory.
+    Export {
+        /// Workspace root, normally the vault's `.mneme` directory.
+        root: std::path::PathBuf,
+        /// Shared exchange folder synchronized between devices.
+        folder: std::path::PathBuf,
+        /// Stable device identity used for the exchange directory.
+        #[arg(long)]
+        device: String,
+    },
+    /// Import every trusted peer bundle, applying deletion barriers first.
+    Import {
+        /// Workspace root, normally the vault's `.mneme` directory.
+        root: std::path::PathBuf,
+        /// Shared exchange folder synchronized between devices.
+        folder: std::path::PathBuf,
+        /// This device identity; its own directory is not imported.
+        #[arg(long)]
+        device: String,
+        /// Local coordinator attribution for imported records.
+        #[arg(long, default_value = "local-operator")]
+        actor: String,
+    },
+    /// Trust one peer's public key; this never accepts a key from a bundle.
+    Trust {
+        /// Stable issuer identity shown by the peer's export command.
+        #[arg(long)]
+        issuer: String,
+        /// 32-byte Ed25519 public key as 64 hexadecimal digits.
+        #[arg(long)]
+        public_key: String,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TrustDocument {
+    schema: String,
+    #[serde(default = "empty_peer_map")]
+    peers: std::collections::BTreeMap<String, String>,
+}
+
+fn empty_peer_map() -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::new()
+}
+
+struct BundleFile {
+    path: std::path::PathBuf,
+    issuer: String,
+    bundle: mneme_memory::exchange::AuthenticatedExchangeBundle,
+}
+
+/// Execute one exchange command.
+pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
+    match command {
+        Command::Export {
+            root,
+            folder,
+            device,
+        } => export(&root, &folder, &device),
+        Command::Import {
+            root,
+            folder,
+            device,
+            actor,
+        } => import(&root, &folder, &device, &actor),
+        Command::Trust { issuer, public_key } => trust(&issuer, &public_key),
+    }
+}
+
+fn export(
+    root: &std::path::Path,
+    folder: &std::path::Path,
+    device: &str,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    validate_device(device)?;
+    let config = exchange_config_directory()?;
+    create_private_directory(&config)?;
+    let secret = read_or_create_secret(&config.join("devices").join(format!("{device}.key")))?;
+    let workspace = crate::open_workspace(root)?;
+    let document = mneme_memory::exchange::export_workspace(&workspace, device, &secret)
+        .map_err(exchange_error)?;
+    let device_directory = folder.join(device);
+    std::fs::create_dir_all(&device_directory).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot create exchange directory {}: {error}",
+            device_directory.display()
+        ))
+    })?;
+    let directory_metadata = std::fs::symlink_metadata(&device_directory).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot inspect exchange directory {}: {error}",
+            device_directory.display()
+        ))
+    })?;
+    if !directory_metadata.file_type().is_dir() {
+        return Err(crate::CliError::Message(
+            "device exchange path must be a real directory".to_owned(),
+        ));
+    }
+    let digest = mneme_core::ContentDigest::of_source_bytes(document.as_bytes()).to_hex();
+    let output = device_directory.join(format!("{digest}.json"));
+    write_immutable(&output, document.as_bytes())?;
+    let public_key = mneme_memory::exchange::exchange_public_key(&secret);
+    crate::print_json(&serde_json::json!({
+        "issuer": device,
+        "publicKey": hex_bytes(&public_key),
+        "bundle": output,
+        "bytes": document.len(),
+    }))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn import(
+    root: &std::path::Path,
+    folder: &std::path::Path,
+    device: &str,
+    actor: &str,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    validate_device(device)?;
+    if actor.trim().is_empty() || actor.len() > 128 {
+        return Err(crate::CliError::Message(
+            "exchange actor must be non-empty and at most 128 bytes".to_owned(),
+        ));
+    }
+    let trust = read_trust(&exchange_config_directory()?.join("trust.json"))?;
+    let peers = trust
+        .peers
+        .iter()
+        .map(|(issuer, encoded)| {
+            let public_key = decode_public_key(encoded).ok_or_else(|| {
+                crate::CliError::Message(format!("trusted key for {issuer:?} is invalid"))
+            })?;
+            Ok(mneme_memory::exchange::ExchangePeer {
+                issuer: issuer.clone(),
+                public_key,
+            })
+        })
+        .collect::<Result<Vec<_>, crate::CliError>>()?;
+    let policy = mneme_memory::exchange::ExchangePolicy::new(peers).map_err(exchange_error)?;
+    let files = collect_bundle_files(folder, device)?;
+    let mut bundles = authenticate_files(files, &policy)?;
+    bundles.sort_by(|left, right| {
+        (&left.issuer, left.bundle.digest()).cmp(&(&right.issuer, right.bundle.digest()))
+    });
+    let mut workspace = crate::open_workspace(root)?;
+    for file in &bundles {
+        for barrier in file.bundle.barriers() {
+            mneme_retention::Engine::new(&mut workspace)
+                .apply_exchange_barrier(&file.issuer, barrier)
+                .map_err(|error| {
+                    crate::CliError::Message(format!(
+                        "cannot apply exchange deletion barrier from {}: {error}",
+                        file.issuer
+                    ))
+                })?;
+        }
+    }
+    let mut outcomes = Vec::with_capacity(bundles.len());
+    for file in bundles {
+        let outcome = mneme_memory::exchange::import_records(&mut workspace, file.bundle, actor)
+            .map_err(exchange_error)?;
+        outcomes.push(serde_json::json!({
+            "issuer": file.issuer,
+            "bundle": file.path,
+            "imported": outcome.imported.len(),
+            "alreadyPresent": outcome.already_present.len(),
+            "decisionsRetained": outcome.decisions.len(),
+        }));
+    }
+    crate::print_json(&serde_json::json!({
+        "barriersAppliedBeforeRecords": true,
+        "bundles": outcomes,
+    }))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn trust(issuer: &str, public_key: &str) -> Result<std::process::ExitCode, crate::CliError> {
+    validate_device(issuer)?;
+    let key = decode_public_key(public_key).ok_or_else(|| {
+        crate::CliError::Message("public key must be 32-byte hexadecimal text".to_owned())
+    })?;
+    let _policy =
+        mneme_memory::exchange::ExchangePolicy::new([mneme_memory::exchange::ExchangePeer {
+            issuer: issuer.to_owned(),
+            public_key: key,
+        }])
+        .map_err(exchange_error)?;
+    let path = exchange_config_directory()?.join("trust.json");
+    create_private_directory(path.parent().ok_or_else(|| {
+        crate::CliError::Message("exchange trust file has no parent directory".to_owned())
+    })?)?;
+    let mut document = read_trust(&path)?;
+    document.peers.insert(issuer.to_owned(), hex_bytes(&key));
+    write_trust(&path, &document)?;
+    crate::print_json(&serde_json::json!({
+        "trustedIssuer": issuer,
+        "publicKey": hex_bytes(&key),
+        "trustFile": path,
+    }))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn authenticate_files(
+    files: Vec<(std::path::PathBuf, String, Vec<u8>)>,
+    policy: &mneme_memory::exchange::ExchangePolicy,
+) -> Result<Vec<BundleFile>, crate::CliError> {
+    files
+        .into_iter()
+        .map(|(path, directory_issuer, bytes)| {
+            let bundle = mneme_memory::exchange::authenticate_exchange_json(&bytes, policy)
+                .map_err(exchange_error)?;
+            if bundle.issuer() != directory_issuer {
+                return Err(crate::CliError::Message(format!(
+                    "exchange bundle issuer does not match directory {}",
+                    path.display()
+                )));
+            }
+            Ok(BundleFile {
+                path,
+                issuer: directory_issuer,
+                bundle,
+            })
+        })
+        .collect()
+}
+
+fn collect_bundle_files(
+    folder: &std::path::Path,
+    own_device: &str,
+) -> Result<Vec<(std::path::PathBuf, String, Vec<u8>)>, crate::CliError> {
+    let entries = std::fs::read_dir(folder).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot read exchange folder {}: {error}",
+            folder.display()
+        ))
+    })?;
+    let mut directories = entries
+        .map(|entry| {
+            entry.map_err(|error| {
+                crate::CliError::Message(format!("cannot read exchange directory entry: {error}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    directories.sort_by_key(std::fs::DirEntry::path);
+    let mut files = Vec::new();
+    let mut total_bytes = 0_usize;
+    for entry in directories {
+        let file_type = entry.file_type().map_err(|error| {
+            crate::CliError::Message(format!(
+                "cannot inspect {}: {error}",
+                entry.path().display()
+            ))
+        })?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let issuer = entry.file_name().into_string().map_err(|_| {
+            crate::CliError::Message("exchange directory name is not UTF-8".to_owned())
+        })?;
+        validate_device(&issuer)?;
+        if issuer == own_device {
+            continue;
+        }
+        collect_peer_files(&entry.path(), &issuer, &mut files, &mut total_bytes)?;
+    }
+    Ok(files)
+}
+
+fn collect_peer_files(
+    directory: &std::path::Path,
+    issuer: &str,
+    files: &mut Vec<(std::path::PathBuf, String, Vec<u8>)>,
+    total_bytes: &mut usize,
+) -> Result<(), crate::CliError> {
+    let children = std::fs::read_dir(directory).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot read peer exchange directory {}: {error}",
+            directory.display()
+        ))
+    })?;
+    let mut children = children
+        .map(|child| {
+            child.map_err(|error| {
+                crate::CliError::Message(format!("cannot read bundle entry: {error}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    children.sort_by_key(std::fs::DirEntry::path);
+    for child in children {
+        if child.path().extension().and_then(std::ffi::OsStr::to_str) != Some("json")
+            || !child
+                .file_type()
+                .map_err(|error| crate::CliError::Message(error.to_string()))?
+                .is_file()
+        {
+            continue;
+        }
+        if files.len() >= MAX_EXCHANGE_FILES {
+            return Err(crate::CliError::Message(
+                "exchange folder contains too many bundle files".to_owned(),
+            ));
+        }
+        let bytes = read_bounded_file(
+            &child.path(),
+            mneme_memory::exchange::MAX_EXCHANGE_BUNDLE_BYTES as u64,
+        )?;
+        *total_bytes = total_bytes.checked_add(bytes.len()).ok_or_else(|| {
+            crate::CliError::Message("exchange folder exceeds its total byte limit".to_owned())
+        })?;
+        if *total_bytes > MAX_EXCHANGE_TOTAL_BYTES {
+            return Err(crate::CliError::Message(
+                "exchange folder exceeds its total byte limit".to_owned(),
+            ));
+        }
+        files.push((child.path(), issuer.to_owned(), bytes));
+    }
+    Ok(())
+}
+
+fn read_trust(path: &std::path::Path) -> Result<TrustDocument, crate::CliError> {
+    let bytes = match std::fs::symlink_metadata(path) {
+        Ok(_) => read_bounded_file(path, MAX_TRUST_BYTES)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(TrustDocument {
+                schema: TRUST_SCHEMA.to_owned(),
+                peers: std::collections::BTreeMap::new(),
+            });
+        }
+        Err(error) => {
+            return Err(crate::CliError::Message(format!(
+                "cannot inspect exchange trust file {}: {error}",
+                path.display()
+            )));
+        }
+    };
+    let document = serde_json::from_slice::<TrustDocument>(&bytes).map_err(|error| {
+        crate::CliError::Message(format!("invalid exchange trust file: {error}"))
+    })?;
+    if document.schema != TRUST_SCHEMA {
+        return Err(crate::CliError::Message(
+            "unsupported exchange trust file schema".to_owned(),
+        ));
+    }
+    for (issuer, public_key) in &document.peers {
+        validate_device(issuer)?;
+        if decode_public_key(public_key).is_none() {
+            return Err(crate::CliError::Message(format!(
+                "trusted public key for {issuer:?} is malformed"
+            )));
+        }
+    }
+    Ok(document)
+}
+
+fn write_trust(path: &std::path::Path, document: &TrustDocument) -> Result<(), crate::CliError> {
+    let bytes = serde_json::to_vec_pretty(document)
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    write_atomic(path, &bytes)
+}
+
+fn read_or_create_secret(path: &std::path::Path) -> Result<[u8; 32], crate::CliError> {
+    if let Some(secret) = read_secret(path)? {
+        return Ok(secret);
+    }
+    let parent = path.parent().ok_or_else(|| {
+        crate::CliError::Message("device secret has no configuration directory".to_owned())
+    })?;
+    create_private_directory(parent)?;
+    let first = mneme_store::payload::random_bytes().map_err(|error| {
+        crate::CliError::Message(format!("cannot generate exchange device key: {error}"))
+    })?;
+    let second = mneme_store::payload::random_bytes().map_err(|error| {
+        crate::CliError::Message(format!("cannot generate exchange device key: {error}"))
+    })?;
+    let mut secret = [0_u8; 32];
+    secret[..16].copy_from_slice(&first);
+    secret[16..].copy_from_slice(&second);
+    match create_private_file(path, &secret) {
+        Ok(()) => Ok(secret),
+        Err(error) => read_secret(path)?.ok_or(error),
+    }
+}
+
+fn read_secret(path: &std::path::Path) -> Result<Option<[u8; 32]>, crate::CliError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err(crate::CliError::Message(
+                    "device secret must be a regular file".to_owned(),
+                ));
+            }
+            verify_private_file(&metadata)?;
+            let bytes = read_bounded_file(path, 32)?;
+            let secret = bytes.try_into().map_err(|_| {
+                crate::CliError::Message("device secret must contain exactly 32 bytes".to_owned())
+            })?;
+            Ok(Some(secret))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(crate::CliError::Message(format!(
+            "cannot inspect device secret {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn create_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::CliError> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot create protected file {}: {error}",
+            path.display()
+        ))
+    })?;
+    file.write_all(bytes).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot write protected file {}: {error}",
+            path.display()
+        ))
+    })?;
+    file.sync_all().map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot sync protected file {}: {error}",
+            path.display()
+        ))
+    })
+}
+
+fn create_private_directory(path: &std::path::Path) -> Result<(), crate::CliError> {
+    std::fs::create_dir_all(path).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot create configuration directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+        crate::CliError::Message(format!(
+            "cannot inspect configuration directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    if !metadata.file_type().is_dir() {
+        return Err(crate::CliError::Message(
+            "exchange configuration path must be a directory, not a symlink".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(
+        |error| {
+            crate::CliError::Message(format!("cannot protect configuration directory: {error}"))
+        },
+    )?;
+    Ok(())
+}
+
+fn verify_private_file(metadata: &std::fs::Metadata) -> Result<(), crate::CliError> {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::mode(metadata) & 0o077 != 0 {
+        return Err(crate::CliError::Message(
+            "device secret permissions must be 0600 or stricter".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn write_immutable(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::CliError> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => {
+            file.write_all(bytes)
+                .map_err(|error| crate::CliError::Message(error.to_string()))?;
+            file.sync_all()
+                .map_err(|error| crate::CliError::Message(error.to_string()))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = read_bounded_file(path, bytes.len() as u64)?;
+            if existing == bytes {
+                Ok(())
+            } else {
+                Err(crate::CliError::Message(
+                    "exchange bundle filename already contains different bytes".to_owned(),
+                ))
+            }
+        }
+        Err(error) => Err(crate::CliError::Message(format!(
+            "cannot write exchange bundle {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::CliError> {
+    let parent = path.parent().ok_or_else(|| {
+        crate::CliError::Message("configuration file has no parent directory".to_owned())
+    })?;
+    let random = mneme_store::payload::random_bytes().map_err(|error| {
+        crate::CliError::Message(format!("cannot create a temporary trust file: {error}"))
+    })?;
+    let temp = parent.join(format!(".trust-{}.tmp", hex_bytes(&random)));
+    create_private_file(&temp, bytes)?;
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let cleanup = std::fs::remove_file(&temp);
+        let cleanup_error = match cleanup {
+            Ok(()) => String::new(),
+            Err(cleanup) => format!("; temporary file cleanup failed: {cleanup}"),
+        };
+        return Err(crate::CliError::Message(format!(
+            "cannot replace exchange trust file {}: {error}{cleanup_error}",
+            path.display(),
+        )));
+    }
+    std::fs::File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| {
+            crate::CliError::Message(format!("cannot sync exchange configuration: {error}"))
+        })
+}
+
+fn read_bounded_file(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, crate::CliError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
+        crate::CliError::Message(format!("cannot inspect {}: {error}", path.display()))
+    })?;
+    if !metadata.file_type().is_file() || metadata.len() > limit {
+        return Err(crate::CliError::Message(format!(
+            "{} is not a regular file within its byte limit",
+            path.display()
+        )));
+    }
+    let file = std::fs::File::open(path).map_err(|error| {
+        crate::CliError::Message(format!("cannot open {}: {error}", path.display()))
+    })?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            crate::CliError::Message(format!("cannot read {}: {error}", path.display()))
+        })?;
+    if u64::try_from(bytes.len()).map_or(true, |length| length > limit) {
+        return Err(crate::CliError::Message(format!(
+            "{} exceeds the {}-byte limit",
+            path.display(),
+            limit
+        )));
+    }
+    Ok(bytes)
+}
+
+#[allow(unknown_lints, ambient_env)] // device configuration uses the standard user config root
+fn exchange_config_directory() -> Result<std::path::PathBuf, crate::CliError> {
+    let root = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+        .ok_or_else(|| {
+            crate::CliError::Message("neither XDG_CONFIG_HOME nor HOME is set".to_owned())
+        })?;
+    Ok(root.join("mneme").join("exchange"))
+}
+
+fn validate_device(device: &str) -> Result<(), crate::CliError> {
+    if device.is_empty()
+        || matches!(device, "." | "..")
+        || device.len() > 64
+        || !device
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(crate::CliError::Message(
+            "device identity must be 1–64 ASCII letters, digits, dots, dashes, or underscores"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn decode_public_key(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let mut bytes = [0_u8; 32];
+    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        bytes[index] = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+    }
+    Some(bytes)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        result.push_str(&format!("{byte:02x}"));
+    }
+    result
+}
+
+fn exchange_error(error: impl std::fmt::Display) -> crate::CliError {
+    crate::CliError::Message(error.to_string())
+}

@@ -660,6 +660,10 @@ struct State {
     note_properties: Vec<mneme_notes::vault::properties::Property>,
     /// Property values typed but not yet applied, by property name.
     property_edits: std::collections::BTreeMap<String, String>,
+    /// Property values typed but not yet applied from a view cell.
+    view_cell_edits: std::collections::BTreeMap<(mneme_core::RecordId, String), String>,
+    /// Declared kinds kept in this vault's settings section.
+    property_types: std::collections::BTreeMap<String, String>,
     new_property_name: String,
     new_property_value: String,
     /// The spatial editor and its currently open JSON Canvas document.
@@ -1480,11 +1484,16 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         .map(|note| note.document);
     let has_note = first.is_some();
     let Some(document) = result.requested.or(first) else {
+        let headline = if result.was_missing {
+            format!("workspace created at {}", root.display())
+        } else if !has_note {
+            "no notes yet".to_owned()
+        } else {
+            state.notes_message.clone()
+        };
         apply_empty_boot(
             state,
-            &root,
-            result.was_missing,
-            has_note,
+            headline,
             StartupMessages {
                 synced: synced.flatten(),
                 settings_problem,
@@ -1530,20 +1539,8 @@ struct StartupMessages {
 }
 
 /// Report a boot that opened no note: why, plus every startup message.
-fn apply_empty_boot(
-    state: &mut State,
-    root: &std::path::Path,
-    was_missing: bool,
-    has_note: bool,
-    messages: StartupMessages,
-) {
-    state.message = if was_missing {
-        format!("workspace created at {}", root.display())
-    } else if !has_note {
-        "no notes yet".to_owned()
-    } else {
-        state.notes_message.clone()
-    };
+fn apply_empty_boot(state: &mut State, headline: String, messages: StartupMessages) {
+    state.message = headline;
     if let Some(recovery) = state.recovery.clone() {
         state.append_message(&format!("recovery: {recovery}"));
     }

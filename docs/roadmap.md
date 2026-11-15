@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all sixty-four changes (fifty-three product
+The admitted plan is complete: all sixty-eight changes (fifty-seven product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -83,6 +83,10 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-graph-import](../openspec/changes/archive/2026-11-15-add-graph-import/proposal.md) | `graph-import` | `add-notes-vault`, `add-markdown-notes`, `add-structured-views` | 14 |
 | [add-canvas](../openspec/changes/archive/2026-11-15-add-canvas/proposal.md) | `canvas` | `add-folder-vaults`, `add-note-navigation` | 14 |
 | [add-search-operators](../openspec/changes/archive/2026-11-15-add-search-operators/proposal.md) | `search-operators` | `add-vault-index`, `add-note-management`, `add-folder-vaults`, `fix-draft-custody` | 14 |
+| [add-rich-rendering](../openspec/changes/archive/2026-11-15-add-rich-rendering/proposal.md) | `rich-rendering` | `add-rendered-editing`, `add-asciidoc-documents` | 14 |
+| [add-keys-and-spelling](../openspec/changes/archive/2026-11-15-add-keys-and-spelling/proposal.md) | `keys-and-spelling` | `add-editor-essentials`, `add-keyboard-access` | 14 |
+| [add-richer-views](../openspec/changes/archive/2026-11-15-add-richer-views/proposal.md) | `richer-views` | `add-structured-views`, `add-image-attachments`, `add-rendered-editing` | 14 |
+| [add-record-exchange](../openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | `record-exchange` | `add-vault-sync`, `add-authenticated-import` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -335,6 +339,19 @@ Note cards open their notes; Mneme renames, archives and restores update matchin
 `add-search-operators` (#30): Search note titles, paths, tags, checklist tasks, and matching lines with bounded operators.
 Page through vault results and see when a source or search bound prevents completeness.
 Review literal replacements across notes before committing them in one revision.
+
+`add-rich-rendering` (#24) adds lexical highlighting for common languages, linked Markdown and AsciiDoc footnotes, and Iced-rendered TeX and supported Mermaid diagrams.
+Malformed or unsupported constructs remain visible with a reason, and the documented input limits bound the work.
+
+`add-keys-and-spelling` (#44) marks misspelled words in source editors and offers bounded corrections and a per-vault user word list.
+Optional Vim normal, insert and visual-line modes map supported motions and edits to source and rendered-part editors.
+Window settings remap application shortcuts; conflicts with commands or text-widget chords are reported and ignored.
+
+`add-richer-views` (#33): Readers edit ordinary property cells directly; editing the open note is one undoable source change, while edits to another note respect its draft guard.
+Views now include list, gallery and fixed-month calendar layouts beside tables, boards and tasks. Gallery covers use pinned images and identify unavailable targets.
+Vault settings can declare text, number, date, checkbox, list and link properties. A bounded formula language and relation rollups calculate values, and views explain when limits or evaluation errors leave results incomplete.
+
+`add-record-exchange` (#39): Devices can export authored memory records as signed bundles in a user-managed shared folder. Each device trusts peers locally, imports claims as reviewable proposals, and retains decisions as records. Note references resolve by path and exact content digest; forget barriers are applied before records so older bundles cannot restore erased sources.
 
 ## Deferred decisions
 

@@ -201,6 +201,14 @@ pub(crate) fn adopt_prefs(
     let vault_problem = match prefs {
         Some(Ok(store)) => {
             let daily_problem = recall_daily(state, &store);
+            state.property_types = store
+                .section::<std::collections::BTreeMap<String, String>>("property-types")
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(name, kind)| {
+                    !name.is_empty() && navigation::parse_property_kind(kind).is_some()
+                })
+                .collect();
             state.bookmarks = store
                 .section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks")
                 .unwrap_or_default();

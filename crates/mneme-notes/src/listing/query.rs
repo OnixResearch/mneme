@@ -14,8 +14,16 @@
 //! sort: -due
 //! ```
 
+pub mod formula;
+
 /// Rows a view shows at most.
 pub const VIEW_ROW_LIMIT: usize = 500;
+/// Notes inspected by one view at most.
+pub const VIEW_SCAN_LIMIT: usize = 10_000;
+/// Source bytes the task view scans before reporting incomplete coverage.
+const TASK_SOURCE_LIMIT: usize = 4 * 1024 * 1024;
+/// Columns accepted by a view definition.
+const VIEW_COLUMN_LIMIT: usize = 32;
 /// Lines a view definition holds at most.
 const VIEW_LINE_LIMIT: usize = 64;
 
@@ -25,6 +33,35 @@ pub enum Layout {
     Table,
     Board,
     Tasks,
+    List,
+    Gallery,
+    Calendar,
+}
+
+/// A compiled formula column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormulaColumn {
+    pub name: String,
+    pub program: crate::listing::query::formula::Program,
+}
+
+/// The operation performed over notes named by one relation property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RollupOperation {
+    Count,
+    Sum,
+    Min,
+    Max,
+}
+
+/// A bounded aggregation over a relation property.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rollup {
+    /// The result column name, conventionally `relation.operation`.
+    pub name: String,
+    pub relation: String,
+    pub operation: RollupOperation,
+    pub property: String,
 }
 
 /// Which notes a view starts from.
@@ -76,6 +113,16 @@ pub struct View {
     pub lanes: Vec<String>,
     pub sort: Option<Sort>,
     pub limit: usize,
+    /// Compiled expressions keyed by their output column names.
+    pub formulas: Vec<FormulaColumn>,
+    /// Relation aggregations keyed by their output column names.
+    pub rollups: Vec<Rollup>,
+    /// The pinned image property used by gallery cards.
+    pub cover: Option<String>,
+    /// The date property used by a calendar.
+    pub date: Option<String>,
+    /// Calendar month in `YYYY-MM` form.
+    pub month: Option<String>,
 }
 
 /// One note in a view, with its column values.
@@ -83,6 +130,16 @@ pub struct View {
 pub struct Row {
     pub note: crate::vault::NoteSummary,
     pub cells: Vec<String>,
+    /// Gallery cover target, when a `cover:` property is configured.
+    pub cover: Option<String>,
+}
+
+/// One day in a calendar grid; leading and trailing cells have no date.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarDay {
+    pub date: Option<String>,
+    pub day: Option<u8>,
+    pub rows: Vec<Row>,
 }
 
 /// One task row tied to the note and source line it came from.
@@ -140,11 +197,20 @@ pub struct Shown {
     pub tasks: Vec<TaskRow>,
     /// Notes that matched before the row limit, or task rows before their limit.
     pub total: usize,
+    /// Why this result may not include every matching note or relation.
+    pub incomplete: Option<String>,
+    /// Month-grid days in display order, when this is a calendar.
+    pub calendar: Vec<CalendarDay>,
 }
 
 /// Parse a view definition. Unknown names and malformed lines are errors, so
 /// a typo never silently widens a view.
 pub fn parse(text: &str) -> Result<View, String> {
+    if text.lines().count() > VIEW_LINE_LIMIT {
+        return Err(format!(
+            "a view can contain at most {VIEW_LINE_LIMIT} lines"
+        ));
+    }
     let mut view = View {
         layout: Layout::Table,
         origin: Origin::All,
@@ -154,8 +220,13 @@ pub fn parse(text: &str) -> Result<View, String> {
         lanes: Vec::new(),
         sort: None,
         limit: VIEW_ROW_LIMIT,
+        formulas: Vec::new(),
+        rollups: Vec::new(),
+        cover: None,
+        date: None,
+        month: None,
     };
-    for (number, line) in text.lines().enumerate().take(VIEW_LINE_LIMIT) {
+    for (number, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') && !line.starts_with("#!") {
             continue;
@@ -166,8 +237,24 @@ pub fn parse(text: &str) -> Result<View, String> {
         view = apply_line(view, name.trim(), value.trim())
             .map_err(|error| format!("line {}: {error}", number.saturating_add(1)))?;
     }
+    if view.columns.len() > VIEW_COLUMN_LIMIT {
+        return Err(format!(
+            "a view can have at most {VIEW_COLUMN_LIMIT} columns"
+        ));
+    }
+    if view.formulas.len().saturating_add(view.rollups.len()) > VIEW_COLUMN_LIMIT {
+        return Err(format!(
+            "a view can define at most {VIEW_COLUMN_LIMIT} computed columns"
+        ));
+    }
     if view.layout == Layout::Board && view.group.is_none() {
         return Err("a board needs `group:`".to_owned());
+    }
+    if view.layout == Layout::Calendar && view.date.is_none() {
+        return Err("a calendar needs `date:` naming a property".to_owned());
+    }
+    if view.layout == Layout::Calendar && view.month.is_none() {
+        return Err("a calendar needs `month: YYYY-MM`".to_owned());
     }
     if view.layout == Layout::Tasks
         && view
@@ -191,21 +278,7 @@ fn list(value: &str) -> Vec<String> {
 
 fn apply_line(view: View, name: &str, value: &str) -> Result<View, String> {
     match name.to_ascii_lowercase().as_str() {
-        "layout" => match value.to_ascii_lowercase().as_str() {
-            "table" => Ok(View {
-                layout: Layout::Table,
-                ..view
-            }),
-            "board" => Ok(View {
-                layout: Layout::Board,
-                ..view
-            }),
-            "tasks" => Ok(View {
-                layout: Layout::Tasks,
-                ..view
-            }),
-            other => Err(format!("unknown layout `{other}`")),
-        },
+        "layout" => apply_layout(view, value),
         "from" => Ok(View {
             origin: origin(value),
             ..view
@@ -231,6 +304,25 @@ fn apply_line(view: View, name: &str, value: &str) -> Result<View, String> {
             sort: sort(value),
             ..view
         }),
+        "formula" => apply_formula_column(view, value),
+        "rollup" => apply_rollup_column(view, value),
+        "cover" => Ok(View {
+            cover: Some(value.to_owned()).filter(|name| !name.is_empty()),
+            ..view
+        }),
+        "date" => Ok(View {
+            date: Some(value.to_owned()).filter(|name| !name.is_empty()),
+            ..view
+        }),
+        "month" => {
+            if !is_valid_month(value) {
+                return Err("month must be a real month in YYYY-MM form".to_owned());
+            }
+            Ok(View {
+                month: Some(value.to_owned()),
+                ..view
+            })
+        }
         "limit" => value
             .parse::<usize>()
             .ok()
@@ -239,6 +331,116 @@ fn apply_line(view: View, name: &str, value: &str) -> Result<View, String> {
             .ok_or_else(|| format!("limit must be 1 to {VIEW_ROW_LIMIT}")),
         other => Err(format!("unknown setting `{other}`")),
     }
+}
+
+fn apply_layout(view: View, value: &str) -> Result<View, String> {
+    let layout = match value.to_ascii_lowercase().as_str() {
+        "table" => Layout::Table,
+        "board" => Layout::Board,
+        "tasks" => Layout::Tasks,
+        "list" => Layout::List,
+        "gallery" => Layout::Gallery,
+        "calendar" => Layout::Calendar,
+        other => return Err(format!("unknown layout `{other}`")),
+    };
+    Ok(View { layout, ..view })
+}
+
+fn apply_formula_column(view: View, value: &str) -> Result<View, String> {
+    let formula = formula_column(value)?;
+    if view
+        .formulas
+        .iter()
+        .any(|known| known.name.eq_ignore_ascii_case(&formula.name))
+    {
+        return Err(format!(
+            "formula column `{}` is already defined",
+            formula.name
+        ));
+    }
+    let mut formulas = view.formulas;
+    formulas.push(formula);
+    Ok(View { formulas, ..view })
+}
+
+fn apply_rollup_column(view: View, value: &str) -> Result<View, String> {
+    let rollup = rollup(value)?;
+    if view
+        .rollups
+        .iter()
+        .any(|known| known.name.eq_ignore_ascii_case(&rollup.name))
+    {
+        return Err(format!(
+            "rollup column `{}` is already defined",
+            rollup.name
+        ));
+    }
+    let mut rollups = view.rollups;
+    rollups.push(rollup);
+    Ok(View { rollups, ..view })
+}
+
+fn formula_column(value: &str) -> Result<FormulaColumn, String> {
+    let (name, expression) = value
+        .split_once('=')
+        .ok_or_else(|| "a formula needs `name = expression`".to_owned())?;
+    let name = name.trim();
+    if !is_valid_column_name(name) {
+        return Err("a formula needs a property-style column name".to_owned());
+    }
+    let program = crate::listing::query::formula::compile(expression.trim())?;
+    Ok(FormulaColumn {
+        name: name.to_owned(),
+        program,
+    })
+}
+
+fn rollup(value: &str) -> Result<Rollup, String> {
+    let (name, property) = value
+        .split_once('=')
+        .ok_or_else(|| "a rollup needs `relation.operation = property`".to_owned())?;
+    let name = name.trim();
+    let property = property.trim();
+    let (relation, operation) = name
+        .split_once('.')
+        .ok_or_else(|| "a rollup column needs relation.operation".to_owned())?;
+    let (relation, property) = (relation.trim(), property.trim());
+    if !is_valid_column_name(relation) || !is_valid_column_name(property) {
+        return Err("a rollup needs valid relation and property names".to_owned());
+    }
+    if property.is_empty() {
+        return Err("a rollup needs a related property name".to_owned());
+    }
+    let operation = match operation.trim().to_ascii_lowercase().as_str() {
+        "count" => RollupOperation::Count,
+        "sum" => RollupOperation::Sum,
+        "min" => RollupOperation::Min,
+        "max" => RollupOperation::Max,
+        other => return Err(format!("unknown rollup operation `{other}`")),
+    };
+    Ok(Rollup {
+        name: name.to_owned(),
+        relation: relation.to_owned(),
+        operation,
+        property: property.to_owned(),
+    })
+}
+
+fn is_valid_column_name(name: &str) -> bool {
+    name.chars().next().is_some_and(char::is_alphanumeric)
+        && name
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '-' | '_' | ' '))
+}
+
+fn is_valid_month(month: &str) -> bool {
+    month.len() == 7
+        && month.as_bytes().get(4) == Some(&b'-')
+        && crate::vault::properties::validate(
+            &format!("{month}-01"),
+            crate::vault::properties::Kind::Date,
+        )
+        .is_ok()
 }
 
 fn origin(value: &str) -> Origin {
@@ -305,6 +507,100 @@ fn cell(index: &crate::vault::NoteIndex, note: &crate::vault::NoteSummary, name:
     }
 }
 
+fn view_cell(
+    index: &crate::vault::NoteIndex,
+    note: &crate::vault::NoteSummary,
+    view: &View,
+    name: &str,
+) -> Result<String, String> {
+    if let Some(formula) = view
+        .formulas
+        .iter()
+        .find(|formula| formula.name.eq_ignore_ascii_case(name))
+    {
+        return crate::listing::query::formula::evaluate(
+            &formula.program,
+            index.properties(note.document),
+        );
+    }
+    if let Some(rollup) = view
+        .rollups
+        .iter()
+        .find(|rollup| rollup.name.eq_ignore_ascii_case(name))
+    {
+        return rollup_cell(index, note, rollup);
+    }
+    Ok(cell(index, note, name))
+}
+
+fn rollup_cell(
+    index: &crate::vault::NoteIndex,
+    note: &crate::vault::NoteSummary,
+    rollup: &Rollup,
+) -> Result<String, String> {
+    let Some(relation) =
+        crate::vault::properties::value_of(index.properties(note.document), &rollup.relation)
+    else {
+        return Ok(if rollup.operation == RollupOperation::Count {
+            "0".to_owned()
+        } else {
+            String::new()
+        });
+    };
+    let targets = crate::vault::properties::links(&relation.value)?;
+    let mut documents = std::collections::BTreeSet::new();
+    for target in targets {
+        match index.resolve(&target) {
+            crate::linking::Resolution::Resolved(document) => {
+                documents.insert(document);
+            }
+            crate::linking::Resolution::Unresolved => {
+                return Err(format!("relation target `{target}` is not in this vault"));
+            }
+            crate::linking::Resolution::Ambiguous => {
+                return Err(format!("relation target `{target}` is ambiguous"));
+            }
+        }
+    }
+    if rollup.operation == RollupOperation::Count {
+        return Ok(documents.len().to_string());
+    }
+    let mut values = Vec::with_capacity(documents.len());
+    for document in documents {
+        let Some(property) =
+            crate::vault::properties::value_of(index.properties(document), &rollup.property)
+        else {
+            continue;
+        };
+        let value = property
+            .value
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| {
+                format!(
+                    "related property `{}` is not a finite number",
+                    rollup.property
+                )
+            })?;
+        values.push(value);
+    }
+    if values.is_empty() {
+        return Ok(String::new());
+    }
+    let result = match rollup.operation {
+        RollupOperation::Count => 0.0,
+        RollupOperation::Sum => values.iter().sum(),
+        RollupOperation::Min => values.into_iter().fold(f64::INFINITY, f64::min),
+        RollupOperation::Max => values.into_iter().fold(f64::NEG_INFINITY, f64::max),
+    };
+    if result.is_finite() {
+        Ok(result.to_string())
+    } else {
+        Err("relation rollup produced a non-finite number".to_owned())
+    }
+}
+
 fn passes(
     index: &crate::vault::NoteIndex,
     note: &crate::vault::NoteSummary,
@@ -357,8 +653,37 @@ fn compare(left: &str, right: &str, is_descending: bool) -> std::cmp::Ordering {
 
 /// Run `view` over `index`.
 pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
-    let mut matched: Vec<&crate::vault::NoteSummary> = index
-        .notes()
+    let (matched, reasons) = matching_summaries(index, view);
+    match view.layout {
+        Layout::Tasks => task_rows(index, &matched, view, reasons),
+        Layout::Calendar => calendar(index, &matched, view, reasons),
+        Layout::Table | Layout::Board | Layout::List | Layout::Gallery => {
+            row_layout(index, matched, view, reasons)
+        }
+    }
+}
+
+fn matching_summaries<'a>(
+    index: &'a crate::vault::NoteIndex,
+    view: &View,
+) -> (Vec<&'a crate::vault::NoteSummary>, Vec<String>) {
+    let candidates: Vec<&crate::vault::NoteSummary> = index.notes().take(VIEW_SCAN_LIMIT).collect();
+    let has_more_notes = index.is_truncated() || index.total() > candidates.len();
+    let mut reasons = Vec::with_capacity(4);
+    if has_more_notes {
+        if index.total() > candidates.len() {
+            reasons.push(format!(
+                "scanned {} of {} indexed notes",
+                candidates.len(),
+                index.total()
+            ));
+        }
+        if index.is_truncated() {
+            reasons.push("the vault index is truncated".to_owned());
+        }
+    }
+    let mut matched: Vec<&crate::vault::NoteSummary> = candidates
+        .into_iter()
         .filter(|note| !crate::linking::is_archived_path(&note.path))
         .filter(|note| !crate::vault::templates::is_path(&note.path))
         .filter(|note| starts_here(index, note, &view.origin))
@@ -371,60 +696,294 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
     if let Some(sort) = &view.sort {
         matched.sort_by(|left, right| {
             compare(
-                &cell(index, left, &sort.name),
-                &cell(index, right, &sort.name),
+                &view_cell(index, left, view, &sort.name)
+                    .unwrap_or_else(|error| format!("# Error: {error}")),
+                &view_cell(index, right, view, &sort.name)
+                    .unwrap_or_else(|error| format!("# Error: {error}")),
                 sort.is_descending,
             )
         });
     }
-    if view.layout == Layout::Tasks {
-        return task_rows(index, &matched, view);
-    }
+    (matched, reasons)
+}
+
+fn row_layout(
+    index: &crate::vault::NoteIndex,
+    mut matched: Vec<&crate::vault::NoteSummary>,
+    view: &View,
+    mut reasons: Vec<String>,
+) -> Shown {
     let total = matched.len();
+    if total > view.limit {
+        reasons.push(format!(
+            "showing the first {} of {total} matching notes",
+            view.limit
+        ));
+    }
     matched.truncate(view.limit);
-    let rows: Vec<Row> = matched
-        .into_iter()
-        .map(|note| Row {
-            note: note.clone(),
-            cells: view
-                .columns
-                .iter()
-                .map(|column| cell(index, note, column))
-                .collect(),
-        })
-        .collect();
-    let lanes = match (view.layout, view.group.as_deref()) {
-        (Layout::Board, Some(group)) => lanes(index, rows, group, &view.lanes),
-        (Layout::Board, None) | (Layout::Table, _) | (Layout::Tasks, _) => {
-            return Shown {
-                columns: view.columns.clone(),
-                rows,
-                lanes: Vec::new(),
-                tasks: Vec::new(),
-                total,
-            };
+    let (rows, has_cell_errors) = rows(index, &matched, view);
+    if has_cell_errors {
+        reasons.push("one or more formula or relation cells could not be evaluated".to_owned());
+    }
+    let incomplete = incomplete(reasons);
+    match (view.layout, view.group.as_deref()) {
+        (Layout::Board, Some(group)) => Shown {
+            columns: view.columns.clone(),
+            rows: Vec::new(),
+            lanes: lanes(index, rows, group, &view.lanes),
+            tasks: Vec::new(),
+            total,
+            incomplete,
+            calendar: Vec::new(),
+        },
+        (Layout::Board, None)
+        | (Layout::Table, _)
+        | (Layout::Tasks, _)
+        | (Layout::List, _)
+        | (Layout::Gallery, _)
+        | (Layout::Calendar, _) => Shown {
+            columns: view.columns.clone(),
+            rows,
+            lanes: Vec::new(),
+            tasks: Vec::new(),
+            total,
+            incomplete,
+            calendar: Vec::new(),
+        },
+    }
+}
+
+fn rows(
+    index: &crate::vault::NoteIndex,
+    notes: &[&crate::vault::NoteSummary],
+    view: &View,
+) -> (Vec<Row>, bool) {
+    let mut rows = Vec::with_capacity(notes.len());
+    let mut has_errors = false;
+    for note in notes {
+        let mut cells = Vec::with_capacity(view.columns.len());
+        for column in &view.columns {
+            match view_cell(index, note, view, column) {
+                Ok(value) => cells.push(value),
+                Err(error) => {
+                    has_errors = true;
+                    cells.push(format!("# Error: {error}"));
+                }
+            }
         }
+        let cover = view.cover.as_deref().and_then(|name| {
+            crate::vault::properties::value_of(index.properties(note.document), name)
+                .map(|property| property.value.clone())
+        });
+        rows.push(Row {
+            note: (*note).clone(),
+            cells,
+            cover,
+        });
+    }
+    (rows, has_errors)
+}
+
+fn calendar(
+    index: &crate::vault::NoteIndex,
+    notes: &[&crate::vault::NoteSummary],
+    view: &View,
+    mut reasons: Vec<String>,
+) -> Shown {
+    let month = view.month.as_deref().unwrap_or_default();
+    let Some((days, leading)) = month_shape(month) else {
+        return Shown {
+            columns: view.columns.clone(),
+            rows: Vec::new(),
+            lanes: Vec::new(),
+            tasks: Vec::new(),
+            total: 0,
+            incomplete: Some("calendar month is invalid".to_owned()),
+            calendar: Vec::new(),
+        };
     };
+    let (groups, total, invalid_dates) = calendar_rows(index, notes, view, month, days);
+    if invalid_dates > 0 {
+        reasons.push(format!(
+            "{invalid_dates} matching notes have no valid calendar date"
+        ));
+    }
+    if total > view.limit {
+        reasons.push(format!(
+            "showing the first {} of {total} calendar notes",
+            view.limit
+        ));
+    }
+    let (calendar, has_cell_errors) = calendar_grid(month, days, leading, groups);
+    if has_cell_errors {
+        reasons.push("one or more formula or relation cells could not be evaluated".to_owned());
+    }
     Shown {
         columns: view.columns.clone(),
         rows: Vec::new(),
-        lanes,
+        lanes: Vec::new(),
         tasks: Vec::new(),
         total,
+        incomplete: incomplete(reasons),
+        calendar,
     }
+}
+
+fn calendar_rows(
+    index: &crate::vault::NoteIndex,
+    notes: &[&crate::vault::NoteSummary],
+    view: &View,
+    month: &str,
+    days: usize,
+) -> (Vec<Vec<Row>>, usize, usize) {
+    let mut groups: Vec<Vec<Row>> = (0..days).map(|_| Vec::new()).collect();
+    let (mut total, mut invalid_dates) = (0usize, 0usize);
+    for note in notes {
+        let Some(property) = view.date.as_deref().and_then(|name| {
+            crate::vault::properties::value_of(index.properties(note.document), name)
+        }) else {
+            invalid_dates = invalid_dates.saturating_add(1);
+            continue;
+        };
+        let Some((event_month, day)) = date_parts(&property.value) else {
+            invalid_dates = invalid_dates.saturating_add(1);
+            continue;
+        };
+        if event_month != month {
+            continue;
+        }
+        total = total.saturating_add(1);
+        if total <= view.limit
+            && let (row, _) = row(index, note, view)
+            && let Some(group) = day
+                .checked_sub(1)
+                .and_then(|position| usize::try_from(position).ok())
+                .and_then(|position| groups.get_mut(position))
+        {
+            group.push(row);
+        }
+    }
+    (groups, total, invalid_dates)
+}
+
+fn calendar_grid(
+    month: &str,
+    days: usize,
+    leading: usize,
+    groups: Vec<Vec<Row>>,
+) -> (Vec<CalendarDay>, bool) {
+    let week_count = leading.saturating_add(days).saturating_add(6) / 7;
+    let cell_count = week_count.saturating_mul(7);
+    let mut calendar = Vec::with_capacity(cell_count);
+    let mut has_cell_errors = false;
+    for position in 0..cell_count {
+        let day_index = position.checked_sub(leading);
+        let day = day_index
+            .filter(|day| *day < days)
+            .and_then(|day| u8::try_from(day.saturating_add(1)).ok());
+        let rows = day
+            .and_then(|day| groups.get(usize::from(day.saturating_sub(1))))
+            .cloned()
+            .unwrap_or_default();
+        if rows
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| cell.starts_with("# Error:")))
+        {
+            has_cell_errors = true;
+        }
+        let date = day.map(|day| format!("{month}-{day:02}"));
+        calendar.push(CalendarDay { date, day, rows });
+    }
+    (calendar, has_cell_errors)
+}
+
+fn row(
+    index: &crate::vault::NoteIndex,
+    note: &crate::vault::NoteSummary,
+    view: &View,
+) -> (Row, bool) {
+    let (mut values, mut has_errors) = (Vec::with_capacity(view.columns.len()), false);
+    for column in &view.columns {
+        match view_cell(index, note, view, column) {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                has_errors = true;
+                values.push(format!("# Error: {error}"));
+            }
+        }
+    }
+    let cover = view.cover.as_deref().and_then(|name| {
+        crate::vault::properties::value_of(index.properties(note.document), name)
+            .map(|property| property.value.clone())
+    });
+    (
+        Row {
+            note: note.clone(),
+            cells: values,
+            cover,
+        },
+        has_errors,
+    )
+}
+
+fn date_parts(value: &str) -> Option<(&str, u32)> {
+    crate::vault::properties::validate(value, crate::vault::properties::Kind::Date).ok()?;
+    let month = value.get(..7)?;
+    let day = value.get(8..10)?.parse::<u32>().ok()?;
+    Some((month, day))
+}
+
+fn month_shape(month: &str) -> Option<(usize, usize)> {
+    if !is_valid_month(month) {
+        return None;
+    }
+    let year = month.get(..4)?.parse::<u32>().ok()?;
+    let month_number = month.get(5..7)?.parse::<u32>().ok()?;
+    let days = match month_number {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 400 == 0 || year % 4 == 0 && year % 100 != 0 => 29,
+        2 => 28,
+        _ => return None,
+    };
+    let leading = weekday_monday(year, month_number, 1)?;
+    Some((days, leading))
+}
+
+fn weekday_monday(year: u32, month: u32, day: u32) -> Option<usize> {
+    let mut year = i64::from(year);
+    year -= i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let shifted_month = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    usize::try_from((era * 146_097 + day_of_era + 2).rem_euclid(7)).ok()
+}
+
+fn incomplete(reasons: Vec<String>) -> Option<String> {
+    (!reasons.is_empty()).then(|| reasons.join("; "))
 }
 
 fn task_rows(
     index: &crate::vault::NoteIndex,
     notes: &[&crate::vault::NoteSummary],
     view: &View,
+    mut reasons: Vec<String>,
 ) -> Shown {
     let mut tasks = Vec::with_capacity(view.limit);
     let mut total = 0usize;
+    let mut source_bytes = 0usize;
+    let mut is_limited = false;
     for note in notes {
         let Some(source) = index.source(note.document) else {
             continue;
         };
+        if source.len() > TASK_SOURCE_LIMIT.saturating_sub(source_bytes) {
+            is_limited = true;
+            break;
+        }
+        source_bytes = source_bytes.saturating_add(source.len());
         let format = crate::Format::of_path(&note.path);
         for item in crate::editing::tasks::items(source, format) {
             total = total.saturating_add(1);
@@ -434,7 +993,23 @@ fn task_rows(
                     item,
                 });
             }
+            if total > view.limit {
+                is_limited = true;
+                break;
+            }
         }
+        if is_limited {
+            break;
+        }
+    }
+    if is_limited {
+        reasons.push(format!("task scan stopped after {total} observed tasks"));
+    }
+    if total > view.limit {
+        reasons.push(format!(
+            "showing the first {} of at least {total} tasks",
+            view.limit
+        ));
     }
     Shown {
         columns: view.columns.clone(),
@@ -442,6 +1017,8 @@ fn task_rows(
         lanes: Vec::new(),
         tasks,
         total,
+        incomplete: incomplete(reasons),
+        calendar: Vec::new(),
     }
 }
 
@@ -656,6 +1233,15 @@ mod tests {
             agenda(&shown.tasks, "2026-02-30").map(|_| ()),
             Err("the agenda needs today's date as YYYY-MM-DD".to_owned())
         );
+    }
+
+    #[test]
+    fn calendar_months_start_monday_first_and_use_four_to_six_weeks() {
+        assert_eq!(month_shape("2026-05"), Some((31, 4)));
+        assert_eq!(month_shape("2021-05"), Some((31, 5)));
+        assert_eq!(month_shape("2026-02"), Some((28, 6)));
+        assert_eq!(month_shape("2024-02"), Some((29, 3)));
+        assert_eq!(month_shape("2026-13"), None);
     }
 
     #[test]
