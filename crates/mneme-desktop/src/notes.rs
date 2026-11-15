@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod canvas;
 pub mod folder;
 pub mod graph;
 pub mod pins;
@@ -140,6 +141,8 @@ impl NoteLinks {
 #[derive(Clone)]
 pub struct Vault {
     root: std::path::PathBuf,
+    /// Folder-vault or configuration-directory location of JSON Canvas files.
+    canvas_directory: Option<std::path::PathBuf>,
     actor: String,
     scope: mneme_core::ScopeId,
     /// Startup recovery failure, when `ensure` could not recover the workspace.
@@ -158,6 +161,7 @@ impl std::fmt::Debug for Vault {
         formatter
             .debug_struct("Vault")
             .field("root", &self.root)
+            .field("canvas_directory", &self.canvas_directory)
             .field("actor", &self.actor)
             .field("scope", &self.scope)
             .field("recovery", &self.recovery)
@@ -255,6 +259,7 @@ impl Vault {
         };
         Ok(Vault {
             root: root.to_path_buf(),
+            canvas_directory: None,
             actor: actor.into(),
             scope,
             recovery,
@@ -281,6 +286,7 @@ impl Vault {
     ) -> Self {
         Vault {
             root: root.as_ref().to_path_buf(),
+            canvas_directory: None,
             actor: actor.into(),
             scope,
             recovery: None,
@@ -319,7 +325,18 @@ impl Vault {
                 ),
             )?;
         }
-        Self::ensure(root, actor, scope)
+        Self::ensure(root, actor, scope).map(|vault| vault.with_canvas_directory(folder))
+    }
+
+    /// Set the directory holding this vault's JSON Canvas files.
+    pub fn with_canvas_directory(mut self, directory: impl AsRef<std::path::Path>) -> Self {
+        self.canvas_directory = Some(directory.as_ref().to_path_buf());
+        self
+    }
+
+    /// The configured directory holding this vault's JSON Canvas files.
+    pub fn canvas_directory(&self) -> Option<&std::path::Path> {
+        self.canvas_directory.as_deref()
     }
 
     /// The folder whose files are this vault's notes, when the vault keeps its
@@ -745,6 +762,13 @@ impl Vault {
                 )));
             }
         }
+        let canvas_rewrite = match (self.canvas_directory.as_deref(), path != current_path) {
+            (Some(directory), true) => Some(
+                canvas::Store::plan_rewrite(directory, &current_path, path)
+                    .map_err(crate::model::UiError::State)?,
+            ),
+            (Some(_), false) | (None, _) => None,
+        };
         // The command identity names the move this view intended, so archiving,
         // restoring and archiving again are three distinct commands instead of
         // a replay of the first one.
@@ -779,6 +803,13 @@ impl Vault {
             return Err(crate::model::UiError::Conflict(
                 "the committed move did not reach the requested path".to_owned(),
             ));
+        }
+        if let Some(rewrite) = canvas_rewrite
+            && let Err(error) = canvas::Store::apply_rewrite(rewrite)
+        {
+            return Err(crate::model::UiError::State(format!(
+                "the move to {path} was committed but canvas references were not fully updated: {error}"
+            )));
         }
         self.publish_moved_working_file(&working_root, path, &current_path, &source)?;
         let mut change = note_change(document, path, title, current_title, revision)?;

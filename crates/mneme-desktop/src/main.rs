@@ -401,6 +401,28 @@ struct Attachments {
     queue: Vec<commands::ImageSource>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum CanvasMode {
+    #[default]
+    Closed,
+    New,
+    Open,
+    Drawing,
+}
+
+#[derive(Default)]
+struct CanvasPane {
+    directory: Option<std::path::PathBuf>,
+    mode: CanvasMode,
+    path: String,
+    document: Option<mneme_desktop::notes::canvas::Document>,
+    selected: Option<String>,
+    note_query: String,
+    text: iced::widget::text_editor::Content,
+    undo: Vec<mneme_desktop::notes::canvas::Document>,
+    message: String,
+}
+
 #[derive(Default)]
 struct State {
     dark: bool,
@@ -549,6 +571,8 @@ struct State {
     property_edits: std::collections::BTreeMap<String, String>,
     new_property_name: String,
     new_property_value: String,
+    /// The spatial editor and its currently open JSON Canvas document.
+    canvas: CanvasPane,
     /// What each view block of the preview shows, by its definition.
     views: std::collections::BTreeMap<String, mneme_desktop::preview::queries::Shown>,
     /// The link graph the graph pane shows.
@@ -592,6 +616,16 @@ impl State {
     fn with_dispatch(config: Config, dispatch: LoadDispatch) -> (Self, iced::Task<Message>) {
         let mut state = State::initial();
         state.work.dispatch = dispatch;
+        state.canvas.directory = if config.is_folder {
+            Some(config.workspace.clone())
+        } else {
+            config.settings.as_deref().map(|directory| {
+                mneme_desktop::notes::canvas::Store::workspace_directory(
+                    directory,
+                    &config.workspace,
+                )
+            })
+        };
         if let Some(directory) = config.settings.as_deref() {
             recall_window(&mut state, directory);
         }
@@ -810,6 +844,41 @@ enum GraphSelection {
 }
 
 #[derive(Debug, Clone)]
+enum CanvasAction {
+    New,
+    Open,
+    Close,
+    Path(String),
+    Create,
+    Load,
+    LoadPath(String),
+    Undo,
+    AddText,
+    AddGroup,
+    NoteQuery(String),
+    AddNote,
+    SelectText(String),
+    OpenFile(String),
+    Move {
+        id: String,
+        dx: i64,
+        dy: i64,
+    },
+    Resize {
+        id: String,
+        width: i64,
+        height: i64,
+    },
+    Connect {
+        from: String,
+        from_side: mneme_desktop::notes::canvas::Side,
+        to: String,
+        to_side: mneme_desktop::notes::canvas::Side,
+    },
+    TextEdit(iced::widget::text_editor::Action),
+}
+
+#[derive(Debug, Clone)]
 enum Message {
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
@@ -856,6 +925,7 @@ enum Message {
     SaveAsCopy,
     Edit(iced::widget::text_editor::Action),
     Editor(editing::EditorMessage),
+    Canvas(CanvasAction),
     Navigation(navigation::Action),
     Structured(navigation::Structured),
     Syncing(navigation::Syncing),
@@ -1269,14 +1339,23 @@ struct BootResult {
 /// This may run recovery over the whole workspace, so the running window calls
 /// it off the UI thread.
 fn boot(config: Config) -> BootResult {
+    let is_folder = config.is_folder;
+    let settings = config.settings.clone();
     let root = config.workspace;
+    let canvas_directory = if is_folder {
+        Some(root.clone())
+    } else {
+        settings.as_deref().map(|directory| {
+            mneme_desktop::notes::canvas::Store::workspace_directory(directory, &root)
+        })
+    };
     let ledger = if config.is_folder {
         root.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY)
     } else {
         root.clone()
     };
     let was_missing = !ledger.join(mneme_store::LEDGER_FILE).exists();
-    let vault = if config.is_folder {
+    let vault = if is_folder {
         mneme_desktop::notes::Vault::ensure_folder(&root, DESKTOP_ACTOR, config.scope)
     } else {
         mneme_desktop::notes::Vault::ensure(&root, DESKTOP_ACTOR, config.scope)
@@ -1284,11 +1363,15 @@ fn boot(config: Config) -> BootResult {
     let mut synced = None;
     let mut prefs = None;
     let opened = vault.map_err(|error| error.to_string()).map(|vault| {
+        let vault = match canvas_directory.as_deref() {
+            Some(directory) if !is_folder => vault.with_canvas_directory(directory),
+            Some(_) | None => vault,
+        };
         prefs = config
             .settings
             .as_deref()
             .map(|directory| mneme_desktop::notes::prefs::Store::open(directory, vault.root()));
-        if config.is_folder {
+        if is_folder {
             let scan = mneme_desktop::notes::folder::Scan::empty();
             synced = Some(vault.sync_folder(&scan).map_err(|error| error.to_string()));
         }
@@ -1315,15 +1398,10 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
             return iced::Task::none();
         }
     };
+    adopt_vault_paths(state, &vault);
     state.message.clear();
     state.vault_created = result.was_missing;
     state.recovery = vault.recovery().map(str::to_owned);
-    if let Some(folder) = vault.folder() {
-        state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
-        state.folder_name = folder
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-    }
     let synced = result
         .synced
         .map(|synced| apply_folder_report(state, synced));
@@ -1379,6 +1457,16 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         is_focus_requested: false,
     };
     iced::Task::batch([begin_note_load(state, document, announcement), inbox])
+}
+
+fn adopt_vault_paths(state: &mut State, vault: &mneme_desktop::notes::Vault) {
+    state.canvas.directory = vault.canvas_directory().map(std::path::Path::to_path_buf);
+    if let Some(folder) = vault.folder() {
+        state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
+        state.folder_name = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+    }
 }
 
 /// The settings section that remembers the window between runs.
@@ -2465,6 +2553,7 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
+        Message::Canvas(action) => update_canvas(state, action),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
@@ -2479,6 +2568,291 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_attachments(state, message),
     }
+}
+
+fn update_canvas(state: &mut State, action: CanvasAction) -> iced::Task<Message> {
+    match action {
+        CanvasAction::New => begin_canvas_prompt(state, CanvasMode::New),
+        CanvasAction::Open => begin_canvas_prompt(state, CanvasMode::Open),
+        CanvasAction::Close => {
+            state.canvas.mode = CanvasMode::Closed;
+            state.canvas.selected = None;
+            iced::Task::none()
+        }
+        CanvasAction::Path(path) => {
+            state.canvas.path = path;
+            iced::Task::none()
+        }
+        CanvasAction::Create => create_canvas(state),
+        CanvasAction::Load => load_canvas(state),
+        CanvasAction::LoadPath(path) => {
+            state.canvas.path = path;
+            load_canvas(state)
+        }
+        CanvasAction::Undo => undo_canvas(state),
+        CanvasAction::AddText => add_canvas_node(state, false),
+        CanvasAction::AddGroup => add_canvas_node(state, true),
+        CanvasAction::NoteQuery(query) => {
+            state.canvas.note_query = query;
+            iced::Task::none()
+        }
+        CanvasAction::AddNote => add_note_card(state),
+        CanvasAction::SelectText(id) => select_canvas_text(state, &id),
+        CanvasAction::OpenFile(path) => open_canvas_file(state, &path),
+        CanvasAction::Move { id, dx, dy } => {
+            edit_canvas(state, |document| document.move_node(&id, dx, dy))
+        }
+        CanvasAction::Resize { id, width, height } => {
+            edit_canvas(state, |document| document.resize_node(&id, width, height))
+        }
+        CanvasAction::Connect {
+            from,
+            from_side,
+            to,
+            to_side,
+        } => edit_canvas(state, |document| {
+            document.connect(&from, from_side, &to, to_side).map(|_| ())
+        }),
+        CanvasAction::TextEdit(action) => edit_canvas_text(state, action),
+    }
+}
+
+fn begin_canvas_prompt(state: &mut State, mode: CanvasMode) -> iced::Task<Message> {
+    state.canvas.mode = mode;
+    state.canvas.path = if mode == CanvasMode::New {
+        "Canvas.canvas".to_owned()
+    } else {
+        String::new()
+    };
+    state.canvas.document = None;
+    state.canvas.selected = None;
+    state.canvas.undo.clear();
+    state.canvas.message.clear();
+    state.navigation.link_graph = None;
+    state.navigation.is_inbox_open = false;
+    iced::Task::none()
+}
+
+fn create_canvas(state: &mut State) -> iced::Task<Message> {
+    let Some(directory) = state.canvas.directory.as_deref() else {
+        state.canvas.message =
+            "canvas storage is unavailable; configure a user settings directory".to_owned();
+        return iced::Task::none();
+    };
+    let document = mneme_desktop::notes::canvas::Document {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        extra: std::collections::BTreeMap::new(),
+    };
+    match mneme_desktop::notes::canvas::Store::create(directory, &state.canvas.path, &document) {
+        Ok(_) => {
+            state.canvas.document = Some(document);
+            state.canvas.mode = CanvasMode::Drawing;
+            state.canvas.undo.clear();
+            state.canvas.selected = None;
+            state.canvas.message = format!("Created {}", state.canvas.path);
+        }
+        Err(error) => state.canvas.message = error,
+    }
+    iced::Task::none()
+}
+
+fn load_canvas(state: &mut State) -> iced::Task<Message> {
+    let Some(directory) = state.canvas.directory.as_deref() else {
+        state.canvas.message =
+            "canvas storage is unavailable; configure a user settings directory".to_owned();
+        return iced::Task::none();
+    };
+    match mneme_desktop::notes::canvas::Store::read(directory, &state.canvas.path) {
+        Ok(document) => {
+            state.canvas.document = Some(document);
+            state.canvas.mode = CanvasMode::Drawing;
+            state.canvas.undo.clear();
+            state.canvas.selected = None;
+            state.canvas.message = format!("Opened {}", state.canvas.path);
+        }
+        Err(error) => state.canvas.message = error,
+    }
+    iced::Task::none()
+}
+
+fn save_canvas_candidate(
+    state: &mut State,
+    document: mneme_desktop::notes::canvas::Document,
+) -> bool {
+    let Some(directory) = state.canvas.directory.as_deref() else {
+        state.canvas.message = "canvas storage is unavailable".to_owned();
+        return false;
+    };
+    let Some(previous) = state.canvas.document.as_ref() else {
+        state.canvas.message = "no canvas is open".to_owned();
+        return false;
+    };
+    if previous == &document {
+        return true;
+    }
+    if let Err(error) =
+        mneme_desktop::notes::canvas::Store::write(directory, &state.canvas.path, &document)
+    {
+        state.canvas.message = error;
+        return false;
+    }
+    if state.canvas.undo.len() == 32 {
+        state.canvas.undo.remove(0);
+    }
+    state.canvas.undo.push(previous.clone());
+    state.canvas.document = Some(document);
+    state.canvas.message = format!("Saved {}", state.canvas.path);
+    true
+}
+
+fn undo_canvas(state: &mut State) -> iced::Task<Message> {
+    let Some(previous) = state.canvas.undo.last().cloned() else {
+        state.canvas.message = "nothing to undo".to_owned();
+        return iced::Task::none();
+    };
+    let Some(directory) = state.canvas.directory.as_deref() else {
+        state.canvas.message = "canvas storage is unavailable".to_owned();
+        return iced::Task::none();
+    };
+    match mneme_desktop::notes::canvas::Store::write(directory, &state.canvas.path, &previous) {
+        Ok(()) => {
+            state.canvas.undo.pop();
+            state.canvas.document = Some(previous);
+            state.canvas.selected = None;
+            state.canvas.message = "Undid the last canvas change".to_owned();
+        }
+        Err(error) => state.canvas.message = error,
+    }
+    iced::Task::none()
+}
+
+fn add_canvas_node(state: &mut State, is_group: bool) -> iced::Task<Message> {
+    let Some(mut document) = state.canvas.document.clone() else {
+        state.canvas.message = "open a canvas before adding a card".to_owned();
+        return iced::Task::none();
+    };
+    let added = if is_group {
+        document.add_group()
+    } else {
+        document.add_text()
+    };
+    let mut task = iced::Task::none();
+    match added {
+        Ok(id) => {
+            if save_canvas_candidate(state, document) && !is_group {
+                task = select_canvas_text(state, &id);
+            }
+        }
+        Err(error) => state.canvas.message = error,
+    }
+    task
+}
+
+fn add_note_card(state: &mut State) -> iced::Task<Message> {
+    let Some(index) = state.index.as_ref() else {
+        state.canvas.message = "the note index is not ready".to_owned();
+        return iced::Task::none();
+    };
+    let document_id = match index.resolve(&state.canvas.note_query) {
+        mneme_notes::linking::Resolution::Resolved(document) => document,
+        mneme_notes::linking::Resolution::Unresolved => {
+            state.canvas.message = "no note matches that title or path".to_owned();
+            return iced::Task::none();
+        }
+        mneme_notes::linking::Resolution::Ambiguous => {
+            state.canvas.message = "more than one note matches; enter its full path".to_owned();
+            return iced::Task::none();
+        }
+    };
+    let Some(path) = index
+        .notes()
+        .find(|note| note.document == document_id)
+        .map(|note| note.path.clone())
+    else {
+        state.canvas.message = "the note is not in the current index".to_owned();
+        return iced::Task::none();
+    };
+    let Some(mut document) = state.canvas.document.clone() else {
+        state.canvas.message = "open a canvas before adding a card".to_owned();
+        return iced::Task::none();
+    };
+    match document.add_file(&path) {
+        Ok(_) => {
+            save_canvas_candidate(state, document);
+            state.canvas.note_query.clear();
+        }
+        Err(error) => state.canvas.message = error,
+    }
+    iced::Task::none()
+}
+
+fn select_canvas_text(state: &mut State, id: &str) -> iced::Task<Message> {
+    let text = state
+        .canvas
+        .document
+        .as_ref()
+        .and_then(|document| document.node(id))
+        .filter(|node| node.kind == "text")
+        .and_then(|node| node.text.as_deref())
+        .unwrap_or_default();
+    state.canvas.selected = Some(id.to_owned());
+    state.canvas.text = iced::widget::text_editor::Content::with_text(text);
+    iced::Task::none()
+}
+
+fn open_canvas_file(state: &mut State, path: &str) -> iced::Task<Message> {
+    let Some(index) = state.index.as_ref() else {
+        state.canvas.message = "the note index is not ready".to_owned();
+        return iced::Task::none();
+    };
+    match index.resolve(path) {
+        mneme_notes::linking::Resolution::Resolved(document) => {
+            state.canvas.mode = CanvasMode::Closed;
+            open_note(state, document)
+        }
+        mneme_notes::linking::Resolution::Unresolved => {
+            state.canvas.message = format!("note {path:?} is not in this vault");
+            iced::Task::none()
+        }
+        mneme_notes::linking::Resolution::Ambiguous => {
+            state.canvas.message = format!("note path {path:?} is ambiguous");
+            iced::Task::none()
+        }
+    }
+}
+
+fn edit_canvas(
+    state: &mut State,
+    change: impl FnOnce(&mut mneme_desktop::notes::canvas::Document) -> Result<(), String>,
+) -> iced::Task<Message> {
+    let Some(mut document) = state.canvas.document.clone() else {
+        state.canvas.message = "open a canvas before changing it".to_owned();
+        return iced::Task::none();
+    };
+    match change(&mut document) {
+        Ok(()) => {
+            save_canvas_candidate(state, document);
+        }
+        Err(error) => state.canvas.message = error,
+    }
+    iced::Task::none()
+}
+
+fn edit_canvas_text(
+    state: &mut State,
+    action: iced::widget::text_editor::Action,
+) -> iced::Task<Message> {
+    let is_edit = action.is_edit();
+    state.canvas.text.perform(action);
+    if !is_edit {
+        return iced::Task::none();
+    }
+    let Some(id) = state.canvas.selected.clone() else {
+        return iced::Task::none();
+    };
+    let text = state.canvas.text.text();
+    edit_canvas(state, |document| document.set_text(&id, text))
 }
 
 /// Record the sidebar viewport so the list renders the rows in view.

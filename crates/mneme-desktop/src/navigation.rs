@@ -350,7 +350,7 @@ pub(super) struct Command {
 /// The commands the palette offers in the window's current state.
 pub(super) fn commands(state: &State) -> Vec<Command> {
     let has_note = state.controller.is_some();
-    let mut commands = Vec::with_capacity(16);
+    let mut commands = Vec::with_capacity(18);
     commands.extend([
         Command {
             label: "New note",
@@ -395,6 +395,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             message: Message::Structured(Structured::OpenGraph),
         },
     ]);
+    commands.extend(canvas_commands());
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
@@ -413,6 +414,19 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     }
     commands.extend(bookmark_commands(state));
     commands
+}
+
+fn canvas_commands() -> [Command; 2] {
+    [
+        Command {
+            label: "New canvas…",
+            message: Message::Canvas(CanvasAction::New),
+        },
+        Command {
+            label: "Open canvas…",
+            message: Message::Canvas(CanvasAction::Open),
+        },
+    ]
 }
 
 fn bookmark_commands(state: &State) -> Vec<Command> {

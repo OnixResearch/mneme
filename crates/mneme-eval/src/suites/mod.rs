@@ -9,6 +9,7 @@ pub mod auxiliary;
 pub mod baselines;
 pub mod bookmarks;
 pub mod branching;
+pub mod canvas;
 pub mod consolidation;
 pub mod continuation;
 pub mod datalog;
@@ -115,6 +116,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/vault-index", ui::vault_index),
     ("ui/editor", editor::essentials),
     ("ui/bookmarks", bookmarks::run),
+    ("ui/canvas", canvas::run),
     ("ui/markdown", markdown::notes),
     ("ui/folder-vault", folders::vaults),
     ("ui/navigation", navigation::wayfinding),

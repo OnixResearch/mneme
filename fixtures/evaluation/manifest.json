@@ -93,6 +93,12 @@
       "description": "Bookmarks: per-vault settings round trips, rename-following note identity, missing archived or forgotten notes, and order/removal semantics."
     },
     {
+      "id": "ui-canvas",
+      "suite": "ui/canvas",
+      "path": "ui/canvas.json",
+      "description": "JSON Canvas: Obsidian round trips preserve unknown fields, Mneme saves spec-shaped files, folder note renames follow file cards, and geometry selects topmost cards and edge anchors."
+    },
+    {
       "id": "ui-markdown",
       "suite": "ui/markdown",
       "path": "ui/markdown.json",

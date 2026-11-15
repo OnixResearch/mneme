@@ -183,7 +183,7 @@ fn a_preview_checkbox_toggles_its_source_line_as_an_undoable_draft_edit() {
 }
 
 #[test]
-fn autosave_commits_a_draft_only_after_typing_pauses() {
+fn autosave_commits_a_draft_only_after_idle() {
     let (_temp, mut state) = demo_state();
     let revision = state
         .controller

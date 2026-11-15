@@ -607,6 +607,19 @@
       }
     },
     {
+      "capability": "canvas",
+      "change": "add-canvas",
+      "suites": ["ui/canvas"],
+      "cases": {
+        "ui/canvas": [
+          "obsidian-round-trip-keeps-unknown-fields",
+          "mneme-save-is-json-canvas",
+          "folder-rename-rewrites-file-card",
+          "geometry-hit-test-and-edge-anchors"
+        ]
+      }
+    },
+    {
       "capability": "notes-first-surface",
       "change": "add-notes-first-surface",
       "suites": [

@@ -44,6 +44,7 @@ export const expectedCapabilities = {
   'add-folder-vaults': 'folder-vaults',
   'add-note-navigation': 'note-navigation',
   'add-bookmarks': 'bookmarks',
+  'add-canvas': 'canvas',
   'add-notes-first-surface': 'notes-first-surface',
   'add-structured-views': 'structured-views',
   'add-vault-sync': 'vault-sync',
