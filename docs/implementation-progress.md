@@ -3126,6 +3126,52 @@ stale. Only x86_64-linux was checked.
 Next slice: a notes-first surface — plain-language note chrome with engine
 details on demand, a proposals inbox and agent activity.
 
+## Notes-first surface: 2026-11-14
+
+Archived `add-notes-first-surface` (capability `notes-first-surface`); the
+change is app-only.
+
+App core: `mneme_notes::listing::inbox` orders proposals newest first (200
+kept), drops the reader's own actor from the activity feed (50 kept), words
+each event and elapsed time. Desktop: `ViewReader::inbox` and `Vault::inbox`
+read proposed assertions (labelled by their subject entity), undecided
+assertions, decisions and episodes from one memory view of the scope;
+`ReadKind::Inbox` reads it at startup, after a change made outside the window
+and on every change while it is shown, survives note switches and is dropped
+on an erasure-generation change. The sidebar's Inbox button shows the waiting
+count; the inbox pane lists proposals and activity; Review opens a card with
+the claim, proposer, quoted evidence, an optional reason and Accept or Reject,
+with the full inspector behind Details; a committed decision closes the card
+and reports "Accepted: …" or "Rejected: …". The note chrome reads "Saved" or
+"Unsaved", the image form and draft versions appear on demand (buttons and
+palette commands), links name the notes they open, backlink coverage is worded
+("All 3 notes were checked"), revalidation reports "updated after a change
+made outside this window", the engine tab is named Memory and the header names
+the vault.
+
+Under Xvfb with a release build on a folder vault: a throwaway program
+committed three agent proposals and two observations while the window ran on
+a note, and within one revision check the sidebar read "Inbox 3"; the inbox
+listed the claims as "Garden — watering: \"every two days\"" with proposer, age
+and evidence, and the activity listed both agents' observations and
+proposals; accepting one and rejecting another with a reason left "Inbox 1",
+reported "Rejected: Garden — soil: \"loam\"" and removed both from the
+activity; "Attach image…" and "Find draft versions…" showed their panels.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T01-37-08-363Z-d1efe599/` passed all ten
+gates and recorded `complete` at `2026-11-15T01:54:59.899Z`, bound to source
+fingerprint
+`5004eefb741fac26dfc9cdb049b88582a594373f3f5c7a93709937e9a1455f35`: 429 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 283 cases passed (the new `ui/inbox` suite has five), the Nix
+package, and the application flake checks including both Octet profiles; the
+full-catalog baseline holds 1,985 identities with 0 new and 0 stale. Only
+x86_64-linux was checked.
+
+Next slice: structured views — note properties from front matter and header
+attributes, saved table and board views, and a visual link graph.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
