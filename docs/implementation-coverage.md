@@ -790,6 +790,21 @@ The change is app-only.
 | Other actors' activity is listed | `listing::inbox::{feed, sentence}`; decided claims reported by their decision | `the_feed_leaves_out_the_reader_and_words_each_event`, `the_inbox_lists_proposals_and_what_other_actors_recorded`; `ui/inbox` case `activity-leaves-out-the-reader`; Xvfb review | passed |
 | The inbox follows the vault | `ReadKind::Inbox` kept across note switches, superseded on erasure; read at boot, when shown and after an outside change | `the_inbox_reviews_a_proposal_and_drops_it_once_decided` (startup read); Xvfb: agent commits while the window ran raised the count to 3 | passed |
 
+## Paste and drop (`add-paste-and-drop`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-paste-and-drop`; the baseline is
+[`openspec/specs/paste-and-drop/spec.md`](../openspec/specs/paste-and-drop/spec.md).
+The change is app-only, adds the `arboard` clipboard crate, and closes
+[#23](https://github.com/OnixResearch/mneme/issues/23).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Dropped images are attached | `notes::transfer::classify`; the drop subscription; `handle_drop`; the queue and `start_queued_images`; the batched `ImageImport` | `files_are_sorted_by_extension_without_case`, `dropped_images_attach_in_order_after_the_open_part_as_one_edit`; `ui/attach` case `files-are-sorted-by-kind`; Xvfb drag-and-drop from a drag source | passed |
+| Attached images follow the caret's part | `outline::insert_part`; `apply_image_import` through `replace_source` | `a_part_is_inserted_after_the_part_holding_the_line`, `dropped_images_attach_in_order_after_the_open_part_as_one_edit`, `image_import_appends_to_edits_made_in_flight_without_saving_the_note`; `ui/attach` case `images-go-after-the-part-holding-the-caret` | passed |
+| Pasting takes images and copied files | the paste key binding; `paste_held`; `paste_text`; `notes::transfer::read_clipboard` and `png` | `rgba_pixels_encode_as_png_within_the_bound`, `a_pasted_image_attaches_and_pasted_text_goes_into_the_open_part`; `ui/attach` case `clipboard-pixels-encode-as-png-within-the-bound`; Xvfb clipboard image, copied file and text | passed |
+| Dropped note files are opened or imported | `open_dropped_note`; `NoteInstruction::ImportFile`; `Vault::import_note` | `a_dropped_note_file_from_elsewhere_becomes_a_new_note`; `ui/attach` case `a-note-file-from-elsewhere-becomes-a-note` | passed |
+
 ## Rendered editing (`add-rendered-editing`, archived)
 
 Archived 2026-11-14 as
@@ -966,13 +981,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-seven changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-eight changes are archived.
 
 ## Open items and limits
 
-All thirty-six product capabilities in
+All thirty-seven product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-seven changes are implemented and
+have a registered required suite set. All forty-eight changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -994,6 +1009,7 @@ Open rows in this file, with the reason each is not a pass:
 | folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
 | note-navigation | navigation limits | a note's links to itself keep the old name after its rename; `xref:` macros and Markdown path links are not rewritten; embeds are Markdown-only, one level deep and show committed text; tabs, history and collapsed folders are not kept across restarts; the folder view and tag list read at most the listed notes |
 | notes-first-surface | inbox scope | notes created or edited through the agent API are not activity, since documents carry no actor in the memory view; the inbox shows the newest 200 proposals and 50 events; it follows the window's revision checks rather than a push |
+| paste-and-drop | attachment scope | only PNG and JPEG images attach; pasting reads images and copied files through `arboard`, which needs X11 or a Wayland compositor with a data-control protocol, and falls back to text; dropped notes inside a folder vault open only after the folder sync has imported them |
 | rendered-editing | editing scope | markup is shown as source inside the open part, not hidden; a selection stays inside one part; a click opens a part with the caret at its end, not where the click was; scrolling to a part opened by keyboard is approximate |
 | vault-sync | sync slice | memory records, history, drafts and attached images stay per device; copies are recognised by the Syncthing, Dropbox and Nextcloud name forms only; the first 20 copies are compared, none over 512 KiB; settling replaces whole text |
 | desktop-reach | platform and assistive scope | the macOS bundle is not built, run, signed or notarized here; no screen reader support in the pinned toolkit; buttons are not keyboard-focusable; the zoom is not remembered; no phone build |

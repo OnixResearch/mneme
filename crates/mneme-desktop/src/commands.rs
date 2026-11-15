@@ -16,14 +16,29 @@ pub(super) enum CommandInstruction {
     Note(NoteInstruction),
     /// Imports the files a folder vault's other editors added or changed.
     FolderSync(Box<mneme_desktop::notes::folder::Scan>),
-    /// Imports local image bytes for insertion into the open note draft.
+    /// Imports images, in order, for insertion into the open note draft.
     ImageImport {
-        path: std::path::PathBuf,
-        caption: String,
+        images: Vec<ImageSource>,
         scope: mneme_core::ScopeId,
         base: mneme_core::WorkspaceRevisionId,
         key: String,
     },
+}
+
+/// One image an import command reads, with its caption.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ImageSource {
+    pub(super) origin: ImageOrigin,
+    pub(super) caption: String,
+}
+
+/// Where an imported image's bytes come from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ImageOrigin {
+    /// A local file, read with the import's bounds.
+    File(std::path::PathBuf),
+    /// Encoded bytes, such as an image pasted from the clipboard.
+    Bytes(Vec<u8>),
 }
 
 impl CommandInstruction {
@@ -66,6 +81,16 @@ enum Panel {
     Image,
 }
 
+/// Report an image outcome beside the attach form while it is open, and in
+/// the header otherwise, so a dropped or pasted image does not open the form.
+pub(super) fn report_image(state: &mut State, message: String) {
+    if state.navigation.is_attach_form_shown {
+        state.attachments.message = message;
+    } else {
+        state.message = message;
+    }
+}
+
 /// Write one outcome message to the panel that reports it.
 fn report(state: &mut State, panel: Panel, message: String) {
     match panel {
@@ -73,7 +98,7 @@ fn report(state: &mut State, panel: Panel, message: String) {
         Panel::Settings => state.settings_message = message,
         Panel::Table => state.table_message = message,
         Panel::Proposal => state.proposal_message = message,
-        Panel::Image => state.attachments.message = message,
+        Panel::Image => report_image(state, message),
     }
 }
 
@@ -177,6 +202,8 @@ pub(super) enum NoteInstruction {
         name: String,
         value: String,
     },
+    /// Bring a note file from outside the vault in as a new note.
+    ImportFile(std::path::PathBuf),
     /// Keep one version of a note, or both, after a file-sync conflict.
     Settle {
         conflict: mneme_notes::vault::sync::Conflict,
@@ -196,6 +223,7 @@ impl NoteInstruction {
             NoteInstruction::Restore => "restoring the note",
             NoteInstruction::Delete => "deleting the note",
             NoteInstruction::SetProperty { .. } => "moving the card",
+            NoteInstruction::ImportFile(_) => "importing the note file",
             NoteInstruction::Settle { .. } => "settling the conflict",
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
         }
@@ -209,6 +237,7 @@ impl NoteInstruction {
             NoteInstruction::Create { .. }
             | NoteInstruction::Delete
             | NoteInstruction::SetProperty { .. }
+            | NoteInstruction::ImportFile(_)
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace => Panel::Header,
             NoteInstruction::Rename { .. }
@@ -250,8 +279,12 @@ pub(super) enum CommandOutcome {
         document: mneme_core::RecordId,
         announcement: NoteAnnouncement,
     },
-    /// The image source committed; the note remains a local unsaved draft.
-    ImageImported(mneme_doc::images::Imported),
+    /// The images committed, in order, up to the first that failed; the note
+    /// remains a local unsaved draft.
+    ImagesImported {
+        imported: Vec<mneme_doc::images::Imported>,
+        failure: Option<String>,
+    },
     /// A folder vault was compared with its files and brought up to date.
     FolderSynced(Box<mneme_desktop::notes::folder::Report>),
     /// The note was forgotten for good.
@@ -628,6 +661,25 @@ fn run_document_command(
     }
 }
 
+/// Import a note file from outside the vault as a new note and announce it.
+fn import_file_command(
+    vault: &mneme_desktop::notes::Vault,
+    path: &std::path::Path,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .import_note(path)
+        .map(|document| CommandOutcome::Opened {
+            document,
+            announcement: NoteAnnouncement {
+                message: Some(format!("imported {} as a new note", path.display())),
+                settings: None,
+                suffix: None,
+                is_focus_requested: true,
+            },
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
 /// Create one note and announce it.
 fn create_command(
     vault: &mneme_desktop::notes::Vault,
@@ -726,6 +778,7 @@ fn run_note_command(
                 })
             })
             .map_err(|error| failure(error.to_string(), false)),
+        NoteInstruction::ImportFile(path) => import_file_command(vault, &path),
         NoteInstruction::Settle {
             conflict,
             resolution,
@@ -750,31 +803,59 @@ fn run_note_command(
     }
 }
 
-/// Import one explicitly selected local image file.
-fn import_image_command(
+/// Import images in order, each committed on the revision the previous one
+/// left, stopping at the first that fails.
+fn import_images_command(
     vault: &mneme_desktop::notes::Vault,
-    path: std::path::PathBuf,
+    images: Vec<ImageSource>,
     scope: mneme_core::ScopeId,
     base: mneme_core::WorkspaceRevisionId,
     key: String,
 ) -> Result<CommandOutcome, CommandFailure> {
-    let bytes =
-        mneme_doc::images::read_file(&path).map_err(|error| failure(error.to_string(), false))?;
     let mut workspace = vault
         .open_workspace_handle()
         .map_err(|error| failure(error.to_string(), false))?;
-    mneme_doc::images::import(
-        &mut workspace,
-        mneme_doc::images::ImportRequest {
-            actor: DESKTOP_ACTOR.to_owned(),
-            scope,
-            base,
-            key,
-        },
-        &bytes,
-    )
-    .map(CommandOutcome::ImageImported)
-    .map_err(|error| failure(error.to_string(), false))
+    let mut imported = Vec::with_capacity(images.len());
+    let mut revision = base;
+    for (index, image) in images.into_iter().enumerate() {
+        let bytes = match image.origin {
+            ImageOrigin::File(path) => mneme_doc::images::read_file(&path)
+                .map_err(|error| format!("{}: {error}", path.display())),
+            ImageOrigin::Bytes(bytes) => Ok(bytes),
+        };
+        let result = bytes.and_then(|bytes| {
+            mneme_doc::images::import(
+                &mut workspace,
+                mneme_doc::images::ImportRequest {
+                    actor: DESKTOP_ACTOR.to_owned(),
+                    scope: scope.clone(),
+                    base: revision,
+                    key: format!("{key}-{index}"),
+                },
+                &bytes,
+            )
+            .map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(image) => {
+                revision = image.workspace_revision;
+                imported.push(image);
+            }
+            Err(reason) => {
+                if imported.is_empty() {
+                    return Err(failure(reason, false));
+                }
+                return Ok(CommandOutcome::ImagesImported {
+                    imported,
+                    failure: Some(reason),
+                });
+            }
+        }
+    }
+    Ok(CommandOutcome::ImagesImported {
+        imported,
+        failure: None,
+    })
 }
 
 /// Run one command. This opens workspace handles and commits, so it never runs
@@ -798,12 +879,11 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
             .map(|report| CommandOutcome::FolderSynced(Box::new(report)))
             .map_err(|error| failure(error.to_string(), false)),
         CommandInstruction::ImageImport {
-            path,
+            images,
             scope,
             base,
             key,
-            ..
-        } => import_image_command(&request.vault, path, scope, base, key),
+        } => import_images_command(&request.vault, images, scope, base, key),
     };
     CommandResult {
         generation,
@@ -844,7 +924,7 @@ pub(super) fn begin_command(
     if needs_document && document.is_none() {
         let message = "no note is open".to_owned();
         if matches!(instruction, CommandInstruction::ImageImport { .. }) {
-            state.attachments.message = message;
+            report_image(state, message);
         } else {
             state.message = message;
         }
@@ -1020,82 +1100,111 @@ fn clear_created_title(state: &mut State, finished: Option<&CommandInstruction>)
     }
 }
 
-/// Append one block to the current editor text, rather than the stale command
-/// snapshot, so typing during an image read is preserved.
-fn append_image_macro(source: &str, macro_line: &str) -> String {
-    let mut appended = String::with_capacity(source.len().saturating_add(macro_line.len() + 2));
-    appended.push_str(source);
-    if !source.is_empty() && !source.ends_with("\n\n") {
-        if source.ends_with('\n') {
-            appended.push('\n');
-        } else {
-            appended.push_str("\n\n");
-        }
+/// The line imported images go after: the caret's line, or the note's last
+/// line when the rendered view has no part open.
+fn image_line(state: &State) -> usize {
+    let is_reading =
+        state.editing.writing == editing::Writing::Rendered && state.editing.active_part.is_none();
+    if is_reading {
+        state.editor.line_count().saturating_sub(1)
+    } else {
+        state.editor.cursor().position.line
     }
-    appended.push_str(macro_line);
-    appended.push('\n');
-    appended
 }
 
-/// Apply a committed image import without saving the note source.
+/// The image macro line of each committed image in `format`, with its caption.
+fn image_lines(
+    format: mneme_notes::Format,
+    imported: &[mneme_doc::images::Imported],
+    images: &[ImageSource],
+) -> Result<Vec<String>, String> {
+    imported
+        .iter()
+        .zip(images)
+        .map(|(image, source)| {
+            let caption = mneme_doc::images::encode_caption(&source.caption).map_err(|error| {
+                format!(
+                    "image imported at revision {}; note not saved and no macro inserted: {error}",
+                    image.workspace_revision
+                )
+            })?;
+            let target = mneme_doc::images::target(image.pin);
+            Ok(match format {
+                mneme_notes::Format::AsciiDoc => format!("image::{target}[{caption}]"),
+                mneme_notes::Format::Markdown => format!("![{caption}]({target})"),
+            })
+        })
+        .collect()
+}
+
+/// Add committed images to the open note as one undoable edit of the current
+/// editor text, rather than the stale command snapshot, so typing during the
+/// import is kept: a part of their own after the part that holds the caret.
+/// The note stays an unsaved draft rebased on the images' revision.
 fn apply_image_import(
     state: &mut State,
-    imported: mneme_doc::images::Imported,
+    imported: &[mneme_doc::images::Imported],
+    failure: Option<String>,
     finished: Option<&CommandInstruction>,
 ) -> iced::Task<Message> {
-    let Some(CommandInstruction::ImageImport { caption, .. }) = finished else {
-        state.attachments.message = "image imported; the note remains unsaved".to_owned();
+    let Some(CommandInstruction::ImageImport { images, .. }) = finished else {
+        report_image(state, "image imported; the note remains unsaved".to_owned());
         return iced::Task::none();
     };
-    let caption = match mneme_doc::images::encode_caption(caption) {
-        Ok(caption) => caption,
-        Err(error) => {
-            state.attachments.message = format!(
-                "image imported at revision {}; note not saved and no macro inserted: {error}",
-                imported.workspace_revision
-            );
+    let format = open_note_format(state);
+    let lines = match image_lines(format, imported, images) {
+        Ok(lines) => lines,
+        Err(message) => {
+            report_image(state, message);
             return iced::Task::none();
         }
     };
-    let target = mneme_doc::images::target(imported.pin);
-    let macro_line = match open_note_format(state) {
-        mneme_notes::Format::AsciiDoc => format!("image::{target}[{caption}]"),
-        mneme_notes::Format::Markdown => format!("![{caption}]({target})"),
+    let Some(last) = imported.last() else {
+        report_image(state, "no image was imported".to_owned());
+        return iced::Task::none();
     };
-    let current = state.editor.text();
-    let source = append_image_macro(current.as_str(), &macro_line);
-    state.editor = iced::widget::text_editor::Content::with_text(&source);
-    state.edit_sequence = state.edit_sequence.saturating_add(1);
-    let saved_as_draft = state
-        .controller
-        .as_mut()
-        .map(|controller| controller.set_draft(source.as_str()));
-    state.refresh_preview();
-    let image_reads = reads::begin_images(state);
-    match saved_as_draft {
-        Some(Ok(())) => {
-            state.attachments.message = format!(
-                "image imported at revision {}; macro added to the unsaved note draft",
-                imported.workspace_revision
-            );
-            let rebase = begin_command(
-                state,
-                CommandInstruction::Document(DocumentInstruction::RebaseAfterImageImport),
-            );
-            iced::Task::batch([image_reads, rebase])
-        }
-        Some(Err(error)) => {
-            state.attachments.message = format!(
-                "image imported; macro is in the editor but its draft could not be persisted: {error}. The note was not saved"
-            );
-            image_reads
-        }
-        None => {
-            state.attachments.message =
-                "image imported, but no note is open; the note was not changed".to_owned();
-            image_reads
-        }
+    if state.controller.is_none() {
+        report_image(
+            state,
+            "image imported, but no note is open; the note was not changed".to_owned(),
+        );
+        return iced::Task::none();
     }
+    let current = state.editor.text();
+    let (source, line) = mneme_notes::editing::outline::insert_part(
+        &current,
+        format,
+        image_line(state),
+        &lines.join("\n\n"),
+    );
+    editing::leave_part(state);
+    let persisted = editing::replace_source(
+        state,
+        &source,
+        mneme_notes::editing::Caret { line, column: 0 },
+    );
+    let attached = match imported.len() {
+        1 => "image".to_owned(),
+        count => format!("{count} images"),
+    };
+    report_image(
+        state,
+        match failure {
+            None => format!(
+                "{attached} imported at revision {}; added to the unsaved note draft",
+                last.workspace_revision
+            ),
+            Some(reason) => format!(
+                "{attached} imported at revision {} and added to the unsaved note draft; the next one failed: {reason}",
+                last.workspace_revision
+            ),
+        },
+    );
+    let rebase = begin_command(
+        state,
+        CommandInstruction::Document(DocumentInstruction::RebaseAfterImageImport),
+    );
+    iced::Task::batch([persisted, rebase])
 }
 
 /// Apply the state a failed document command left behind.
@@ -1168,9 +1277,12 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
             "{} finished after a newer command; its result was discarded",
             result.label
         );
-        return iced::Task::none();
+        return super::start_queued_images(state);
     }
-    apply_command_result(state, result, finished)
+    let applied = apply_command_result(state, result, finished);
+    // Images dropped or pasted while this command ran wait until no command
+    // runs, which may be after the command this result started.
+    iced::Task::batch([applied, super::start_queued_images(state)])
 }
 
 /// Report a change to the folder's files. A settled conflict leaves the
@@ -1294,12 +1406,12 @@ fn apply_command_result(
             let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
             iced::Task::batch([load, notes])
         }
-        Ok(CommandOutcome::ImageImported(imported)) => {
+        Ok(CommandOutcome::ImagesImported { imported, failure }) => {
             if has_moved_note {
                 report_other_note(state, label, subject, None);
                 return iced::Task::none();
             }
-            apply_image_import(state, imported, finished.as_ref())
+            apply_image_import(state, &imported, failure, finished.as_ref())
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),

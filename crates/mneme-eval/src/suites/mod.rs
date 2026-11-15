@@ -3,6 +3,7 @@
 // intentional suite module layout
 
 pub mod api;
+pub mod attaching;
 pub mod authimport;
 pub mod auxiliary;
 pub mod baselines;
@@ -116,6 +117,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/sync", syncing::conflicts),
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
+    ("ui/attach", attaching::files),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

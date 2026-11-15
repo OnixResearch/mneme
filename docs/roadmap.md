@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty-seven changes (thirty-six product
+The admitted plan is complete: all forty-eight changes (thirty-seven product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -66,6 +66,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-vault-sync](../openspec/changes/archive/2026-11-14-add-vault-sync/proposal.md) | `vault-sync` | `add-folder-vaults`, `add-notes-first-surface` | 13 |
 | [add-desktop-reach](../openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | `desktop-reach` | `add-desktop-visual-system`, `add-desktop-launcher` | 13 |
 | [add-rendered-editing](../openspec/changes/archive/2026-11-14-add-rendered-editing/proposal.md) | `rendered-editing` | `add-editor-essentials`, `add-markdown-notes` | 14 |
+| [add-paste-and-drop](../openspec/changes/archive/2026-11-14-add-paste-and-drop/proposal.md) | `paste-and-drop` | `add-image-attachments`, `add-rendered-editing` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -250,6 +251,10 @@ The 2026-11-15 gap review filed issues
 `add-rendered-editing` (#22) reads and writes a note in one rendered view: a
 clicked part opens as source in place, edits go through the typing path, and
 Ctrl+E switches to the whole source.
+
+`add-paste-and-drop` (#23) attaches images pasted from the clipboard or
+dropped on the window after the part holding the caret, as one undoable edit,
+and opens or imports dropped note files.
 
 ## Deferred decisions
 

@@ -10,6 +10,7 @@ name = "mneme-desktop"
 path = "src/main.rs"
 
 [dependencies]
+arboard.workspace = true
 mneme-core.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
@@ -18,6 +19,7 @@ mneme-recall.workspace = true
 mneme-retention.workspace = true
 mneme-store.workspace = true
 num-bigint.workspace = true
+image.workspace = true
 iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "canvas", "fira-sans", "image-without-codecs", "tiny-skia", "thread-pool", "tokio", "wayland", "x11"] }
 # Local builds resolve `iced-widgets` and `ratcore` through the gitignored
 # `vendor/rats` symlink, while the flake builds the same sources from

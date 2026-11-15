@@ -48,4 +48,5 @@ export const expectedCapabilities = {
   'add-vault-sync': 'vault-sync',
   'add-desktop-reach': 'desktop-reach',
   'add-rendered-editing': 'rendered-editing',
+  'add-paste-and-drop': 'paste-and-drop',
 };

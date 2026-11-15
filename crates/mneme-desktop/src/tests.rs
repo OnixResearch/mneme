@@ -526,8 +526,10 @@ fn image_import_appends_to_edits_made_in_flight_without_saving_the_note() {
         .source
         .clone();
     let instruction = commands::CommandInstruction::ImageImport {
-        path: std::path::PathBuf::from("unused.png"),
-        caption: "captured ] caption".to_owned(),
+        images: vec![commands::ImageSource {
+            origin: commands::ImageOrigin::File(std::path::PathBuf::from("unused.png")),
+            caption: "captured ] caption".to_owned(),
+        }],
         scope,
         base,
         key: "image-import-test".to_owned(),
@@ -563,7 +565,10 @@ fn image_import_appends_to_edits_made_in_flight_without_saving_the_note() {
         generation: 4,
         subject: Some(document),
         label: "importing the image",
-        outcome: Ok(commands::CommandOutcome::ImageImported(imported)),
+        outcome: Ok(commands::CommandOutcome::ImagesImported {
+            imported: vec![imported],
+            failure: None,
+        }),
     };
     let _ = commands::apply_command(&mut state, result);
     let current = state.editor.text();
@@ -4621,4 +4626,91 @@ fn writing_below_the_last_part_starts_a_new_part() {
         Some(18..19)
     );
     assert_eq!(open_lines(&state), Some(18..19));
+}
+
+/// A one-pixel PNG file in `folder`.
+fn png_file(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = folder.join(name);
+    let bytes = mneme_desktop::notes::transfer::png(1, 1, &[200, 30, 30, 255]).expect("png");
+    std::fs::write(&path, bytes).expect("png file");
+    path
+}
+
+#[test]
+fn dropped_images_attach_in_order_after_the_open_part_as_one_edit() {
+    let (temp, mut state) = parts_state();
+    let first = png_file(temp.path(), "Beds.png");
+    let second = png_file(temp.path(), "Fence.PNG");
+    edit_part(&mut state, 2);
+    // Files dropped while a command runs wait for it.
+    state.work.command.instruction = Some(commands::CommandInstruction::Document(
+        commands::DocumentInstruction::SaveDraft,
+    ));
+    let _ = update(&mut state, Message::FileDropped(first));
+    let _ = update(&mut state, Message::FileDropped(second));
+    assert_eq!(state.attachments.queue.len(), 2);
+    assert_eq!(state.editor.text(), PARTS_SOURCE, "nothing is attached yet");
+    state.work.command.instruction = None;
+    let _ = start_queued_images(&mut state);
+    assert!(state.attachments.queue.is_empty());
+    let source = state.editor.text();
+    let beds = source.find("![Beds](mneme-image:").expect("first image");
+    let fence = source.find("![Fence](mneme-image:").expect("second image");
+    let paragraph = source.find("First paragraph.").expect("paragraph");
+    let code = source.find("```").expect("code");
+    assert!(
+        paragraph < beds,
+        "the images follow the open paragraph: {source:?}"
+    );
+    assert!(beds < fence, "the images keep their order: {source:?}");
+    assert!(
+        fence < code,
+        "the images come before the next part: {source:?}"
+    );
+    assert_eq!(state.editing.active_part, None, "the images show rendered");
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
+    assert_eq!(state.editor.text(), PARTS_SOURCE, "one undo removes both");
+}
+
+#[test]
+fn a_dropped_note_file_from_elsewhere_becomes_a_new_note() {
+    let (temp, mut state) = parts_state();
+    let outside = tempfile::tempdir().expect("outside");
+    let path = outside.path().join("Ideas.md");
+    std::fs::write(&path, "# Ideas\n\nGrow squash.\n").expect("note file");
+    let _ = update(&mut state, Message::FileDropped(path.clone()));
+    let document = state.controller.as_ref().expect("opened").state();
+    assert_eq!(document.title, "Ideas");
+    assert_eq!(document.source, "# Ideas\n\nGrow squash.\n");
+    assert!(temp.path().exists());
+    let _ = update(
+        &mut state,
+        Message::FileDropped(outside.path().join("report.pdf")),
+    );
+    assert!(
+        state.message.contains("is not a PNG or JPEG image"),
+        "{}",
+        state.message
+    );
+}
+
+#[test]
+fn a_pasted_image_attaches_and_pasted_text_goes_into_the_open_part() {
+    let (_temp, mut state) = parts_state();
+    let png = mneme_desktop::notes::transfer::png(1, 1, &[0, 0, 0, 255]).expect("png");
+    let _ = editing::paste_held(
+        &mut state,
+        Ok(Some(mneme_desktop::notes::transfer::Held::Image(png))),
+    );
+    assert!(
+        state.editor.text().contains("![Pasted image](mneme-image:"),
+        "{:?}",
+        state.editor.text()
+    );
+    edit_part(&mut state, 2);
+    let _ = update(
+        &mut state,
+        Message::Editor(editing::EditorMessage::PasteText(Some(" More.".to_owned()))),
+    );
+    assert_eq!(state.editing.part_editor.text(), "First paragraph. More.");
 }

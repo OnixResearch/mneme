@@ -124,6 +124,52 @@ fn is_blank(line: &str) -> bool {
     line.trim().is_empty()
 }
 
+/// `source` with `text` added as a part of its own right after the part that
+/// holds line `line` (after `line` itself when it is blank or past the last
+/// part), with blank lines around it where needed; and the zero-based line
+/// `text` starts on. Every other byte of `source` is kept.
+#[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
+pub fn insert_part(
+    source: &str,
+    format: crate::Format,
+    line: usize,
+    text: &str,
+) -> (String, usize) {
+    let after = parts(source, format)
+        .into_iter()
+        .find(|part| part.contains(&line))
+        .map_or(line.saturating_add(1), |part| part.end);
+    // The byte offset where line `after` starts, or the end of the source.
+    let at = source
+        .match_indices('\n')
+        .nth(after.saturating_sub(1))
+        .map_or(source.len(), |(index, _)| index + 1)
+        .min(source.len());
+    let (before, rest) = source.split_at(at);
+    let is_after_content = before
+        .trim_end_matches('\n')
+        .rsplit('\n')
+        .next()
+        .is_some_and(|last| !is_blank(last));
+    let is_before_content = rest.split('\n').next().is_some_and(|next| !is_blank(next));
+    let mut inserted = String::with_capacity(source.len() + text.len() + 4);
+    inserted.push_str(before);
+    if !before.is_empty() && !before.ends_with('\n') {
+        inserted.push('\n');
+    }
+    if is_after_content && !before.ends_with("\n\n") {
+        inserted.push('\n');
+    }
+    let start = inserted.matches('\n').count();
+    inserted.push_str(text);
+    inserted.push('\n');
+    if is_before_content {
+        inserted.push('\n');
+    }
+    inserted.push_str(rest);
+    (inserted, start)
+}
+
 /// The first index at or after `from` whose line satisfies `is_close`, plus
 /// one, or the line count when none does.
 fn closing(lines: &[&str], from: usize, is_close: impl Fn(&str) -> bool) -> usize {
@@ -417,6 +463,30 @@ mod tests {
                 ".Example|====|inside||still|====",
                 "Last",
             ]
+        );
+    }
+
+    #[test]
+    fn a_part_is_inserted_after_the_part_holding_the_line() {
+        let insert =
+            |source: &str, line: usize| insert_part(source, crate::Format::Markdown, line, "NEW");
+        assert_eq!(
+            insert("# T\n\nOne\ntwo\n\nLast.\n", 3),
+            ("# T\n\nOne\ntwo\n\nNEW\n\nLast.\n".to_owned(), 5),
+            "after the whole paragraph, not inside it"
+        );
+        assert_eq!(
+            insert("A\n\nB\n", 1),
+            ("A\n\nNEW\n\nB\n".to_owned(), 2),
+            "a blank line between parts"
+        );
+        assert_eq!(insert("Para.", 0), ("Para.\n\nNEW\n".to_owned(), 2));
+        assert_eq!(insert("A\n", 7), ("A\n\nNEW\n".to_owned(), 2));
+        assert_eq!(insert("", 0), ("NEW\n".to_owned(), 0));
+        assert_eq!(
+            insert("```\na\n\nb\n```\nafter\n", 1),
+            ("```\na\n\nb\n```\n\nNEW\n\nafter\n".to_owned(), 6),
+            "never inside fenced code"
         );
     }
 }

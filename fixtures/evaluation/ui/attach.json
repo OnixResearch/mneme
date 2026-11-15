@@ -1,0 +1,119 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/attach",
+  "cases": [
+    {
+      "id": "files-are-sorted-by-kind",
+      "expect": "files-are-sorted-by-kind",
+      "value": {
+        "files": [
+          [
+            "/home/ann/Pictures/Beds.PNG",
+            "image"
+          ],
+          [
+            "seedlings.jpeg",
+            "image"
+          ],
+          [
+            "photo.JPG",
+            "image"
+          ],
+          [
+            "notes/Plan.md",
+            "note"
+          ],
+          [
+            "Beds.adoc",
+            "note"
+          ],
+          [
+            "Old.markdown",
+            "note"
+          ],
+          [
+            "report.pdf",
+            "other"
+          ],
+          [
+            "png",
+            "other"
+          ],
+          [
+            "notes/.md",
+            "other"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "clipboard-pixels-encode-as-png-within-the-bound",
+      "expect": "clipboard-pixels-encode-as-png-within-the-bound",
+      "value": {
+        "width": 3,
+        "height": 2,
+        "pixel": [
+          40,
+          160,
+          90,
+          255
+        ],
+        "refused": [
+          [
+            4097,
+            4097
+          ],
+          [
+            100000,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "id": "images-go-after-the-part-holding-the-caret",
+      "expect": "images-go-after-the-part-holding-the-caret",
+      "value": {
+        "format": "markdown",
+        "text": "![Beds](mneme-image:x)",
+        "insertions": [
+          {
+            "source": "# Plan\n\nOne\ntwo\n\nLast.\n",
+            "line": 2,
+            "expected": "# Plan\n\nOne\ntwo\n\n![Beds](mneme-image:x)\n\nLast.\n",
+            "start": 5
+          },
+          {
+            "source": "# Plan\n\n```\na\n\nb\n```\nAfter\n",
+            "line": 3,
+            "expected": "# Plan\n\n```\na\n\nb\n```\n\n![Beds](mneme-image:x)\n\nAfter\n",
+            "start": 8
+          },
+          {
+            "source": "Only line",
+            "line": 0,
+            "expected": "Only line\n\n![Beds](mneme-image:x)\n",
+            "start": 2
+          },
+          {
+            "source": "",
+            "line": 0,
+            "expected": "![Beds](mneme-image:x)\n",
+            "start": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "a-note-file-from-elsewhere-becomes-a-note",
+      "expect": "a-note-file-from-elsewhere-becomes-a-note",
+      "value": {
+        "name": "Ideas.md",
+        "source": "# Ideas\n\nGrow squash on the fence.\n",
+        "title": "Ideas",
+        "refused": "Broken.md"
+      }
+    }
+  ]
+}

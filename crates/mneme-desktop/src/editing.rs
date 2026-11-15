@@ -51,6 +51,11 @@ pub(super) enum EditorMessage {
     EditEnd,
     /// One action of the open part's editor.
     PartAction(iced::widget::text_editor::Action),
+    /// Paste into the editor: an image or copied files when the clipboard
+    /// holds them, otherwise its text.
+    Paste,
+    /// The clipboard's text, read through the window.
+    PasteText(Option<String>),
 }
 
 /// How the open note is shown and edited.
@@ -161,6 +166,11 @@ pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Me
         EditorMessage::EditPart(index) => edit_part(state, index),
         EditorMessage::EditEnd => edit_end(state),
         EditorMessage::PartAction(action) => part_action(state, action),
+        EditorMessage::Paste => {
+            let held = mneme_desktop::notes::transfer::read_clipboard();
+            paste_held(state, held)
+        }
+        EditorMessage::PasteText(text) => paste_text(state, text),
         _ => update_completion(state, message),
     }
 }
@@ -947,7 +957,57 @@ pub(super) fn key_binding(
                 message,
             )));
         }
-        iced::widget::text_editor::Binding::from_key_press(press)
+        match iced::widget::text_editor::Binding::from_key_press(press) {
+            // Pasting looks for an image or copied files first.
+            Some(iced::widget::text_editor::Binding::Paste) => Some(
+                iced::widget::text_editor::Binding::Custom(Message::Editor(EditorMessage::Paste)),
+            ),
+            binding => binding,
+        }
+    }
+}
+
+/// Paste what the clipboard holds: an image is attached to the note, copied
+/// files are taken in as if dropped, and anything else, or a clipboard the
+/// system cannot read, is pasted as the window's clipboard text.
+pub(super) fn paste_held(
+    state: &mut State,
+    held: Result<Option<mneme_desktop::notes::transfer::Held>, String>,
+) -> iced::Task<Message> {
+    match held {
+        Ok(Some(mneme_desktop::notes::transfer::Held::Image(png))) => {
+            state.attachments.queue.push(commands::ImageSource {
+                origin: commands::ImageOrigin::Bytes(png),
+                caption: "Pasted image".to_owned(),
+            });
+            super::start_queued_images(state)
+        }
+        Ok(Some(mneme_desktop::notes::transfer::Held::Files(paths))) => {
+            let tasks: Vec<iced::Task<Message>> = paths
+                .into_iter()
+                .map(|path| super::handle_drop(state, path))
+                .collect();
+            iced::Task::batch(tasks)
+        }
+        Ok(None) | Err(_) => {
+            iced::clipboard::read().map(|text| Message::Editor(EditorMessage::PasteText(text)))
+        }
+    }
+}
+
+/// Paste text into the editor on screen: the open part in the rendered
+/// view, the source editor otherwise.
+fn paste_text(state: &mut State, text: Option<String>) -> iced::Task<Message> {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return iced::Task::none();
+    };
+    let paste = iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+        std::sync::Arc::new(text),
+    ));
+    match (state.editing.writing, state.editing.active_part.is_some()) {
+        (Writing::Rendered, true) => part_action(state, paste),
+        (Writing::Rendered, false) => iced::Task::none(),
+        (Writing::Source, _) => super::handle_edit(state, paste),
     }
 }
 

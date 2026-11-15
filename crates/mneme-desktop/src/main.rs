@@ -273,7 +273,7 @@ fn accept_value(flag: &str, value: String) -> Result<String, String> {
     Ok(value)
 }
 
-/// The periodic revalidation poll and the window's size.
+/// The periodic revalidation poll, the window's size and dropped files.
 ///
 /// Key chords do not come through a subscription: a keyboard subscription only
 /// sees presses no widget captured, and the text widgets capture every press
@@ -286,13 +286,20 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
         .as_ref()
         .is_some_and(|controller| controller.state().draft.is_some());
     let resized = iced::window::resize_events().map(|(_, size)| Message::WindowResized(size));
+    let dropped = iced::event::listen_with(|event, _status, _window| {
+        if let iced::Event::Window(iced::window::Event::FileDropped(path)) = event {
+            Some(Message::FileDropped(path))
+        } else {
+            None
+        }
+    });
     if !has_draft {
-        return iced::Subscription::batch([revalidate, resized]);
+        return iced::Subscription::batch([revalidate, resized, dropped]);
     }
     // Autosave asks on a short timer only while there is a draft to save.
     let autosave = iced::time::every(editing::AUTOSAVE_TICK)
         .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick));
-    iced::Subscription::batch([revalidate, resized, autosave])
+    iced::Subscription::batch([revalidate, resized, dropped, autosave])
 }
 
 #[derive(Clone, Debug)]
@@ -379,6 +386,9 @@ struct Attachments {
     path: String,
     caption: String,
     message: String,
+    /// Images dropped or pasted while a command ran, imported together when
+    /// it finishes.
+    queue: Vec<commands::ImageSource>,
 }
 
 #[derive(Default)]
@@ -806,6 +816,8 @@ enum Message {
     Zoom(ZoomChange),
     /// The window's logical size at the current zoom changed.
     WindowResized(iced::Size),
+    /// A file was dropped on the window.
+    FileDropped(std::path::PathBuf),
     Save,
     Refresh,
     Revalidate,
@@ -2317,6 +2329,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
             change_zoom(state, change);
             iced::Task::none()
         }
+        Message::FileDropped(path) => handle_drop(state, path),
         Message::WindowResized(size) => {
             let factor = state.zoom.factor();
             state.unzoomed_window =
@@ -2955,6 +2968,7 @@ fn handle_attach_image(state: &mut State) -> iced::Task<Message> {
         state.attachments.message = "enter a local image path".to_owned();
         return iced::Task::none();
     }
+    let path = std::path::PathBuf::from(path);
     let caption = state.attachments.caption.clone();
     if caption
         .chars()
@@ -2986,8 +3000,126 @@ fn handle_attach_image(state: &mut State) -> iced::Task<Message> {
     commands::begin_command(
         state,
         commands::CommandInstruction::ImageImport {
-            path: std::path::PathBuf::from(path),
-            caption,
+            images: vec![commands::ImageSource {
+                origin: commands::ImageOrigin::File(path),
+                caption,
+            }],
+            scope,
+            base,
+            key,
+        },
+    )
+}
+
+/// The caption a dropped image takes: its file name without the extension,
+/// cut to the caption bound.
+fn dropped_caption(path: &std::path::Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().replace(['\n', '\r'], " "))
+        .unwrap_or_default()
+        .chars()
+        .take(mneme_doc::images::MAX_CAPTION_CHARS)
+        .collect()
+}
+
+/// Take in a file dropped on the window: an image is attached to the open
+/// note, a note file in this vault's folder opens and one from elsewhere is
+/// imported as a new note; anything else is refused with a reason.
+fn handle_drop(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
+    match mneme_desktop::notes::transfer::classify(&path) {
+        mneme_desktop::notes::transfer::Dropped::Image => {
+            let caption = dropped_caption(&path);
+            state.attachments.queue.push(commands::ImageSource {
+                origin: commands::ImageOrigin::File(path),
+                caption,
+            });
+            start_queued_images(state)
+        }
+        mneme_desktop::notes::transfer::Dropped::Note => open_dropped_note(state, path),
+        mneme_desktop::notes::transfer::Dropped::Other => {
+            state.message = format!(
+                "{} is not a PNG or JPEG image or a Markdown or AsciiDoc note",
+                path.display()
+            );
+            iced::Task::none()
+        }
+    }
+}
+
+/// Open a dropped note file that this folder vault already holds, or import
+/// it as a new note.
+fn open_dropped_note(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
+    let folder = state
+        .vault
+        .as_ref()
+        .and_then(mneme_desktop::notes::Vault::folder);
+    let held = folder
+        .zip(std::fs::canonicalize(&path).ok())
+        .and_then(|(folder, file)| {
+            file.strip_prefix(&folder)
+                .ok()
+                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+        });
+    if let Some(relative) = held {
+        let document = state
+            .index
+            .as_ref()
+            .and_then(|index| index.at_path(&relative))
+            .map(|note| note.document);
+        return match document {
+            Some(document) => open_note(state, document),
+            None => {
+                state.message = format!(
+                    "{relative} is in this vault's folder; the next folder sync imports it"
+                );
+                iced::Task::none()
+            }
+        };
+    }
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::ImportFile(path)),
+    )
+}
+
+/// Import the images waiting in the queue, together, when no command runs and
+/// a note can take them.
+fn start_queued_images(state: &mut State) -> iced::Task<Message> {
+    if state.attachments.queue.is_empty() || state.work.command.instruction.is_some() {
+        return iced::Task::none();
+    }
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+        .filter(|document| document.unavailable.is_none())
+    else {
+        state.attachments.queue.clear();
+        state.message = "open a note to attach images to it".to_owned();
+        return iced::Task::none();
+    };
+    let base = document.revision;
+    let scope = document.scope.clone();
+    let Ok(nonce) = mneme_store::payload::random_bytes() else {
+        state.attachments.queue.clear();
+        state.attachments.message =
+            "a fresh command identity is unavailable; image import was not started".to_owned();
+        return iced::Task::none();
+    };
+    let key = format!(
+        "desktop-image-{}",
+        mneme_core::RecordId::from_bytes(nonce).to_hex()
+    );
+    let images = std::mem::take(&mut state.attachments.queue);
+    let message = match images.len() {
+        1 => "importing the image off the UI thread …".to_owned(),
+        count => format!("importing {count} images off the UI thread …"),
+    };
+    commands::report_image(state, message);
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::ImageImport {
+            images,
             scope,
             base,
             key,

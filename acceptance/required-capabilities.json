@@ -674,6 +674,21 @@
       }
     },
     {
+      "capability": "paste-and-drop",
+      "change": "add-paste-and-drop",
+      "suites": [
+        "ui/attach"
+      ],
+      "cases": {
+        "ui/attach": [
+          "files-are-sorted-by-kind",
+          "clipboard-pixels-encode-as-png-within-the-bound",
+          "images-go-after-the-part-holding-the-caret",
+          "a-note-file-from-elsewhere-becomes-a-note"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

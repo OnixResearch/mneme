@@ -14,6 +14,7 @@
 
 pub mod folder;
 pub mod graph;
+pub mod transfer;
 
 /// Maximum title length accepted by note creation.
 pub const NOTE_TITLE_LIMIT: usize = 200;
@@ -529,6 +530,41 @@ impl Vault {
         );
         request.recovery = self.note_recovery;
         crate::model::WorkspaceController::open_from(request)
+    }
+
+    /// Bring a note file from outside the vault in as a new note: its title is
+    /// the file's name, its format the file's extension and its source the
+    /// file's text, committed as the note's first edit. Returns the new note.
+    pub fn import_note(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let format = mneme_notes::Format::of_path(&path.to_string_lossy());
+        let title = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .ok_or_else(|| {
+                crate::model::UiError::State(format!("{} has no usable name", path.display()))
+            })?;
+        let size = std::fs::metadata(path)
+            .map_err(|error| crate::model::UiError::Io(error.to_string()))?
+            .len();
+        if size > mneme_store::payload::MAX_WORKING_FILE_BYTES {
+            return Err(crate::model::UiError::State(format!(
+                "{} is larger than a note may be",
+                path.display()
+            )));
+        }
+        let text = std::fs::read_to_string(path).map_err(|_| {
+            crate::model::UiError::State(format!("{} is not UTF-8 text", path.display()))
+        })?;
+        let document = self.create_note(title, format)?;
+        let mut controller = self.open_note(document)?;
+        controller.set_draft(text)?;
+        if controller.state().draft.is_some() {
+            controller.save_draft()?;
+        }
+        Ok(document)
     }
 
     /// Create a new note in `format` and return its canonical document

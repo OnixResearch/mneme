@@ -548,6 +548,17 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-rendered-editing"
+    },
+    {
+      "id": "add-paste-and-drop",
+      "capability": "paste-and-drop",
+      "phase": 14,
+      "dependencies": [
+        "add-image-attachments",
+        "add-rendered-editing"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-paste-and-drop"
     }
   ]
 }

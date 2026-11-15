@@ -135,6 +135,12 @@
       "description": "The rendered view: Markdown and AsciiDoc notes split into parts that keep blocks whole, rendering part by part matching the whole note, and checklist boxes naming their own lines."
     },
     {
+      "id": "ui-attach",
+      "suite": "ui/attach",
+      "path": "ui/attach.json",
+      "description": "Pasting and dropping: files sorted by kind, clipboard images encoded within the bound, images placed after the caret's part, and a note file from elsewhere imported as a note."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",
