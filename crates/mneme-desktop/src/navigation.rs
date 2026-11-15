@@ -398,7 +398,7 @@ fn graph_import_commands() -> [Command; 2] {
 /// The commands the palette offers in the window's current state.
 pub(super) fn commands(state: &State) -> Vec<Command> {
     let has_note = state.controller.is_some();
-    let mut commands = Vec::with_capacity(34);
+    let mut commands = Vec::with_capacity(36);
     commands.extend(primary_commands(state));
     commands.push(Command {
         label: "Export folder as a site…",
@@ -413,6 +413,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         message: Message::AssistantOpen,
     });
     commands.extend(graph_import_commands());
+    commands.extend(canvas_commands());
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
@@ -501,6 +502,19 @@ fn primary_commands(state: &State) -> [Command; 14] {
         Command {
             label: "Open graph",
             message: Message::Structured(Structured::OpenGraph),
+        },
+    ]
+}
+
+fn canvas_commands() -> [Command; 2] {
+    [
+        Command {
+            label: "New canvas…",
+            message: Message::Canvas(CanvasAction::New),
+        },
+        Command {
+            label: "Open canvas…",
+            message: Message::Canvas(CanvasAction::Open),
         },
     ]
 }

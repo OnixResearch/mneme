@@ -6,6 +6,11 @@
 use super::*;
 
 pub(super) mod engine;
+mod spatial;
+
+pub(super) fn canvas_pane(state: &State) -> iced::Element<'_, Message> {
+    spatial::pane(state)
+}
 
 pub(super) fn header_bar(
     state: &State,
@@ -686,6 +691,9 @@ pub(super) fn main_pane(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    if state.canvas.mode != CanvasMode::Closed {
+        return canvas_pane(state);
+    }
     if state.navigation.link_graph.is_some() {
         return graph_pane(state);
     }

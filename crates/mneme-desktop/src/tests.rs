@@ -4,13 +4,13 @@
 
 use super::*;
 
-mod assistant;
-mod clip;
+mod canvas;
 mod hover;
 mod keystrokes;
 mod pieces;
 mod pins;
 mod reach;
+mod workers;
 
 #[test]
 fn table_panel_renders_bounded_rows_and_computed_cells() {

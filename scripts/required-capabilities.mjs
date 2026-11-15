@@ -45,6 +45,7 @@ export const expectedCapabilities = {
   'add-note-navigation': 'note-navigation',
   'add-bookmarks': 'bookmarks',
   'add-aliases-and-mentions': 'aliases-and-mentions',
+  'add-canvas': 'canvas',
   'add-notes-first-surface': 'notes-first-surface',
   'add-structured-views': 'structured-views',
   'add-vault-tasks': 'vault-tasks',

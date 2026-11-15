@@ -1,4 +1,5 @@
-//! Note assistant shell dispatch and proposal editing.
+//! Worker-backed features: the note assistant's shell dispatch and proposal
+//! editing, and the web clipper's configuration handling.
 
 use super::*;
 
@@ -85,4 +86,13 @@ fn discarding_a_proposal_does_not_change_the_note() {
     let _ = update(&mut state, Message::AssistantDiscard);
     assert!(state.assistant.output.is_none());
     assert_eq!(state.editor.text(), original);
+}
+
+#[test]
+fn absent_worker_configuration_has_no_side_effects() {
+    let mut state = State::initial();
+    let _task = navigation::update(&mut state, navigation::Action::ClipUrl);
+    assert!(!state.is_clip_form_open);
+    assert!(state.message.contains("not configured"));
+    assert!(state.work.command.instruction.is_none());
 }

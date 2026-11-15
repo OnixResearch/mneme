@@ -1,0 +1,61 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/canvas",
+  "cases": [
+    {
+      "id": "obsidian-round-trip-keeps-unknown-fields",
+      "expect": "obsidian-round-trip-keeps-unknown-fields",
+      "value": {
+        "document": {
+          "nodes": [
+            {"id": "text-1", "type": "text", "x": 20, "y": 40, "width": 320, "height": 180, "text": "# Plan\nStart here", "color": "2", "pluginNode": {"nested": [1, true]}},
+            {"id": "url-1", "type": "link", "x": 400, "y": 40, "width": 260, "height": 100, "url": "https://example.test/", "pluginNode": "kept"},
+            {"id": "future-1", "type": "plugin-card", "x": 700, "y": 40, "width": 200, "height": 100, "futureValue": {"enabled": true}}
+          ],
+          "edges": [
+            {"id": "edge-1", "fromNode": "text-1", "fromSide": "right", "toNode": "url-1", "toSide": "left", "label": "source", "toEnd": "arrow", "futureEdge": 3}
+          ],
+          "pluginRoot": {"schema": 9, "values": ["kept", "on", "save"]}
+        }
+      }
+    },
+    {
+      "id": "mneme-save-is-json-canvas",
+      "expect": "mneme-save-is-json-canvas",
+      "value": {
+        "nodeTypes": ["group", "file", "text"],
+        "nodeCount": 3,
+        "edgeCount": 1
+      }
+    },
+    {
+      "id": "folder-rename-rewrites-file-card",
+      "expect": "folder-rename-rewrites-file-card",
+      "value": {
+        "title": "Renamed",
+        "newPath": "moved/renamed.md",
+        "canvasPath": "rename.canvas"
+      }
+    },
+    {
+      "id": "geometry-hit-test-and-edge-anchors",
+      "expect": "geometry-hit-test-and-edge-anchors",
+      "value": {
+        "document": {
+          "nodes": [
+            {"id": "back", "type": "text", "x": 0, "y": 0, "width": 100, "height": 100, "text": "back"},
+            {"id": "front", "type": "group", "x": 20, "y": 20, "width": 100, "height": 100, "label": "front"},
+            {"id": "hidden", "type": "link", "x": 20, "y": 20, "width": 100, "height": 100, "url": "https://example.test/"}
+          ],
+          "edges": [
+            {"id": "edge-1", "fromNode": "back", "fromSide": "right", "toNode": "front", "toSide": "left"}
+          ]
+        },
+        "point": [50, 50],
+        "hit": "front",
+        "anchors": [[100, 50], [20, 70]]
+      }
+    }
+  ]
+}

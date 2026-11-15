@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 #![allow(unknown_lints)]
 
+pub mod canvas;
 pub mod design;
 pub mod keys;
 pub mod model;
