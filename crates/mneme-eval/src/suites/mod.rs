@@ -27,6 +27,7 @@ pub mod history;
 pub mod images;
 pub mod import;
 pub mod inbox;
+pub mod keys;
 pub mod lensing;
 pub mod markdown;
 pub mod mentions;
@@ -144,6 +145,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/history", history::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),
+    ("ui/keys", keys::run),
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),
     ("ui/themes", theming::files),

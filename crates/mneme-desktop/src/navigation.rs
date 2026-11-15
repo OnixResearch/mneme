@@ -416,6 +416,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     commands.extend(graph_import_commands());
     commands.extend(canvas_commands());
     commands.extend(window_commands(state));
+    commands.extend(preference_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
             label: "Go back",
@@ -433,6 +434,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         commands.extend(note_export_commands());
         commands.extend(view_commands());
     }
+    commands.extend(spelling_commands(state));
     commands.extend(bookmark_commands(state));
     commands
 }
@@ -519,6 +521,66 @@ fn canvas_commands() -> [Command; 2] {
             message: Message::Canvas(CanvasAction::Open),
         },
     ]
+}
+
+fn preference_commands(state: &State) -> Vec<Command> {
+    let mut commands = vec![Command {
+        label: if state.editing.vim.is_enabled() {
+            "Disable Vim keybindings"
+        } else {
+            "Enable Vim keybindings"
+        },
+        message: Message::Editor(editing::EditorMessage::ToggleVim),
+    }];
+    if state.dictionary.is_some() {
+        commands.push(Command {
+            label: if state.spelling.is_enabled {
+                "Turn spellcheck off"
+            } else {
+                "Turn spellcheck on"
+            },
+            message: Message::Editor(editing::EditorMessage::ToggleSpellcheck),
+        });
+    }
+    commands
+}
+
+fn spelling_commands(state: &State) -> Vec<Command> {
+    let Some(target) = editing::spelling_target_at_caret(state) else {
+        return Vec::new();
+    };
+    let Some(dictionary) = state.dictionary.as_ref() else {
+        return Vec::new();
+    };
+    let suggestions = dictionary.suggestions(&target.word, 5);
+    let mut commands = Vec::with_capacity(suggestions.len().saturating_add(1));
+    for replacement in suggestions {
+        commands.push(Command {
+            label: "Correct misspelled word",
+            message: Message::Editor(editing::EditorMessage::ReplaceSpelling {
+                target: target.clone(),
+                replacement,
+            }),
+        });
+    }
+    commands.push(Command {
+        label: "Add misspelled word to dictionary",
+        message: Message::Editor(editing::EditorMessage::AddDictionaryWord(target)),
+    });
+    commands
+}
+
+fn command_label(command: &Command) -> String {
+    match &command.message {
+        Message::Editor(editing::EditorMessage::ReplaceSpelling {
+            target,
+            replacement,
+        }) => format!("Correct {} → {replacement}", target.word),
+        Message::Editor(editing::EditorMessage::AddDictionaryWord(target)) => {
+            format!("Add {} to dictionary", target.word)
+        }
+        _ => command.label.to_owned(),
+    }
 }
 
 fn bookmark_commands(state: &State) -> Vec<Command> {
@@ -894,7 +956,10 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
         PickerKind::Palette => {
             let mut entries: Vec<(String, Message)> = commands(state)
                 .into_iter()
-                .map(|command| (command.label.to_owned(), command.message))
+                .map(|command| {
+                    let label = command_label(&command);
+                    (label, command.message)
+                })
                 .collect();
             entries.extend(pointer_commands(state));
             entries.extend(theme_commands(state));
@@ -1034,7 +1099,7 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         Action::ArmDelete => arm_delete(state),
         Action::CancelDelete => change(state, |navigator| navigator.is_delete_armed = false),
         Action::ShowShortcuts => {
-            state.message = SHORTCUT_LEGEND.to_owned();
+            state.message = super::shortcut_legend(state);
             iced::Task::none()
         }
         Action::ConfirmDelete => delete_open_note(state),

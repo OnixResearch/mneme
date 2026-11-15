@@ -57,6 +57,7 @@ export const expectedCapabilities = {
   'add-web-clipper': 'web-clipper',
   'add-note-assistant': 'note-assistant',
   'add-graph-import': 'graph-import',
+  'add-keys-and-spelling': 'keys-and-spelling',
   'add-hover-preview': 'hover-preview',
   'add-keyboard-access': 'keyboard-access',
   'add-graph-filters': 'graph-filters',

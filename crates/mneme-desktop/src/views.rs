@@ -55,7 +55,7 @@ pub(super) fn header_bar(
     ]
     .spacing(mneme_desktop::design::SPACE_MD)
     .align_y(iced::Alignment::Center);
-    let legend = iced::widget::text(SHORTCUT_HINT)
+    let legend = iced::widget::text(shortcut_hint(state))
         .size(mneme_desktop::design::TEXT_XS)
         .style(mneme_desktop::design::faint_text);
     let theme_button =
@@ -2079,6 +2079,7 @@ fn note_editor_body(
         iced::widget::text(label)
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text),
+        editing::feature_status(state),
         editing::find_bar(state),
         iced::widget::text_editor(&state.editor)
             .id(FOCUS_EDITOR)
@@ -2088,8 +2089,14 @@ fn note_editor_body(
             })
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .on_action(Message::Edit)
-            .key_binding(editing::key_binding(state.editing.completion.is_some()))
-            .highlight_with::<editing::SourceHighlighter>(format, editing::source_format)
+            .key_binding(editing::key_binding(
+                state.editing.completion.is_some(),
+                state.editing.vim,
+            ))
+            .highlight_with::<editing::SourceHighlighter>(
+                editing::source_settings(state, format),
+                editing::source_format,
+            )
             .style(mneme_desktop::design::editor_style)
             .padding(10)
             .height(iced::Length::Fill),
@@ -2105,6 +2112,7 @@ fn note_editor_body(
 fn rendered_body(state: &State) -> iced::Element<'_, Message> {
     iced::widget::column![
         draft_recovery_section(state),
+        editing::feature_status(state),
         editing::find_bar(state),
         // A click that no part takes, below the last one, opens the note's end.
         iced::widget::mouse_area(
@@ -2225,8 +2233,14 @@ fn part_editor(state: &State) -> iced::Element<'_, Message> {
             .id(FOCUS_EDITOR)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
             .on_action(|action| Message::Editor(editing::EditorMessage::PartAction(action)))
-            .key_binding(editing::key_binding(state.editing.completion.is_some()))
-            .highlight_with::<editing::SourceHighlighter>(format, editing::source_format)
+            .key_binding(editing::key_binding(
+                state.editing.completion.is_some(),
+                state.editing.vim,
+            ))
+            .highlight_with::<editing::SourceHighlighter>(
+                editing::source_settings(state, format),
+                editing::source_format,
+            )
             .style(mneme_desktop::design::editor_style)
             .padding(8),
     )

@@ -8,7 +8,7 @@ mod canvas;
 mod hover;
 mod keystrokes;
 mod pieces;
-mod pins;
+mod preferences;
 mod reach;
 mod workers;
 

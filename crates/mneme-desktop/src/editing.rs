@@ -51,6 +51,19 @@ pub(super) enum EditorMessage {
     EditEnd,
     /// One action of the open part's editor.
     PartAction(iced::widget::text_editor::Action),
+    /// A key in the optional Vim command subset.
+    VimKey(mneme_notes::editing::VimKey),
+    /// Turn spellcheck on or off for the current vault.
+    ToggleSpellcheck,
+    /// Turn Vim key handling on or off for this window.
+    ToggleVim,
+    /// Replace one misspelled word selected from the palette.
+    ReplaceSpelling {
+        target: SpellTarget,
+        replacement: String,
+    },
+    /// Add one misspelled word selected from the palette to the vault list.
+    AddDictionaryWord(SpellTarget),
     /// Paste into the editor: an image or copied files when the clipboard
     /// holds them, otherwise its text.
     Paste,
@@ -88,6 +101,20 @@ pub(super) struct EditorState {
     /// Set when the open part is the empty last line right under a part, so
     /// the first edit there starts a part of its own.
     pub(super) is_appending: bool,
+    /// Optional Vim mode and its line register/visual anchor.
+    pub(super) vim: mneme_notes::editing::VimState,
+    pub(super) vim_register: String,
+    pub(super) vim_anchor: Option<usize>,
+    pub(super) is_editor_focused: bool,
+}
+
+/// A misspelled word at the source caret, captured before opening the palette.
+#[derive(Clone, Debug)]
+pub(super) struct SpellTarget {
+    pub(super) line: usize,
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) word: String,
 }
 
 /// The open find bar.
@@ -171,6 +198,14 @@ pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Me
             paste_held(state, held)
         }
         EditorMessage::PasteText(text) => paste_text(state, text),
+        EditorMessage::VimKey(key) => vim_key(state, key),
+        EditorMessage::ToggleSpellcheck => toggle_spellcheck(state),
+        EditorMessage::ToggleVim => toggle_vim(state),
+        EditorMessage::ReplaceSpelling {
+            target,
+            replacement,
+        } => replace_spelling(state, target, &replacement),
+        EditorMessage::AddDictionaryWord(target) => add_dictionary_word(state, target),
         _ => update_completion(state, message),
     }
 }
@@ -199,6 +234,629 @@ fn update_completion(state: &mut State, message: EditorMessage) -> iced::Task<Me
     }
 }
 
+fn vim_key(state: &mut State, key: mneme_notes::editing::VimKey) -> iced::Task<Message> {
+    let (vim, action) = state.editing.vim.process(key);
+    state.editing.vim = vim;
+    apply_vim_action(state, action)
+}
+
+fn apply_vim_action(
+    state: &mut State,
+    action: mneme_notes::editing::VimAction,
+) -> iced::Task<Message> {
+    match action {
+        mneme_notes::editing::VimAction::Ignore | mneme_notes::editing::VimAction::LeaveInsert => {
+            iced::Task::none()
+        }
+        mneme_notes::editing::VimAction::EnterInsert => iced::Task::none(),
+        mneme_notes::editing::VimAction::EnterInsertAfter => insert_after_cursor(state),
+        mneme_notes::editing::VimAction::EnterInsertAtHome => {
+            move_vim_cursor(state, iced::widget::text_editor::Motion::Home)
+        }
+        mneme_notes::editing::VimAction::EnterInsertAtEnd => {
+            move_vim_cursor(state, iced::widget::text_editor::Motion::End)
+        }
+        mneme_notes::editing::VimAction::EnterInsertAbove => insert_vim_line(state, true),
+        mneme_notes::editing::VimAction::EnterInsertBelow => insert_vim_line(state, false),
+        mneme_notes::editing::VimAction::Motion(motion, count) => vim_motion(state, motion, count),
+        mneme_notes::editing::VimAction::DeleteCharacters(count) => delete_characters(state, count),
+        mneme_notes::editing::VimAction::DeleteLines(count) => delete_line_range(state, count),
+        mneme_notes::editing::VimAction::YankLines(count) => yank_line_range(state, count),
+        mneme_notes::editing::VimAction::DeleteSelection => delete_visual_lines(state),
+        mneme_notes::editing::VimAction::YankSelection => yank_visual_lines(state),
+        mneme_notes::editing::VimAction::PasteAfter(count) => {
+            paste_vim_register(state, count, false)
+        }
+        mneme_notes::editing::VimAction::PasteBefore(count) => {
+            paste_vim_register(state, count, true)
+        }
+        mneme_notes::editing::VimAction::Undo => step_history(state, History::Undo),
+        mneme_notes::editing::VimAction::EnterVisualLine => enter_visual_line(state),
+        mneme_notes::editing::VimAction::LeaveVisualLine => leave_visual_line(state),
+        mneme_notes::editing::VimAction::GoToLine(line) => go_to_line(state, line),
+    }
+}
+
+fn vim_motion(
+    state: &mut State,
+    motion: mneme_notes::editing::VimMotion,
+    count: u16,
+) -> iced::Task<Message> {
+    if motion == mneme_notes::editing::VimMotion::WordEnd {
+        for _ in 0..count {
+            move_to_word_end(state);
+        }
+    } else if let Some(motion) = iced_motion(motion) {
+        let is_visual = state.editing.vim.mode() == mneme_notes::editing::VimMode::VisualLine;
+        for _ in 0..count {
+            state.editor.perform(if is_visual {
+                iced::widget::text_editor::Action::Select(motion)
+            } else {
+                iced::widget::text_editor::Action::Move(motion)
+            });
+        }
+    }
+    if state.editing.vim.mode() == mneme_notes::editing::VimMode::VisualLine {
+        set_visual_selection(state);
+    }
+    sync_vim_caret(state);
+    iced::Task::none()
+}
+
+fn iced_motion(
+    motion: mneme_notes::editing::VimMotion,
+) -> Option<iced::widget::text_editor::Motion> {
+    match motion {
+        mneme_notes::editing::VimMotion::Left => Some(iced::widget::text_editor::Motion::Left),
+        mneme_notes::editing::VimMotion::Down => Some(iced::widget::text_editor::Motion::Down),
+        mneme_notes::editing::VimMotion::Up => Some(iced::widget::text_editor::Motion::Up),
+        mneme_notes::editing::VimMotion::Right => Some(iced::widget::text_editor::Motion::Right),
+        mneme_notes::editing::VimMotion::WordLeft => {
+            Some(iced::widget::text_editor::Motion::WordLeft)
+        }
+        mneme_notes::editing::VimMotion::WordRight => {
+            Some(iced::widget::text_editor::Motion::WordRight)
+        }
+        mneme_notes::editing::VimMotion::Home => Some(iced::widget::text_editor::Motion::Home),
+        mneme_notes::editing::VimMotion::End => Some(iced::widget::text_editor::Motion::End),
+        mneme_notes::editing::VimMotion::DocumentStart => {
+            Some(iced::widget::text_editor::Motion::DocumentStart)
+        }
+        mneme_notes::editing::VimMotion::DocumentEnd => {
+            Some(iced::widget::text_editor::Motion::DocumentEnd)
+        }
+        mneme_notes::editing::VimMotion::WordEnd | mneme_notes::editing::VimMotion::Line => None,
+    }
+}
+
+fn move_vim_cursor(
+    state: &mut State,
+    motion: iced::widget::text_editor::Motion,
+) -> iced::Task<Message> {
+    state
+        .editor
+        .perform(iced::widget::text_editor::Action::Move(motion));
+    sync_vim_caret(state);
+    iced::Task::none()
+}
+
+fn sync_vim_caret(state: &mut State) {
+    if state.editing.writing == Writing::Rendered && state.editing.active_part.is_some() {
+        follow_caret(state);
+    }
+}
+
+fn enter_visual_line(state: &mut State) -> iced::Task<Message> {
+    state.editing.vim_anchor = Some(state.editor.cursor().position.line);
+    set_visual_selection(state);
+    sync_vim_caret(state);
+    iced::Task::none()
+}
+
+fn leave_visual_line(state: &mut State) -> iced::Task<Message> {
+    state.editing.vim_anchor = None;
+    let cursor = state.editor.cursor();
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: cursor.position,
+        selection: None,
+    });
+    sync_vim_caret(state);
+    iced::Task::none()
+}
+
+fn set_visual_selection(state: &mut State) {
+    let Some(anchor) = state.editing.vim_anchor else {
+        return;
+    };
+    let cursor = state.editor.cursor().position;
+    let anchor = anchor.min(state.editor.line_count().saturating_sub(1));
+    let line = cursor.line.min(state.editor.line_count().saturating_sub(1));
+    let anchor_end = editor_line_length(state, anchor);
+    let position = if line >= anchor {
+        iced::widget::text_editor::Position {
+            line,
+            column: editor_line_length(state, line),
+        }
+    } else {
+        iced::widget::text_editor::Position { line, column: 0 }
+    };
+    let selection = if line >= anchor {
+        iced::widget::text_editor::Position {
+            line: anchor,
+            column: 0,
+        }
+    } else {
+        iced::widget::text_editor::Position {
+            line: anchor,
+            column: anchor_end,
+        }
+    };
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position,
+        selection: Some(selection),
+    });
+}
+
+fn go_to_line(state: &mut State, line: u16) -> iced::Task<Message> {
+    let index =
+        usize::from(line.saturating_sub(1)).min(state.editor.line_count().saturating_sub(1));
+    let position = state.editor.cursor().position;
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position {
+            line: index,
+            column: position.column.min(editor_line_length(state, index)),
+        },
+        selection: None,
+    });
+    sync_vim_caret(state);
+    iced::Task::none()
+}
+
+fn editor_line_length(state: &State, line: usize) -> usize {
+    state
+        .editor
+        .line(line)
+        .map_or(0, |text| text.text.trim_end_matches('\r').len())
+}
+
+fn move_to_word_end(state: &mut State) {
+    let source = state.editor.text();
+    let cursor = state.editor.cursor().position;
+    let offset = caret_offset(&source, cursor.line, cursor.column);
+    let mut end = None;
+    if let Some(remaining) = source.get(offset..) {
+        for (index, character) in remaining.char_indices() {
+            if character.is_alphanumeric() {
+                end = Some(
+                    offset
+                        .saturating_add(index)
+                        .saturating_add(character.len_utf8()),
+                );
+            } else if end.is_some() {
+                break;
+            }
+        }
+    }
+    let end = end.unwrap_or(source.len());
+    let (line, column) = offset_caret(&source, end);
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line, column },
+        selection: None,
+    });
+}
+
+fn caret_offset(source: &str, line: usize, column: usize) -> usize {
+    let start = source
+        .split('\n')
+        .take(line)
+        .fold(0usize, |total, text| {
+            total.saturating_add(text.len()).saturating_add(1)
+        })
+        .min(source.len());
+    start.saturating_add(column).min(source.len())
+}
+
+fn offset_caret(source: &str, offset: usize) -> (usize, usize) {
+    let before = source.get(..offset.min(source.len())).unwrap_or_default();
+    let line = before.bytes().filter(|byte| *byte == b'\n').count();
+    let column = before
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .strip_suffix('\r')
+        .unwrap_or_else(|| before.rsplit('\n').next().unwrap_or_default())
+        .len();
+    (line, column)
+}
+
+fn insert_after_cursor(state: &mut State) -> iced::Task<Message> {
+    let cursor = state.editor.cursor().position;
+    if cursor.column < editor_line_length(state, cursor.line) {
+        move_vim_cursor(state, iced::widget::text_editor::Motion::Right)
+    } else {
+        iced::Task::none()
+    }
+}
+
+fn insert_vim_line(state: &mut State, is_above: bool) -> iced::Task<Message> {
+    let motion = if is_above {
+        iced::widget::text_editor::Motion::Home
+    } else {
+        iced::widget::text_editor::Motion::End
+    };
+    state
+        .editor
+        .perform(iced::widget::text_editor::Action::Move(motion));
+    sync_vim_caret(state);
+    let task = perform_vim_edit(state, iced::widget::text_editor::Edit::Enter);
+    if is_above {
+        state
+            .editor
+            .perform(iced::widget::text_editor::Action::Move(
+                iced::widget::text_editor::Motion::Up,
+            ));
+        state
+            .editor
+            .perform(iced::widget::text_editor::Action::Move(
+                iced::widget::text_editor::Motion::Home,
+            ));
+    }
+    sync_vim_caret(state);
+    task
+}
+
+fn perform_vim_edit(
+    state: &mut State,
+    edit: iced::widget::text_editor::Edit,
+) -> iced::Task<Message> {
+    let action = iced::widget::text_editor::Action::Edit(edit);
+    if state.editing.writing == Writing::Rendered && state.editing.active_part.is_some() {
+        part_action(state, action)
+    } else {
+        super::handle_edit(state, action)
+    }
+}
+
+fn delete_characters(state: &mut State, count: u16) -> iced::Task<Message> {
+    let source = state.editor.text();
+    let cursor = state.editor.cursor().position;
+    let Some(line) = state.editor.line(cursor.line) else {
+        return iced::Task::none();
+    };
+    let line_text = line.text.trim_end_matches('\r');
+    let start_column = line_text
+        .char_indices()
+        .find(|(index, _)| *index >= cursor.column)
+        .map_or(line_text.len(), |(index, _)| index);
+    let removed_bytes = line_text.get(start_column..).map_or(0, |tail| {
+        tail.chars()
+            .take(usize::from(count))
+            .map(char::len_utf8)
+            .sum()
+    });
+    if removed_bytes == 0 {
+        return iced::Task::none();
+    }
+    let start = caret_offset(&source, cursor.line, start_column);
+    let end = start.saturating_add(removed_bytes).min(source.len());
+    let mut updated = String::with_capacity(source.len().saturating_sub(removed_bytes));
+    updated.push_str(&source[..start]);
+    updated.push_str(&source[end..]);
+    let task = replace_source(
+        state,
+        &updated,
+        mneme_notes::editing::Caret {
+            line: cursor.line,
+            column: start_column,
+        },
+    );
+    sync_vim_caret(state);
+    task
+}
+
+fn delete_line_range(state: &mut State, count: u16) -> iced::Task<Message> {
+    let line = state.editor.cursor().position.line;
+    delete_lines_from(state, line, usize::from(count))
+}
+
+fn delete_lines_from(state: &mut State, line: usize, count: usize) -> iced::Task<Message> {
+    let source = state.editor.text();
+    let last = line
+        .saturating_add(count.max(1).saturating_sub(1))
+        .min(state.editor.line_count().saturating_sub(1));
+    let start = line_start_offset(&source, line);
+    let mut end = line_start_offset(&source, last.saturating_add(1)).min(source.len());
+    let mut remove_start = start;
+    if last.saturating_add(1) >= state.editor.line_count() {
+        end = source.len();
+        if line > 0 {
+            remove_start = preceding_line_break(&source, start);
+        }
+    }
+    let mut updated = String::with_capacity(source.len().saturating_sub(end - remove_start));
+    updated.push_str(&source[..remove_start]);
+    updated.push_str(&source[end..]);
+    let caret = if line > 0 && last.saturating_add(1) >= state.editor.line_count() {
+        mneme_notes::editing::Caret {
+            line: line - 1,
+            column: editor_line_length(state, line - 1),
+        }
+    } else {
+        mneme_notes::editing::Caret { line, column: 0 }
+    };
+    let task = replace_source(state, &updated, caret);
+    state.editing.vim_anchor = None;
+    sync_vim_caret(state);
+    task
+}
+
+fn line_start_offset(source: &str, line: usize) -> usize {
+    source
+        .split('\n')
+        .take(line)
+        .fold(0usize, |total, text| {
+            total.saturating_add(text.len()).saturating_add(1)
+        })
+        .min(source.len())
+}
+
+fn preceding_line_break(source: &str, line_start: usize) -> usize {
+    if line_start >= 2
+        && source
+            .get(..line_start)
+            .is_some_and(|prefix| prefix.ends_with("\r\n"))
+    {
+        line_start - 2
+    } else {
+        line_start.saturating_sub(1)
+    }
+}
+
+fn yank_line_range(state: &mut State, count: u16) -> iced::Task<Message> {
+    let start = state.editor.cursor().position.line;
+    let end = start
+        .saturating_add(usize::from(count.max(1)).saturating_sub(1))
+        .min(state.editor.line_count().saturating_sub(1));
+    set_line_register(state, start, end);
+    iced::Task::none()
+}
+
+fn yank_visual_lines(state: &mut State) -> iced::Task<Message> {
+    let anchor = state.editing.vim_anchor.unwrap_or_default();
+    let current = state.editor.cursor().position.line;
+    set_line_register(state, anchor.min(current), anchor.max(current));
+    leave_visual_line(state)
+}
+
+fn delete_visual_lines(state: &mut State) -> iced::Task<Message> {
+    let anchor = state.editing.vim_anchor.unwrap_or_default();
+    let current = state.editor.cursor().position.line;
+    let task = delete_lines_from(
+        state,
+        anchor.min(current),
+        anchor.abs_diff(current).saturating_add(1),
+    );
+    state.editing.vim_anchor = None;
+    task
+}
+
+fn set_line_register(state: &mut State, start: usize, end: usize) {
+    let mut register = String::new();
+    for index in start..=end {
+        if let Some(line) = state.editor.line(index) {
+            if index > start {
+                register.push('\n');
+            }
+            register.push_str(line.text.trim_end_matches('\r'));
+        }
+    }
+    register.push('\n');
+    state.editing.vim_register = register;
+}
+
+fn paste_vim_register(state: &mut State, count: u16, is_before: bool) -> iced::Task<Message> {
+    const VIM_PASTE_LIMIT: usize = 4 * 1024 * 1024;
+    let register = state.editing.vim_register.clone();
+    if register.is_empty() {
+        return iced::Task::none();
+    }
+    let source = state.editor.text();
+    let cursor_line = state.editor.cursor().position.line;
+    let insert_at = if is_before {
+        line_start_offset(&source, cursor_line)
+    } else if cursor_line + 1 < state.editor.line_count() {
+        line_start_offset(&source, cursor_line + 1)
+    } else {
+        source.len()
+    };
+    let prefix = if !is_before && insert_at == source.len() && !source.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let Some(repeated) = register.len().checked_mul(usize::from(count.max(1))) else {
+        state.message = "Vim paste refused: size overflow".to_owned();
+        return iced::Task::none();
+    };
+    let Some(new_length) = source
+        .len()
+        .checked_add(prefix.len())
+        .and_then(|length| length.checked_add(repeated))
+    else {
+        state.message = "Vim paste refused: size overflow".to_owned();
+        return iced::Task::none();
+    };
+    if new_length > VIM_PASTE_LIMIT {
+        state.message = "Vim paste refused: result exceeds the 4 MiB edit limit".to_owned();
+        return iced::Task::none();
+    }
+    let insertion = insert_at.saturating_add(prefix.len());
+    let mut updated = String::with_capacity(new_length);
+    updated.push_str(&source[..insert_at]);
+    updated.push_str(prefix);
+    for _ in 0..count.max(1) {
+        updated.push_str(&register);
+    }
+    updated.push_str(&source[insert_at..]);
+    let (line, column) = offset_caret(&updated, insertion);
+    let task = replace_source(
+        state,
+        &updated,
+        mneme_notes::editing::Caret { line, column },
+    );
+    sync_vim_caret(state);
+    task
+}
+
+pub(super) fn spelling_target_at_caret(state: &State) -> Option<SpellTarget> {
+    if !state.spelling.is_enabled {
+        return None;
+    }
+    let dictionary = state.dictionary.as_ref()?;
+    let cursor = state.editor.cursor().position;
+    let mut scanner =
+        mneme_notes::editing::highlight::LineState::start(super::open_note_format(state));
+    for index in 0..cursor.line {
+        if let Some(line) = state.editor.line(index) {
+            let (_, next) = mneme_notes::editing::highlight::scan(scanner, &line.text);
+            scanner = next;
+        }
+    }
+    let line = state.editor.line(cursor.line)?;
+    let (range, word) = mneme_notes::editing::misspelled_word_at(
+        scanner,
+        &line.text,
+        cursor.column,
+        dictionary,
+        &state.spelling.words,
+    )?;
+    Some(SpellTarget {
+        line: cursor.line,
+        start: range.start,
+        end: range.end,
+        word,
+    })
+}
+
+fn toggle_spellcheck(state: &mut State) -> iced::Task<Message> {
+    if state.dictionary.is_none() {
+        state.spelling.is_enabled = false;
+        state.message = state.dictionary_problem.clone().unwrap_or_else(|| {
+            "spellcheck is unavailable; no Hunspell dictionary was found".to_owned()
+        });
+        return iced::Task::none();
+    }
+    state.spelling.is_enabled = !state.spelling.is_enabled;
+    let is_enabled = state.spelling.is_enabled;
+    let persistence = persist_spelling(state);
+    state.message = match (is_enabled, persistence) {
+        (true, Some(problem)) => format!("spellcheck on; {problem}"),
+        (false, Some(problem)) => format!("spellcheck off; {problem}"),
+        (true, None) => "spellcheck on".to_owned(),
+        (false, None) => "spellcheck off".to_owned(),
+    };
+    iced::Task::none()
+}
+
+fn toggle_vim(state: &mut State) -> iced::Task<Message> {
+    let is_enabled = !state.editing.vim.is_enabled();
+    state.editing.vim = if is_enabled {
+        state.editing.vim.enable()
+    } else {
+        state.editing.vim.disable()
+    };
+    state.editing.vim_anchor = None;
+    state.editing.vim_register.clear();
+    let persistence = super::remember_vim(state);
+    state.message = match (is_enabled, persistence) {
+        (true, Some(problem)) => format!("Vim keybindings on; {problem}"),
+        (false, Some(problem)) => format!("Vim keybindings off; {problem}"),
+        (true, None) => "Vim keybindings on".to_owned(),
+        (false, None) => "Vim keybindings off".to_owned(),
+    };
+    iced::Task::none()
+}
+
+fn persist_spelling(state: &mut State) -> Option<String> {
+    match state.prefs.as_mut() {
+        Some(store) => store
+            .put("spelling", &state.spelling)
+            .err()
+            .map(|error| format!("spell settings not saved: {error}")),
+        None => Some("no vault settings store; this change lasts for the session".to_owned()),
+    }
+}
+
+fn replace_spelling(
+    state: &mut State,
+    target: SpellTarget,
+    replacement: &str,
+) -> iced::Task<Message> {
+    let Some(line) = state.editor.line(target.line) else {
+        state.message = "spelling correction refused: the source line changed".to_owned();
+        return iced::Task::none();
+    };
+    if line.text.get(target.start..target.end) != Some(target.word.as_str()) {
+        state.message = "spelling correction refused: the source word changed".to_owned();
+        return iced::Task::none();
+    }
+    let source = state.editor.text();
+    let start = caret_offset(&source, target.line, target.start);
+    let end = caret_offset(&source, target.line, target.end);
+    let mut updated = String::with_capacity(
+        source
+            .len()
+            .saturating_sub(end.saturating_sub(start))
+            .saturating_add(replacement.len()),
+    );
+    updated.push_str(&source[..start]);
+    updated.push_str(replacement);
+    updated.push_str(&source[end..]);
+    let task = replace_source(
+        state,
+        &updated,
+        mneme_notes::editing::Caret {
+            line: target.line,
+            column: target.start.saturating_add(replacement.len()),
+        },
+    );
+    state.message = format!("replaced {} with {replacement}", target.word);
+    sync_vim_caret(state);
+    task
+}
+
+fn add_dictionary_word(state: &mut State, target: SpellTarget) -> iced::Task<Message> {
+    let Some(line) = state.editor.line(target.line) else {
+        state.message = "dictionary addition refused: the source line changed".to_owned();
+        return iced::Task::none();
+    };
+    if line.text.get(target.start..target.end) != Some(target.word.as_str()) {
+        state.message = "dictionary addition refused: the source word changed".to_owned();
+        return iced::Task::none();
+    }
+    if state
+        .spelling
+        .words
+        .iter()
+        .any(|word| word.to_lowercase() == target.word.to_lowercase())
+    {
+        state.message = format!("{} is already in the user dictionary", target.word);
+        return iced::Task::none();
+    }
+    if state.spelling.words.len() >= mneme_notes::editing::SPELLING_USER_WORD_LIMIT {
+        state.message = "user dictionary is full; remove a word before adding another".to_owned();
+        return iced::Task::none();
+    }
+    state.spelling.words.push(target.word.clone());
+    state.spelling_words = std::sync::Arc::new(state.spelling.words.clone());
+    let persistence = persist_spelling(state);
+    state.message = persistence.map_or_else(
+        || format!("added {} to the user dictionary", target.word),
+        |problem| format!("added {} to the session dictionary; {problem}", target.word),
+    );
+    iced::Task::none()
+}
+
 /// Forget the previous note's history and editor overlays.
 fn reset(state: &mut State) {
     state.editing.undo = mneme_notes::editing::undo::Stack::new();
@@ -221,6 +879,19 @@ pub(super) fn load_source(state: &mut State, source: &str) {
 
 /// Perform one editor action, recording an edit in the undo history.
 pub(super) fn perform(state: &mut State, action: iced::widget::text_editor::Action) {
+    match &action {
+        iced::widget::text_editor::Action::Focus => state.editing.is_editor_focused = true,
+        iced::widget::text_editor::Action::Blur => state.editing.is_editor_focused = false,
+        iced::widget::text_editor::Action::Move(_)
+        | iced::widget::text_editor::Action::Select(_)
+        | iced::widget::text_editor::Action::SelectWord
+        | iced::widget::text_editor::Action::SelectLine
+        | iced::widget::text_editor::Action::SelectAll
+        | iced::widget::text_editor::Action::Edit(_)
+        | iced::widget::text_editor::Action::Click(_)
+        | iced::widget::text_editor::Action::Drag(_)
+        | iced::widget::text_editor::Action::Scroll { .. } => {}
+    }
     let iced::widget::text_editor::Action::Edit(edit) = &action else {
         // A click or a caret move ends the open completion.
         let should_close_completion = !matches!(
@@ -705,9 +1376,24 @@ fn part_action(
                 iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter),
             );
         }
-        return super::handle_edit(state, action);
+        let task = super::handle_edit(state, action);
+        follow_caret(state);
+        return task;
     }
     let direction = leaving(&action);
+    match &action {
+        iced::widget::text_editor::Action::Focus => state.editing.is_editor_focused = true,
+        iced::widget::text_editor::Action::Blur => state.editing.is_editor_focused = false,
+        iced::widget::text_editor::Action::Move(_)
+        | iced::widget::text_editor::Action::Select(_)
+        | iced::widget::text_editor::Action::SelectWord
+        | iced::widget::text_editor::Action::SelectLine
+        | iced::widget::text_editor::Action::SelectAll
+        | iced::widget::text_editor::Action::Edit(_)
+        | iced::widget::text_editor::Action::Click(_)
+        | iced::widget::text_editor::Action::Drag(_)
+        | iced::widget::text_editor::Action::Scroll { .. } => {}
+    }
     let should_close_completion = !matches!(
         action,
         iced::widget::text_editor::Action::Scroll { .. }
@@ -946,6 +1632,7 @@ fn autosave(state: &mut State) -> iced::Task<Message> {
 /// the default bindings otherwise.
 pub(super) fn key_binding(
     is_completing: bool,
+    vim: mneme_notes::editing::VimState,
 ) -> impl Fn(iced::widget::text_editor::KeyPress) -> Option<iced::widget::text_editor::Binding<Message>>
 {
     move |press| {
@@ -957,12 +1644,77 @@ pub(super) fn key_binding(
                 message,
             )));
         }
+        if vim.is_enabled()
+            && vim.mode() == mneme_notes::editing::VimMode::Insert
+            && is_vim_escape_press(&press)
+        {
+            return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
+                EditorMessage::VimKey(mneme_notes::editing::VimKey::Escape),
+            )));
+        }
+        if vim.is_enabled() && vim.mode() != mneme_notes::editing::VimMode::Insert {
+            if is_vim_control_r(&press) {
+                return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
+                    EditorMessage::Redo,
+                )));
+            }
+            if vim.mode() == mneme_notes::editing::VimMode::VisualLine
+                && is_vim_escape_press(&press)
+            {
+                return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
+                    EditorMessage::VimKey(mneme_notes::editing::VimKey::Escape),
+                )));
+            }
+            if let Some(key) = vim_command_press(&press) {
+                return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
+                    EditorMessage::VimKey(key),
+                )));
+            }
+        }
         match iced::widget::text_editor::Binding::from_key_press(press) {
             // Pasting looks for an image or copied files first.
             Some(iced::widget::text_editor::Binding::Paste) => Some(
                 iced::widget::text_editor::Binding::Custom(Message::Editor(EditorMessage::Paste)),
             ),
             binding => binding,
+        }
+    }
+}
+
+fn is_vim_escape_press(press: &iced::widget::text_editor::KeyPress) -> bool {
+    press.modifiers.is_empty()
+        && press.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+}
+
+fn is_vim_control_r(press: &iced::widget::text_editor::KeyPress) -> bool {
+    press.modifiers.control()
+        && !press.modifiers.alt()
+        && !press.modifiers.shift()
+        && press.key == iced::keyboard::Key::Character("r".into())
+}
+
+fn vim_command_press(
+    press: &iced::widget::text_editor::KeyPress,
+) -> Option<mneme_notes::editing::VimKey> {
+    if press.modifiers.control() || press.modifiers.alt() || press.modifiers.logo() {
+        return None;
+    }
+    let key = if press.modifiers.shift() {
+        &press.modified_key
+    } else {
+        &press.key
+    };
+    match key {
+        iced::keyboard::Key::Character(character) => {
+            let mut characters = character.chars();
+            match (characters.next(), characters.next()) {
+                (Some(character), None) => Some(mneme_notes::editing::VimKey::Character(character)),
+                _ => Some(mneme_notes::editing::VimKey::Other),
+            }
+        }
+        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => None,
+        iced::keyboard::Key::Named(_) | iced::keyboard::Key::Unidentified => {
+            Some(mneme_notes::editing::VimKey::Other)
         }
     }
 }
@@ -1166,31 +1918,96 @@ pub(super) fn autosave_line(state: &State) -> iced::Element<'_, Message> {
         .into()
 }
 
+#[derive(Clone)]
+pub(super) struct SourceSettings {
+    format: mneme_notes::Format,
+    dictionary: Option<std::sync::Arc<mneme_notes::editing::Dictionary>>,
+    words: std::sync::Arc<Vec<String>>,
+    is_spellcheck_enabled: bool,
+}
+
+impl PartialEq for SourceSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.format == other.format
+            && self.is_spellcheck_enabled == other.is_spellcheck_enabled
+            && match (&self.dictionary, &other.dictionary) {
+                (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            }
+            && std::sync::Arc::ptr_eq(&self.words, &other.words)
+    }
+}
+
+pub(super) fn source_settings(state: &State, format: mneme_notes::Format) -> SourceSettings {
+    SourceSettings {
+        format,
+        dictionary: state.dictionary.clone(),
+        words: state.spelling_words.clone(),
+        is_spellcheck_enabled: state.spelling.is_enabled,
+    }
+}
+
+pub(super) fn feature_status(state: &State) -> iced::Element<'_, Message> {
+    let mut labels = Vec::with_capacity(3);
+    if state.editing.vim.is_enabled() {
+        let mode = match state.editing.vim.mode() {
+            mneme_notes::editing::VimMode::Normal => "NORMAL",
+            mneme_notes::editing::VimMode::Insert => "INSERT",
+            mneme_notes::editing::VimMode::VisualLine => "VISUAL-LINE",
+        };
+        labels.push(format!("Vim {mode}"));
+    }
+    if state.spelling.is_enabled && state.dictionary.is_some() {
+        labels.push("Spellcheck on".to_owned());
+        if let Some(path) = state.dictionary_location.as_ref() {
+            let name = path.file_stem().map_or_else(
+                || path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            labels.push(format!("Dictionary {name}"));
+        }
+    } else if state.dictionary.is_none() {
+        labels.push("No Hunspell dictionary found; spellcheck off".to_owned());
+    } else {
+        labels.push("Spellcheck off".to_owned());
+    }
+    if !state.keymap_problem.is_empty() {
+        labels.push(state.keymap_problem.clone());
+    }
+    iced::widget::text(labels.join(" · "))
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::faint_text)
+        .into()
+}
+
 /// Highlights the source editor line by line with the core scanner for the
 /// open note's format, which is the highlighter's setting.
 pub(super) struct SourceHighlighter {
-    format: mneme_notes::Format,
+    settings: SourceSettings,
     /// The scanner state each line starts in, up to the next line to highlight.
     starts: Vec<mneme_notes::editing::highlight::LineState>,
     current: usize,
 }
 
 impl iced::advanced::text::Highlighter for SourceHighlighter {
-    type Settings = mneme_notes::Format;
+    type Settings = SourceSettings;
     type Highlight = mneme_notes::editing::highlight::Category;
     type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Highlight)>;
 
     fn new(settings: &Self::Settings) -> Self {
         SourceHighlighter {
-            format: *settings,
-            starts: vec![mneme_notes::editing::highlight::LineState::start(*settings)],
+            settings: settings.clone(),
+            starts: vec![mneme_notes::editing::highlight::LineState::start(
+                settings.format,
+            )],
             current: 0,
         }
     }
 
     /// A note in another format is highlighted again from its first line.
     fn update(&mut self, settings: &Self::Settings) {
-        if *settings != self.format {
+        if *settings != self.settings {
             *self = Self::new(settings);
         }
     }
@@ -1202,12 +2019,21 @@ impl iced::advanced::text::Highlighter for SourceHighlighter {
     }
 
     fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
-        let state = self
-            .starts
-            .get(self.current)
-            .copied()
-            .unwrap_or_else(|| mneme_notes::editing::highlight::LineState::start(self.format));
-        let (spans, next) = mneme_notes::editing::highlight::scan(state, line);
+        let state = self.starts.get(self.current).copied().unwrap_or_else(|| {
+            mneme_notes::editing::highlight::LineState::start(self.settings.format)
+        });
+        let (spans, next) = match (
+            self.settings.is_spellcheck_enabled,
+            self.settings.dictionary.as_deref(),
+        ) {
+            (true, Some(dictionary)) => mneme_notes::editing::spellcheck_line(
+                state,
+                line,
+                dictionary,
+                self.settings.words.as_slice(),
+            ),
+            (false, _) | (true, None) => mneme_notes::editing::highlight::scan(state, line),
+        };
         self.current = self.current.saturating_add(1);
         self.starts.truncate(self.current);
         self.starts.push(next);
@@ -1255,6 +2081,9 @@ pub(super) fn source_format(
         }
         mneme_notes::editing::highlight::Category::Strong => (None, Some(typeface.bold())),
         mneme_notes::editing::highlight::Category::Emphasis => (None, Some(typeface.italic())),
+        mneme_notes::editing::highlight::Category::Misspelling => {
+            (Some(palette.danger), Some(typeface.bold()))
+        }
     };
     iced::advanced::text::highlighter::Format { color, font }
 }

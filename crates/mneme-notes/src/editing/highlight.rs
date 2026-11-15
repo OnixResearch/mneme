@@ -41,6 +41,8 @@ pub enum Category {
     Strong,
     Emphasis,
     Monospace,
+    /// A word not found in the enabled dictionary or user word list.
+    Misspelling,
 }
 
 impl LineState {
