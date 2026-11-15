@@ -3219,6 +3219,54 @@ x86_64-linux was checked.
 Next slice: reach — macOS packaging, the sync design and its first slice, and
 the accessibility and mobile assessment.
 
+## Vault sync and desktop reach: 2026-11-14
+
+Archived `add-vault-sync` (capability `vault-sync`) and `add-desktop-reach`
+(capability `desktop-reach`); both are app-only.
+
+Vault sync: `mneme_notes::vault::sync` recognises Syncthing, Dropbox and
+Nextcloud conflict copies by name, compares two texts by line, detects
+unfinished git merges outside fenced code and adds the workspace ignore line.
+The scan plan reports a copy as a conflict instead of a new note when its note
+exists; a folder sync compares the first 20 copies with the committed note;
+`Vault::settle_conflict` keeps this version, uses the other (refusing a
+draft) or keeps both under `name (other version).ext`; and
+`Vault::ignore_workspace` writes `/.mneme` to `.gitignore` and `.stignore`.
+The Inbox lists the conflicts with their differences and the unfinished
+merges, and counts them. [Sync](sync.md) holds the design and the later
+slices. Desktop reach: the Darwin package adds `Applications/Mneme.app` from
+`packaging/macos/Info.plist` and the new `macos-bundle` flake check validates
+it; Ctrl+=, Ctrl+- and Ctrl+0 zoom from 80% to 200% within the window's size;
+the light theme's role colors were darkened so every text color reaches 4.5:1
+on every surface and badge fill, which the design self-check now enforces.
+[Packaging](packaging.md), [accessibility](accessibility.md) and
+[mobile](mobile.md) hold the guide and the assessments.
+
+Under Xvfb with a release build: a folder holding a Syncthing copy, a Dropbox
+copy in a subfolder and a git merge imported four notes and showed "Inbox 3";
+the differences of the Syncthing copy listed one removed and two added lines;
+"Use the other version" rewrote `Beds.md` and removed the copy, "Keep both"
+renamed the Dropbox copy and the next sync imported it, "Open" left the inbox
+for the merged note, and saving it without markers cleared the count; the
+palette command wrote both ignore files. Zooming in stopped at 150% in the
+1360 by 860 window with "enlarge the window to zoom further", and the light
+theme showed the darker accent.
+
+The `macos-bundle` check failed when the property list named another
+executable. The Darwin derivation evaluates; the bundle was not built or run
+on a Mac.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T03-20-58-413Z-eca107d3/` passed all ten
+gates and recorded `complete` at `2026-11-15T03:40:25.005Z`, bound to source
+fingerprint
+`bd1d15bdbd3714a0b4e234ce2c49fdddb344978746d6ea9e8b9bc65beed21830`: 449 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 299 cases passed (`ui/sync` has six and `ui/reach` three),
+the Nix package, and the application flake checks including `macos-bundle` and
+both Octet profiles; the full-catalog baseline holds 2,093 identities with 0
+new and 0 stale. Only x86_64-linux was checked.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
