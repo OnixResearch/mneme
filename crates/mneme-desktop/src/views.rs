@@ -55,7 +55,7 @@ pub(super) fn header_bar(
     ]
     .spacing(mneme_desktop::design::SPACE_MD)
     .align_y(iced::Alignment::Center);
-    let legend = iced::widget::text(shortcut_hint(state))
+    let legend = iced::widget::text(navigation::chords::shortcut_hint(state))
         .size(mneme_desktop::design::TEXT_XS)
         .style(mneme_desktop::design::faint_text);
     let theme_button =

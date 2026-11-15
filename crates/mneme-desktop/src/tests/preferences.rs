@@ -138,12 +138,12 @@ fn spelling_and_window_choices_reload_from_separate_settings_sections() {
 
     let mut reopened = State::initial();
     reopened.dictionary = state.dictionary.clone();
-    recall_window(&mut reopened, configuration.path());
+    navigation::remembered::recall_window(&mut reopened, configuration.path());
     reopened.prefs = Some(
         mneme_desktop::notes::prefs::Store::open(configuration.path(), vault_root.path())
             .expect("reopened vault store"),
     );
-    recall_spelling(&mut reopened);
+    navigation::remembered::recall_spelling(&mut reopened);
     assert!(reopened.editing.vim.is_enabled());
     assert!(reopened.spelling.is_enabled);
     assert_eq!(reopened.spelling.words, ["MnemeWord"]);
@@ -169,7 +169,7 @@ fn unavailable_dictionary_keeps_spellchecking_disabled_after_reopening() {
     let mut state = State::initial();
     state.dictionary = None;
     state.prefs = Some(store);
-    let _ = recall_spelling(&mut state);
+    let _ = navigation::remembered::recall_spelling(&mut state);
     assert!(!state.spelling.is_enabled);
     let reopened =
         mneme_desktop::notes::prefs::Store::open(configuration.path(), vault_root.path())

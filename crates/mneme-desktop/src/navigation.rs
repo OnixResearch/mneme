@@ -8,6 +8,10 @@
 
 use super::*;
 
+pub(super) mod chords;
+pub(super) mod marks;
+pub(super) mod remembered;
+
 /// Rows the quick switcher and the palette show at most.
 const PICKER_ROWS: usize = 12;
 
@@ -1063,7 +1067,7 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
     match message {
         Action::OpenSwitcher => open_picker(state, PickerKind::Switcher),
         Action::OpenPalette => {
-            super::scan_themes(state);
+            super::navigation::remembered::scan_themes(state);
             open_picker(state, PickerKind::Palette)
         }
         Action::OpenToday => open_today(state),
@@ -1090,7 +1094,7 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         },
         Action::SetSidebar(mode) => {
             let task = change(state, |navigator| navigator.sidebar = mode);
-            super::remember_window(state);
+            super::navigation::remembered::remember_window(state);
             task
         }
         Action::ToggleFolder(path) => toggle_folder(state, path),
@@ -1099,7 +1103,7 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         Action::ArmDelete => arm_delete(state),
         Action::CancelDelete => change(state, |navigator| navigator.is_delete_armed = false),
         Action::ShowShortcuts => {
-            state.message = super::shortcut_legend(state);
+            state.message = super::navigation::chords::shortcut_legend(state);
             iced::Task::none()
         }
         Action::ConfirmDelete => delete_open_note(state),

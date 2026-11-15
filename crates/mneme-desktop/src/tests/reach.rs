@@ -201,7 +201,9 @@ fn a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused
     );
     let _ = update(&mut state, Message::UseTheme(Some("Paper".to_owned())));
     assert_eq!(
-        window_theme(&state).palette().background,
+        navigation::remembered::window_theme(&state)
+            .palette()
+            .background,
         iced::Color::from_rgb8(0x10, 0x18, 0x20)
     );
     assert_ne!(
@@ -216,13 +218,17 @@ fn a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused
         state.message
     );
     assert_eq!(
-        window_theme(&state).palette().background,
+        navigation::remembered::window_theme(&state)
+            .palette()
+            .background,
         iced::Color::from_rgb8(0x10, 0x18, 0x20),
         "a refused theme leaves the theme as it was"
     );
     let restarted = state_with_settings(temp.path(), settings.path());
     assert_eq!(
-        window_theme(&restarted).palette().background,
+        navigation::remembered::window_theme(&restarted)
+            .palette()
+            .background,
         iced::Color::from_rgb8(0x10, 0x18, 0x20),
         "the vault keeps its theme"
     );

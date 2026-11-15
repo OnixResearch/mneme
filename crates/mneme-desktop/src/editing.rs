@@ -14,6 +14,8 @@
 
 use super::*;
 
+pub(super) mod spatial;
+
 /// The find field, focused when the find bar opens.
 pub(super) const FOCUS_FIND: &str = "mneme.focus.find";
 

@@ -7,6 +7,8 @@
 
 use super::*;
 
+pub(super) mod asking;
+
 const MAX_HISTORY_CACHED_PAGES: usize = 5;
 
 /// One kind of workspace read the shell dispatches.

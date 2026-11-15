@@ -51,14 +51,14 @@ fn undo_and_redo_step_through_words_and_persist_each_step_as_the_draft() {
     assert_eq!(state.message, "nothing to redo");
     // The shortcuts reach the same commands from any focus.
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("z".into()),
             iced::keyboard::Modifiers::CTRL
         )),
         Some(Message::Editor(editing::EditorMessage::Undo))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("z".into()),
             iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT
         )),

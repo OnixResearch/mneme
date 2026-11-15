@@ -370,63 +370,63 @@ fn key_event(
 #[test]
 fn keyboard_shortcuts_cover_focus_save_recall_and_return() {
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("s".into()),
             iced::keyboard::Modifiers::CTRL
         )),
         Some(Message::Save)
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("d".into()),
             iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::ALT
         )),
         Some(Message::Navigation(navigation::Action::OpenToday))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("2".into()),
             iced::keyboard::Modifiers::CTRL
         )),
         Some(Message::Focus(FocusTarget::PropertyName))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
             iced::keyboard::Modifiers::CTRL
         )),
         Some(Message::RunRecall)
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::ReturnToResult)
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("j".into()),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::GraphNextNode)
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::InspectSelectedResult)
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("a".into()),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::AcceptProposal)
     ));
     assert!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("x".into()),
             iced::keyboard::Modifiers::NONE
         ))
@@ -1623,42 +1623,42 @@ fn workspace_default_order_skips_empty_and_relative_values() {
 #[test]
 fn keyboard_shortcuts_cover_tabs_notes_commit_and_cancel() {
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("2".into()),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::SetContextTab(ContextTab::Properties))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Character("3".into()),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::SetContextTab(ContextTab::Engine))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::NextNote(true))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp),
             iced::keyboard::Modifiers::ALT
         )),
         Some(Message::NextNote(false))
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter),
             iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT
         )),
         Some(Message::CommitForm)
     ));
     assert!(matches!(
-        shortcut_for(&key_event(
+        navigation::chords::shortcut_for(&key_event(
             iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
             iced::keyboard::Modifiers::NONE
         )),
@@ -1676,7 +1676,7 @@ fn keyboard_shortcuts_cover_tabs_notes_commit_and_cancel() {
     ] {
         assert!(
             matches!(
-                shortcut_for(&key_event(
+                navigation::chords::shortcut_for(&key_event(
                     iced::keyboard::Key::Character(character.into()),
                     modifiers
                 )),

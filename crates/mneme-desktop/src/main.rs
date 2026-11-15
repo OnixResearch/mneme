@@ -145,7 +145,7 @@ fn main() -> iced::Result {
     };
     iced::application(move || State::start(config.clone()), update, view)
         .title("Mneme")
-        .theme(window_theme)
+        .theme(navigation::remembered::window_theme)
         .window(window_settings())
         // The generic sans-serif family may resolve to no registered face; the
         // embedded face then keeps every label readable.
@@ -730,10 +730,10 @@ impl State {
             })
         };
         if let Some(directory) = config.settings.as_deref() {
-            recall_window(&mut state, directory);
+            navigation::remembered::recall_window(&mut state, directory);
         }
         state.settings_dir = config.settings.clone();
-        load_assistant_settings(&mut state, config.settings.as_deref());
+        navigation::remembered::load_assistant_settings(&mut state, config.settings.as_deref());
         match dispatch {
             LoadDispatch::Inline => {
                 let task = apply_boot(&mut state, boot(config));
@@ -1152,79 +1152,6 @@ enum Message {
     RejectProposal,
 }
 
-fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
-    let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
-        return None;
-    };
-    let key = key.as_ref();
-    if modifiers.control() && modifiers.alt() {
-        if matches!(key, iced::keyboard::Key::Character(character) if character.eq_ignore_ascii_case("d"))
-        {
-            return Some(Message::Navigation(navigation::Action::OpenToday));
-        }
-        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) {
-            return Some(Message::Navigation(navigation::Action::Back));
-        }
-        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) {
-            return Some(Message::Navigation(navigation::Action::Forward));
-        }
-    }
-    if modifiers.alt() && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) {
-        return Some(Message::ReturnToResult);
-    }
-    if modifiers.alt() && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) {
-        return Some(Message::NextNote(true));
-    }
-    if modifiers.alt() && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) {
-        return Some(Message::NextNote(false));
-    }
-    if modifiers.alt() {
-        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) {
-            return Some(Message::InspectSelectedResult);
-        }
-        if let iced::keyboard::Key::Character(character) = key {
-            match character.to_lowercase().as_str() {
-                "1" => return Some(Message::SetContextTab(ContextTab::Links)),
-                "2" => return Some(Message::SetContextTab(ContextTab::Properties)),
-                "3" => return Some(Message::SetContextTab(ContextTab::Engine)),
-                "4" => return Some(Message::SetContextTab(ContextTab::Outline)),
-                "5" => return Some(Message::SetContextTab(ContextTab::Assistant)),
-                "6" => return Some(Message::SetContextTab(ContextTab::History)),
-                "a" => return Some(Message::AcceptProposal),
-                "r" => return Some(Message::RejectProposal),
-                "j" => return Some(Message::GraphNextNode),
-                "k" => return Some(Message::GraphPrevNode),
-                "n" => return Some(Message::TableNext),
-                "p" => return Some(Message::TablePrev),
-                "c" => return Some(Message::TableNextCell),
-                "v" => return Some(Message::TablePrevCell),
-                _ => {}
-            }
-        }
-    }
-    if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) {
-        return Some(Message::Escape);
-    }
-    if modifiers.control()
-        && modifiers.shift()
-        && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
-    {
-        return Some(Message::CommitForm);
-    }
-    if modifiers.control() {
-        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) {
-            return Some(Message::RunRecall);
-        }
-        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab) {
-            return Some(Message::FocusNext(!modifiers.shift()));
-        }
-        if let iced::keyboard::Key::Character(character) = key {
-            return control_shortcut(&character.to_lowercase(), *modifiers);
-        }
-    }
-    None
-}
-
 /// A change of the interface zoom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ZoomChange {
@@ -1254,124 +1181,6 @@ fn change_zoom(state: &mut State, change: ZoomChange) {
     }
     state.zoom = zoom;
     state.message = format!("zoom {}%", state.zoom.percent());
-}
-
-/// The shortcut Ctrl and one character mean, with or without Shift.
-fn control_shortcut(character: &str, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
-    match (character, modifiers.shift()) {
-        ("=" | "+", _) => Some(Message::Zoom(ZoomChange::In)),
-        ("-" | "_", _) => Some(Message::Zoom(ZoomChange::Out)),
-        ("0", _) => Some(Message::Zoom(ZoomChange::Reset)),
-        ("s", false) => Some(Message::Save),
-        ("r", true) => Some(Message::Refresh),
-        ("z", true) | ("y", _) => Some(Message::Editor(editing::EditorMessage::Redo)),
-        ("z", false) => Some(Message::Editor(editing::EditorMessage::Undo)),
-        ("f", _) => Some(Message::Editor(editing::EditorMessage::OpenFind)),
-        ("p", false) => Some(Message::Focus(FocusTarget::NoteFilter)),
-        ("p", true) | ("k", _) => Some(Message::Navigation(navigation::Action::OpenPalette)),
-        ("o", _) => Some(Message::Navigation(navigation::Action::OpenSwitcher)),
-        ("w", _) => Some(Message::Navigation(navigation::Action::CloseActiveTab)),
-        ("n", _) => Some(Message::Focus(FocusTarget::NewNote)),
-        ("e", _) => Some(Message::ToggleSource),
-        ("1", _) => Some(Message::Focus(FocusTarget::Editor)),
-        ("2", _) => Some(Message::Focus(FocusTarget::PropertyName)),
-        ("3", _) => Some(Message::Focus(FocusTarget::PropertyValue)),
-        ("4", _) => Some(Message::Focus(FocusTarget::TableFilter)),
-        ("5", _) => Some(Message::Focus(FocusTarget::GraphFilter)),
-        ("6", _) => Some(Message::Focus(FocusTarget::RecallQuery)),
-        ("7", _) => Some(Message::Focus(FocusTarget::AssistantQuery)),
-        _ => None,
-    }
-}
-
-fn shortcut_for_keymap(
-    event: &iced::keyboard::Event,
-    keymap: &mneme_desktop::keys::Keymap,
-    is_vim_normal: bool,
-) -> Option<Message> {
-    if is_vim_normal && is_control_r(event) {
-        return Some(Message::Editor(editing::EditorMessage::Redo));
-    }
-    if let Some(command) = keymap.command_for(event) {
-        return shortcut_message(command);
-    }
-    if keymap.is_suppressed(event) {
-        return None;
-    }
-    shortcut_for(event)
-}
-
-fn is_control_r(event: &iced::keyboard::Event) -> bool {
-    let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
-        return false;
-    };
-    modifiers.control()
-        && !modifiers.alt()
-        && !modifiers.shift()
-        && key.as_ref() == iced::keyboard::Key::Character("r")
-}
-
-fn is_escape_key(event: &iced::keyboard::Event) -> bool {
-    matches!(
-        event,
-        iced::keyboard::Event::KeyPressed {
-            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
-            ..
-        }
-    )
-}
-
-fn shortcut_message(command: &str) -> Option<Message> {
-    match command {
-        "back" => Some(Message::Navigation(navigation::Action::Back)),
-        "forward" => Some(Message::Navigation(navigation::Action::Forward)),
-        "open_today" => Some(Message::Navigation(navigation::Action::OpenToday)),
-        "return_to_result" => Some(Message::ReturnToResult),
-        "next_note" => Some(Message::NextNote(true)),
-        "previous_note" => Some(Message::NextNote(false)),
-        "inspect_selected_result" => Some(Message::InspectSelectedResult),
-        "context_links" => Some(Message::SetContextTab(ContextTab::Links)),
-        "context_properties" => Some(Message::SetContextTab(ContextTab::Properties)),
-        "context_engine" => Some(Message::SetContextTab(ContextTab::Engine)),
-        "context_outline" => Some(Message::SetContextTab(ContextTab::Outline)),
-        "context_assistant" => Some(Message::SetContextTab(ContextTab::Assistant)),
-        "context_history" => Some(Message::SetContextTab(ContextTab::History)),
-        "accept_proposal" => Some(Message::AcceptProposal),
-        "reject_proposal" => Some(Message::RejectProposal),
-        "graph_next" => Some(Message::GraphNextNode),
-        "graph_previous" => Some(Message::GraphPrevNode),
-        "table_next" => Some(Message::TableNext),
-        "table_previous" => Some(Message::TablePrev),
-        "table_next_cell" => Some(Message::TableNextCell),
-        "table_previous_cell" => Some(Message::TablePrevCell),
-        "escape" => Some(Message::Escape),
-        "commit_form" => Some(Message::CommitForm),
-        "run_recall" => Some(Message::RunRecall),
-        "focus_next" => Some(Message::FocusNext(true)),
-        "focus_previous" => Some(Message::FocusNext(false)),
-        "zoom_in" => Some(Message::Zoom(ZoomChange::In)),
-        "zoom_out" => Some(Message::Zoom(ZoomChange::Out)),
-        "zoom_reset" => Some(Message::Zoom(ZoomChange::Reset)),
-        "save" => Some(Message::Save),
-        "refresh" => Some(Message::Refresh),
-        "redo" => Some(Message::Editor(editing::EditorMessage::Redo)),
-        "undo" => Some(Message::Editor(editing::EditorMessage::Undo)),
-        "find" => Some(Message::Editor(editing::EditorMessage::OpenFind)),
-        "filter_notes" => Some(Message::Focus(FocusTarget::NoteFilter)),
-        "open_palette" => Some(Message::Navigation(navigation::Action::OpenPalette)),
-        "open_switcher" => Some(Message::Navigation(navigation::Action::OpenSwitcher)),
-        "close_tab" => Some(Message::Navigation(navigation::Action::CloseActiveTab)),
-        "new_note" => Some(Message::Focus(FocusTarget::NewNote)),
-        "toggle_source" => Some(Message::ToggleSource),
-        "focus_editor" => Some(Message::Focus(FocusTarget::Editor)),
-        "focus_property_name" => Some(Message::Focus(FocusTarget::PropertyName)),
-        "focus_property_value" => Some(Message::Focus(FocusTarget::PropertyValue)),
-        "focus_table_filter" => Some(Message::Focus(FocusTarget::TableFilter)),
-        "focus_graph_filter" => Some(Message::Focus(FocusTarget::GraphFilter)),
-        "focus_recall_query" => Some(Message::Focus(FocusTarget::RecallQuery)),
-        "focus_assistant_query" => Some(Message::Focus(FocusTarget::AssistantQuery)),
-        _ => None,
-    }
 }
 
 /// Owned inputs for one note load that runs off the UI thread.
@@ -1657,8 +1466,8 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     if let Some(Some(summary)) = synced.as_ref() {
         state.folder_status = summary.clone();
     }
-    let settings_problem = adopt_prefs(state, result.prefs);
-    let spell_problem = recall_spelling(state);
+    let settings_problem = navigation::remembered::adopt_prefs(state, result.prefs);
+    let spell_problem = navigation::remembered::recall_spelling(state);
     state.vault = Some(vault);
     let inbox = reads::apply_notes(state, index);
     let first = state
@@ -1870,85 +1679,6 @@ struct Remembered {
     sidebar: String,
 }
 
-/// Apply the zoom, theme and sidebar the window settings remember; a damaged
-/// settings file leaves the defaults and is reported once the vault opens.
-fn recall_window(state: &mut State, directory: &std::path::Path) {
-    match mneme_desktop::notes::prefs::Store::window(directory) {
-        Ok(store) => {
-            if let Some(remembered) = store.section::<Remembered>(WINDOW_SECTION) {
-                if let Some(zoom) = mneme_desktop::design::Zoom::of_percent(remembered.zoom_percent)
-                {
-                    state.zoom = zoom;
-                }
-                state.dark = remembered.is_dark;
-                state.navigation.sidebar = if remembered.sidebar == "folders" {
-                    navigation::SidebarMode::Folders
-                } else {
-                    navigation::SidebarMode::List
-                };
-            }
-            let shortcuts =
-                store.section::<std::collections::BTreeMap<String, String>>("shortcuts");
-            let (keymap, diagnostics) = mneme_desktop::keys::Keymap::resolve(
-                mneme_desktop::keys::DEFAULT_SHORTCUTS,
-                shortcuts.as_ref(),
-            );
-            state.keymap = keymap;
-            state.keymap_problem = diagnostics.join("; ");
-            let vim = store
-                .section::<mneme_desktop::notes::prefs::Vim>("vim")
-                .unwrap_or_default();
-            state.editing.vim = if vim.is_enabled {
-                state.editing.vim.enable()
-            } else {
-                state.editing.vim.disable()
-            };
-            state.window_prefs = Some(store);
-        }
-        Err(error) => {
-            state.window_problem = Some(format!("{error}; the window starts with its defaults"));
-        }
-    }
-}
-
-/// Load the opt-in worker profile without making a missing file an error.
-fn load_assistant_settings(state: &mut State, directory: Option<&std::path::Path>) {
-    match mneme_desktop::notes::workers::assistant::Settings::load(directory) {
-        Ok(settings) => state.assistant_settings = settings,
-        Err(error) => state.assistant_config_problem = Some(error),
-    }
-}
-
-/// Write the zoom, theme and sidebar to the window settings, when there are
-/// any; a failed write is reported and the window keeps working.
-fn remember_window(state: &mut State) {
-    let remembered = Remembered {
-        zoom_percent: state.zoom.percent(),
-        is_dark: state.dark,
-        sidebar: match state.navigation.sidebar {
-            // Search results are not kept between runs, so a window left in
-            // search mode reopens on the note list.
-            navigation::SidebarMode::List | navigation::SidebarMode::Search => "list",
-            navigation::SidebarMode::Folders => "folders",
-        }
-        .to_owned(),
-    };
-    let Some(store) = state.window_prefs.as_mut() else {
-        return;
-    };
-    let result = store.put(WINDOW_SECTION, &remembered).and_then(|()| {
-        store.put(
-            "vim",
-            &mneme_desktop::notes::prefs::Vim {
-                is_enabled: state.editing.vim.is_enabled(),
-            },
-        )
-    });
-    if let Err(error) = result {
-        state.message = format!("window settings not saved: {error}");
-    }
-}
-
 fn remember_vim(state: &mut State) -> Option<String> {
     let Some(store) = state.window_prefs.as_mut() else {
         return Some("no window settings store; this change lasts for the session".to_owned());
@@ -1975,109 +1705,6 @@ struct ChosenTheme {
     name: String,
 }
 
-/// The window's theme: the vault's theme file's palette for the mode, or
-/// Mneme's own.
-fn window_theme(state: &State) -> iced::Theme {
-    let mode = if state.dark {
-        mneme_desktop::design::ThemeMode::Dark
-    } else {
-        mneme_desktop::design::ThemeMode::Light
-    };
-    match state.custom_theme.as_ref() {
-        Some(palettes) => palettes.theme(mode),
-        None => mneme_desktop::design::theme(mode),
-    }
-}
-
-/// List the theme files in the configuration directory's `themes` folder,
-/// by name, for the palette.
-fn scan_themes(state: &mut State) {
-    let found = state
-        .settings_dir
-        .as_ref()
-        .and_then(|directory| std::fs::read_dir(directory.join("themes")).ok())
-        .map(|entries| {
-            let mut names: Vec<String> = entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| {
-                    let path = entry.path();
-                    let is_theme = path
-                        .extension()
-                        .is_some_and(|extension| extension == "json");
-                    is_theme
-                        .then(|| path.file_stem()?.to_str().map(str::to_owned))
-                        .flatten()
-                })
-                .take(THEME_LIMIT)
-                .collect();
-            names.sort();
-            names
-        });
-    state.themes_found = found.unwrap_or_default();
-}
-
-/// Read and check the theme file `name` from the configuration directory.
-fn load_theme(state: &State, name: &str) -> Result<mneme_desktop::design::Palettes, String> {
-    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
-        return Err(format!("{name:?} is not a theme file name"));
-    }
-    let directory = state
-        .settings_dir
-        .as_ref()
-        .ok_or_else(|| "there is no configuration directory for theme files".to_owned())?;
-    let path = directory.join("themes").join(format!("{name}.json"));
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("theme {}: {error}", path.display()))?;
-    mneme_desktop::design::Palettes::parse(&text)
-        .map_err(|error| format!("theme {name} refused: {error}"))
-}
-
-/// Use the theme file `name`, or Mneme's own theme, for this vault, and keep
-/// the choice in the vault's settings. A refused file leaves the theme as it
-/// was.
-fn use_theme(state: &mut State, name: Option<String>) -> iced::Task<Message> {
-    let chosen = match name {
-        Some(name) => match load_theme(state, &name) {
-            Ok(palettes) => {
-                state.custom_theme = Some(palettes);
-                state.message = format!("using the theme {name}");
-                Some(ChosenTheme { name })
-            }
-            Err(error) => {
-                state.message = error;
-                return iced::Task::none();
-            }
-        },
-        None => {
-            state.custom_theme = None;
-            state.message = "using Mneme's theme".to_owned();
-            None
-        }
-    };
-    if let Some(store) = state.prefs.as_mut()
-        && let Err(error) = store.put(THEME_SECTION, &chosen)
-    {
-        state.message = format!("theme not kept: {error}");
-    }
-    iced::Task::none()
-}
-
-/// Use the theme file the vault's settings name, or return why it was not.
-fn recall_theme(state: &mut State) -> Option<String> {
-    let chosen = state
-        .prefs
-        .as_ref()
-        .and_then(|store| store.section::<Option<ChosenTheme>>(THEME_SECTION))
-        .flatten()?;
-    match load_theme(state, &chosen.name) {
-        Ok(palettes) => {
-            state.custom_theme = Some(palettes);
-            None
-        }
-        Err(error) => Some(format!("{error}; using Mneme's theme")),
-    }
-}
-
 /// Note a folder vault's folder name and start its scan from nothing.
 fn adopt_folder(state: &mut State, vault: &mneme_desktop::notes::Vault) {
     if let Some(folder) = vault.folder() {
@@ -2086,86 +1713,6 @@ fn adopt_folder(state: &mut State, vault: &mneme_desktop::notes::Vault) {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
     }
-}
-
-/// Keep the vault's settings store, and return why it, one of its sections
-/// or the window's settings could not be read.
-fn adopt_prefs(
-    state: &mut State,
-    prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
-) -> Option<String> {
-    state.daily_settings = mneme_desktop::notes::daily::Settings {
-        folder: "journal".to_owned(),
-        date_format: "YYYY-MM-DD".to_owned(),
-    };
-    let vault_problem = match prefs {
-        Some(Ok(store)) => {
-            let daily_problem = recall_daily(state, &store);
-            state.bookmarks = store
-                .section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks")
-                .unwrap_or_default();
-            state.prefs = Some(store);
-            navigation::recall_graph(state);
-            [daily_problem, recall_theme(state)]
-                .into_iter()
-                .flatten()
-                .reduce(|first, second| format!("{first} · {second}"))
-        }
-        Some(Err(error)) => Some(format!("{error}; settings are kept for this session only")),
-        None => None,
-    };
-    [vault_problem, state.window_problem.take()]
-        .into_iter()
-        .flatten()
-        .reduce(|first, second| format!("{first} · {second}"))
-}
-
-/// Use the daily-note settings `store` keeps, or say why they are not used.
-fn recall_daily(state: &mut State, store: &mneme_desktop::notes::prefs::Store) -> Option<String> {
-    let saved = store.section::<mneme_desktop::notes::daily::Settings>("daily");
-    let has_invalid = saved.as_ref().is_some_and(|settings| !settings.is_valid());
-    if let Some(settings) = saved.filter(mneme_desktop::notes::daily::Settings::is_valid) {
-        state.daily_settings = settings;
-    }
-    has_invalid.then(|| "saved daily-note settings were invalid; defaults are in use".to_owned())
-}
-
-/// Load the vault's spell setting and keep its user list bounded.
-fn recall_spelling(state: &mut State) -> Option<String> {
-    state.spelling = state
-        .prefs
-        .as_ref()
-        .and_then(|store| store.section::<mneme_desktop::notes::prefs::Spelling>("spelling"))
-        .unwrap_or_default();
-    let mut seen = std::collections::BTreeSet::new();
-    state.spelling.words = state
-        .spelling
-        .words
-        .iter()
-        .take(mneme_notes::editing::SPELLING_USER_WORD_LIMIT)
-        .filter(|word| {
-            !word.is_empty()
-                && word.len() <= mneme_notes::editing::SPELLING_WORD_BYTES
-                && word.chars().all(|character| {
-                    character.is_alphanumeric() || matches!(character, '\'' | '’' | '-')
-                })
-                && seen.insert(word.to_lowercase())
-        })
-        .cloned()
-        .collect();
-    state.spelling_words = std::sync::Arc::new(state.spelling.words.clone());
-    if state.spelling.is_enabled && state.dictionary.is_none() {
-        state.spelling.is_enabled = false;
-        let save_error = state
-            .prefs
-            .as_mut()
-            .and_then(|store| store.put("spelling", &state.spelling).err());
-        return Some(save_error.map_or_else(
-            || "spellcheck unavailable: no Hunspell dictionary found; it remains off".to_owned(),
-            |error| format!("spellcheck unavailable: {error}; it remains off for this session"),
-        ));
-    }
-    state.dictionary_problem.clone()
 }
 
 /// Keep a folder sync's walk for the next sync and return its status line,
@@ -3205,7 +2752,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CancelClip => cancel_page_form(state),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
-        Message::Canvas(action) => update_canvas(state, action),
+        Message::Canvas(action) => editing::spatial::update_canvas(state, action),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
@@ -3219,10 +2766,18 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
 fn update_search(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
-        Message::MoreSearchLines(document) => handle_more_search_lines(state, document),
-        Message::SearchResultsPage(forward) => handle_search_results_page(state, forward),
-        Message::ReplacementReviewPage(forward) => handle_replacement_review_page(state, forward),
-        Message::OpenSearchLine { document, line } => open_search_line(state, document, line),
+        Message::MoreSearchLines(document) => {
+            navigation::marks::handle_more_search_lines(state, document)
+        }
+        Message::SearchResultsPage(forward) => {
+            navigation::marks::handle_search_results_page(state, forward)
+        }
+        Message::ReplacementReviewPage(forward) => {
+            navigation::marks::handle_replacement_review_page(state, forward)
+        }
+        Message::OpenSearchLine { document, line } => {
+            navigation::marks::open_search_line(state, document, line)
+        }
         Message::ReplacementFind(find) => {
             state.replacement_find = find;
             state.replacement_preview = None;
@@ -3235,8 +2790,8 @@ fn update_search(state: &mut State, message: Message) -> iced::Task<Message> {
             state.replacement_message.clear();
             iced::Task::none()
         }
-        Message::PreviewReplace => handle_preview_replace(state),
-        Message::CommitReplace => handle_commit_replace(state),
+        Message::PreviewReplace => navigation::marks::handle_preview_replace(state),
+        Message::CommitReplace => navigation::marks::handle_commit_replace(state),
         Message::CancelReplacePreview => {
             state.replacement_preview = None;
             state.replacement_message = "replacement review cancelled".to_owned();
@@ -3303,290 +2858,6 @@ fn cancel_page_form(state: &mut State) -> iced::Task<Message> {
     iced::Task::none()
 }
 
-fn update_canvas(state: &mut State, action: CanvasAction) -> iced::Task<Message> {
-    match action {
-        CanvasAction::New => begin_canvas_prompt(state, CanvasMode::New),
-        CanvasAction::Open => begin_canvas_prompt(state, CanvasMode::Open),
-        CanvasAction::Close => {
-            state.canvas.mode = CanvasMode::Closed;
-            state.canvas.selected = None;
-            iced::Task::none()
-        }
-        CanvasAction::Path(path) => {
-            state.canvas.path = path;
-            iced::Task::none()
-        }
-        CanvasAction::Create => create_canvas(state),
-        CanvasAction::Load => load_canvas(state),
-        CanvasAction::LoadPath(path) => {
-            state.canvas.path = path;
-            load_canvas(state)
-        }
-        CanvasAction::Undo => undo_canvas(state),
-        CanvasAction::AddText => add_canvas_node(state, false),
-        CanvasAction::AddGroup => add_canvas_node(state, true),
-        CanvasAction::NoteQuery(query) => {
-            state.canvas.note_query = query;
-            iced::Task::none()
-        }
-        CanvasAction::AddNote => add_note_card(state),
-        CanvasAction::SelectText(id) => select_canvas_text(state, &id),
-        CanvasAction::OpenFile(path) => open_canvas_file(state, &path),
-        CanvasAction::Move { id, dx, dy } => {
-            edit_canvas(state, |document| document.move_node(&id, dx, dy))
-        }
-        CanvasAction::Resize { id, width, height } => {
-            edit_canvas(state, |document| document.resize_node(&id, width, height))
-        }
-        CanvasAction::Connect {
-            from,
-            from_side,
-            to,
-            to_side,
-        } => edit_canvas(state, |document| {
-            document.connect(&from, from_side, &to, to_side).map(|_| ())
-        }),
-        CanvasAction::TextEdit(action) => edit_canvas_text(state, action),
-    }
-}
-
-fn begin_canvas_prompt(state: &mut State, mode: CanvasMode) -> iced::Task<Message> {
-    state.canvas.mode = mode;
-    state.canvas.path = if mode == CanvasMode::New {
-        "Canvas.canvas".to_owned()
-    } else {
-        String::new()
-    };
-    state.canvas.document = None;
-    state.canvas.selected = None;
-    state.canvas.undo.clear();
-    state.canvas.message.clear();
-    state.navigation.link_graph = None;
-    state.navigation.is_inbox_open = false;
-    iced::Task::none()
-}
-
-fn create_canvas(state: &mut State) -> iced::Task<Message> {
-    let Some(directory) = state.canvas.directory.as_deref() else {
-        state.canvas.message =
-            "canvas storage is unavailable; configure a user settings directory".to_owned();
-        return iced::Task::none();
-    };
-    let document = mneme_desktop::model::canvas::Document {
-        nodes: Vec::new(),
-        edges: Vec::new(),
-        extra: std::collections::BTreeMap::new(),
-    };
-    match mneme_desktop::model::canvas::Store::create(directory, &state.canvas.path, &document) {
-        Ok(_) => {
-            state.canvas.document = Some(document);
-            state.canvas.mode = CanvasMode::Drawing;
-            state.canvas.undo.clear();
-            state.canvas.selected = None;
-            state.canvas.message = format!("Created {}", state.canvas.path);
-        }
-        Err(error) => state.canvas.message = error,
-    }
-    iced::Task::none()
-}
-
-fn load_canvas(state: &mut State) -> iced::Task<Message> {
-    let Some(directory) = state.canvas.directory.as_deref() else {
-        state.canvas.message =
-            "canvas storage is unavailable; configure a user settings directory".to_owned();
-        return iced::Task::none();
-    };
-    match mneme_desktop::model::canvas::Store::read(directory, &state.canvas.path) {
-        Ok(document) => {
-            state.canvas.document = Some(document);
-            state.canvas.mode = CanvasMode::Drawing;
-            state.canvas.undo.clear();
-            state.canvas.selected = None;
-            state.canvas.message = format!("Opened {}", state.canvas.path);
-        }
-        Err(error) => state.canvas.message = error,
-    }
-    iced::Task::none()
-}
-
-fn save_canvas_candidate(
-    state: &mut State,
-    document: mneme_desktop::model::canvas::Document,
-) -> bool {
-    let Some(directory) = state.canvas.directory.as_deref() else {
-        state.canvas.message = "canvas storage is unavailable".to_owned();
-        return false;
-    };
-    let Some(previous) = state.canvas.document.as_ref() else {
-        state.canvas.message = "no canvas is open".to_owned();
-        return false;
-    };
-    if previous == &document {
-        return true;
-    }
-    if let Err(error) =
-        mneme_desktop::model::canvas::Store::write(directory, &state.canvas.path, &document)
-    {
-        state.canvas.message = error;
-        return false;
-    }
-    if state.canvas.undo.len() == 32 {
-        state.canvas.undo.remove(0);
-    }
-    state.canvas.undo.push(previous.clone());
-    state.canvas.document = Some(document);
-    state.canvas.message = format!("Saved {}", state.canvas.path);
-    true
-}
-
-fn undo_canvas(state: &mut State) -> iced::Task<Message> {
-    let Some(previous) = state.canvas.undo.last().cloned() else {
-        state.canvas.message = "nothing to undo".to_owned();
-        return iced::Task::none();
-    };
-    let Some(directory) = state.canvas.directory.as_deref() else {
-        state.canvas.message = "canvas storage is unavailable".to_owned();
-        return iced::Task::none();
-    };
-    match mneme_desktop::model::canvas::Store::write(directory, &state.canvas.path, &previous) {
-        Ok(()) => {
-            state.canvas.undo.pop();
-            state.canvas.document = Some(previous);
-            state.canvas.selected = None;
-            state.canvas.message = "Undid the last canvas change".to_owned();
-        }
-        Err(error) => state.canvas.message = error,
-    }
-    iced::Task::none()
-}
-
-fn add_canvas_node(state: &mut State, is_group: bool) -> iced::Task<Message> {
-    let Some(mut document) = state.canvas.document.clone() else {
-        state.canvas.message = "open a canvas before adding a card".to_owned();
-        return iced::Task::none();
-    };
-    let added = if is_group {
-        document.add_group()
-    } else {
-        document.add_text()
-    };
-    let mut task = iced::Task::none();
-    match added {
-        Ok(id) => {
-            if save_canvas_candidate(state, document) && !is_group {
-                task = select_canvas_text(state, &id);
-            }
-        }
-        Err(error) => state.canvas.message = error,
-    }
-    task
-}
-
-fn add_note_card(state: &mut State) -> iced::Task<Message> {
-    let Some(index) = state.index.as_ref() else {
-        state.canvas.message = "the note index is not ready".to_owned();
-        return iced::Task::none();
-    };
-    let document_id = match index.resolve(&state.canvas.note_query) {
-        mneme_notes::linking::Resolution::Resolved(document) => document,
-        mneme_notes::linking::Resolution::Unresolved => {
-            state.canvas.message = "no note matches that title or path".to_owned();
-            return iced::Task::none();
-        }
-        mneme_notes::linking::Resolution::Ambiguous => {
-            state.canvas.message = "more than one note matches; enter its full path".to_owned();
-            return iced::Task::none();
-        }
-    };
-    let Some(path) = index
-        .notes()
-        .find(|note| note.document == document_id)
-        .map(|note| note.path.clone())
-    else {
-        state.canvas.message = "the note is not in the current index".to_owned();
-        return iced::Task::none();
-    };
-    let Some(mut document) = state.canvas.document.clone() else {
-        state.canvas.message = "open a canvas before adding a card".to_owned();
-        return iced::Task::none();
-    };
-    match document.add_file(&path) {
-        Ok(_) => {
-            save_canvas_candidate(state, document);
-            state.canvas.note_query.clear();
-        }
-        Err(error) => state.canvas.message = error,
-    }
-    iced::Task::none()
-}
-
-fn select_canvas_text(state: &mut State, id: &str) -> iced::Task<Message> {
-    let text = state
-        .canvas
-        .document
-        .as_ref()
-        .and_then(|document| document.node(id))
-        .filter(|node| node.kind == "text")
-        .and_then(|node| node.text.as_deref())
-        .unwrap_or_default();
-    state.canvas.selected = Some(id.to_owned());
-    state.canvas.text = iced::widget::text_editor::Content::with_text(text);
-    iced::Task::none()
-}
-
-fn open_canvas_file(state: &mut State, path: &str) -> iced::Task<Message> {
-    let Some(index) = state.index.as_ref() else {
-        state.canvas.message = "the note index is not ready".to_owned();
-        return iced::Task::none();
-    };
-    match index.resolve(path) {
-        mneme_notes::linking::Resolution::Resolved(document) => {
-            state.canvas.mode = CanvasMode::Closed;
-            open_note(state, document)
-        }
-        mneme_notes::linking::Resolution::Unresolved => {
-            state.canvas.message = format!("note {path:?} is not in this vault");
-            iced::Task::none()
-        }
-        mneme_notes::linking::Resolution::Ambiguous => {
-            state.canvas.message = format!("note path {path:?} is ambiguous");
-            iced::Task::none()
-        }
-    }
-}
-
-fn edit_canvas(
-    state: &mut State,
-    change: impl FnOnce(&mut mneme_desktop::model::canvas::Document) -> Result<(), String>,
-) -> iced::Task<Message> {
-    let Some(mut document) = state.canvas.document.clone() else {
-        state.canvas.message = "open a canvas before changing it".to_owned();
-        return iced::Task::none();
-    };
-    match change(&mut document) {
-        Ok(()) => {
-            save_canvas_candidate(state, document);
-        }
-        Err(error) => state.canvas.message = error,
-    }
-    iced::Task::none()
-}
-
-fn edit_canvas_text(
-    state: &mut State,
-    action: iced::widget::text_editor::Action,
-) -> iced::Task<Message> {
-    let is_edit = action.is_edit();
-    state.canvas.text.perform(action);
-    if !is_edit {
-        return iced::Task::none();
-    }
-    let Some(id) = state.canvas.selected.clone() else {
-        return iced::Task::none();
-    };
-    let text = state.canvas.text.text();
-    edit_canvas(state, |document| document.set_text(&id, text))
-}
 /// Record the sidebar viewport so the list renders the rows in view.
 fn handle_sidebar_scroll(
     state: &mut State,
@@ -3720,12 +2991,12 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
         }
         Message::ToggleTheme => {
             state.dark = !state.dark;
-            remember_window(state);
+            navigation::remembered::remember_window(state);
             iced::Task::none()
         }
         Message::Glance { left, entered } => navigation::glance(state, left, entered),
         Message::GlanceTick(now) => navigation::glance_tick(state, now),
-        Message::UseTheme(name) => use_theme(state, name),
+        Message::UseTheme(name) => navigation::remembered::use_theme(state, name),
         _ => update_navigation(state, message),
     }
 }
@@ -3733,13 +3004,13 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
 /// Graph and table navigation, selection and bounded paging messages.
 fn update_navigation(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
-        Message::AddBookmark(target) => add_bookmark(state, target),
-        Message::OpenBookmark(position) => open_bookmark(state, position),
+        Message::AddBookmark(target) => navigation::marks::add_bookmark(state, target),
+        Message::OpenBookmark(position) => navigation::marks::open_bookmark(state, position),
         Message::MoveBookmark {
             position,
             direction,
-        } => move_bookmark(state, position, direction),
-        Message::RemoveBookmark(position) => remove_bookmark(state, position),
+        } => navigation::marks::move_bookmark(state, position, direction),
+        Message::RemoveBookmark(position) => navigation::marks::remove_bookmark(state, position),
         Message::GraphFilter(filter) => {
             state.graph_filter = filter;
             iced::Task::none()
@@ -3803,7 +3074,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Syncing(message) => navigation::syncing(state, message),
         Message::Zoom(change) => {
             change_zoom(state, change);
-            remember_window(state);
+            navigation::remembered::remember_window(state);
             iced::Task::none()
         }
         Message::FileDropped(path) => handle_drop(state, path),
@@ -3890,19 +3161,19 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
             handle_recall_finished(state, query_id, query, result);
             iced::Task::none()
         }
-        Message::AssistantOpen => open_assistant(state),
+        Message::AssistantOpen => reads::asking::open_assistant(state),
         Message::AssistantQuery(query) => {
             state.assistant.query = query;
             iced::Task::none()
         }
-        Message::AssistantAsk => start_assistant_ask(state),
-        Message::AssistantSummarize => start_assistant_summary(state),
-        Message::AssistantDraftSelection => start_assistant_draft(state),
+        Message::AssistantAsk => reads::asking::start_assistant_ask(state),
+        Message::AssistantSummarize => reads::asking::start_assistant_summary(state),
+        Message::AssistantDraftSelection => reads::asking::start_assistant_draft(state),
         Message::AssistantCancel => {
-            cancel_assistant(state);
+            reads::asking::cancel_assistant(state);
             iced::Task::none()
         }
-        Message::AssistantInsert => insert_assistant_proposal(state),
+        Message::AssistantInsert => reads::asking::insert_assistant_proposal(state),
         Message::AssistantDiscard => {
             state.assistant.output = None;
             state.assistant.message = "proposal discarded".to_owned();
@@ -3910,7 +3181,7 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
         }
         Message::AssistantOpenSource(document) => open_note(state, document),
         Message::AssistantFinished { run_id, result } => {
-            finish_assistant(state, run_id, *result);
+            reads::asking::finish_assistant(state, run_id, *result);
             iced::Task::none()
         }
         Message::ProposalRationale(rationale) => {
@@ -4016,7 +3287,9 @@ fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<ic
     let is_vim_normal = state.editing.vim.is_enabled()
         && state.editing.vim.mode() != mneme_notes::editing::VimMode::Insert
         && state.editing.is_editor_focused;
-    if let Some(shortcut) = shortcut_for_keymap(&event, &state.keymap, is_vim_normal) {
+    if let Some(shortcut) =
+        navigation::chords::shortcut_for_keymap(&event, &state.keymap, is_vim_normal)
+    {
         // A proposal decision is only legal while the inspector is visible.
         if matches!(shortcut, Message::AcceptProposal | Message::RejectProposal)
             && state.claim_inspector.is_none()
@@ -4135,7 +3408,7 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
         return Some(iced::Task::none());
     }
     if state.assistant.is_running() {
-        cancel_assistant(state);
+        reads::asking::cancel_assistant(state);
         return Some(iced::Task::none());
     }
     if state.editing.active_part.is_some() {
@@ -4479,290 +3752,6 @@ fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
     state.replacement_message.clear();
     state.navigation.sidebar = navigation::SidebarMode::Search;
     Some(iced::Task::none())
-}
-
-fn add_bookmark(
-    state: &mut State,
-    target: mneme_desktop::notes::pins::Target,
-) -> iced::Task<Message> {
-    if state.bookmarks.contains(&target) {
-        state.message = "That bookmark is already in the sidebar".to_owned();
-        return iced::Task::none();
-    }
-    let label = mneme_desktop::notes::pins::label(&target, state.index.as_deref());
-    let next = mneme_desktop::notes::pins::inserted(&state.bookmarks, target);
-    if replace_bookmarks(state, next) {
-        state.message = format!("Bookmark added: {label}");
-    }
-    iced::Task::none()
-}
-
-fn replace_bookmarks(
-    state: &mut State,
-    bookmarks: Vec<mneme_desktop::notes::pins::Target>,
-) -> bool {
-    if bookmarks == state.bookmarks {
-        return false;
-    }
-    let persisted = match state.prefs.as_mut() {
-        Some(store) => store.put("bookmarks", &bookmarks),
-        None => Ok(()),
-    };
-    match persisted {
-        Ok(()) => {
-            state.bookmarks = bookmarks;
-            state.bookmarks_message = if state.prefs.is_some() {
-                String::new()
-            } else {
-                "Bookmarks last for this session without a settings directory".to_owned()
-            };
-            true
-        }
-        Err(error) => {
-            state.bookmarks_message = format!("Bookmarks were not saved: {error}");
-            false
-        }
-    }
-}
-
-fn open_bookmark(state: &mut State, position: usize) -> iced::Task<Message> {
-    let Some(target) = state.bookmarks.get(position).cloned() else {
-        return iced::Task::none();
-    };
-    match &target {
-        mneme_desktop::notes::pins::Target::Document { .. } => {
-            open_bookmarked_note(state, &target, None)
-        }
-        mneme_desktop::notes::pins::Target::Heading {
-            heading,
-            level,
-            occurrence,
-            ..
-        } => open_bookmarked_note(state, &target, Some((heading, *level, *occurrence))),
-        mneme_desktop::notes::pins::Target::Search { query, mode } => {
-            let scroll = handle_note_filter(state, query.clone());
-            if *mode == mneme_desktop::notes::pins::SearchMode::Content {
-                let search = handle_search_notes(state).unwrap_or_else(iced::Task::none);
-                iced::Task::batch([scroll, search])
-            } else {
-                scroll
-            }
-        }
-    }
-}
-
-fn open_bookmarked_note(
-    state: &mut State,
-    target: &mneme_desktop::notes::pins::Target,
-    heading: Option<(&str, u8, usize)>,
-) -> iced::Task<Message> {
-    let Some(index) = state.index.as_deref() else {
-        state.message = "Bookmark is waiting for the note index".to_owned();
-        return iced::Task::none();
-    };
-    let Some(document) = mneme_desktop::notes::pins::resolve_document(target, Some(index)) else {
-        state.message = "Bookmark note is missing or archived".to_owned();
-        return iced::Task::none();
-    };
-    if let Some((text, level, occurrence)) = heading {
-        if state
-            .controller
-            .as_ref()
-            .is_some_and(|controller| controller.state().document == document)
-        {
-            return navigation::jump_to_bookmarked_heading(state, text, level, occurrence);
-        }
-        state.navigation.pending_heading = Some(navigation::PendingHeading::Bookmark {
-            text: text.to_owned(),
-            level,
-            occurrence,
-        });
-    } else {
-        state.navigation.pending_heading = None;
-    }
-    open_note(state, document)
-}
-
-fn move_bookmark(
-    state: &mut State,
-    position: usize,
-    direction: mneme_desktop::notes::pins::MoveDirection,
-) -> iced::Task<Message> {
-    let Some(bookmarks) = mneme_desktop::notes::pins::moved(&state.bookmarks, position, direction)
-    else {
-        return iced::Task::none();
-    };
-    if replace_bookmarks(state, bookmarks) {
-        state.message = "Bookmarks reordered".to_owned();
-    }
-    iced::Task::none()
-}
-
-fn remove_bookmark(state: &mut State, position: usize) -> iced::Task<Message> {
-    let Some(bookmarks) = mneme_desktop::notes::pins::removed(&state.bookmarks, position) else {
-        return iced::Task::none();
-    };
-    if replace_bookmarks(state, bookmarks) {
-        state.message = "Bookmark removed".to_owned();
-    }
-    iced::Task::none()
-}
-
-fn handle_more_search_lines(
-    state: &mut State,
-    document: mneme_core::RecordId,
-) -> iced::Task<Message> {
-    let Some(search) = state.search.as_ref() else {
-        state.search_message = "search results are no longer available".to_owned();
-        return iced::Task::none();
-    };
-    let Some(index) = state.index.as_ref() else {
-        state.search_message = "search index is no longer available".to_owned();
-        return iced::Task::none();
-    };
-    let Some(hit) = search.hits.iter().find(|hit| hit.note.document == document) else {
-        state.search_message = "that note is not in the current search results".to_owned();
-        return iced::Task::none();
-    };
-    if hit.lines.len() >= hit.lines_total {
-        return iced::Task::none();
-    }
-    let query = search.query.clone();
-    let offset = hit.lines.len();
-    let title = hit.note.title.clone();
-    let page = mneme_notes::search::lines_for(
-        index,
-        document,
-        &query,
-        offset,
-        mneme_notes::search::SEARCH_LINE_PAGE_SIZE,
-    );
-    match page {
-        Ok(lines) if !lines.is_empty() => {
-            if let Some(hit) = state.search.as_mut().and_then(|search| {
-                search
-                    .hits
-                    .iter_mut()
-                    .find(|hit| hit.note.document == document)
-            }) {
-                hit.lines.extend(lines);
-            }
-        }
-        Ok(_) => {
-            state.search_message = format!("could not load more matching lines for {title}");
-        }
-        Err(refusal) => {
-            state.search_message = format!(
-                "could not load more matching lines for {}: {}",
-                title,
-                refusal.reason()
-            );
-        }
-    }
-    iced::Task::none()
-}
-
-fn handle_search_results_page(state: &mut State, forward: bool) -> iced::Task<Message> {
-    let total = state.search.as_ref().map_or(0, |search| search.hits.len());
-    let last_start = total.saturating_sub(1) / SEARCH_NOTE_PAGE_SIZE * SEARCH_NOTE_PAGE_SIZE;
-    state.search_offset = if forward {
-        state
-            .search_offset
-            .saturating_add(SEARCH_NOTE_PAGE_SIZE)
-            .min(last_start)
-    } else {
-        state.search_offset.saturating_sub(SEARCH_NOTE_PAGE_SIZE)
-    };
-    scroll_sidebar_to_top(state)
-}
-
-fn handle_replacement_review_page(state: &mut State, forward: bool) -> iced::Task<Message> {
-    let total = state
-        .replacement_preview
-        .as_ref()
-        .map_or(0, |preview| preview.changes.len());
-    let last_start =
-        total.saturating_sub(1) / REPLACEMENT_REVIEW_PAGE_SIZE * REPLACEMENT_REVIEW_PAGE_SIZE;
-    state.replacement_offset = if forward {
-        state
-            .replacement_offset
-            .saturating_add(REPLACEMENT_REVIEW_PAGE_SIZE)
-            .min(last_start)
-    } else {
-        state
-            .replacement_offset
-            .saturating_sub(REPLACEMENT_REVIEW_PAGE_SIZE)
-    };
-    scroll_sidebar_to_top(state)
-}
-
-fn handle_preview_replace(state: &mut State) -> iced::Task<Message> {
-    let Some(search) = state.search.as_ref() else {
-        state.replacement_message = "run Search before previewing a replacement".to_owned();
-        return iced::Task::none();
-    };
-    let query = search.query.clone();
-    if query != state.note_filter.trim() {
-        state.replacement_message = "run Search again to refresh the current query".to_owned();
-        return iced::Task::none();
-    }
-    if state.replacement_find.is_empty() {
-        state.replacement_message = "enter the literal text to find".to_owned();
-        return iced::Task::none();
-    }
-    state.replacement_preview = None;
-    state.replacement_offset = 0;
-    state.replacement_message = "building an exhaustive replacement review …".to_owned();
-    let find = state.replacement_find.clone();
-    let replacement = state.replacement_text.clone();
-    let instruction =
-        commands::CommandInstruction::Note(commands::NoteInstruction::PreviewReplace {
-            query,
-            find,
-            replacement,
-        });
-    commands::begin_command(state, instruction)
-}
-
-fn handle_commit_replace(state: &mut State) -> iced::Task<Message> {
-    let Some(preview) = state.replacement_preview.clone() else {
-        state.replacement_message = "preview the replacement before committing it".to_owned();
-        return iced::Task::none();
-    };
-    state.replacement_message = "committing all reviewed changes as one revision …".to_owned();
-    commands::begin_command(
-        state,
-        commands::CommandInstruction::Note(commands::NoteInstruction::CommitReplace(preview)),
-    )
-}
-
-fn open_search_line(
-    state: &mut State,
-    document: mneme_core::RecordId,
-    line: usize,
-) -> iced::Task<Message> {
-    if state
-        .controller
-        .as_ref()
-        .is_some_and(|controller| controller.state().document == document)
-    {
-        state.pending_search_line = None;
-        if matches!(state.work.load_wait, LoadWait::Note(_)) {
-            cancel_load(state);
-            state.work.load_status.clear();
-        }
-        let line = line
-            .saturating_sub(1)
-            .min(state.editor.line_count().saturating_sub(1));
-        state.editor.move_to(iced::widget::text_editor::Cursor {
-            position: iced::widget::text_editor::Position { line, column: 0 },
-            selection: None,
-        });
-        open_rendered_part(state);
-        return focus_source_editor(state);
-    }
-    state.pending_search_line = Some((document, line));
-    begin_note_load(state, document, open_announcement())
 }
 
 fn handle_edit(
@@ -5343,257 +4332,6 @@ fn handle_recall_finished(
     }
 }
 
-fn assistant_setup_message(state: &State) -> String {
-    let path = state.settings_dir.as_ref().map_or_else(
-        || {
-            "$XDG_CONFIG_HOME/mneme/note-assistant.json (or ~/.config/mneme/note-assistant.json)"
-                .to_owned()
-        },
-        |directory| directory.join("note-assistant.json").display().to_string(),
-    );
-    format!(
-        "Assistant is off. Create {path} as JSON with settings, model.{{adapter_id, adapter_version, model_id, model_revision, artifact_digest, tokenizer_id, tokenizer_digest}}, worker.{{executable, args}}, and limits.{{max_input_bytes, max_output_bytes, max_wall_time_ms}}; use profile mneme-note-assistant-v1 and restart Mneme."
-    )
-}
-
-fn assistant_is_configured(state: &mut State) -> bool {
-    if let Some(problem) = state.assistant_config_problem.as_ref() {
-        state.assistant.message = format!("assistant configuration unavailable: {problem}");
-        return false;
-    }
-    if state.assistant_settings.is_none() {
-        state.assistant.message = assistant_setup_message(state);
-        return false;
-    }
-    true
-}
-
-fn open_assistant(state: &mut State) -> iced::Task<Message> {
-    state.context_tab = ContextTab::Assistant;
-    state.assistant.output = None;
-    state.assistant.message.clear();
-    if !assistant_is_configured(state) {
-        return iced::Task::none();
-    }
-    iced::widget::operation::focus(FOCUS_ASSISTANT_QUERY)
-}
-
-fn start_assistant_ask(state: &mut State) -> iced::Task<Message> {
-    state.context_tab = ContextTab::Assistant;
-    if !assistant_is_configured(state) {
-        return iced::Task::none();
-    }
-    let query = state.assistant.query.trim().to_owned();
-    if query.is_empty() {
-        state.assistant.message = "enter a question for your notes".to_owned();
-        return iced::Task::none();
-    }
-    start_assistant(
-        state,
-        mneme_desktop::notes::workers::assistant::Request::Ask(query),
-    )
-}
-
-fn start_assistant_summary(state: &mut State) -> iced::Task<Message> {
-    state.context_tab = ContextTab::Assistant;
-    if !assistant_is_configured(state) {
-        return iced::Task::none();
-    }
-    let Some(controller) = state.controller.as_ref() else {
-        state.assistant.message = "open a note before asking for a summary".to_owned();
-        return iced::Task::none();
-    };
-    if controller.state().unavailable.is_some() {
-        state.assistant.message = "the open note is unavailable".to_owned();
-        return iced::Task::none();
-    }
-    let document = controller.state().document;
-    let title = controller.state().title.clone();
-    let source = mneme_desktop::notes::workers::assistant::SelectedSource {
-        document,
-        title,
-        text: state.editor.text(),
-    };
-    start_assistant(
-        state,
-        mneme_desktop::notes::workers::assistant::Request::Summarize(source),
-    )
-}
-
-fn start_assistant_draft(state: &mut State) -> iced::Task<Message> {
-    state.context_tab = ContextTab::Assistant;
-    if !assistant_is_configured(state) {
-        return iced::Task::none();
-    }
-    let Some(controller) = state.controller.as_ref() else {
-        state.assistant.message = "open a note and select text before drafting".to_owned();
-        return iced::Task::none();
-    };
-    if controller.state().unavailable.is_some() {
-        state.assistant.message = "the open note is unavailable".to_owned();
-        return iced::Task::none();
-    }
-    let document = controller.state().document;
-    let title = controller.state().title.clone();
-    let selection = match state.editing.writing {
-        editing::Writing::Source => state.editor.selection(),
-        editing::Writing::Rendered if state.editing.active_part.is_some() => {
-            state.editing.part_editor.selection()
-        }
-        editing::Writing::Rendered => None,
-    };
-    let Some(selection) = selection.filter(|text| !text.trim().is_empty()) else {
-        state.assistant.message = "select text in the note before drafting".to_owned();
-        return iced::Task::none();
-    };
-    start_assistant(
-        state,
-        mneme_desktop::notes::workers::assistant::Request::Draft {
-            document,
-            title,
-            selection,
-        },
-    )
-}
-
-fn start_assistant(
-    state: &mut State,
-    request: mneme_desktop::notes::workers::assistant::Request,
-) -> iced::Task<Message> {
-    let Some(settings) = state.assistant_settings.clone() else {
-        state.assistant.message = assistant_setup_message(state);
-        return iced::Task::none();
-    };
-    let Some(vault) = state.vault.clone() else {
-        state.assistant.message = "no workspace is open".to_owned();
-        return iced::Task::none();
-    };
-    if let Some(active) = state.assistant.active.as_ref() {
-        active.control.cancel();
-    }
-    state.assistant.next_id = state.assistant.next_id.saturating_add(1);
-    let run_id = state.assistant.next_id;
-    let control = mneme_recall::inference::InvocationControl::new();
-    state.assistant.active = Some(AssistantRun {
-        id: run_id,
-        control: control.clone(),
-    });
-    state.assistant.output = None;
-    state.assistant.message = "assistant request running · Esc cancels".to_owned();
-    iced::Task::perform(
-        async move {
-            mneme_desktop::notes::workers::assistant::run(
-                &vault,
-                Some(&settings),
-                request,
-                &control,
-            )
-        },
-        move |result| Message::AssistantFinished {
-            run_id,
-            result: Box::new(result),
-        },
-    )
-}
-
-fn cancel_assistant(state: &mut State) {
-    if let Some(active) = state.assistant.active.as_ref() {
-        active.control.cancel();
-        state.assistant.message = "cancellation requested".to_owned();
-    } else {
-        state.assistant.message = "no assistant request is running".to_owned();
-    }
-}
-
-fn finish_assistant(
-    state: &mut State,
-    run_id: u64,
-    result: Result<mneme_desktop::notes::workers::assistant::Output, String>,
-) {
-    if !state
-        .assistant
-        .active
-        .as_ref()
-        .is_some_and(|active| active.id == run_id)
-    {
-        return;
-    }
-    state.assistant.active = None;
-    match result {
-        Ok(output) => {
-            state.assistant.output = Some(output);
-            state.assistant.message = "assistant result ready".to_owned();
-        }
-        Err(error) => {
-            state.assistant.output = None;
-            state.assistant.message = format!("assistant request failed: {error}");
-        }
-    }
-}
-
-fn insert_assistant_proposal(state: &mut State) -> iced::Task<Message> {
-    let proposal = match state.assistant.output.as_ref() {
-        Some(mneme_desktop::notes::workers::assistant::Output::Proposal {
-            text, sources, ..
-        }) => sources
-            .first()
-            .map(|source| (text.clone(), source.document)),
-        Some(mneme_desktop::notes::workers::assistant::Output::Answer { .. }) | None => None,
-    };
-    let Some((text, document)) = proposal else {
-        state.assistant.message = "there is no text proposal to insert".to_owned();
-        return iced::Task::none();
-    };
-    let Some(controller) = state.controller.as_ref() else {
-        state.assistant.message = "open the proposal's source note before inserting".to_owned();
-        return iced::Task::none();
-    };
-    if controller.state().document != document {
-        state.assistant.message = "open the proposal's source note before inserting".to_owned();
-        return iced::Task::none();
-    }
-    if controller.state().unavailable.is_some() {
-        state.assistant.message = "the open note is unavailable; proposal not inserted".to_owned();
-        return iced::Task::none();
-    }
-    state.assistant.output = None;
-    state.assistant.message =
-        "inserted as one undoable edit; the note remains an unsaved draft".to_owned();
-    if state.editing.writing == editing::Writing::Source {
-        let cursor = state.editor.cursor();
-        state.editor.move_to(iced::widget::text_editor::Cursor {
-            position: cursor.position,
-            selection: None,
-        });
-        return handle_edit(
-            state,
-            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
-                std::sync::Arc::new(text),
-            )),
-        );
-    }
-    insert_assistant_part(state, &text)
-}
-
-fn insert_assistant_part(state: &mut State, text: &str) -> iced::Task<Message> {
-    let line = state.editing.active_part.as_ref().map_or_else(
-        || state.editor.line_count().saturating_sub(1),
-        |part| part.start,
-    );
-    let source = state.editor.text();
-    let (updated, inserted_line) =
-        mneme_notes::editing::outline::insert_part(&source, open_note_format(state), line, text);
-    editing::leave_part(state);
-    editing::replace_source(
-        state,
-        &updated,
-        mneme_notes::editing::Caret {
-            line: inserted_line,
-            column: 0,
-        },
-    )
-}
-
 fn view(state: &State) -> iced::Element<'_, Message> {
     // The pane arrangement follows the width the compositor actually gives the
     // window, not the width it asked for.
@@ -5629,7 +4367,7 @@ fn view(state: &State) -> iced::Element<'_, Message> {
         if is_picker_open && let Some(message) = navigation::picker_key(event) {
             return Some(mneme_desktop::keys::Claim::Take(message));
         }
-        claim_key(event, &keymap, vim_routing)
+        navigation::chords::claim_key(event, &keymap, vim_routing)
     })
     .into()
 }
@@ -5638,91 +4376,6 @@ fn view(state: &State) -> iced::Element<'_, Message> {
 struct VimKeyRouting {
     is_insert: bool,
     is_normal: bool,
-}
-
-/// Claim the key chords the shell uses as shortcuts before any widget sees
-/// them, so a chord works in every focus state and is never typed into a field.
-///
-/// Escape is shared: the shell cancels or returns, and a focused widget still
-/// releases its focus.
-fn claim_key(
-    event: &iced::keyboard::Event,
-    keymap: &mneme_desktop::keys::Keymap,
-    vim: VimKeyRouting,
-) -> Option<mneme_desktop::keys::Claim<Message>> {
-    if vim.is_insert && is_escape_key(event) {
-        return None;
-    }
-    let shortcut = shortcut_for_keymap(event, keymap, vim.is_normal)?;
-    let message = Message::Keyboard(event.clone());
-    Some(
-        if matches!(shortcut, Message::Escape) && is_escape_key(event) {
-            mneme_desktop::keys::Claim::Share(message)
-        } else {
-            mneme_desktop::keys::Claim::Take(message)
-        },
-    )
-}
-
-fn shortcut_hint(state: &State) -> String {
-    [
-        ("open_switcher", "open"),
-        ("open_palette", "commands"),
-        ("filter_notes", "filter"),
-        ("save", "save"),
-    ]
-    .into_iter()
-    .filter_map(|(command, label)| {
-        let chords = state.keymap.chords_for(command);
-        (!chords.is_empty()).then(|| format!("{} {label}", chords.join(" / ")))
-    })
-    .collect::<Vec<_>>()
-    .join(" · ")
-}
-
-fn shortcut_legend(state: &State) -> String {
-    const ENTRIES: &[(&str, &str)] = &[
-        ("open_switcher", "open note"),
-        ("open_palette", "commands"),
-        ("open_today", "today's note"),
-        ("back", "back"),
-        ("forward", "forward"),
-        ("close_tab", "close tab"),
-        ("filter_notes", "filter notes"),
-        ("new_note", "new note"),
-        ("save", "save"),
-        ("undo", "undo"),
-        ("redo", "redo"),
-        ("find", "find"),
-        ("toggle_source", "source or preview"),
-        ("zoom_in", "zoom in"),
-        ("zoom_out", "zoom out"),
-        ("zoom_reset", "reset zoom"),
-        ("context_links", "links"),
-        ("context_properties", "properties"),
-        ("context_engine", "engine"),
-        ("context_outline", "outline"),
-        ("context_assistant", "assistant"),
-        ("context_history", "history"),
-        ("previous_note", "previous note"),
-        ("next_note", "next note"),
-        ("accept_proposal", "accept proposal"),
-        ("reject_proposal", "reject proposal"),
-        ("commit_form", "commit form"),
-        ("escape", "cancel or return"),
-        ("focus_next", "next field"),
-    ];
-    let mut entries = Vec::with_capacity(ENTRIES.len().saturating_add(1));
-    for (command, label) in ENTRIES {
-        let chords = state.keymap.chords_for(command);
-        if !chords.is_empty() {
-            entries.push(format!("{} {label}", chords.join(" / ")));
-        }
-    }
-    if !state.keymap_problem.is_empty() {
-        entries.push(state.keymap_problem.clone());
-    }
-    entries.join(" · ")
 }
 
 /// Width of the shell render evidence surface.
@@ -5764,7 +4417,7 @@ fn render_shell_report(config: &Config) -> Result<String, String> {
 /// Digest of one shell render of a model state.
 #[cfg(test)]
 fn shell_digest(state: &State) -> Result<String, String> {
-    let theme = window_theme(state);
+    let theme = navigation::remembered::window_theme(state);
     let mut surface = iced_widgets::headless::HeadlessSurface::new(
         SHELL_DIGEST_WIDTH,
         SHELL_DIGEST_HEIGHT,
