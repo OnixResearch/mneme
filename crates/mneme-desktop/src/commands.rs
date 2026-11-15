@@ -697,6 +697,37 @@ fn run_document_command(
     }
 }
 
+/// Forget the open note for good.
+fn delete_note_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: Option<mneme_core::RecordId>,
+) -> Result<CommandOutcome, CommandFailure> {
+    let document = open_document(document)?;
+    vault
+        .delete_note(document)
+        .map(|()| CommandOutcome::Deleted(document))
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+/// Set another note's property, as a board card move does, and say how.
+fn set_property_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    name: &str,
+    value: &str,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .set_property(document, name, value)
+        .map(|title| {
+            CommandOutcome::PropertySet(if value.is_empty() {
+                format!("cleared {name} of \"{title}\"")
+            } else {
+                format!("moved \"{title}\" to {name} {value}")
+            })
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
 /// Import a note file from outside the vault as a new note and announce it.
 fn import_file_command(
     vault: &mneme_desktop::notes::Vault,
@@ -907,27 +938,12 @@ fn run_note_command(
         }
         NoteInstruction::Archive => archive_note_command(vault, document),
         NoteInstruction::Restore => restore_note_command(vault, document),
-        NoteInstruction::Delete => {
-            let document = open_document(document)?;
-            vault
-                .delete_note(document)
-                .map(|()| CommandOutcome::Deleted(document))
-                .map_err(|error| failure(error.to_string(), false))
-        }
+        NoteInstruction::Delete => delete_note_command(vault, document),
         NoteInstruction::SetProperty {
             document,
             name,
             value,
-        } => vault
-            .set_property(document, &name, &value)
-            .map(|title| {
-                CommandOutcome::PropertySet(if value.is_empty() {
-                    format!("cleared {name} of \"{title}\"")
-                } else {
-                    format!("moved \"{title}\" to {name} {value}")
-                })
-            })
-            .map_err(|error| failure(error.to_string(), false)),
+        } => set_property_command(vault, document, &name, &value),
         NoteInstruction::LinkMention { target, occurrence } => vault
             .link_mention(target, &occurrence)
             .map(CommandOutcome::NoteUpdated)

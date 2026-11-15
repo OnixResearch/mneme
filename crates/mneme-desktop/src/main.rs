@@ -1335,12 +1335,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     state.message.clear();
     state.vault_created = result.was_missing;
     state.recovery = vault.recovery().map(str::to_owned);
-    if let Some(folder) = vault.folder() {
-        state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
-        state.folder_name = folder
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-    }
+    adopt_folder(state, &vault);
     let synced = result
         .synced
         .map(|synced| apply_folder_report(state, synced));
@@ -1348,11 +1343,6 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         state.folder_status = summary.clone();
     }
     let settings_problem = adopt_prefs(state, result.prefs);
-    state.bookmarks = state
-        .prefs
-        .as_ref()
-        .and_then(|store| store.section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks"))
-        .unwrap_or_default();
     state.vault = Some(vault);
     let inbox = reads::apply_notes(state, index);
     let first = state
@@ -1574,6 +1564,16 @@ fn recall_theme(state: &mut State) -> Option<String> {
     }
 }
 
+/// Note a folder vault's folder name and start its scan from nothing.
+fn adopt_folder(state: &mut State, vault: &mneme_desktop::notes::Vault) {
+    if let Some(folder) = vault.folder() {
+        state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
+        state.folder_name = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+    }
+}
+
 /// Keep the vault's settings store, and return why it, one of its sections
 /// or the window's settings could not be read.
 fn adopt_prefs(
@@ -1587,6 +1587,9 @@ fn adopt_prefs(
     let vault_problem = match prefs {
         Some(Ok(store)) => {
             let daily_problem = recall_daily(state, &store);
+            state.bookmarks = store
+                .section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks")
+                .unwrap_or_default();
             state.prefs = Some(store);
             navigation::recall_graph(state);
             [daily_problem, recall_theme(state)]
@@ -2521,19 +2524,11 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
-        Message::LinkMention { target, occurrence } => {
-            handle_link_mention(state, target, occurrence)
-        }
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
             state.show_archived = !state.show_archived;
             scroll_sidebar_to_top(state)
-        }
-        Message::ToggleTheme => {
-            state.dark = !state.dark;
-            remember_window(state);
-            iced::Task::none()
         }
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_attachments(state, message),
@@ -2587,6 +2582,14 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
             iced::Task::none()
         }
         Message::AttachImage => handle_attach_image(state),
+        Message::LinkMention { target, occurrence } => {
+            handle_link_mention(state, target, occurrence)
+        }
+        Message::ToggleTheme => {
+            state.dark = !state.dark;
+            remember_window(state);
+            iced::Task::none()
+        }
         Message::Glance { left, entered } => navigation::glance(state, left, entered),
         Message::GlanceTick(now) => navigation::glance_tick(state, now),
         Message::UseTheme(name) => use_theme(state, name),

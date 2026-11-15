@@ -401,6 +401,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     }
     if has_note {
         commands.extend(note_commands(state));
+        commands.extend(view_commands());
     }
     commands.extend(bookmark_commands(state));
     commands
@@ -589,7 +590,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 14] {
+fn note_commands(state: &State) -> [Command; 10] {
     [
         Command {
             label: "Save note",
@@ -641,6 +642,12 @@ fn note_commands(state: &State) -> [Command; 14] {
             label: "Find draft versions…",
             message: Message::Navigation(Action::ShowDraftVersions),
         },
+    ]
+}
+
+/// The commands that insert a view block into the open note.
+fn view_commands() -> [Command; 4] {
+    [
         Command {
             label: "Insert table view",
             message: Message::Structured(Structured::InsertView(
@@ -934,18 +941,10 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         Action::CreateFromTemplate { title } => create_from_template(state, title),
         Action::SetDailyFolder(folder) => edit_daily_folder(state, folder),
         Action::SetDailyDateFormat(format) => edit_daily_date_format(state, format),
-        Action::Query(query) => change(state, |navigator| {
-            if let Some(picker) = navigator.picker.as_mut() {
-                picker.query = query;
-                picker.selected = 0;
-            }
-        }),
+        Action::Query(query) => set_query(state, query),
         Action::Move(direction) => select(state, direction),
         Action::Choose(position) => choose(state, position),
-        Action::ClosePicker => {
-            state.navigation.pending_template = None;
-            change(state, |navigator| navigator.picker = None)
-        }
+        Action::ClosePicker => close_picker(state),
         Action::Back => step(state, Direction::Up),
         Action::Forward => step(state, Direction::Down),
         Action::SelectTab(document) => open_note(state, document),
@@ -959,20 +958,10 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             super::remember_window(state);
             task
         }
-        Action::ToggleFolder(path) => change(state, |navigator| {
-            if !navigator.collapsed.remove(&path) {
-                navigator.collapsed.insert(path);
-            }
-        }),
+        Action::ToggleFolder(path) => toggle_folder(state, path),
         Action::FilterTag(tag) => change(state, |navigator| navigator.tag = tag),
         Action::JumpToLine(line) => jump_to_line(state, line),
-        Action::ArmDelete => {
-            let has_note = state.controller.is_some();
-            change(state, |navigator| {
-                navigator.is_delete_armed = has_note;
-                navigator.picker = None;
-            })
-        }
+        Action::ArmDelete => arm_delete(state),
         Action::CancelDelete => change(state, |navigator| navigator.is_delete_armed = false),
         Action::ShowShortcuts => {
             state.message = SHORTCUT_LEGEND.to_owned();
@@ -993,6 +982,40 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             navigator.is_inspector_expanded = !navigator.is_inspector_expanded;
         }),
     }
+}
+
+/// Filter the open picker by `query`, selecting its first row.
+fn set_query(state: &mut State, query: String) -> iced::Task<Message> {
+    change(state, |navigator| {
+        if let Some(picker) = navigator.picker.as_mut() {
+            picker.query = query;
+            picker.selected = 0;
+        }
+    })
+}
+
+/// Close the picker and forget a template waiting for a title.
+fn close_picker(state: &mut State) -> iced::Task<Message> {
+    state.navigation.pending_template = None;
+    change(state, |navigator| navigator.picker = None)
+}
+
+/// Collapse an expanded folder of the sidebar tree, or expand a collapsed one.
+fn toggle_folder(state: &mut State, path: String) -> iced::Task<Message> {
+    change(state, |navigator| {
+        if !navigator.collapsed.remove(&path) {
+            navigator.collapsed.insert(path);
+        }
+    })
+}
+
+/// Ask to confirm deleting the open note, when one is open.
+fn arm_delete(state: &mut State) -> iced::Task<Message> {
+    let has_note = state.controller.is_some();
+    change(state, |navigator| {
+        navigator.is_delete_armed = has_note;
+        navigator.picker = None;
+    })
 }
 
 fn begin_template_insertion(state: &mut State) -> iced::Task<Message> {

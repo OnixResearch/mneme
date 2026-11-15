@@ -5,10 +5,10 @@
 use super::*;
 
 mod hover;
-mod parts;
+mod keystrokes;
+mod pieces;
 mod pins;
 mod reach;
-mod typing;
 
 #[test]
 fn table_panel_renders_bounded_rows_and_computed_cells() {
