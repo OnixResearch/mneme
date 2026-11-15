@@ -1,0 +1,170 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/mentions",
+  "cases": [
+    {
+      "id": "aliases-resolve-and-collisions-are-ambiguous",
+      "expect": "aliases-resolve-and-collisions-are-ambiguous",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden Plan",
+            "format": "markdown",
+            "source": "---\naliases:\n  - Garden Notes\n  - Herb Notes\n---\n# Garden Plan\n"
+          },
+          {
+            "title": "Other Garden",
+            "format": "asciidoc",
+            "source": "= Other Garden\n:aliases: Herb Journal\n\nOld garden entry.\n"
+          },
+          {
+            "title": "Herb Journal",
+            "format": "markdown",
+            "source": "# Herb Journal\n"
+          },
+          {
+            "title": "Herb Farm",
+            "format": "markdown",
+            "source": "---\naliases: [Herb Notes]\n---\n# Herb Farm\n"
+          },
+          {
+            "title": "Source",
+            "format": "markdown",
+            "source": "# Source\n\nSee [[Garden Notes]], [[Herb Notes]] and [[Herb Journal]].\n"
+          }
+        ],
+        "resolutions": [
+          ["garden notes", "Garden Plan"],
+          ["HERB NOTES", "ambiguous"],
+          ["herb journal", "ambiguous"]
+        ],
+        "backlinkTarget": "Garden Plan",
+        "backlinks": ["Source"],
+        "switcherQuery": "garden notes",
+        "completionPrefix": "Garden N",
+        "completionAlias": "Garden Notes"
+      }
+    },
+    {
+      "id": "renaming-keeps-alias-links-untouched",
+      "expect": "renaming-keeps-alias-links-untouched",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden Plan",
+            "format": "markdown",
+            "source": "---\naliases: [Garden Notes]\n---\n# Garden Plan\n"
+          },
+          {
+            "title": "Source",
+            "format": "markdown",
+            "source": "# Source\n\n[[Garden Notes]] and [[Garden Plan]].\n"
+          }
+        ],
+        "target": "Garden Plan",
+        "sourceNote": "Source",
+        "alias": "Garden Notes",
+        "newTitle": "Kitchen Garden",
+        "newPath": "notes/kitchen-garden.md",
+        "expectedSource": "# Source\n\n[[Garden Notes]] and [[Kitchen Garden]].\n"
+      }
+    },
+    {
+      "id": "mentions-skip-code-links-and-longer-words",
+      "expect": "mentions-skip-code-links-and-longer-words",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden Plan",
+            "format": "markdown",
+            "source": "---\naliases: [Herb Notes]\n---\n# Garden Plan\n"
+          },
+          {
+            "title": "Ascii Source",
+            "format": "asciidoc",
+            "source": "= Ascii Source\n\nGarden Plan is in prose.\nlink:target.adoc[Herb Notes] https://site.test[Garden Plan] xref:target.adoc[Herb Notes]\n`Garden Plan` +Herb Notes+ <<target,Garden Plan>>\n----\nHerb Notes\n----\n"
+          },
+          {
+            "title": "Markdown Source",
+            "format": "markdown",
+            "source": "# Markdown Source\n\nGarden Plan and Herb Notes.\n`Garden Plan` [Herb Notes](target.md) [[Garden Plan]] ![[Herb Notes]]\nXGarden Plan Garden Planner Garden PlanX\n```md\nGarden Plan\n```\n"
+          }
+        ],
+        "target": "Garden Plan",
+        "matches": [
+          ["Ascii Source", "Garden Plan", 3],
+          ["Markdown Source", "Garden Plan", 3],
+          ["Markdown Source", "Herb Notes", 3]
+        ]
+      }
+    },
+    {
+      "id": "linking-one-mention-commits-only-that-occurrence",
+      "expect": "linking-one-mention-commits-only-that-occurrence",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden Plan",
+            "format": "markdown",
+            "source": "---\naliases: [Garden Notes]\n---\n# Garden Plan\n"
+          },
+          {
+            "title": "Source",
+            "format": "markdown",
+            "source": "# Source\n\nGarden Notes and Garden Plan.\n"
+          }
+        ],
+        "target": "Garden Plan",
+        "sourceNote": "Source",
+        "firstText": "Garden Notes",
+        "secondText": "Garden Plan",
+        "expectedSource": "# Source\n\n[[Garden Plan|Garden Notes]] and [[Garden Plan]].\n"
+      }
+    },
+    {
+      "id": "changed-mentions-are-refused",
+      "expect": "changed-mentions-are-refused",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden Plan",
+            "format": "markdown",
+            "source": "# Garden Plan\n"
+          },
+          {
+            "title": "Source",
+            "format": "markdown",
+            "source": "Garden Plan today.\n"
+          }
+        ],
+        "target": "Garden Plan",
+        "sourceNote": "Source",
+        "listedText": "Garden Plan",
+        "changedSource": "Garden Plan tomorrow.\n"
+      }
+    },
+    {
+      "id": "linking-a-mention-refuses-a-note-with-a-draft",
+      "expect": "linking-a-mention-refuses-a-note-with-a-draft",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden Plan",
+            "format": "markdown",
+            "source": "# Garden Plan\n"
+          },
+          {
+            "title": "Source",
+            "format": "markdown",
+            "source": "Garden Plan today.\n"
+          }
+        ],
+        "target": "Garden Plan",
+        "sourceNote": "Source",
+        "listedText": "Garden Plan",
+        "draft": "Garden Plan is in an unsaved draft.\n"
+      }
+    }
+  ]
+}

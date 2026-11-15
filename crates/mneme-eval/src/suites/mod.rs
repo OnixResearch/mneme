@@ -22,6 +22,7 @@ pub mod images;
 pub mod inbox;
 pub mod lensing;
 pub mod markdown;
+pub mod mentions;
 pub mod modelconsolidation;
 pub mod navigation;
 pub mod prolog;
@@ -116,6 +117,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/editor", editor::essentials),
     ("ui/bookmarks", bookmarks::run),
     ("ui/markdown", markdown::notes),
+    ("ui/mentions", mentions::run),
     ("ui/folder-vault", folders::vaults),
     ("ui/navigation", navigation::wayfinding),
     ("ui/inbox", inbox::review),

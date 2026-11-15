@@ -27,12 +27,14 @@ pub struct Candidate {
     pub document: mneme_core::RecordId,
     pub title: String,
     pub path: String,
+    /// The alias that matched the prefix, when this candidate was found by one.
+    pub alias: Option<String>,
 }
 
 impl Candidate {
-    /// The text that replaces the prefix: the title and the closing `]]`.
+    /// The text that replaces the prefix: the matching name and closing `]]`.
     pub fn insertion(&self) -> String {
-        format!("{}]]", self.title)
+        format!("{}]]", self.alias.as_deref().unwrap_or(&self.title))
     }
 }
 
@@ -57,31 +59,45 @@ pub fn context(line: &str, caret: crate::editing::Caret) -> Option<Context> {
 /// The notes of `index` that complete `prefix`, at most [`CANDIDATE_LIMIT`].
 pub fn candidates(index: &crate::vault::NoteIndex, prefix: &str) -> Vec<Candidate> {
     let wanted = crate::linking::normalize(prefix);
-    let mut ranked: Vec<(u8, usize, &crate::vault::NoteSummary)> = index
+    let mut ranked: Vec<(u8, usize, &crate::vault::NoteSummary, Option<String>)> = index
         .notes()
         .enumerate()
         .filter_map(|(position, note)| {
             let title = crate::linking::normalize(&note.title);
-            let rank = if title.starts_with(&wanted) {
-                0
+            let alias = index
+                .aliases(note.document)
+                .iter()
+                .find(|alias| crate::linking::normalize(alias).starts_with(&wanted));
+            let alias_match = alias.map(|alias| (1, Some(alias.clone()))).or_else(|| {
+                index
+                    .aliases(note.document)
+                    .iter()
+                    .find(|alias| crate::linking::normalize(alias).contains(&wanted))
+                    .map(|alias| (3, Some(alias.clone())))
+            });
+            let (rank, matched_alias) = if title.starts_with(&wanted) {
+                (0, None)
+            } else if let Some(alias) = alias_match {
+                alias
             } else if title.contains(&wanted) {
-                1
+                (2, None)
             } else if crate::linking::normalize(&note.path).contains(&wanted) {
-                2
+                (4, None)
             } else {
                 return None;
             };
-            Some((rank, position, note))
+            Some((rank, position, note, matched_alias))
         })
         .collect();
-    ranked.sort_by_key(|(rank, position, _)| (*rank, *position));
+    ranked.sort_by_key(|(rank, position, _, _)| (*rank, *position));
     ranked
         .into_iter()
         .take(CANDIDATE_LIMIT)
-        .map(|(_, _, note)| Candidate {
+        .map(|(_, _, note, alias)| Candidate {
             document: note.document,
             title: note.title.clone(),
             path: note.path.clone(),
+            alias,
         })
         .collect()
 }
@@ -134,6 +150,23 @@ mod tests {
         let all = candidates(&index, "");
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].insertion(), "Alphabet]]");
+    }
+
+    #[test]
+    fn candidates_find_aliases_and_show_their_owning_note() {
+        let index = crate::vault::tests::index(vec![
+            crate::vault::tests::markdown_note(
+                1,
+                "Garden plan",
+                "---\naliases: [Herb notes]\n---\n",
+            ),
+            crate::vault::tests::note(2, "Other", ""),
+        ]);
+        let candidates = candidates(&index, "herb");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].title, "Garden plan");
+        assert_eq!(candidates[0].alias.as_deref(), Some("Herb notes"));
+        assert_eq!(candidates[0].insertion(), "Herb notes]]");
     }
 
     #[test]

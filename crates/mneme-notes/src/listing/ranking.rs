@@ -77,8 +77,13 @@ pub fn summaries<'a>(
         .notes()
         .filter_map(|note| {
             let title = score(&note.title, query);
+            let alias = index
+                .aliases(note.document)
+                .iter()
+                .filter_map(|alias| score(alias, query))
+                .max();
             let path = score(&note.path, query).map(|Score(value)| Score(value / 2));
-            let best = title.max(path)?;
+            let best = title.max(alias).max(path)?;
             Some((best, crate::linking::is_archived_path(&note.path), note))
         })
         .collect();
@@ -150,5 +155,20 @@ mod tests {
             .map(|note| note.title.as_str())
             .collect();
         assert_eq!(titles, vec!["Planting", "Ideas", "Seed plan"]);
+    }
+
+    #[test]
+    fn summaries_find_aliases_and_return_the_note_that_owns_them() {
+        let index = crate::vault::tests::index(vec![
+            crate::vault::tests::markdown_note(
+                1,
+                "Garden plan",
+                "---\naliases: [Herb notes]\n---\n",
+            ),
+            crate::vault::tests::note(2, "Other", ""),
+        ]);
+        let found = summaries(&index, "herb");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Garden plan");
     }
 }

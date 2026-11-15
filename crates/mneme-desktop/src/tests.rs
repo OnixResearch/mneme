@@ -909,6 +909,148 @@ fn unsaved_draft_link_still_opens_a_committed_note() {
     );
 }
 
+fn commit_source_through_shell(state: &mut State, document: mneme_core::RecordId, source: &str) {
+    let _ = update(state, Message::OpenNote(document));
+    state.editor = iced::widget::text_editor::Content::with_text(source);
+    state
+        .controller
+        .as_mut()
+        .expect("controller")
+        .set_draft(source)
+        .expect("draft");
+    state.refresh_preview();
+    let _ = update(state, Message::Save);
+}
+
+#[test]
+fn alias_links_open_the_owner_and_appear_as_backlinks() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    commit_source_through_shell(&mut state, alpha, "= Alpha\n:aliases: Garden Alias\n\n");
+    commit_source_through_shell(&mut state, beta, "= Beta\n\nSee [[garden alias]].\n");
+    let _ = update(&mut state, Message::OpenLink("Garden Alias".to_owned()));
+    assert_eq!(
+        opened(&state),
+        Some(alpha),
+        "the alias link opens its note through the shell update"
+    );
+    let backlinks: Vec<&str> = state
+        .links
+        .as_ref()
+        .expect("links")
+        .backlinks
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(backlinks, vec!["Beta"]);
+}
+
+#[test]
+fn shell_linking_a_mention_commits_one_link_and_refreshes_backlinks() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    commit_source_through_shell(&mut state, beta, "= Beta\n\nAlpha appears here.\n");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    let occurrence = state
+        .links
+        .as_ref()
+        .expect("links")
+        .mentions
+        .occurrences
+        .first()
+        .cloned()
+        .expect("listed mention");
+    let before = state.index.as_ref().expect("index").key().revision;
+    let vault = state.vault.clone().expect("vault");
+    let _ = update(
+        &mut state,
+        Message::LinkMention {
+            target: alpha,
+            occurrence,
+        },
+    );
+    if state.work.command.instruction.is_some() {
+        deliver_command(&mut state, Some(alpha));
+    }
+    let read_generation = state.work.reads.generation(reads::ReadKind::Notes);
+    deliver_read(&mut state, reads::ReadKind::Notes, read_generation, None);
+    assert_ne!(
+        state
+            .index
+            .as_ref()
+            .expect("refreshed index")
+            .key()
+            .revision,
+        before
+    );
+    assert_eq!(
+        vault.open_note(beta).expect("source note").state().source,
+        "= Beta\n\n[[Alpha]] appears here.\n"
+    );
+    assert!(
+        state
+            .links
+            .as_ref()
+            .expect("refreshed links")
+            .backlinks
+            .iter()
+            .any(|note| note.document == beta)
+    );
+}
+
+#[test]
+fn shell_refuses_to_link_a_mention_when_its_source_has_a_draft() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    let committed = "= Beta\n\nAlpha appears here.\n";
+    commit_source_through_shell(&mut state, beta, committed);
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    let occurrence = state
+        .links
+        .as_ref()
+        .expect("links")
+        .mentions
+        .occurrences
+        .first()
+        .cloned()
+        .expect("listed mention");
+    let vault = state.vault.clone().expect("vault");
+    let mut source = vault.open_note(beta).expect("source note");
+    let draft = "= Beta\n\nAlpha is in an unsaved draft.\n";
+    source.set_draft(draft).expect("persisted draft");
+    let _ = update(
+        &mut state,
+        Message::LinkMention {
+            target: alpha,
+            occurrence,
+        },
+    );
+    assert!(
+        state.message.contains("unsaved changes"),
+        "{}",
+        state.message
+    );
+    let reopened = vault.open_note(beta).expect("reopened source");
+    assert_eq!(reopened.state().source, committed);
+    assert!(
+        reopened
+            .available_drafts()
+            .expect("draft inventory")
+            .candidates
+            .iter()
+            .any(|candidate| candidate.draft.source == draft)
+    );
+    assert_eq!(
+        vault.index().expect("unchanged index").source(beta),
+        Some(committed)
+    );
+    assert_eq!(source.draft_source(), draft);
+    assert!(source.state().draft.is_some());
+}
+
 #[test]
 fn notes_shell_renders_sidebar_editor_and_context() {
     let (_temp, state) = demo_state();
@@ -2840,6 +2982,20 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
                 problem: Some(mneme_notes::linking::LinkProblem::Unresolved),
             }],
             backlinks: Vec::new(),
+            mentions: mneme_notes::linking::mentions::ScanReport {
+                target: state
+                    .controller
+                    .as_ref()
+                    .expect("controller")
+                    .state()
+                    .document,
+                occurrences: Vec::new(),
+                scanned: 1,
+                total_in_scope: 2,
+                skipped: Vec::new(),
+                truncated: false,
+                exhaustive: true,
+            },
             outgoing_unavailable: None,
             scanned: 1,
             total_in_scope: 2,
@@ -2910,6 +3066,7 @@ fn deliver_read(
         target,
         images: Vec::new(),
         image_pixel_budget: 0,
+        index: state.index.clone(),
     };
     let result = reads::run_read(request);
     let message = Message::ReadFinished {

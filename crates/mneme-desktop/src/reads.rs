@@ -21,6 +21,7 @@ pub(super) enum ReadKind {
     Checkpoint,
     Images,
     Inbox,
+    Mentions,
 }
 
 impl ReadKind {
@@ -34,6 +35,7 @@ impl ReadKind {
             ReadKind::Checkpoint => "loading the checkpoint inspector …",
             ReadKind::Images => "loading pinned images …",
             ReadKind::Inbox => "reading the inbox …",
+            ReadKind::Mentions => "finding unlinked mentions …",
         }
     }
 
@@ -48,6 +50,7 @@ impl ReadKind {
             ReadKind::Checkpoint => format!("checkpoint list unavailable: {reason}"),
             ReadKind::Images => format!("image preview unavailable: {reason}"),
             ReadKind::Inbox => format!("inbox unavailable: {reason}"),
+            ReadKind::Mentions => format!("unlinked mentions unavailable: {reason}"),
         }
     }
 
@@ -59,7 +62,8 @@ impl ReadKind {
             | ReadKind::Claim
             | ReadKind::Evidence
             | ReadKind::Checkpoint
-            | ReadKind::Images => true,
+            | ReadKind::Images
+            | ReadKind::Mentions => true,
         }
     }
 }
@@ -75,6 +79,7 @@ pub(super) struct ReadGens {
     checkpoint: u64,
     images: u64,
     inbox: u64,
+    mentions: u64,
 }
 
 impl ReadGens {
@@ -86,6 +91,7 @@ impl ReadGens {
             ReadKind::Checkpoint => &mut self.checkpoint,
             ReadKind::Images => &mut self.images,
             ReadKind::Inbox => &mut self.inbox,
+            ReadKind::Mentions => &mut self.mentions,
         }
     }
 
@@ -110,6 +116,7 @@ impl ReadGens {
             ReadKind::Checkpoint => self.checkpoint,
             ReadKind::Images => self.images,
             ReadKind::Inbox => self.inbox,
+            ReadKind::Mentions => self.mentions,
         }
     }
 
@@ -120,6 +127,7 @@ impl ReadGens {
         self.inspector = self.inspector.saturating_add(1);
         self.checkpoint = self.checkpoint.saturating_add(1);
         self.images = self.images.saturating_add(1);
+        self.mentions = self.mentions.saturating_add(1);
     }
 
     /// Supersede a running inbox read. Opening another note does not: the
@@ -145,6 +153,7 @@ pub(super) struct ReadRequest {
     pub(super) images: Vec<ImageReference>,
     /// Remaining decoded-pixel memory reserved for the batch.
     pub(super) image_pixel_budget: usize,
+    pub(super) index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
 }
 
 #[derive(Clone)]
@@ -170,6 +179,14 @@ pub(super) enum ReadOutcome {
     Checkpoint(Result<Box<mneme_desktop::model::CheckpointInspection>, String>),
     Images(ImageReadOutcome),
     Inbox(Result<mneme_desktop::model::review::Inbox, String>),
+    Mentions(Result<MentionRead, String>),
+}
+
+/// One mention report bound to the selected note and index revision.
+pub(super) struct MentionRead {
+    pub(super) document: mneme_core::RecordId,
+    pub(super) revision: mneme_core::WorkspaceRevisionId,
+    pub(super) report: mneme_notes::linking::mentions::ScanReport,
 }
 
 /// One completed read and the generation it belongs to.
@@ -280,6 +297,17 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
         ReadKind::Notes => {
             ReadOutcome::Notes(request.vault.index().map_err(|error| error.to_string()))
         }
+        ReadKind::Mentions => ReadOutcome::Mentions(match (&request.index, request.target) {
+            (Some(index), Some(document)) => index
+                .unlinked_occurrences(document)
+                .map(|report| MentionRead {
+                    document,
+                    revision: index.key().revision,
+                    report,
+                })
+                .ok_or_else(|| "the selected note is not in the current index".to_owned()),
+            _ => Err("the note index is unavailable".to_owned()),
+        }),
         ReadKind::Metadata => {
             ReadOutcome::Metadata(inspect(&request, |controller| controller.view_metadata()))
         }
@@ -322,6 +350,7 @@ fn show_pending(state: &mut State, kind: ReadKind) {
         ReadKind::Checkpoint => state.checkpoint_message = pending,
         // The inbox keeps showing its last read while the next one runs.
         ReadKind::Images | ReadKind::Inbox => {}
+        ReadKind::Mentions => state.links_message = pending,
     }
 }
 
@@ -340,6 +369,7 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
         }
         ReadKind::Images => state.attachments.message = message,
         ReadKind::Inbox => state.inbox_message = message,
+        ReadKind::Mentions => state.links_message = message,
     }
 }
 
@@ -372,6 +402,7 @@ pub(super) fn begin_read(
         target,
         images: Vec::new(),
         image_pixel_budget: 0,
+        index: state.index.clone(),
     };
     match state.work.dispatch {
         LoadDispatch::Inline => {
@@ -417,6 +448,7 @@ pub(super) fn cancel_all(state: &mut State) {
     state.search_message.clear();
     state.claim_message.clear();
     state.checkpoint_message.clear();
+    state.links_message.clear();
     state.work.load_status.clear();
 }
 
@@ -436,6 +468,10 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
                 }
                 Err(error) => state.inbox_message = error,
             }
+            iced::Task::none()
+        }
+        ReadOutcome::Mentions(outcome) => {
+            apply_mentions(state, outcome);
             iced::Task::none()
         }
         ReadOutcome::Metadata(outcome) => apply_metadata(state, outcome),
@@ -523,6 +559,7 @@ pub(super) fn begin_images(state: &mut State) -> iced::Task<Message> {
         target: None,
         images,
         image_pixel_budget: pixel_budget,
+        index: state.index.clone(),
     };
     dispatch_read(state, request)
 }
@@ -664,14 +701,64 @@ pub(super) fn apply_notes(
             || state.navigation.is_inbox_open
             || state.navigation.is_inbox_stale);
     install_notes(state, outcome);
+    let mentions = begin_mentions(state);
     navigation::refresh_link_graph(state);
     if !is_inbox_due {
-        return iced::Task::none();
+        return mentions;
     }
     // A new note list reads the inbox once at startup, after a change made
     // outside this window, and on every change while the inbox is shown.
     state.navigation.is_inbox_stale = false;
-    begin_read(state, ReadKind::Inbox, None)
+    iced::Task::batch([mentions, begin_read(state, ReadKind::Inbox, None)])
+}
+
+/// Scan mentions against the installed index away from the UI thread.
+pub(super) fn begin_mentions(state: &mut State) -> iced::Task<Message> {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document)
+    else {
+        return iced::Task::none();
+    };
+    let has_current_links = state.index.as_ref().is_some_and(|index| {
+        state.links.as_ref().is_some_and(|links| {
+            links.metadata.revision == index.key().revision
+                && links.metadata.generation == index.key().generation
+                && links.metadata.scope == index.key().scope
+                && links.mentions.target == document
+        })
+    });
+    if !has_current_links {
+        return iced::Task::none();
+    }
+    begin_read(state, ReadKind::Mentions, Some(document))
+}
+
+/// Install a mention scan only when its note and index revision are current.
+fn apply_mentions(state: &mut State, outcome: Result<MentionRead, String>) {
+    match outcome {
+        Ok(result) => {
+            let is_current_note = state
+                .controller
+                .as_ref()
+                .is_some_and(|controller| controller.state().document == result.document);
+            let is_current_index = state.index.as_ref().is_some_and(|index| {
+                index.key().revision == result.revision && result.report.target == result.document
+            });
+            let is_current_links = state.links.as_ref().is_some_and(|links| {
+                links.metadata.revision == result.revision
+                    && links.mentions.target == result.document
+            });
+            if is_current_note && is_current_index && is_current_links {
+                if let Some(links) = state.links.as_mut() {
+                    links.mentions = result.report;
+                }
+                state.links_message.clear();
+            }
+        }
+        Err(error) => state.links_message = format!("unlinked mentions unavailable: {error}"),
+    }
 }
 
 /// Install one note index result.
