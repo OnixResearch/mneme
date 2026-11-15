@@ -5,6 +5,8 @@
 use super::*;
 
 mod hover;
+mod parts;
+mod pins;
 mod reach;
 mod typing;
 
@@ -2962,6 +2964,46 @@ fn board_state() -> (
     (temp, state, board, beds)
 }
 
+/// A task view over one note, with a task view inside that same note too.
+fn tasks_state() -> (
+    tempfile::TempDir,
+    State,
+    mneme_core::RecordId,
+    mneme_core::RecordId,
+) {
+    let (temp, _) = demo_state();
+    let vault = mneme_desktop::notes::Vault::open(
+        temp.path(),
+        "ui-test",
+        parse_scope("project:cedar").expect("scope"),
+    );
+    let save = |title: &str, source: &str| {
+        let document = vault
+            .create_note(title, mneme_notes::Format::Markdown)
+            .expect("note");
+        let mut controller = vault.open_note(document).expect("open");
+        controller.set_draft(source).expect("draft");
+        controller.save_draft().expect("save");
+        document
+    };
+    let work = save(
+        "Work",
+        "#work\n* [ ] Review the plan 📅 2026-05-15\n\n```mneme-view\nlayout: tasks\nfrom: #work\n```\n",
+    );
+    let list = save(
+        "Tasks",
+        "# Task list\n\n```mneme-view\nlayout: tasks\nfrom: #work\n```\n",
+    );
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: Some(list),
+        is_folder: false,
+        settings: None,
+    });
+    (temp, state, list, work)
+}
+
 fn lanes_of(state: &State) -> Vec<(String, Vec<String>)> {
     state
         .views
@@ -3004,6 +3046,92 @@ fn a_board_card_moves_another_note_to_the_next_lane() {
         ],
         "the board follows the committed move"
     );
+}
+
+#[test]
+fn a_task_view_ticks_another_note_and_reloads_its_rows() {
+    let (_temp, mut state, _list, work) = tasks_state();
+    let task = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .cloned()
+        .expect("listed task from Work");
+    structured(&mut state, navigation::Structured::ToggleTask(task));
+    let source = state
+        .index
+        .as_deref()
+        .and_then(|index| index.source(work))
+        .expect("refreshed task source");
+    assert!(source.contains("* [x] Review the plan"), "{source}");
+    let is_done = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .is_some_and(|row| row.item.is_done);
+    assert!(is_done, "the note list refresh updates the task view");
+}
+
+#[test]
+fn a_task_view_tick_in_the_open_note_is_one_undo_step() {
+    let (_temp, mut state, _list, work) = tasks_state();
+    let task = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .cloned()
+        .expect("listed task from Work");
+    let _ = update(&mut state, Message::OpenNote(work));
+    let before = state.editor.text();
+    structured(&mut state, navigation::Structured::ToggleTask(task));
+    assert!(state.editor.text().contains("* [x] Review the plan"));
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
+    assert_eq!(state.editor.text(), before, "the tick is one undo step");
+}
+
+#[test]
+fn a_task_view_refuses_to_commit_over_another_notes_draft() {
+    let (_temp, mut state, _list, work) = tasks_state();
+    let task = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .cloned()
+        .expect("listed task from Work");
+    let mut controller = state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .open_note(work)
+        .expect("open work");
+    let draft = controller.draft_source().to_owned();
+    controller
+        .set_draft(format!("{draft}\nUnsaved change.\n"))
+        .expect("draft");
+    structured(&mut state, navigation::Structured::ToggleTask(task));
+    assert!(
+        state.message.contains("unsaved changes"),
+        "{}",
+        state.message
+    );
+    let source = state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .open_note(work)
+        .expect("reopen work")
+        .state()
+        .source
+        .clone();
+    assert!(source.contains("* [ ] Review the plan"), "{source}");
 }
 
 #[test]
@@ -3099,6 +3227,18 @@ fn a_view_block_is_inserted_and_the_graph_follows_the_open_note() {
         state.navigation.link_graph.is_none(),
         "Escape leaves the graph"
     );
+}
+
+#[test]
+fn the_palette_inserts_task_and_agenda_views() {
+    let (_temp, mut state, _list, _work) = tasks_state();
+    structured(
+        &mut state,
+        navigation::Structured::InsertView(mneme_notes::listing::query::Layout::Tasks),
+    );
+    assert!(state.editor.text().contains("layout: tasks"));
+    structured(&mut state, navigation::Structured::InsertAgendaView);
+    assert!(state.editor.text().contains("group: agenda"));
 }
 
 /// Add `block` to the rendered view as a part of its own after the note.
@@ -4531,529 +4671,9 @@ fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
     );
 }
 
-/// A Markdown note with front matter, a title, paragraphs around fenced code
-/// with a blank line inside, and a list.
-const PARTS_SOURCE: &str = "---\nstatus: todo\n---\n# Parts\n\nFirst paragraph.\n\n```\ncode\n\nmore code\n```\n\n- one\n- two\n\nLast paragraph.\n";
-
-/// The shell with the parts note open in the rendered view.
-fn parts_state() -> (tempfile::TempDir, State) {
-    let (temp, _) = demo_state();
-    let vault = mneme_desktop::notes::Vault::open(
-        temp.path(),
-        "ui-test",
-        parse_scope("project:cedar").expect("scope"),
-    );
-    let document = vault
-        .create_note("Parts", mneme_notes::Format::Markdown)
-        .expect("note");
-    let mut controller = vault.open_note(document).expect("open");
-    controller.set_draft(PARTS_SOURCE).expect("draft");
-    controller.save_draft().expect("save");
-    let state = State::new(Config {
-        workspace: temp.path().to_path_buf(),
-        scope: parse_scope("project:cedar").expect("scope"),
-        document: Some(document),
-        is_folder: false,
-        settings: None,
-    });
-    assert_eq!(state.editing.writing, editing::Writing::Rendered);
-    (temp, state)
-}
-
 fn edit_part(state: &mut State, index: usize) {
     let _ = update(
         state,
         Message::Editor(editing::EditorMessage::EditPart(index)),
-    );
-}
-
-fn part_action(state: &mut State, action: iced::widget::text_editor::Action) {
-    let _ = update(
-        state,
-        Message::Editor(editing::EditorMessage::PartAction(action)),
-    );
-}
-
-fn type_into_part(state: &mut State, text: &str) {
-    for character in text.chars() {
-        let edit = if character == '\n' {
-            iced::widget::text_editor::Edit::Enter
-        } else {
-            iced::widget::text_editor::Edit::Insert(character)
-        };
-        part_action(state, iced::widget::text_editor::Action::Edit(edit));
-    }
-}
-
-fn open_lines(state: &State) -> Option<std::ops::Range<usize>> {
-    state.editing.active_part.clone()
-}
-
-#[test]
-fn editing_a_rendered_part_changes_only_its_lines() {
-    let (_temp, mut state) = parts_state();
-    let lines: Vec<std::ops::Range<usize>> = state
-        .preview_parts
-        .iter()
-        .map(|part| part.lines.clone())
-        .collect();
-    assert_eq!(lines, vec![0..3, 3..4, 5..6, 7..12, 13..15, 16..17]);
-    edit_part(&mut state, 2);
-    assert_eq!(open_lines(&state), Some(5..6));
-    assert_eq!(state.editing.part_editor.text(), "First paragraph.");
-    type_into_part(&mut state, " More.");
-    let expected = PARTS_SOURCE.replace("First paragraph.", "First paragraph. More.");
-    assert_eq!(state.editor.text(), expected);
-    assert_eq!(
-        state.controller.as_ref().expect("note").draft_source(),
-        expected,
-        "the edit is the note's draft"
-    );
-    assert_eq!(open_lines(&state), Some(5..6));
-    assert_eq!(state.editing.part_editor.text(), "First paragraph. More.");
-    edit_part(&mut state, 3);
-    assert_eq!(
-        state.editing.part_editor.text(),
-        "```\ncode\n\nmore code\n```",
-        "fenced code opens whole, blank line included"
-    );
-}
-
-#[test]
-fn undo_restores_edits_in_two_parts_newest_first() {
-    let (_temp, mut state) = parts_state();
-    edit_part(&mut state, 2);
-    type_into_part(&mut state, "A");
-    edit_part(&mut state, 5);
-    type_into_part(&mut state, "B");
-    let undo = |state: &mut State| {
-        let _ = update(state, Message::Editor(editing::EditorMessage::Undo));
-    };
-    undo(&mut state);
-    assert_eq!(
-        state.editor.text(),
-        PARTS_SOURCE.replace("First paragraph.", "First paragraph.A")
-    );
-    assert_eq!(
-        open_lines(&state),
-        Some(16..17),
-        "the open part follows the caret"
-    );
-    undo(&mut state);
-    assert_eq!(state.editor.text(), PARTS_SOURCE);
-    assert_eq!(open_lines(&state), Some(5..6));
-}
-
-#[test]
-fn arrows_leave_a_part_at_its_edges() {
-    let (_temp, mut state) = parts_state();
-    let arrow = |motion| iced::widget::text_editor::Action::Move(motion);
-    edit_part(&mut state, 2);
-    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Down));
-    assert_eq!(open_lines(&state), Some(7..12), "down past the last line");
-    assert_eq!(state.editing.part_editor.cursor().position.line, 0);
-    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Down));
-    assert_eq!(open_lines(&state), Some(7..12), "down inside the part");
-    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Up));
-    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Up));
-    assert_eq!(open_lines(&state), Some(5..6), "up past the first line");
-    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Up));
-    assert_eq!(open_lines(&state), Some(3..4), "the title opens too");
-    assert_eq!(state.editor.text(), PARTS_SOURCE, "moving never edits");
-}
-
-#[test]
-fn a_blank_line_opens_on_its_own_and_writing_there_makes_a_new_part() {
-    let (_temp, mut state) = parts_state();
-    edit_part(&mut state, 5);
-    type_into_part(&mut state, "\n");
-    assert_eq!(
-        open_lines(&state),
-        Some(17..18),
-        "a new blank line opens alone"
-    );
-    type_into_part(&mut state, "\nNew part");
-    assert!(
-        state
-            .editor
-            .text()
-            .ends_with("Last paragraph.\n\nNew part\n"),
-        "{:?}",
-        state.editor.text()
-    );
-    assert_eq!(open_lines(&state), Some(18..19));
-    assert_eq!(
-        state.preview_parts.last().map(|part| part.lines.clone()),
-        Some(18..19)
-    );
-}
-
-#[test]
-fn escape_closes_the_part_and_the_source_view_keeps_the_caret() {
-    let (_temp, mut state) = parts_state();
-    edit_part(&mut state, 2);
-    let _ = update(&mut state, Message::Escape);
-    assert_eq!(open_lines(&state), None);
-    let _ = update(&mut state, Message::ToggleSource);
-    assert_eq!(state.editing.writing, editing::Writing::Source);
-    assert_eq!(state.message, "editing the source");
-    assert_eq!(open_lines(&state), None);
-    let _ = update(&mut state, Message::ToggleSource);
-    assert_eq!(state.editing.writing, editing::Writing::Rendered);
-    assert_eq!(
-        open_lines(&state),
-        Some(5..6),
-        "the rendered view opens the part that holds the caret"
-    );
-}
-
-#[test]
-fn finding_text_opens_the_part_that_holds_it() {
-    let (_temp, mut state) = parts_state();
-    let _ = update(
-        &mut state,
-        Message::Editor(editing::EditorMessage::OpenFind),
-    );
-    let _ = update(
-        &mut state,
-        Message::Editor(editing::EditorMessage::FindQuery("more code".to_owned())),
-    );
-    assert_eq!(open_lines(&state), Some(7..12));
-    assert_eq!(
-        state.editing.part_editor.selection().as_deref(),
-        Some("more code"),
-        "the match is selected in the part"
-    );
-}
-
-#[test]
-fn writing_below_the_last_part_starts_a_new_part() {
-    let (_temp, mut state) = parts_state();
-    let _ = update(&mut state, Message::Editor(editing::EditorMessage::EditEnd));
-    assert_eq!(
-        open_lines(&state),
-        Some(17..18),
-        "the empty last line opens"
-    );
-    assert_eq!(
-        state.editor.text(),
-        PARTS_SOURCE,
-        "opening alone edits nothing"
-    );
-    type_into_part(&mut state, "Tail");
-    assert!(
-        state.editor.text().ends_with("Last paragraph.\n\nTail"),
-        "{:?}",
-        state.editor.text()
-    );
-    assert_eq!(
-        state.preview_parts.last().map(|part| part.lines.clone()),
-        Some(18..19)
-    );
-    assert_eq!(open_lines(&state), Some(18..19));
-}
-
-/// A one-pixel PNG file in `folder`.
-fn png_file(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let path = folder.join(name);
-    let bytes = mneme_desktop::notes::transfer::png(1, 1, &[200, 30, 30, 255]).expect("png");
-    std::fs::write(&path, bytes).expect("png file");
-    path
-}
-
-#[test]
-fn dropped_images_attach_in_order_after_the_open_part_as_one_edit() {
-    let (temp, mut state) = parts_state();
-    let first = png_file(temp.path(), "Beds.png");
-    let second = png_file(temp.path(), "Fence.PNG");
-    edit_part(&mut state, 2);
-    // Files dropped while a command runs wait for it.
-    state.work.command.instruction = Some(commands::CommandInstruction::Document(
-        commands::DocumentInstruction::SaveDraft,
-    ));
-    let _ = update(&mut state, Message::FileDropped(first));
-    let _ = update(&mut state, Message::FileDropped(second));
-    assert_eq!(state.attachments.queue.len(), 2);
-    assert_eq!(state.editor.text(), PARTS_SOURCE, "nothing is attached yet");
-    state.work.command.instruction = None;
-    let _ = start_queued_images(&mut state);
-    assert!(state.attachments.queue.is_empty());
-    let source = state.editor.text();
-    let beds = source.find("![Beds](mneme-image:").expect("first image");
-    let fence = source.find("![Fence](mneme-image:").expect("second image");
-    let paragraph = source.find("First paragraph.").expect("paragraph");
-    let code = source.find("```").expect("code");
-    assert!(
-        paragraph < beds,
-        "the images follow the open paragraph: {source:?}"
-    );
-    assert!(beds < fence, "the images keep their order: {source:?}");
-    assert!(
-        fence < code,
-        "the images come before the next part: {source:?}"
-    );
-    assert_eq!(state.editing.active_part, None, "the images show rendered");
-    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
-    assert_eq!(state.editor.text(), PARTS_SOURCE, "one undo removes both");
-}
-
-#[test]
-fn a_dropped_note_file_from_elsewhere_becomes_a_new_note() {
-    let (temp, mut state) = parts_state();
-    let outside = tempfile::tempdir().expect("outside");
-    let path = outside.path().join("Ideas.md");
-    std::fs::write(&path, "# Ideas\n\nGrow squash.\n").expect("note file");
-    let _ = update(&mut state, Message::FileDropped(path.clone()));
-    let document = state.controller.as_ref().expect("opened").state();
-    assert_eq!(document.title, "Ideas");
-    assert_eq!(document.source, "# Ideas\n\nGrow squash.\n");
-    assert!(temp.path().exists());
-    let _ = update(
-        &mut state,
-        Message::FileDropped(outside.path().join("report.pdf")),
-    );
-    assert!(
-        state.message.contains("is not a PNG or JPEG image"),
-        "{}",
-        state.message
-    );
-}
-
-#[test]
-fn a_pasted_image_attaches_and_pasted_text_goes_into_the_open_part() {
-    let (_temp, mut state) = parts_state();
-    let png = mneme_desktop::notes::transfer::png(1, 1, &[0, 0, 0, 255]).expect("png");
-    let _ = editing::paste_held(
-        &mut state,
-        Ok(Some(mneme_desktop::notes::transfer::Held::Image(png))),
-    );
-    assert!(
-        state.editor.text().contains("![Pasted image](mneme-image:"),
-        "{:?}",
-        state.editor.text()
-    );
-    edit_part(&mut state, 2);
-    let _ = update(
-        &mut state,
-        Message::Editor(editing::EditorMessage::PasteText(Some(" More.".to_owned()))),
-    );
-    assert_eq!(state.editing.part_editor.text(), "First paragraph. More.");
-}
-
-fn choose_palette_command(state: &mut State, label: &str) {
-    let command = navigation::commands(state)
-        .into_iter()
-        .find(|command| command.label == label)
-        .expect("palette command");
-    let _ = update(state, command.message);
-}
-
-fn workspace_entries(path: &std::path::Path) -> Vec<String> {
-    let mut entries: Vec<String> = std::fs::read_dir(path)
-        .expect("workspace directory")
-        .map(|entry| {
-            entry
-                .expect("workspace entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    entries.sort();
-    entries
-}
-
-#[test]
-fn note_bookmarks_persist_per_vault_without_workspace_files() {
-    let (temp, initial) = demo_state();
-    let document = note_document(&initial, "Alpha");
-    drop(initial);
-    let settings = tempfile::tempdir().expect("settings directory");
-    let config = Config {
-        workspace: temp.path().to_path_buf(),
-        scope: parse_scope("project:cedar").expect("scope"),
-        document: Some(document),
-        is_folder: false,
-        settings: Some(settings.path().to_path_buf()),
-    };
-    let mut state = State::new(config.clone());
-    let before = workspace_entries(temp.path());
-    choose_palette_command(&mut state, "Bookmark current note");
-    let expected = vec![mneme_desktop::notes::pins::Target::document(document)];
-    assert_eq!(state.bookmarks, expected);
-    let store = state.prefs.as_ref().expect("vault settings");
-    assert_eq!(store.section("bookmarks"), Some(expected.clone()));
-    assert!(store.file().starts_with(settings.path()));
-    assert!(!store.file().starts_with(temp.path()));
-    assert_eq!(workspace_entries(temp.path()), before);
-    drop(state);
-    let restarted = State::new(config);
-    assert_eq!(restarted.bookmarks, expected);
-}
-
-#[test]
-fn bookmarks_without_a_store_last_only_for_the_session() {
-    let (temp, initial) = demo_state();
-    let document = note_document(&initial, "Alpha");
-    drop(initial);
-    let config = Config {
-        workspace: temp.path().to_path_buf(),
-        scope: parse_scope("project:cedar").expect("scope"),
-        document: Some(document),
-        is_folder: false,
-        settings: None,
-    };
-    let mut state = State::new(config.clone());
-    choose_palette_command(&mut state, "Bookmark current note");
-    assert_eq!(state.bookmarks.len(), 1);
-    assert!(state.prefs.is_none());
-    let restarted = State::new(config);
-    assert!(restarted.bookmarks.is_empty());
-}
-
-#[test]
-fn palette_bookmarks_open_the_note_heading_and_both_search_modes() {
-    let (_temp, mut state) = demo_state();
-    let alpha = note_document(&state, "Alpha");
-    let beta = note_document(&state, "Beta");
-    choose_palette_command(&mut state, "Bookmark current note");
-    let source = "= Alpha\n\n== Section\n\nBody text.\n\n== Section\n\nSecond body.\n";
-    state
-        .controller
-        .as_mut()
-        .expect("Alpha controller")
-        .set_draft(source)
-        .expect("draft with duplicate headings");
-    state.editor = iced::widget::text_editor::Content::with_text(source);
-    state.refresh_preview();
-    state.editor.move_to(iced::widget::text_editor::Cursor {
-        position: iced::widget::text_editor::Position { line: 8, column: 0 },
-        selection: None,
-    });
-    assert_eq!(state.editor.cursor().position.line, 8);
-    assert_eq!(
-        navigation::heading_at_caret(&state)
-            .map(|(heading, occurrence)| { (heading.text.as_str(), heading.level, occurrence) }),
-        Some(("Section", 2, 1))
-    );
-    choose_palette_command(&mut state, "Bookmark heading at caret");
-    assert_eq!(state.bookmarks.len(), 2);
-    assert!(matches!(
-        &state.bookmarks[1],
-        mneme_desktop::notes::pins::Target::Heading {
-            heading,
-            level: 2,
-            occurrence: 1,
-            ..
-        } if heading == "Section"
-    ));
-    let _ = update(&mut state, Message::OpenBookmark(1));
-    assert_eq!(opened(&state), Some(alpha));
-    assert_eq!(state.editor.cursor().position.line, 6);
-    let _ = update(&mut state, Message::OpenNote(beta));
-    let _ = update(&mut state, Message::OpenBookmark(0));
-    assert_eq!(opened(&state), Some(alpha));
-    assert_eq!(
-        state.controller.as_ref().expect("alpha").state().title,
-        "Alpha"
-    );
-    state.note_filter = "Beta".to_owned();
-    let _ = update(&mut state, Message::SearchNotes);
-    choose_palette_command(&mut state, "Bookmark current search");
-    state.search = None;
-    state.note_filter.clear();
-    let _ = update(&mut state, Message::OpenBookmark(2));
-    assert_eq!(
-        state.search.as_ref().map(|search| search.query.as_str()),
-        Some("Beta")
-    );
-    state.search = None;
-    let _ = update(&mut state, Message::NoteFilter("Al".to_owned()));
-    choose_palette_command(&mut state, "Bookmark current search");
-    state.note_filter.clear();
-    let _ = update(&mut state, Message::OpenBookmark(3));
-    assert_eq!(state.note_filter, "Al");
-    assert!(state.search.is_none());
-}
-
-#[test]
-fn renamed_note_bookmark_uses_current_title_and_opens_stable_identity() {
-    let (_temp, mut state) = demo_state();
-    let alpha = note_document(&state, "Alpha");
-    let beta = note_document(&state, "Beta");
-    choose_palette_command(&mut state, "Bookmark current note");
-    state.rename_title = "Renamed Alpha".to_owned();
-    state.rename_path = "renamed-alpha.adoc".to_owned();
-    let _ = update(&mut state, Message::RenameNote);
-    assert_eq!(
-        mneme_desktop::notes::pins::label(&state.bookmarks[0], state.index.as_deref()),
-        "Renamed Alpha"
-    );
-    let _ = update(&mut state, Message::OpenNote(beta));
-    let _ = update(&mut state, Message::OpenBookmark(0));
-    assert_eq!(opened(&state), Some(alpha));
-    assert_eq!(
-        state
-            .controller
-            .as_ref()
-            .expect("renamed note")
-            .state()
-            .title,
-        "Renamed Alpha"
-    );
-}
-
-#[test]
-fn archived_bookmark_is_missing_and_can_still_be_removed() {
-    let (_temp, mut state) = demo_state();
-    let alpha = note_document(&state, "Alpha");
-    let _ = update(
-        &mut state,
-        Message::AddBookmark(mneme_desktop::notes::pins::Target::document(alpha)),
-    );
-    state
-        .vault
-        .as_ref()
-        .expect("vault")
-        .archive_note(alpha)
-        .expect("archive note");
-    let index = state.vault.as_ref().expect("vault").index().expect("index");
-    state.index = Some(std::sync::Arc::new(index));
-    assert!(
-        mneme_desktop::notes::pins::label(&state.bookmarks[0], state.index.as_deref())
-            .starts_with("Missing note")
-    );
-    let _ = update(&mut state, Message::OpenBookmark(0));
-    assert!(state.message.contains("missing or archived"));
-    let _ = update(&mut state, Message::RemoveBookmark(0));
-    assert!(state.bookmarks.is_empty());
-}
-
-#[test]
-fn bookmarks_section_renders_notes_headings_and_searches() {
-    let (_temp, mut state) = demo_state();
-    let alpha = note_document(&state, "Alpha");
-    state.bookmarks = vec![
-        mneme_desktop::notes::pins::Target::document(alpha),
-        mneme_desktop::notes::pins::Target::heading(alpha, "Section", 2, 0),
-        mneme_desktop::notes::pins::Target::Search {
-            query: "garden".to_owned(),
-            mode: mneme_desktop::notes::pins::SearchMode::Content,
-        },
-    ];
-    let mut surface = iced_widgets::headless::HeadlessSurface::new(640, 280, iced::Color::WHITE)
-        .expect("headless surface");
-    let capture = surface.render::<()>(
-        views::bookmarks_section(&state).map(|_| ()),
-        &iced::Theme::Light,
-    );
-    assert!(capture.rgba().iter().any(|byte| *byte != 255));
-    assert_eq!(
-        mneme_desktop::notes::pins::label(&state.bookmarks[0], state.index.as_deref()),
-        "Alpha"
-    );
-    assert_eq!(
-        mneme_desktop::notes::pins::label(&state.bookmarks[1], state.index.as_deref()),
-        "Alpha · Section"
     );
 }

@@ -555,6 +555,10 @@ struct State {
     new_property_value: String,
     /// What each view block of the preview shows, by its definition.
     views: std::collections::BTreeMap<String, mneme_desktop::preview::queries::Shown>,
+    /// The system's local date for task agenda groups.
+    local_today: Option<String>,
+    /// Revalidation ticks since the agenda date was last checked.
+    local_date_ticks: u8,
     /// The link graph the graph pane shows.
     link_graph: Option<mneme_notes::listing::graph::Drawing>,
     message: String,
@@ -568,6 +572,7 @@ impl State {
             table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
             graph_detail_limit: GRAPH_DETAIL_PAGE,
             checkpoint_limit: CHECKPOINT_PAGE,
+            local_today: local_today_from_system_clock(),
             ..State::default()
         }
     }
@@ -3625,11 +3630,27 @@ fn handle_refresh(state: &mut State) -> iced::Task<Message> {
     )
 }
 
+/// Today's local calendar date for the agenda, from the daily notes' clock
+/// (the local zone's TZif offset, or UTC when no zone can be read).
+fn local_today_from_system_clock() -> Option<String> {
+    let local = mneme_desktop::notes::daily::now()?;
+    mneme_notes::editing::tasks::parse_date(&local.date_time.date_text())
+}
+
 /// Revalidate through a background metadata read.
 ///
 /// The read never opens the workspace on the UI thread; its result decides
 /// whether a refresh command is dispatched (DesktopAudit-1, DesktopAudit-10).
 fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
+    state.local_date_ticks = state.local_date_ticks.saturating_add(1);
+    if state.local_date_ticks >= LOCAL_DATE_CHECK_TICKS {
+        state.local_date_ticks = 0;
+        let today = local_today_from_system_clock();
+        if state.local_today != today {
+            state.local_today = today;
+            state.refresh_embeds();
+        }
+    }
     if let Some(sync) = begin_folder_sync(state) {
         return sync;
     }
@@ -3647,6 +3668,8 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
 
 /// Revalidation ticks between two syncs of a folder vault: about six seconds.
 const FOLDER_SYNC_TICKS: u32 = 3;
+/// Thirty two-second revalidation ticks keep agenda dates current.
+const LOCAL_DATE_CHECK_TICKS: u8 = 30;
 
 /// Start a sync of a folder vault every [`FOLDER_SYNC_TICKS`] revalidations
 /// while no command runs.

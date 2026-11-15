@@ -129,6 +129,12 @@
       "description": "Structured views: note properties read and written, table and board views, a card moved by its property, refused view definitions, the link graph and view fences."
     },
     {
+      "id": "ui-tasks",
+      "suite": "ui/tasks",
+      "path": "ui/tasks.json",
+      "description": "Vault task views: exact inline dates, code-block exclusion, real-vault listing, cross-note commit and draft refusal, and a fixed-date agenda."
+    },
+    {
       "id": "ui-sync",
       "suite": "ui/sync",
       "path": "ui/sync.json",

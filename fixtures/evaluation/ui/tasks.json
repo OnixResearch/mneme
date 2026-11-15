@@ -1,0 +1,149 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/tasks",
+  "cases": [
+    {
+      "id": "date-parsing",
+      "expect": "date-parsing",
+      "value": {
+        "format": "markdown",
+        "source": "* [ ] Deliver report ✅ 2026-03-01 🛫 2026-02-25 ⏳ 2026-02-27 📅 2026-02-28\n* [x] Invalid 📅 2026-02-30\n* [ ] Bad 📅 2026-4-05\n",
+        "items": [
+          {
+            "line": 0,
+            "text": "Deliver report",
+            "isDone": false,
+            "due": "2026-02-28",
+            "scheduled": "2026-02-27",
+            "start": "2026-02-25",
+            "done": "2026-03-01"
+          },
+          {
+            "line": 1,
+            "text": "Invalid 📅 2026-02-30",
+            "isDone": true,
+            "due": null,
+            "scheduled": null,
+            "start": null,
+            "done": null
+          },
+          {
+            "line": 2,
+            "text": "Bad 📅 2026-4-05",
+            "isDone": false,
+            "due": null,
+            "scheduled": null,
+            "start": null,
+            "done": null
+          }
+        ]
+      }
+    },
+    {
+      "id": "code-blocks-are-ignored",
+      "expect": "code-blocks-are-ignored",
+      "value": {
+        "markdown": {
+          "format": "markdown",
+          "source": "* [ ] outside\n```md\n* [ ] hidden fenced\n```\n~~~text\n- [ ] hidden tilde\n~~~\n* [x] after\n",
+          "items": [
+            {"line": 0, "text": "outside", "isDone": false},
+            {"line": 7, "text": "after", "isDone": true}
+          ]
+        },
+        "asciidoc": {
+          "format": "asciidoc",
+          "source": "* [ ] outside\n----\n* [ ] hidden listing\n----\n* [x] after\n",
+          "items": [
+            {"line": 0, "text": "outside", "isDone": false},
+            {"line": 4, "text": "after", "isDone": true}
+          ]
+        }
+      }
+    },
+    {
+      "id": "view-lists-tasks-from-a-real-vault",
+      "expect": "view-lists-tasks-from-a-real-vault",
+      "value": {
+        "notes": [
+          {
+            "title": "Alpha",
+            "source": "---\nstatus: active\n---\n#work\n* [ ] Draft plan 📅 2026-05-14 ⏳ 2026-05-12\n* [ ] Add a tag #urgent\n* [x] Signed off ✅ 2026-05-13\n"
+          },
+          {
+            "title": "Beta",
+            "source": "---\nstatus: active\n---\n#work\n- [ ] Call supplier ⏳ 2026-05-15\n"
+          },
+          {
+            "title": "Paused",
+            "source": "---\nstatus: paused\n---\n#work\n* [ ] excluded\n"
+          },
+          {
+            "title": "Unrelated",
+            "source": "---\nstatus: active\n---\n* [ ] excluded\n"
+          }
+        ],
+        "view": "layout: tasks\nfrom: #work\nwhere: status = active\n",
+        "tasks": [
+          {"note": "Alpha", "text": "Draft plan", "isDone": false, "due": "2026-05-14", "scheduled": "2026-05-12"},
+          {"note": "Alpha", "text": "Add a tag #urgent", "isDone": false, "due": null, "scheduled": null},
+          {"note": "Alpha", "text": "Signed off", "isDone": true, "due": null, "scheduled": null},
+          {"note": "Beta", "text": "Call supplier", "isDone": false, "due": null, "scheduled": "2026-05-15"}
+        ]
+      }
+    },
+    {
+      "id": "ticking-another-note-commits",
+      "expect": "ticking-another-note-commits",
+      "value": {
+        "notes": [
+          {
+            "title": "Tasks",
+            "source": "#work\n* [ ] Review the invoice 📅 2026-05-15\n* [x] Paid\n"
+          }
+        ],
+        "view": "layout: tasks\nfrom: #work\n",
+        "target": "Tasks",
+        "text": "Review the invoice",
+        "expectedSource": "#work\n* [x] Review the invoice 📅 2026-05-15\n* [x] Paid\n"
+      }
+    },
+    {
+      "id": "a-draft-refuses-a-task-toggle",
+      "expect": "a-draft-refuses-a-task-toggle",
+      "value": {
+        "notes": [
+          {
+            "title": "Draft",
+            "source": "#work\n- [ ] Do not overwrite this\n"
+          }
+        ],
+        "view": "layout: tasks\nfrom: #work\n",
+        "target": "Draft",
+        "text": "Do not overwrite this",
+        "expectedSource": "#work\n- [ ] Do not overwrite this\n"
+      }
+    },
+    {
+      "id": "agenda-groups-against-a-fixed-today",
+      "expect": "agenda-groups-against-a-fixed-today",
+      "value": {
+        "notes": [
+          {
+            "title": "Agenda",
+            "source": "#agenda\n* [ ] overdue 📅 2026-05-09\n* [ ] due today 📅 2026-05-10\n* [ ] scheduled today ⏳ 2026-05-10\n* [ ] upcoming start 🛫 2026-05-12\n* [ ] undated\n* [x] completed 📅 2026-05-01\n"
+          }
+        ],
+        "view": "layout: tasks\nfrom: #agenda\ngroup: agenda\n",
+        "today": "2026-05-10",
+        "groups": [
+          {"label": "Overdue", "tasks": ["overdue"]},
+          {"label": "Today", "tasks": ["due today", "scheduled today"]},
+          {"label": "Upcoming", "tasks": ["upcoming start"]},
+          {"label": "Undated", "tasks": ["undated"]}
+        ]
+      }
+    }
+  ]
+}

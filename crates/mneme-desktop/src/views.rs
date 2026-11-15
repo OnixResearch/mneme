@@ -3041,14 +3041,21 @@ fn block_element<'a>(
 /// its note; a board's cards move between lanes.
 fn view_block<'a>(state: &'a State, definition: &'a str) -> iced::Element<'a, Message> {
     let content: iced::Element<'a, Message> = match state.views.get(definition) {
-        Some(Ok(shown)) if !shown.lanes.is_empty() => {
-            let group = mneme_notes::listing::query::parse(definition)
-                .ok()
-                .and_then(|view| view.group)
-                .unwrap_or_default();
-            board(shown, group)
-        }
-        Some(Ok(shown)) => view_table(shown),
+        Some(Ok(shown)) => match mneme_notes::listing::query::parse(definition) {
+            Ok(view) => match view.layout {
+                mneme_notes::listing::query::Layout::Table => view_table(shown),
+                mneme_notes::listing::query::Layout::Board => {
+                    board(shown, view.group.unwrap_or_default())
+                }
+                mneme_notes::listing::query::Layout::Tasks => {
+                    task_view(state, shown, view.group.as_deref())
+                }
+            },
+            Err(error) => iced::widget::text(format!("This view cannot be read: {error}"))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::danger_text)
+                .into(),
+        },
         Some(Err(error)) => iced::widget::text(format!("This view cannot be read: {error}"))
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::danger_text)
@@ -3063,6 +3070,147 @@ fn view_block<'a>(state: &'a State, definition: &'a str) -> iced::Element<'a, Me
         .width(iced::Length::Fill)
         .style(mneme_desktop::design::raised_surface)
         .into()
+}
+
+/// A task list, or open tasks grouped into an agenda.
+fn task_view<'a>(
+    state: &'a State,
+    shown: &'a mneme_notes::listing::query::Shown,
+    group: Option<&str>,
+) -> iced::Element<'a, Message> {
+    if group.is_some_and(|value| value.eq_ignore_ascii_case("agenda")) {
+        let Some(today) = state.local_today.as_deref() else {
+            return iced::widget::text("The agenda needs the system's local date.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::danger_text)
+                .into();
+        };
+        return match mneme_notes::listing::query::agenda(&shown.tasks, today) {
+            Ok(groups) => task_agenda(state, &groups),
+            Err(error) => iced::widget::text(error)
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::danger_text)
+                .into(),
+        };
+    }
+    let mut list = iced::widget::column![task_header()].spacing(mneme_desktop::design::SPACE_XS);
+    for row in &shown.tasks {
+        list = list.push(task_line(state, row));
+    }
+    list = list.push(
+        iced::widget::text(task_count(shown.tasks.len(), shown.total))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    );
+    list.into()
+}
+
+fn task_agenda<'a>(
+    state: &'a State,
+    groups: &[mneme_notes::listing::query::AgendaGroup],
+) -> iced::Element<'a, Message> {
+    let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_SM);
+    for group in groups {
+        list = list.push(
+            iced::widget::text(format!("{} · {}", group.kind.label(), group.items.len()))
+                .size(mneme_desktop::design::TEXT_SM)
+                .font(bold_font()),
+        );
+        if group.items.is_empty() {
+            list = list.push(
+                iced::widget::text("No tasks")
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            );
+        }
+        for row in &group.items {
+            list = list.push(task_line(state, row));
+        }
+    }
+    list.into()
+}
+
+fn task_header() -> iced::Element<'static, Message> {
+    iced::widget::row![
+        iced::widget::container(iced::widget::text("Task").size(mneme_desktop::design::TEXT_XS))
+            .width(iced::Length::FillPortion(4)),
+        iced::widget::container(iced::widget::text("Note").size(mneme_desktop::design::TEXT_XS))
+            .width(iced::Length::FillPortion(2)),
+        iced::widget::container(iced::widget::text("Status").size(mneme_desktop::design::TEXT_XS))
+            .width(iced::Length::FillPortion(1)),
+        iced::widget::container(iced::widget::text("Dates").size(mneme_desktop::design::TEXT_XS))
+            .width(iced::Length::FillPortion(3)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .into()
+}
+
+fn task_line<'a>(
+    state: &'a State,
+    row: &mneme_notes::listing::query::TaskRow,
+) -> iced::Element<'a, Message> {
+    let task = row.clone();
+    let checkbox = iced::widget::checkbox(row.item.is_done)
+        .on_toggle(move |_| Message::Structured(navigation::Structured::ToggleTask(task.clone())))
+        .size(14);
+    let note = glance_area(
+        state,
+        iced::widget::button(
+            iced::widget::text(row.note.title.clone()).size(mneme_desktop::design::TEXT_SM),
+        )
+        .padding([2, 4])
+        .style(mneme_desktop::design::ghost_button)
+        .on_press(Message::OpenNote(row.note.document)),
+        navigation::Glance::Note(row.note.document),
+    );
+    let status = if row.item.is_done { "Done" } else { "Open" };
+    iced::widget::row![
+        iced::widget::container(checkbox).width(iced::Length::FillPortion(1)),
+        iced::widget::container(
+            iced::widget::text(row.item.text.clone())
+                .size(mneme_desktop::design::TEXT_SM)
+                .wrapping(iced::widget::text::Wrapping::Word),
+        )
+        .width(iced::Length::FillPortion(3)),
+        iced::widget::container(note).width(iced::Length::FillPortion(2)),
+        iced::widget::container(iced::widget::text(status).size(mneme_desktop::design::TEXT_XS))
+            .width(iced::Length::FillPortion(1)),
+        iced::widget::container(
+            iced::widget::text(task_dates(&row.item))
+                .size(mneme_desktop::design::TEXT_XS)
+                .wrapping(iced::widget::text::Wrapping::Word),
+        )
+        .width(iced::Length::FillPortion(3)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+fn task_dates(item: &mneme_notes::editing::tasks::Item) -> String {
+    let mut dates = Vec::with_capacity(4);
+    if let Some(date) = &item.due {
+        dates.push(format!("Due {date}"));
+    }
+    if let Some(date) = &item.scheduled {
+        dates.push(format!("Scheduled {date}"));
+    }
+    if let Some(date) = &item.start {
+        dates.push(format!("Start {date}"));
+    }
+    if let Some(date) = &item.done {
+        dates.push(format!("Done {date}"));
+    }
+    dates.join(" · ")
+}
+
+fn task_count(shown: usize, total: usize) -> String {
+    match (shown, total) {
+        (_, 0) => "No tasks match this view.".to_owned(),
+        (1, 1) => "1 task".to_owned(),
+        (shown, total) if shown == total => format!("{total} tasks"),
+        (shown, total) => format!("Showing {shown} of {total} tasks"),
+    }
 }
 
 /// How many notes a view shows of how many matched.

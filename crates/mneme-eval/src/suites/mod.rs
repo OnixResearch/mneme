@@ -37,6 +37,7 @@ pub mod retention;
 pub mod semanticrecall;
 pub mod structured;
 pub mod syncing;
+pub mod tasks;
 pub mod templates;
 pub mod theming;
 pub mod typedrecords;
@@ -124,6 +125,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/navigation", navigation::wayfinding),
     ("ui/inbox", inbox::review),
     ("ui/structured", structured::views),
+    ("ui/tasks", tasks::run_suite),
     ("ui/sync", syncing::conflicts),
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),

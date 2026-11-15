@@ -920,6 +920,41 @@ impl Vault {
         Ok(title)
     }
 
+    /// Toggle one unchanged checklist item in another note and commit it.
+    /// Unsaved drafts are refused rather than replaced by the indexed source.
+    pub fn toggle_task(
+        &self,
+        document: mneme_core::RecordId,
+        expected: &mneme_notes::editing::tasks::Item,
+    ) -> Result<String, crate::model::UiError> {
+        let mut controller = self.open_note(document)?;
+        let title = controller.state().title.clone();
+        if controller.state().draft.is_some() {
+            return Err(crate::model::UiError::State(format!(
+                "\"{title}\" has unsaved changes; open it to change its tasks"
+            )));
+        }
+        let source = controller.draft_source().to_owned();
+        let format = mneme_notes::Format::of_path(&controller.state().path);
+        let is_current = mneme_notes::editing::tasks::items(&source, format)
+            .iter()
+            .any(|item| item == expected);
+        if !is_current {
+            return Err(crate::model::UiError::State(format!(
+                "a task in \"{title}\" changed; reload the task view before ticking it"
+            )));
+        }
+        let updated =
+            mneme_notes::editing::tasks::toggle(&source, expected.line).ok_or_else(|| {
+                crate::model::UiError::State(format!(
+                    "a task in \"{title}\" changed; reload the task view before ticking it"
+                ))
+            })?;
+        controller.set_draft(updated)?;
+        controller.save_draft()?;
+        Ok(title)
+    }
+
     /// Delete a note for good: its source is forgotten, so its content, its
     /// working file and what was derived from it leave the vault and the same
     /// bytes cannot be imported again.

@@ -75,12 +75,16 @@ pub(super) enum Structured {
     AddProperty,
     /// Insert a view block of this layout at the caret.
     InsertView(mneme_notes::listing::query::Layout),
+    /// Insert a task view grouped as an agenda.
+    InsertAgendaView,
     /// Set one note's property, as a board card moved to another lane.
     MoveCard {
         document: mneme_core::RecordId,
         name: String,
         value: String,
     },
+    /// Toggle one task row; the same-note route edits the open draft.
+    ToggleTask(mneme_notes::listing::query::TaskRow),
     OpenGraph,
     CloseGraph,
     /// Draw only the notes whose title or path holds these words.
@@ -585,7 +589,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 12] {
+fn note_commands(state: &State) -> [Command; 14] {
     [
         Command {
             label: "Save note",
@@ -648,6 +652,16 @@ fn note_commands(state: &State) -> [Command; 12] {
             message: Message::Structured(Structured::InsertView(
                 mneme_notes::listing::query::Layout::Board,
             )),
+        },
+        Command {
+            label: "Insert tasks view",
+            message: Message::Structured(Structured::InsertView(
+                mneme_notes::listing::query::Layout::Tasks,
+            )),
+        },
+        Command {
+            label: "Insert agenda view",
+            message: Message::Structured(Structured::InsertAgendaView),
         },
     ]
 }
@@ -1285,12 +1299,18 @@ pub(super) fn structured(state: &mut State, action: Structured) -> iced::Task<Me
             let value = std::mem::take(&mut state.new_property_value);
             write_property(state, &name, Some(&value))
         }
-        Structured::InsertView(layout) => insert_view(state, layout),
+        Structured::InsertView(layout) => insert_view(state, layout, None),
+        Structured::InsertAgendaView => insert_view(
+            state,
+            mneme_notes::listing::query::Layout::Tasks,
+            Some("agenda"),
+        ),
         Structured::MoveCard {
             document,
             name,
             value,
         } => move_card(state, document, name, value),
+        Structured::ToggleTask(task) => toggle_task(state, task),
         Structured::OpenGraph => {
             let scope = if state.controller.is_some() {
                 GraphScope::Around
@@ -1408,14 +1428,20 @@ fn write_property(state: &mut State, name: &str, value: Option<&str>) -> iced::T
     editing::replace_source(state, &updated, caret)
 }
 
-/// The view block a new table or board starts from.
-fn view_template(layout: mneme_notes::listing::query::Layout) -> &'static str {
-    match layout {
-        mneme_notes::listing::query::Layout::Table => {
+/// The view block a new table, board, task list or agenda starts from.
+fn view_template(layout: mneme_notes::listing::query::Layout, group: Option<&str>) -> &'static str {
+    match (layout, group) {
+        (mneme_notes::listing::query::Layout::Table, _) => {
             "```mneme-view\nlayout: table\nfrom: all\ncolumns: status, due\nsort: title\n```\n"
         }
-        mneme_notes::listing::query::Layout::Board => {
+        (mneme_notes::listing::query::Layout::Board, _) => {
             "```mneme-view\nlayout: board\nfrom: all\ngroup: status\nlanes: todo, doing, done\ncolumns: due\n```\n"
+        }
+        (mneme_notes::listing::query::Layout::Tasks, Some("agenda")) => {
+            "```mneme-view\nlayout: tasks\nfrom: all\ngroup: agenda\n```\n"
+        }
+        (mneme_notes::listing::query::Layout::Tasks, _) => {
+            "```mneme-view\nlayout: tasks\nfrom: all\n```\n"
         }
     }
 }
@@ -1424,6 +1450,7 @@ fn view_template(layout: mneme_notes::listing::query::Layout) -> &'static str {
 fn insert_view(
     state: &mut State,
     layout: mneme_notes::listing::query::Layout,
+    group: Option<&str>,
 ) -> iced::Task<Message> {
     if state.controller.is_none() || open_note_format(state) != mneme_notes::Format::Markdown {
         state.message = "views are written in Markdown notes".to_owned();
@@ -1445,9 +1472,41 @@ fn insert_view(
     } else {
         "\n\n"
     };
-    let updated = format!("{before}{separator}{}{after}", view_template(layout));
+    let updated = format!("{before}{separator}{}{after}", view_template(layout, group));
     let caret = mneme_notes::editing::Caret { line, column: 0 };
     editing::replace_source(state, &updated, caret)
+}
+
+/// Toggle one task row, editing the open note or committing through the vault.
+fn toggle_task(
+    state: &mut State,
+    row: mneme_notes::listing::query::TaskRow,
+) -> iced::Task<Message> {
+    let is_open = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == row.note.document);
+    if is_open {
+        let source = state.editor.text();
+        let is_current = mneme_notes::editing::tasks::items(&source, open_note_format(state))
+            .iter()
+            .any(|item| item == &row.item);
+        if !is_current {
+            state.message = "this task changed; reload the note before ticking it".to_owned();
+            return iced::Task::none();
+        }
+        return super::update(
+            state,
+            Message::Editor(editing::EditorMessage::ToggleTask(row.item.line)),
+        );
+    }
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::ToggleTask {
+            document: row.note.document,
+            task: row.item,
+        }),
+    )
 }
 
 /// Move a board card: set the note's group property to the lane's value.
