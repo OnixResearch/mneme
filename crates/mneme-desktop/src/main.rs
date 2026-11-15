@@ -1429,6 +1429,7 @@ fn adopt_prefs(
     let vault_problem = match prefs {
         Some(Ok(store)) => {
             state.prefs = Some(store);
+            navigation::recall_graph(state);
             None
         }
         Some(Err(error)) => Some(format!("{error}; settings are kept for this session only")),

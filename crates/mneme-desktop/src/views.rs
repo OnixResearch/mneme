@@ -616,10 +616,105 @@ fn graph_heading(state: &State) -> iced::Element<'static, Message> {
     heading.into()
 }
 
+/// The graph's filter, the orphan and archive switches, the groups, the
+/// local graph's depth, and the legend of the groups drawn.
+fn graph_controls(state: &State) -> iced::Element<'_, Message> {
+    let lens = &state.navigation.graph_lens;
+    let choice = |label: String, is_chosen: bool, message: navigation::Structured| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_XS))
+            .padding([3, 8])
+            .style(mneme_desktop::design::selectable(if is_chosen {
+                mneme_desktop::design::Selected::Yes
+            } else {
+                mneme_desktop::design::Selected::No
+            }))
+            .on_press(Message::Structured(message))
+    };
+    let mut row = iced::widget::row![
+        iced::widget::text_input("Filter: words, tag:name, path:text", &lens.query)
+            .on_input(|query| Message::Structured(navigation::Structured::GraphFilter(query)))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::Fixed(240.0)),
+        iced::widget::checkbox(lens.should_show_orphans)
+            .label("Orphans")
+            .on_toggle(
+                |is_shown| Message::Structured(navigation::Structured::GraphOrphans(is_shown))
+            )
+            .size(14)
+            .text_size(mneme_desktop::design::TEXT_SM),
+        iced::widget::checkbox(lens.should_show_archived)
+            .label("Archived")
+            .on_toggle(
+                |is_shown| Message::Structured(navigation::Structured::GraphArchived(is_shown))
+            )
+            .size(14)
+            .text_size(mneme_desktop::design::TEXT_SM),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .align_y(iced::Alignment::Center);
+    for (label, grouping) in [
+        ("One color", mneme_notes::listing::graph::Grouping::Plain),
+        ("By tag", mneme_notes::listing::graph::Grouping::Tag),
+        ("By folder", mneme_notes::listing::graph::Grouping::Folder),
+    ] {
+        row = row.push(choice(
+            label.to_owned(),
+            lens.grouping == grouping,
+            navigation::Structured::GraphGroups(grouping),
+        ));
+    }
+    if state.navigation.link_graph == Some(navigation::GraphScope::Around) {
+        for depth in 1..=mneme_notes::listing::graph::DEPTH_LIMIT {
+            row = row.push(choice(
+                format!("{depth} link{}", if depth == 1 { "" } else { "s" }),
+                state.navigation.graph_depth == depth,
+                navigation::Structured::GraphDepth(depth),
+            ));
+        }
+    }
+    let mut controls = iced::widget::column![row.wrap()].spacing(mneme_desktop::design::SPACE_XS);
+    if let Some(legend) = graph_legend(state) {
+        controls = controls.push(legend);
+    }
+    controls.into()
+}
+
+/// Groups the graph's legend names at most.
+const LEGEND_LIMIT: usize = 12;
+
+/// The groups the graph draws, each with its color and count.
+fn graph_legend(state: &State) -> Option<iced::Element<'_, Message>> {
+    let graph = state.link_graph.as_ref()?;
+    let groups = mneme_desktop::notes::graph::legend(graph);
+    if groups.is_empty() {
+        return None;
+    }
+    let mut legend = iced::widget::row![].spacing(mneme_desktop::design::SPACE_MD);
+    for (group, color, count) in groups.iter().take(LEGEND_LIMIT) {
+        legend = legend.push(
+            iced::widget::rich_text([
+                iced::widget::text::Span::<'static, String>::new("● ").color(*color),
+                iced::widget::text::Span::new(format!("{group} · {count}")),
+            ])
+            .size(mneme_desktop::design::TEXT_XS),
+        );
+    }
+    if groups.len() > LEGEND_LIMIT {
+        legend = legend.push(
+            iced::widget::text(format!("{} more groups", groups.len() - LEGEND_LIMIT))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    Some(legend.wrap().into())
+}
+
 /// The link graph: the open note's neighbourhood or the most linked notes,
 /// drawn on a canvas where a click opens a note.
 fn graph_pane(state: &State) -> iced::Element<'_, Message> {
     let heading = graph_heading(state);
+    let controls = graph_controls(state);
     let open = state
         .controller
         .as_ref()
@@ -632,7 +727,7 @@ fn graph_pane(state: &State) -> iced::Element<'_, Message> {
             .into(),
     };
     iced::widget::container(
-        iced::widget::column![heading, body]
+        iced::widget::column![heading, controls, body]
             .spacing(mneme_desktop::design::SPACE_MD)
             .padding(mneme_desktop::design::SPACE_LG),
     )

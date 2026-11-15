@@ -3,12 +3,15 @@
 //! picture.
 //!
 //! [`around`] takes the notes within a few links of one note; [`whole`] takes
-//! the most linked notes of the vault. Both stop at [`GRAPH_NODE_LIMIT`] and
+//! the most linked notes of the vault. Both draw only the notes a [`Lens`]
+//! admits and name each note's group, stop at [`GRAPH_NODE_LIMIT`], and
 //! report how many notes they could have shown. Positions are in the unit
 //! square.
 
 /// Notes one graph shows at most.
 pub const GRAPH_NODE_LIMIT: usize = 400;
+/// The farthest a local graph reaches, in links.
+pub const DEPTH_LIMIT: u32 = 3;
 /// How strongly every note is pulled towards the middle, so notes without
 /// links stay near the linked ones.
 const GRAVITY: f32 = 0.6;
@@ -24,6 +27,94 @@ pub struct Node {
     pub degree: u32,
     pub x: f32,
     pub y: f32,
+    /// The tag or folder the note is colored by, when the lens groups notes.
+    pub group: Option<String>,
+}
+
+/// What a graph colors its notes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grouping {
+    /// One color for every note.
+    Plain,
+    /// A note's first tag in alphabetical order.
+    Tag,
+    /// The folder a note is in; notes at the top have none.
+    Folder,
+}
+
+/// Which notes a graph draws and how it groups them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lens {
+    /// Words every drawn note's title or path holds, ignoring case;
+    /// `tag:name` asks for a tag and `path:text` for text in the path.
+    pub query: String,
+    /// Whether notes without any link are drawn.
+    pub should_show_orphans: bool,
+    /// Whether archived notes are drawn.
+    pub should_show_archived: bool,
+    pub grouping: Grouping,
+}
+
+impl Lens {
+    /// Every note but the archived ones, in one color.
+    pub fn unfiltered() -> Lens {
+        Lens {
+            query: String::new(),
+            should_show_orphans: true,
+            should_show_archived: false,
+            grouping: Grouping::Plain,
+        }
+    }
+
+    /// Whether `note` is drawn; `is_orphan` says it has no links at all.
+    fn admits(
+        &self,
+        index: &crate::vault::NoteIndex,
+        note: &crate::vault::NoteSummary,
+        is_orphan: bool,
+    ) -> bool {
+        if !self.should_show_archived && crate::linking::is_archived_path(&note.path) {
+            return false;
+        }
+        if !self.should_show_orphans && is_orphan {
+            return false;
+        }
+        let (title, path) = (note.title.to_lowercase(), note.path.to_lowercase());
+        self.query.split_whitespace().all(|term| {
+            let term = term.to_lowercase();
+            if let Some(wanted) = term.strip_prefix("tag:") {
+                let wanted = wanted.trim_start_matches('#');
+                index
+                    .note_tags(note.document)
+                    .iter()
+                    .any(|tag| tag.trim_start_matches('#').to_lowercase() == wanted)
+            } else if let Some(wanted) = term.strip_prefix("path:") {
+                path.contains(wanted)
+            } else {
+                title.contains(&term) || path.contains(&term)
+            }
+        })
+    }
+
+    /// The group `note` is colored by.
+    fn group_of(
+        &self,
+        index: &crate::vault::NoteIndex,
+        note: &crate::vault::NoteSummary,
+    ) -> Option<String> {
+        match self.grouping {
+            Grouping::Plain => None,
+            Grouping::Tag => index
+                .note_tags(note.document)
+                .iter()
+                .map(|tag| tag.trim_start_matches('#').to_lowercase())
+                .min(),
+            Grouping::Folder => note
+                .path
+                .rsplit_once('/')
+                .map(|(folder, _)| folder.to_owned()),
+        }
+    }
 }
 
 /// A laid-out graph.
@@ -66,23 +157,34 @@ fn neighbours(
         .collect()
 }
 
-/// The notes within `depth` links of `center`, nearest first.
+/// The notes the lens admits within `depth` links of `center`, at most
+/// [`DEPTH_LIMIT`], nearest first. Links pass only through admitted notes;
+/// the center is always drawn.
 pub fn around(
     index: &crate::vault::NoteIndex,
     center: mneme_core::RecordId,
     depth: u32,
+    lens: &Lens,
 ) -> Drawing {
     let adjacent = neighbours(index);
+    let is_admitted = |document: &mneme_core::RecordId| {
+        index.note(*document).is_some_and(|note| {
+            let is_orphan = adjacent
+                .get(document)
+                .is_none_or(std::collections::BTreeSet::is_empty);
+            lens.admits(index, note, is_orphan)
+        })
+    };
     let mut reached = Vec::with_capacity(GRAPH_NODE_LIMIT);
     reached.push(center);
     let mut seen = std::collections::BTreeSet::from([center]);
     let mut frontier = vec![center];
-    for _ in 0..depth {
+    for _ in 0..depth.min(DEPTH_LIMIT) {
         let next: Vec<mneme_core::RecordId> = frontier
             .iter()
             .flat_map(|document| adjacent.get(document).into_iter().flatten())
             .copied()
-            .filter(|document| seen.insert(*document))
+            .filter(|document| is_admitted(document) && seen.insert(*document))
             .collect();
         reached.extend(
             next.iter()
@@ -92,15 +194,14 @@ pub fn around(
         frontier = next;
     }
     let total = seen.len();
-    build(index, &adjacent, reached, total)
+    build(index, &adjacent, reached, total, lens)
 }
 
-/// The most linked notes of the vault, then by title.
-pub fn whole(index: &crate::vault::NoteIndex) -> Drawing {
+/// The notes the lens admits, most linked first, then by title.
+pub fn whole(index: &crate::vault::NoteIndex, lens: &Lens) -> Drawing {
     let adjacent = neighbours(index);
     let mut notes: Vec<(usize, &crate::vault::NoteSummary)> = index
         .notes()
-        .filter(|note| !crate::linking::is_archived_path(&note.path))
         .map(|note| {
             (
                 adjacent
@@ -109,6 +210,7 @@ pub fn whole(index: &crate::vault::NoteIndex) -> Drawing {
                 note,
             )
         })
+        .filter(|(links, note)| lens.admits(index, note, *links == 0))
         .collect();
     let total = notes.len();
     notes.sort_by(|left, right| {
@@ -122,7 +224,7 @@ pub fn whole(index: &crate::vault::NoteIndex) -> Drawing {
         .take(GRAPH_NODE_LIMIT)
         .map(|(_, note)| note.document)
         .collect();
-    build(index, &adjacent, chosen, total)
+    build(index, &adjacent, chosen, total, lens)
 }
 
 /// Nodes for `chosen`, the links among them, and their layout.
@@ -134,6 +236,7 @@ fn build(
     >,
     chosen: Vec<mneme_core::RecordId>,
     total: usize,
+    lens: &Lens,
 ) -> Drawing {
     let positions: std::collections::BTreeMap<mneme_core::RecordId, usize> = chosen
         .iter()
@@ -166,14 +269,16 @@ fn build(
         .iter()
         .zip(placed)
         .zip(degrees)
-        .map(|((document, (x, y)), degree)| Node {
-            document: *document,
-            title: index
-                .note(*document)
-                .map_or_else(String::new, |note| note.title.clone()),
-            degree,
-            x,
-            y,
+        .map(|((document, (x, y)), degree)| {
+            let note = index.note(*document);
+            Node {
+                document: *document,
+                title: note.map_or_else(String::new, |note| note.title.clone()),
+                degree,
+                x,
+                y,
+                group: note.and_then(|note| lens.group_of(index, note)),
+            }
         })
         .collect();
     Drawing {
@@ -293,21 +398,21 @@ mod tests {
     #[test]
     fn a_neighbourhood_grows_by_links_in_either_direction() {
         let hub = crate::vault::tests::id(1);
-        let near = around(&vault(), hub, 1);
+        let near = around(&vault(), hub, 1, &Lens::unfiltered());
         assert_eq!(titles(&near), vec!["Hub", "One", "Two"]);
         assert_eq!(
             near.edges.len(),
             2,
             "a self-link and a repeated pair count once"
         );
-        let far = around(&vault(), hub, 2);
+        let far = around(&vault(), hub, 2, &Lens::unfiltered());
         assert_eq!(titles(&far), vec!["Hub", "One", "Two", "Leaf"]);
         assert!(!far.is_truncated());
     }
 
     #[test]
     fn the_whole_vault_puts_the_most_linked_first_and_lays_out_in_the_unit_square() {
-        let graph = whole(&vault());
+        let graph = whole(&vault(), &Lens::unfiltered());
         assert_eq!(titles(&graph), vec!["Hub", "One", "Leaf", "Two", "Alone"]);
         assert_eq!(graph.nodes.first().map(|node| node.degree), Some(2));
         assert!(
@@ -316,7 +421,11 @@ mod tests {
                 .iter()
                 .all(|node| (0.0..=1.0).contains(&node.x) && (0.0..=1.0).contains(&node.y))
         );
-        assert_eq!(graph, whole(&vault()), "the layout is deterministic");
+        assert_eq!(
+            graph,
+            whole(&vault(), &Lens::unfiltered()),
+            "the layout is deterministic"
+        );
         let linked = graph.nodes.first().expect("hub");
         let alone = graph.nodes.last().expect("alone");
         let one = graph.nodes.get(1).expect("one");
@@ -325,5 +434,90 @@ mod tests {
             distance(linked, one) < distance(linked, alone),
             "linked notes sit closer"
         );
+    }
+
+    fn lens(query: &str) -> Lens {
+        Lens {
+            query: query.to_owned(),
+            ..Lens::unfiltered()
+        }
+    }
+
+    #[test]
+    fn a_lens_filters_both_scopes_and_links_pass_only_through_drawn_ones() {
+        let hub = crate::vault::tests::id(1);
+        // Test notes are `<slug>.adoc`, so terms avoid the letters of ".adoc".
+        assert_eq!(titles(&whole(&vault(), &lens("n"))), vec!["One", "Alone"]);
+        assert_eq!(titles(&whole(&vault(), &lens("path:leaf"))), vec!["Leaf"]);
+        let hidden = Lens {
+            should_show_orphans: false,
+            ..Lens::unfiltered()
+        };
+        assert!(!titles(&whole(&vault(), &hidden)).contains(&"Alone"));
+        // Leaf is reached only through One, which the lens leaves out.
+        assert_eq!(titles(&around(&vault(), hub, 3, &lens("-"))), vec!["Hub"]);
+        assert_eq!(
+            titles(&around(&vault(), hub, 3, &lens("e"))),
+            vec!["Hub", "One", "Leaf"],
+            "the center is drawn even when the lens would leave it out, and Two is not"
+        );
+        assert_eq!(
+            around(&vault(), hub, 9, &Lens::unfiltered()),
+            around(&vault(), hub, DEPTH_LIMIT, &Lens::unfiltered()),
+            "the depth stops at the limit"
+        );
+    }
+
+    #[test]
+    fn groups_follow_the_first_tag_or_the_folder() {
+        let index = crate::vault::tests::index(vec![
+            crate::vault::tests::note(1, "Kale", ":tags: veg, green\n\n[[Peas]]\n"),
+            crate::vault::tests::note(2, "Peas", ":tags: veg\n"),
+            crate::ports::CatalogNote {
+                document: crate::vault::tests::id(3),
+                title: "Bed".to_owned(),
+                path: Some("garden/beds/bed.adoc".to_owned()),
+                text: crate::ports::NoteText::Text("[[Kale]]\n".to_owned()),
+                has_draft: false,
+            },
+        ]);
+        let by_tag = whole(
+            &index,
+            &Lens {
+                grouping: Grouping::Tag,
+                ..Lens::unfiltered()
+            },
+        );
+        let groups = |drawing: &Drawing| -> Vec<(String, Option<String>)> {
+            drawing
+                .nodes
+                .iter()
+                .map(|node| (node.title.clone(), node.group.clone()))
+                .collect()
+        };
+        assert_eq!(
+            groups(&by_tag),
+            vec![
+                ("Kale".to_owned(), Some("green".to_owned())),
+                ("Bed".to_owned(), None),
+                ("Peas".to_owned(), Some("veg".to_owned())),
+            ]
+        );
+        let by_folder = whole(
+            &index,
+            &Lens {
+                grouping: Grouping::Folder,
+                ..Lens::unfiltered()
+            },
+        );
+        assert_eq!(
+            groups(&by_folder),
+            vec![
+                ("Kale".to_owned(), None),
+                ("Bed".to_owned(), Some("garden/beds".to_owned())),
+                ("Peas".to_owned(), None),
+            ]
+        );
+        assert_eq!(titles(&whole(&index, &lens("tag:green"))), vec!["Kale"]);
     }
 }

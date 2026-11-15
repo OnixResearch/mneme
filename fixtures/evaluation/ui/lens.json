@@ -1,0 +1,465 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/lens",
+  "cases": [
+    {
+      "id": "a-filter-applies-to-both-scopes",
+      "expect": "a-filter-applies-to-both-scopes",
+      "value": {
+        "notes": [
+          {
+            "title": "Kale",
+            "source": "---\ntags: [veg]\n---\n# Kale\n\n[[Peas]]\n"
+          },
+          {
+            "title": "Peas",
+            "source": "---\ntags: [veg, legume]\n---\n# Peas\n\n[[Soil]]\n"
+          },
+          {
+            "title": "Soil",
+            "source": "# Soil\n\n[[Compost]]\n"
+          },
+          {
+            "title": "Compost",
+            "source": "# Compost\n"
+          },
+          {
+            "title": "Alone",
+            "source": "# Alone\n"
+          },
+          {
+            "title": "Old",
+            "source": "# Old\n\n[[Kale]]\n"
+          }
+        ],
+        "archived": [
+          "Old"
+        ],
+        "drawings": [
+          {
+            "query": "tag:veg",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "tag:veg",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": "Kale",
+            "depth": 3,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "path:soil",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Soil",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "COMPOST",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Compost",
+                null
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "orphans-and-archived-notes-are-drawn-on-request",
+      "expect": "orphans-and-archived-notes-are-drawn-on-request",
+      "value": {
+        "notes": [
+          {
+            "title": "Kale",
+            "source": "---\ntags: [veg]\n---\n# Kale\n\n[[Peas]]\n"
+          },
+          {
+            "title": "Peas",
+            "source": "---\ntags: [veg, legume]\n---\n# Peas\n\n[[Soil]]\n"
+          },
+          {
+            "title": "Soil",
+            "source": "# Soil\n\n[[Compost]]\n"
+          },
+          {
+            "title": "Compost",
+            "source": "# Compost\n"
+          },
+          {
+            "title": "Alone",
+            "source": "# Alone\n"
+          },
+          {
+            "title": "Old",
+            "source": "# Old\n\n[[Kale]]\n"
+          }
+        ],
+        "archived": [
+          "Old"
+        ],
+        "drawings": [
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ],
+              [
+                "Alone",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "",
+            "shouldHideOrphans": true,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": true,
+            "grouping": "plain",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ],
+              [
+                "Old",
+                null
+              ],
+              [
+                "Alone",
+                null
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "groups-follow-tags-or-folders-and-keep-the-layout",
+      "expect": "groups-follow-tags-or-folders-and-keep-the-layout",
+      "value": {
+        "notes": [
+          {
+            "title": "Kale",
+            "source": "---\ntags: [veg]\n---\n# Kale\n\n[[Peas]]\n"
+          },
+          {
+            "title": "Peas",
+            "source": "---\ntags: [veg, legume]\n---\n# Peas\n\n[[Soil]]\n"
+          },
+          {
+            "title": "Soil",
+            "source": "# Soil\n\n[[Compost]]\n"
+          },
+          {
+            "title": "Compost",
+            "source": "# Compost\n"
+          },
+          {
+            "title": "Alone",
+            "source": "# Alone\n"
+          },
+          {
+            "title": "Old",
+            "source": "# Old\n\n[[Kale]]\n"
+          }
+        ],
+        "archived": [
+          "Old"
+        ],
+        "drawings": [
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "tag",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                "veg"
+              ],
+              [
+                "Peas",
+                "legume"
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ],
+              [
+                "Alone",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": true,
+            "grouping": "folder",
+            "center": null,
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ],
+              [
+                "Old",
+                "archive"
+              ],
+              [
+                "Alone",
+                null
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "the-local-graph-reaches-one-to-three-links",
+      "expect": "the-local-graph-reaches-one-to-three-links",
+      "value": {
+        "notes": [
+          {
+            "title": "Kale",
+            "source": "---\ntags: [veg]\n---\n# Kale\n\n[[Peas]]\n"
+          },
+          {
+            "title": "Peas",
+            "source": "---\ntags: [veg, legume]\n---\n# Peas\n\n[[Soil]]\n"
+          },
+          {
+            "title": "Soil",
+            "source": "# Soil\n\n[[Compost]]\n"
+          },
+          {
+            "title": "Compost",
+            "source": "# Compost\n"
+          },
+          {
+            "title": "Alone",
+            "source": "# Alone\n"
+          },
+          {
+            "title": "Old",
+            "source": "# Old\n\n[[Kale]]\n"
+          }
+        ],
+        "archived": [
+          "Old"
+        ],
+        "drawings": [
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": "Kale",
+            "depth": 1,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": "Kale",
+            "depth": 2,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": "Kale",
+            "depth": 3,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ]
+            ]
+          },
+          {
+            "query": "",
+            "shouldHideOrphans": false,
+            "shouldShowArchived": false,
+            "grouping": "plain",
+            "center": "Kale",
+            "depth": 9,
+            "expected": [
+              [
+                "Kale",
+                null
+              ],
+              [
+                "Peas",
+                null
+              ],
+              [
+                "Soil",
+                null
+              ],
+              [
+                "Compost",
+                null
+              ]
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

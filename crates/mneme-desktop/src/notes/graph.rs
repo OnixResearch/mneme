@@ -9,6 +9,54 @@ const MARGIN: f32 = 32.0;
 const HIT_RADIUS: f32 = 10.0;
 /// Notes labelled without being hovered: the most linked ones.
 const LABELLED: usize = 12;
+/// The colors of groups, chosen by each group's name.
+const GROUP_COLORS: [iced::Color; 8] = [
+    iced::Color::from_rgb(0.306, 0.475, 0.655),
+    iced::Color::from_rgb(0.949, 0.557, 0.169),
+    iced::Color::from_rgb(0.349, 0.631, 0.310),
+    iced::Color::from_rgb(0.882, 0.341, 0.349),
+    iced::Color::from_rgb(0.690, 0.478, 0.631),
+    iced::Color::from_rgb(0.929, 0.788, 0.282),
+    iced::Color::from_rgb(0.463, 0.718, 0.698),
+    iced::Color::from_rgb(1.0, 0.616, 0.655),
+];
+
+/// The color of each group the graph draws.
+fn group_colors(
+    graph: &mneme_notes::listing::graph::Drawing,
+) -> std::collections::BTreeMap<String, iced::Color> {
+    legend(graph)
+        .into_iter()
+        .map(|(group, color, _)| (group, color))
+        .collect()
+}
+
+/// Each group the graph draws, in name order, with its color and how many
+/// notes are in it.
+pub fn legend(graph: &mneme_notes::listing::graph::Drawing) -> Vec<(String, iced::Color, u32)> {
+    let mut counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+    for group in graph.nodes.iter().filter_map(|node| node.group.as_deref()) {
+        let count = counts.entry(group).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    counts
+        .into_iter()
+        .map(|(group, count)| (group.to_owned(), group_color(group), count))
+        .collect()
+}
+
+/// The color of the group `name`: the same in every graph that draws it,
+/// whichever other groups are drawn, by an FNV-1a hash of its name.
+fn group_color(name: &str) -> iced::Color {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let slot = usize::try_from(hash % 8).unwrap_or(0);
+    GROUP_COLORS
+        .get(slot)
+        .copied()
+        .unwrap_or(iced::Color::from_rgb(0.306, 0.475, 0.655))
+}
 
 /// What a canvas reports when the pointer moves off one note and onto another.
 type Hover<Message> = fn(Option<mneme_core::RecordId>, Option<mneme_core::RecordId>) -> Message;
@@ -296,6 +344,7 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         let ink = theme.palette().text;
         let accent = theme.palette().primary;
         let tint = |alpha: f32| iced::Color { a: alpha, ..ink };
+        let colors = group_colors(self.graph);
         let place = |node: &mneme_notes::listing::graph::Node| camera.place(bounds, node.x, node.y);
         for (from, to) in &self.graph.edges {
             let (Some(from), Some(to)) = (self.graph.nodes.get(*from), self.graph.nodes.get(*to))
@@ -325,9 +374,14 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
                 continue;
             }
             let is_marked = self.open == Some(node.document) || camera.hovered == Some(position);
+            let fill = node
+                .group
+                .as_ref()
+                .and_then(|group| colors.get(group).copied())
+                .unwrap_or_else(|| tint(0.6));
             frame.fill(
                 &iced::widget::canvas::Path::circle(at, size),
-                if is_marked { accent } else { tint(0.6) },
+                if is_marked { accent } else { fill },
             );
             if is_marked || position < LABELLED {
                 // Labels are drawn as glyph outlines: the pinned backend

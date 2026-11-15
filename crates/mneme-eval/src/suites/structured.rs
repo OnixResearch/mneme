@@ -280,8 +280,16 @@ fn graph_case(case: &crate::cases::Case) -> Result<(), String> {
             .map(|node| node.title.clone())
             .collect()
     };
-    let around = mneme_notes::listing::graph::around(&index, center, 2);
-    let whole = mneme_notes::listing::graph::whole(&index);
+    let around = mneme_notes::listing::graph::around(
+        &index,
+        center,
+        2,
+        &mneme_notes::listing::graph::Lens::unfiltered(),
+    );
+    let whole = mneme_notes::listing::graph::whole(
+        &index,
+        &mneme_notes::listing::graph::Lens::unfiltered(),
+    );
     // Notes at the same distance follow their identities, so the
     // neighbourhood is compared as a set; the vault graph orders by links.
     let mut reached = titles(&around);
@@ -293,7 +301,12 @@ fn graph_case(case: &crate::cases::Case) -> Result<(), String> {
             titles(&whole)
         ));
     }
-    if whole.edges.len() != expectation.edges || whole != mneme_notes::listing::graph::whole(&index)
+    if whole.edges.len() != expectation.edges
+        || whole
+            != mneme_notes::listing::graph::whole(
+                &index,
+                &mneme_notes::listing::graph::Lens::unfiltered(),
+            )
     {
         return Err(format!(
             "the vault graph has {} links or moves between runs",

@@ -718,6 +718,21 @@
       }
     },
     {
+      "capability": "graph-filters",
+      "change": "add-graph-filters",
+      "suites": [
+        "ui/lens"
+      ],
+      "cases": {
+        "ui/lens": [
+          "a-filter-applies-to-both-scopes",
+          "orphans-and-archived-notes-are-drawn-on-request",
+          "groups-follow-tags-or-folders-and-keep-the-layout",
+          "the-local-graph-reaches-one-to-three-links"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

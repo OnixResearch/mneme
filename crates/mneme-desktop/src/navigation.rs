@@ -69,6 +69,13 @@ pub(super) enum Structured {
     },
     OpenGraph,
     CloseGraph,
+    /// Draw only the notes whose title or path holds these words.
+    GraphFilter(String),
+    GraphOrphans(bool),
+    GraphArchived(bool),
+    GraphGroups(mneme_notes::listing::graph::Grouping),
+    /// How many links the local graph reaches.
+    GraphDepth(u32),
     SetGraphScope(GraphScope),
 }
 
@@ -133,6 +140,10 @@ pub(super) struct Navigator {
     pub(super) picker: Option<Picker>,
     /// The link or note under the pointer and its hover card.
     pub(super) glancing: Glancing,
+    /// Which notes the graph draws and how it colors them.
+    pub(super) graph_lens: mneme_notes::listing::graph::Lens,
+    /// How many links the local graph reaches.
+    pub(super) graph_depth: u32,
     pub(super) sidebar: SidebarMode,
     pub(super) collapsed: std::collections::BTreeSet<String>,
     pub(super) tag: Option<String>,
@@ -189,6 +200,8 @@ impl Default for Navigator {
             tabs: mneme_notes::listing::history::Tabs::empty(),
             picker: None,
             glancing: Glancing::default(),
+            graph_lens: mneme_notes::listing::graph::Lens::unfiltered(),
+            graph_depth: 2,
             sidebar: SidebarMode::List,
             collapsed: std::collections::BTreeSet::new(),
             tag: None,
@@ -740,7 +753,89 @@ pub(super) fn structured(state: &mut State, action: Structured) -> iced::Task<Me
         }
         Structured::CloseGraph => show_graph(state, None),
         Structured::SetGraphScope(scope) => show_graph(state, Some(scope)),
+        Structured::GraphFilter(query) => adjust_graph(state, |lens, _| lens.query = query),
+        Structured::GraphOrphans(is_shown) => {
+            adjust_graph(state, |lens, _| lens.should_show_orphans = is_shown)
+        }
+        Structured::GraphArchived(is_shown) => {
+            adjust_graph(state, |lens, _| lens.should_show_archived = is_shown)
+        }
+        Structured::GraphGroups(grouping) => {
+            adjust_graph(state, |lens, _| lens.grouping = grouping)
+        }
+        Structured::GraphDepth(depth) => adjust_graph(state, |_, reach| {
+            *reach = depth.clamp(1, mneme_notes::listing::graph::DEPTH_LIMIT);
+        }),
     }
+}
+
+/// The settings section that keeps a vault's graph filter, groups and depth.
+const GRAPH_SECTION: &str = "graph";
+
+/// A vault's graph settings as they are kept.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct GraphPrefs {
+    query: String,
+    should_show_orphans: bool,
+    should_show_archived: bool,
+    /// `plain`, `tag` or `folder`.
+    grouping: String,
+    depth: u32,
+}
+
+/// Change the graph's lens or depth, draw it again and keep the settings.
+fn adjust_graph(
+    state: &mut State,
+    edit: impl FnOnce(&mut mneme_notes::listing::graph::Lens, &mut u32),
+) -> iced::Task<Message> {
+    edit(
+        &mut state.navigation.graph_lens,
+        &mut state.navigation.graph_depth,
+    );
+    refresh_link_graph(state);
+    let lens = &state.navigation.graph_lens;
+    let kept = GraphPrefs {
+        query: lens.query.clone(),
+        should_show_orphans: lens.should_show_orphans,
+        should_show_archived: lens.should_show_archived,
+        grouping: match lens.grouping {
+            mneme_notes::listing::graph::Grouping::Plain => "plain",
+            mneme_notes::listing::graph::Grouping::Tag => "tag",
+            mneme_notes::listing::graph::Grouping::Folder => "folder",
+        }
+        .to_owned(),
+        depth: state.navigation.graph_depth,
+    };
+    if let Some(store) = state.prefs.as_mut()
+        && let Err(error) = store.put(GRAPH_SECTION, &kept)
+    {
+        state.message = format!("graph settings not saved: {error}");
+    }
+    iced::Task::none()
+}
+
+/// Take the graph settings the vault's settings keep, if any.
+pub(super) fn recall_graph(state: &mut State) {
+    let Some(kept) = state
+        .prefs
+        .as_ref()
+        .and_then(|store| store.section::<GraphPrefs>(GRAPH_SECTION))
+    else {
+        return;
+    };
+    state.navigation.graph_lens = mneme_notes::listing::graph::Lens {
+        query: kept.query,
+        should_show_orphans: kept.should_show_orphans,
+        should_show_archived: kept.should_show_archived,
+        grouping: match kept.grouping.as_str() {
+            "tag" => mneme_notes::listing::graph::Grouping::Tag,
+            "folder" => mneme_notes::listing::graph::Grouping::Folder,
+            _ => mneme_notes::listing::graph::Grouping::Plain,
+        },
+    };
+    state.navigation.graph_depth = kept
+        .depth
+        .clamp(1, mneme_notes::listing::graph::DEPTH_LIMIT);
 }
 
 /// Set (`Some`) or remove (`None`) one property of the open note, as one
@@ -892,10 +987,13 @@ pub(super) fn refresh_link_graph(state: &mut State) {
         .controller
         .as_ref()
         .map(|controller| controller.state().document);
+    let (lens, depth) = (&state.navigation.graph_lens, state.navigation.graph_depth);
     state.link_graph = state.index.as_ref().map(|index| match (scope, open) {
-        (GraphScope::Around, Some(open)) => mneme_notes::listing::graph::around(index, open, 2),
+        (GraphScope::Around, Some(open)) => {
+            mneme_notes::listing::graph::around(index, open, depth, lens)
+        }
         (GraphScope::Around, None) | (GraphScope::Whole, _) => {
-            mneme_notes::listing::graph::whole(index)
+            mneme_notes::listing::graph::whole(index, lens)
         }
     });
 }
