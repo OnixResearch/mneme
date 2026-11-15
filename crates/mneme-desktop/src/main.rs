@@ -821,6 +821,9 @@ enum Message {
     CreateNote,
     OpenNote(mneme_core::RecordId),
     OpenLink(String),
+    FootnoteJump {
+        source: Option<String>,
+    },
     /// The pointer left one link or note and moved onto another.
     Glance {
         left: Option<navigation::Glance>,
@@ -2465,6 +2468,7 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
+        Message::FootnoteJump { source } => jump_footnote(state, source.as_deref()),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
@@ -2479,6 +2483,33 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_attachments(state, message),
     }
+}
+
+fn jump_footnote(state: &State, source: Option<&str>) -> iced::Task<Message> {
+    let last = state.editor.line_count().saturating_sub(1).max(1);
+    let line = source
+        .and_then(|marker| footnote_source_offset(&state.preview_source, marker))
+        .map_or(last, |offset| {
+            state.preview_source[..offset]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count()
+                .min(last)
+        });
+    iced::widget::operation::snap_to(
+        RENDERED_SCROLL,
+        iced::widget::scrollable::RelativeOffset {
+            x: None,
+            y: Some(line as f32 / last as f32),
+        },
+    )
+}
+
+fn footnote_source_offset(source: &str, marker: &str) -> Option<usize> {
+    source.match_indices(marker).find_map(|(offset, _)| {
+        let after = offset.checked_add(marker.len())?;
+        (!source[after..].starts_with(':')).then_some(offset)
+    })
 }
 
 /// Record the sidebar viewport so the list renders the rows in view.

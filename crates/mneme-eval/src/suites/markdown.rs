@@ -273,6 +273,10 @@ fn block_name(block: &mneme_desktop::preview::Block) -> String {
         mneme_desktop::preview::Block::Code { language, .. } => {
             format!("code:{}", language.as_deref().unwrap_or_default())
         }
+        mneme_desktop::preview::Block::Math { .. } => "math".to_owned(),
+        mneme_desktop::preview::Block::Diagram { .. } => "diagram".to_owned(),
+        mneme_desktop::preview::Block::Footnotes { .. } => "footnotes".to_owned(),
+        mneme_desktop::preview::Block::Fallback { .. } => "fallback".to_owned(),
         mneme_desktop::preview::Block::Quote(_) => "quote".to_owned(),
         mneme_desktop::preview::Block::Admonition { kind, .. } => {
             format!("admonition:{}", kind.label().to_lowercase())

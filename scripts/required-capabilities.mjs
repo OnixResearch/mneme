@@ -54,4 +54,5 @@ export const expectedCapabilities = {
   'add-keyboard-access': 'keyboard-access',
   'add-graph-filters': 'graph-filters',
   'add-theme-files': 'theme-files',
+  'add-rich-rendering': 'rich-rendering',
 };

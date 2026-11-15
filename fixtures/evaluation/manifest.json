@@ -463,6 +463,12 @@
       "suite": "api/errors",
       "path": "api/errors.json",
       "description": "Denied scope, idempotency conflicts, and unsupported versions."
+    },
+    {
+      "id": "ui-rich",
+      "suite": "ui/rich",
+      "path": "ui/rich.json",
+      "description": "Bounded Markdown and AsciiDoc code, math, footnotes, diagrams, fallbacks and formula cost."
     }
   ]
 }
