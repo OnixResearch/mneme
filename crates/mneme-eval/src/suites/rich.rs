@@ -92,10 +92,10 @@ fn highlighted_code(blocks: &[mneme_desktop::preview::Block]) -> Result<(), Stri
     }
     let tokens = lines.iter().flatten();
     for wanted in [
-        mneme_desktop::preview::code::Kind::Keyword,
-        mneme_desktop::preview::code::Kind::String,
-        mneme_desktop::preview::code::Kind::Comment,
-        mneme_desktop::preview::code::Kind::Number,
+        mneme_desktop::preview::rich::code::Kind::Keyword,
+        mneme_desktop::preview::rich::code::Kind::String,
+        mneme_desktop::preview::rich::code::Kind::Comment,
+        mneme_desktop::preview::rich::code::Kind::Number,
     ] {
         if !tokens.clone().any(|token| token.kind == wanted) {
             return Err(format!("the highlighter missed {wanted:?} tokens"));

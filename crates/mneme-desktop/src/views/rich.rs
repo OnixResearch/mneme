@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn code_block(
     language: Option<&String>,
     lines: &[String],
-    highlighted: Option<&[Vec<mneme_desktop::preview::code::Span>]>,
+    highlighted: Option<&[Vec<mneme_desktop::preview::rich::code::Span>]>,
     highlight_error: Option<&str>,
 ) -> iced::Element<'static, Message> {
     let mut body = iced::widget::column![].spacing(2);
@@ -31,7 +31,7 @@ pub(super) fn code_block(
 
 fn code_text(
     lines: &[String],
-    highlighted: Option<&[Vec<mneme_desktop::preview::code::Span>]>,
+    highlighted: Option<&[Vec<mneme_desktop::preview::rich::code::Span>]>,
 ) -> iced::Element<'static, Message> {
     let span_capacity = lines
         .iter()
@@ -87,17 +87,21 @@ fn code_text(
         .into()
 }
 
-fn code_color(kind: mneme_desktop::preview::code::Kind) -> iced::Color {
+fn code_color(kind: mneme_desktop::preview::rich::code::Kind) -> iced::Color {
     match kind {
-        mneme_desktop::preview::code::Kind::Keyword => iced::Color::from_rgb(0.45, 0.60, 0.98),
-        mneme_desktop::preview::code::Kind::String => iced::Color::from_rgb(0.34, 0.72, 0.49),
-        mneme_desktop::preview::code::Kind::Comment => iced::Color::from_rgb(0.55, 0.59, 0.64),
-        mneme_desktop::preview::code::Kind::Number => iced::Color::from_rgb(0.91, 0.62, 0.30),
+        mneme_desktop::preview::rich::code::Kind::Keyword => {
+            iced::Color::from_rgb(0.45, 0.60, 0.98)
+        }
+        mneme_desktop::preview::rich::code::Kind::String => iced::Color::from_rgb(0.34, 0.72, 0.49),
+        mneme_desktop::preview::rich::code::Kind::Comment => {
+            iced::Color::from_rgb(0.55, 0.59, 0.64)
+        }
+        mneme_desktop::preview::rich::code::Kind::Number => iced::Color::from_rgb(0.91, 0.62, 0.30),
     }
 }
 
 fn formula_canvas<'a>(
-    layout: &'a mneme_desktop::preview::math::Layout,
+    layout: &'a mneme_desktop::preview::rich::math::Layout,
 ) -> iced::Element<'a, Message> {
     let width = layout.width.max(1) as f32;
     let height = layout.height.max(1) as f32;
@@ -109,7 +113,7 @@ fn formula_canvas<'a>(
 
 pub(super) fn math_block<'a>(
     source: &'a str,
-    layout: Result<&'a mneme_desktop::preview::math::Layout, &'a String>,
+    layout: Result<&'a mneme_desktop::preview::rich::math::Layout, &'a String>,
     display: bool,
 ) -> iced::Element<'a, Message> {
     let content = match layout {
@@ -134,7 +138,7 @@ pub(super) fn math_block<'a>(
 
 pub(super) fn diagram_block<'a>(
     source: &'a str,
-    drawing: Result<&'a mneme_desktop::preview::diagram::Drawing, &'a String>,
+    drawing: Result<&'a mneme_desktop::preview::rich::diagram::Drawing, &'a String>,
 ) -> iced::Element<'a, Message> {
     let content = match drawing {
         Ok(drawing) => diagram_canvas(drawing),
@@ -156,7 +160,7 @@ pub(super) fn diagram_block<'a>(
 }
 
 fn diagram_canvas<'a>(
-    drawing: &'a mneme_desktop::preview::diagram::Drawing,
+    drawing: &'a mneme_desktop::preview::rich::diagram::Drawing,
 ) -> iced::Element<'a, Message> {
     iced::widget::canvas(DiagramCanvas { drawing })
         .width(iced::Length::Fixed(drawing.width.max(1) as f32))
@@ -229,7 +233,7 @@ pub(super) fn quote_block<'a>(
 }
 
 struct FormulaCanvas<'a> {
-    layout: &'a mneme_desktop::preview::math::Layout,
+    layout: &'a mneme_desktop::preview::rich::math::Layout,
 }
 
 impl iced::widget::canvas::Program<Message> for FormulaCanvas<'_> {
@@ -274,7 +278,7 @@ impl iced::widget::canvas::Program<Message> for FormulaCanvas<'_> {
 }
 
 struct DiagramCanvas<'a> {
-    drawing: &'a mneme_desktop::preview::diagram::Drawing,
+    drawing: &'a mneme_desktop::preview::rich::diagram::Drawing,
 }
 
 impl iced::widget::canvas::Program<Message> for DiagramCanvas<'_> {
@@ -377,7 +381,7 @@ fn canvas_stroke(
 
 fn draw_flowchart(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::diagram::Drawing,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -390,29 +394,29 @@ fn draw_flowchart(
 
 fn draw_flowchart_edges(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::diagram::Drawing,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
 ) {
     for edge in &drawing.edges {
         let (start, end) = clipped_edge(drawing, edge);
         let style = match edge.kind {
-            mneme_desktop::preview::diagram::EdgeKind::Arrow => ArrowStyle {
+            mneme_desktop::preview::rich::diagram::EdgeKind::Arrow => ArrowStyle {
                 width: 1.8,
                 is_dashed: false,
                 has_head: true,
             },
-            mneme_desktop::preview::diagram::EdgeKind::Plain => ArrowStyle {
+            mneme_desktop::preview::rich::diagram::EdgeKind::Plain => ArrowStyle {
                 width: 1.4,
                 is_dashed: false,
                 has_head: false,
             },
-            mneme_desktop::preview::diagram::EdgeKind::DashedArrow => ArrowStyle {
+            mneme_desktop::preview::rich::diagram::EdgeKind::DashedArrow => ArrowStyle {
                 width: 1.7,
                 is_dashed: true,
                 has_head: true,
             },
-            mneme_desktop::preview::diagram::EdgeKind::ThickArrow => ArrowStyle {
+            mneme_desktop::preview::rich::diagram::EdgeKind::ThickArrow => ArrowStyle {
                 width: 3.0,
                 is_dashed: false,
                 has_head: true,
@@ -436,7 +440,7 @@ fn draw_flowchart_edges(
 
 fn draw_flowchart_node(
     frame: &mut iced::widget::canvas::Frame,
-    node: &mneme_desktop::preview::diagram::PlacedNode,
+    node: &mneme_desktop::preview::rich::diagram::PlacedNode,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -445,7 +449,7 @@ fn draw_flowchart_node(
     let y = node.y as f32;
     let width = node.width as f32;
     let height = node.height as f32;
-    if node.shape == mneme_desktop::preview::diagram::Shape::Box {
+    if node.shape == mneme_desktop::preview::rich::diagram::Shape::Box {
         frame.fill_rectangle(
             iced::Point::new(x, y),
             iced::Size::new(width, height),
@@ -457,7 +461,7 @@ fn draw_flowchart_node(
     let right = x + width;
     let bottom = y + height;
     match node.shape {
-        mneme_desktop::preview::diagram::Shape::Box => draw_polygon(
+        mneme_desktop::preview::rich::diagram::Shape::Box => draw_polygon(
             frame,
             &[
                 iced::Point::new(left, top),
@@ -468,7 +472,7 @@ fn draw_flowchart_node(
             accent,
             1.8,
         ),
-        mneme_desktop::preview::diagram::Shape::Rounded => {
+        mneme_desktop::preview::rich::diagram::Shape::Rounded => {
             let radius = 12.0_f32.min(width / 4.0).min(height / 3.0);
             draw_polygon(
                 frame,
@@ -486,7 +490,7 @@ fn draw_flowchart_node(
                 1.8,
             );
         }
-        mneme_desktop::preview::diagram::Shape::Diamond => draw_polygon(
+        mneme_desktop::preview::rich::diagram::Shape::Diamond => draw_polygon(
             frame,
             &[
                 iced::Point::new(x + width / 2.0, top),
@@ -512,12 +516,12 @@ fn draw_flowchart_node(
 }
 
 fn clipped_edge(
-    drawing: &mneme_desktop::preview::diagram::Drawing,
-    edge: &mneme_desktop::preview::diagram::PlacedEdge,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    edge: &mneme_desktop::preview::rich::diagram::PlacedEdge,
 ) -> (iced::Point, iced::Point) {
     let start = iced::Point::new(edge.from.0 as f32, edge.from.1 as f32);
     let end = iced::Point::new(edge.to.0 as f32, edge.to.1 as f32);
-    let center = |node: &mneme_desktop::preview::diagram::PlacedNode| {
+    let center = |node: &mneme_desktop::preview::rich::diagram::PlacedNode| {
         (node.x + node.width / 2, node.y + node.height / 2)
     };
     let from = drawing.nodes.iter().find(|node| center(node) == edge.from);
@@ -530,7 +534,7 @@ fn clipped_edge(
 fn node_edge(
     center: iced::Point,
     toward: iced::Point,
-    node: &mneme_desktop::preview::diagram::PlacedNode,
+    node: &mneme_desktop::preview::rich::diagram::PlacedNode,
 ) -> iced::Point {
     let dx = toward.x - center.x;
     let dy = toward.y - center.y;
@@ -608,7 +612,7 @@ fn stroke_polygon_edge(
 
 fn draw_sequence(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::diagram::Drawing,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -616,7 +620,7 @@ fn draw_sequence(
     draw_sequence_lifelines(frame, drawing, accent);
     for event in &drawing.events {
         match event {
-            mneme_desktop::preview::diagram::PlacedEvent::Message {
+            mneme_desktop::preview::rich::diagram::PlacedEvent::Message {
                 from,
                 to,
                 y,
@@ -633,7 +637,7 @@ fn draw_sequence(
                 },
                 SequenceColors { ink, accent },
             ),
-            mneme_desktop::preview::diagram::PlacedEvent::Note { from, to, y, text } => {
+            mneme_desktop::preview::rich::diagram::PlacedEvent::Note { from, to, y, text } => {
                 draw_sequence_note(
                     frame,
                     drawing,
@@ -653,7 +657,7 @@ fn draw_sequence(
 
 fn draw_sequence_lifelines(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::diagram::Drawing,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
     accent: iced::Color,
 ) {
     for participant in &drawing.participants {
@@ -731,7 +735,7 @@ fn draw_sequence_message(
 
 fn draw_sequence_note(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::diagram::Drawing,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
     note: SequenceNote<'_>,
     colors: SequenceColors,
 ) {
@@ -775,7 +779,7 @@ fn draw_sequence_note(
 
 fn draw_sequence_participants(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::diagram::Drawing,
+    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,

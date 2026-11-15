@@ -981,28 +981,7 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
                     .collect()
             })
             .unwrap_or_default(),
-        PickerKind::Palette => {
-            let mut entries: Vec<(String, Message)> = commands(state)
-                .into_iter()
-                .map(|command| {
-                    let label = command_label(&command);
-                    (label, command.message)
-                })
-                .collect();
-            entries.extend(pointer_commands(state));
-            entries.extend(theme_commands(state));
-            let order = {
-                let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
-                mneme_notes::listing::ranking::labels(&labels, &picker.query)
-            };
-            let mut slots: Vec<Option<(String, Message)>> = entries.into_iter().map(Some).collect();
-            order
-                .into_iter()
-                .take(PICKER_ROWS)
-                .filter_map(|position| slots.get_mut(position)?.take())
-                .map(|(label, message)| (label, String::new(), message))
-                .collect()
-        }
+        PickerKind::Palette => palette_rows(state, &picker.query),
         PickerKind::TemplateForNew => template_rows(state, &picker.query, TemplateIntent::Create),
         PickerKind::TemplateForInsert => {
             template_rows(state, &picker.query, TemplateIntent::Insert)
@@ -1034,6 +1013,30 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
             false,
         ),
     }
+}
+
+/// The palette's commands ranked against `query`, at most a page of them.
+fn palette_rows(state: &State, query: &str) -> Vec<(String, String, Message)> {
+    let mut entries: Vec<(String, Message)> = commands(state)
+        .into_iter()
+        .map(|command| {
+            let label = command_label(&command);
+            (label, command.message)
+        })
+        .collect();
+    entries.extend(pointer_commands(state));
+    entries.extend(theme_commands(state));
+    let order = {
+        let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
+        mneme_notes::listing::ranking::labels(&labels, query)
+    };
+    let mut slots: Vec<Option<(String, Message)>> = entries.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .take(PICKER_ROWS)
+        .filter_map(|position| slots.get_mut(position)?.take())
+        .map(|(label, message)| (label, String::new(), message))
+        .collect()
 }
 
 fn template_rows(

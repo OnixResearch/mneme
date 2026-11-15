@@ -385,7 +385,7 @@ fn math_block(
     let layout = match error {
         Some(reason) => Err(reason.to_owned()),
         None => {
-            let outcome = super::math::layout(&body);
+            let outcome = super::rich::math::layout(&body);
             *steps = steps.saturating_add(outcome.steps);
             outcome.result
         }
@@ -974,7 +974,7 @@ mod tests {
             } if language == "rust"
                 && lines == &["let x = 1;".to_owned()]
                 && tokens.first().is_some_and(|line| {
-                    line.iter().any(|token| token.kind == super::super::code::Kind::Keyword)
+                    line.iter().any(|token| token.kind == super::super::rich::code::Kind::Keyword)
                 })
         ));
         assert_eq!(

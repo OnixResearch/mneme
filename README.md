@@ -481,6 +481,27 @@ tool, with each device keeping its own workspace. `--render-shell DIR` renders
 the shell headlessly, prints the region evidence and exits, which is how the
 shell is checked without a display server.
 
+The 2026-11-15 gap review against Obsidian, Logseq and Notion added: hover
+cards for wiki links, Links-tab entries and graph notes; palette commands for
+every pointer-only action and a window that remembers its zoom, theme and
+sidebar; graph filters, tag or folder groups and a local graph depth;
+contrast-checked theme files; bookmarks of notes, headings and searches; note
+aliases and a list of unlinked mentions; templates under `templates/` and daily
+notes (Ctrl+Alt+D); task lists and an agenda (`layout: tasks`,
+`group: agenda`); HTML and PDF export of a note and static-site export of a
+folder or tag; a web clipper and a note assistant that run only through an
+operator-configured worker; each note's version history with comparison and
+restore (the History tab); Logseq graph and Notion export import; JSON Canvas
+boards; search operators (`tag:`, `path:`, `file:`, `line:`, `task:open`,
+quoted phrases, `OR`, `-term` and a bounded regex subset) with a reviewed
+replacement across notes in one revision; highlighted code, footnotes, TeX
+math and Mermaid flowcharts and sequence diagrams in the rendered view;
+spellchecking with a Hunspell dictionary, an optional Vim mode and remappable
+shortcuts; editable table cells, typed properties, formulas, rollups and list,
+gallery and calendar views; and signed exchange of memory records between
+devices with `mneme exchange`. Each feature's limits are listed in
+[the coverage record](docs/implementation-coverage.md#open-items-and-limits).
+
 Prolog is on by default in the Nix package: its `mneme` wrapper sets
 `MNEME_SCRYER_PROLOG` to the pinned, conformance-tested Scryer 0.10.0 unless the
 caller already set it. Set the variable to another executable to select that

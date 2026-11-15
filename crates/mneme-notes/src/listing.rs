@@ -9,7 +9,6 @@
 //! proposals and the activity the inbox lists, [`query`] runs table and board
 //! views, and [`graph`] lays out the link graph.
 
-pub mod formula;
 pub mod graph;
 pub mod history;
 pub mod inbox;

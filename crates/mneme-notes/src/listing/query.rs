@@ -14,6 +14,8 @@
 //! sort: -due
 //! ```
 
+pub mod formula;
+
 /// Rows a view shows at most.
 pub const VIEW_ROW_LIMIT: usize = 500;
 /// Notes inspected by one view at most.
@@ -40,7 +42,7 @@ pub enum Layout {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormulaColumn {
     pub name: String,
-    pub program: crate::listing::formula::Program,
+    pub program: crate::listing::query::formula::Program,
 }
 
 /// The operation performed over notes named by one relation property.
@@ -386,7 +388,7 @@ fn formula_column(value: &str) -> Result<FormulaColumn, String> {
     if !is_valid_column_name(name) {
         return Err("a formula needs a property-style column name".to_owned());
     }
-    let program = crate::listing::formula::compile(expression.trim())?;
+    let program = crate::listing::query::formula::compile(expression.trim())?;
     Ok(FormulaColumn {
         name: name.to_owned(),
         program,
@@ -516,7 +518,7 @@ fn view_cell(
         .iter()
         .find(|formula| formula.name.eq_ignore_ascii_case(name))
     {
-        return crate::listing::formula::evaluate(
+        return crate::listing::query::formula::evaluate(
             &formula.program,
             index.properties(note.document),
         );
