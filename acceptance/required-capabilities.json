@@ -594,6 +594,21 @@
       }
     },
     {
+      "capability": "aliases-and-mentions",
+      "change": "add-aliases-and-mentions",
+      "suites": ["ui/mentions"],
+      "cases": {
+        "ui/mentions": [
+          "aliases-resolve-and-collisions-are-ambiguous",
+          "renaming-keeps-alias-links-untouched",
+          "mentions-skip-code-links-and-longer-words",
+          "linking-one-mention-commits-only-that-occurrence",
+          "changed-mentions-are-refused",
+          "linking-a-mention-refuses-a-note-with-a-draft"
+        ]
+      }
+    },
+    {
       "capability": "notes-first-surface",
       "change": "add-notes-first-surface",
       "suites": [

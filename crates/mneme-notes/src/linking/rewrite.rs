@@ -85,4 +85,40 @@ mod tests {
             Some("[[old note,Old note]]\nSee [[New Note]].\n----\n[[Old Note]]\n----\n")
         );
     }
+
+    #[test]
+    fn retained_alias_links_stay_untouched_and_resolve_after_rename() {
+        let document = mneme_core::RecordId::from_bytes([7; 16]);
+        let aliases = vec!["Alias".to_owned()];
+        let before_rename = crate::linking::Resolver::from_names_and_aliases([(
+            document,
+            "Old Name",
+            Some("old-name.md"),
+            aliases.as_slice(),
+        )]);
+        let names_renamed_note = |name: &str| {
+            crate::linking::normalize(name) != "alias"
+                && before_rename.resolve(name) == crate::linking::Resolution::Resolved(document)
+        };
+        assert_eq!(
+            retarget(
+                "See [[Alias]] and [[Old Name]].",
+                crate::Format::Markdown,
+                &names_renamed_note,
+                "New Name",
+            )
+            .as_deref(),
+            Some("See [[Alias]] and [[New Name]].")
+        );
+        let after_rename = crate::linking::Resolver::from_names_and_aliases([(
+            document,
+            "New Name",
+            Some("new-name.md"),
+            aliases.as_slice(),
+        )]);
+        assert_eq!(
+            after_rename.resolve("Alias"),
+            crate::linking::Resolution::Resolved(document)
+        );
+    }
 }

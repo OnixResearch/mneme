@@ -5,6 +5,7 @@
 //! matches no note or more than one note is reported as such and never guessed.
 //! [`rewrite`] points links at a renamed note and [`tags`] reads a note's tags.
 
+pub mod mentions;
 pub mod rewrite;
 pub mod tags;
 
@@ -79,11 +80,11 @@ impl NoteLink {
 
 /// Note identities indexed by every name a link may use.
 ///
-/// A note answers to its title, its full logical path and that path without
-/// its extension, each compared after [`normalize`]. A target that matches
-/// none of those names may name a note by its file name without the
+/// A note answers to its title, aliases, full logical path and that path
+/// without its extension, each compared after [`normalize`]. A target that
+/// matches none of those names may name a note by its file name without the
 /// extension, as Obsidian links do; the file name is only consulted then, so it
-/// never makes a title or path match ambiguous.
+/// never makes a title, alias or path match ambiguous.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Resolver {
     names: std::collections::BTreeMap<String, std::collections::BTreeSet<mneme_core::RecordId>>,
@@ -96,6 +97,17 @@ impl Resolver {
     pub fn from_names<'a>(
         notes: impl IntoIterator<Item = (mneme_core::RecordId, &'a str, Option<&'a str>)>,
     ) -> Resolver {
+        Resolver::from_names_and_aliases(
+            notes
+                .into_iter()
+                .map(|(document, title, path)| (document, title, path, &[][..])),
+        )
+    }
+
+    /// Index titles, aliases, and paths for each note.
+    pub fn from_names_and_aliases<'a>(
+        notes: impl IntoIterator<Item = (mneme_core::RecordId, &'a str, Option<&'a str>, &'a [String])>,
+    ) -> Resolver {
         let mut names: std::collections::BTreeMap<
             String,
             std::collections::BTreeSet<mneme_core::RecordId>,
@@ -104,9 +116,15 @@ impl Resolver {
             String,
             std::collections::BTreeSet<mneme_core::RecordId>,
         > = std::collections::BTreeMap::new();
-        for (document, title, path) in notes {
+        for (document, title, path, aliases) in notes {
             for name in link_names(title, path) {
                 names.entry(name).or_default().insert(document);
+            }
+            for alias in aliases {
+                let name = normalize(alias);
+                if !name.is_empty() {
+                    names.entry(name).or_default().insert(document);
+                }
             }
             if let Some(name) = path.and_then(file_name) {
                 file_names.entry(name).or_default().insert(document);
@@ -115,8 +133,8 @@ impl Resolver {
         Resolver { names, file_names }
     }
 
-    /// Resolve one link target by title, full path or path stem, and otherwise
-    /// by file name.
+    /// Resolve one link target by title, alias, full path or path stem, and
+    /// otherwise by file name.
     pub fn resolve(&self, target: &str) -> Resolution {
         let target = normalize(target);
         let Some(documents) = self
@@ -484,6 +502,34 @@ A quoted line still links [[InParagraph]]
         ]);
         assert_eq!(ambiguous.resolve("Alpha Note"), Resolution::Ambiguous);
         assert_eq!(ambiguous.resolve("other"), Resolution::Resolved(gamma));
+    }
+
+    #[test]
+    fn aliases_resolve_case_insensitively_and_collisions_are_ambiguous() {
+        let (alpha, beta, gamma) = (
+            mneme_core::RecordId::from_bytes([1; 16]),
+            mneme_core::RecordId::from_bytes([2; 16]),
+            mneme_core::RecordId::from_bytes([3; 16]),
+        );
+        let alpha_aliases = vec!["Herb notes".to_owned()];
+        let resolver = Resolver::from_names_and_aliases([
+            (
+                alpha,
+                "Garden plan",
+                Some("garden.md"),
+                alpha_aliases.as_slice(),
+            ),
+            (
+                beta,
+                "Shared name",
+                Some("beta.md"),
+                &["Garden notes".to_owned()],
+            ),
+            (gamma, "Herb notes", Some("gamma.md"), &[]),
+        ]);
+        assert_eq!(resolver.resolve("HERB NOTES"), Resolution::Ambiguous);
+        assert_eq!(resolver.resolve("garden notes"), Resolution::Resolved(beta));
+        assert_eq!(resolver.resolve("garden plan"), Resolution::Resolved(alpha));
     }
 
     #[test]

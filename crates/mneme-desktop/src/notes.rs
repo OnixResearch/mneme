@@ -97,6 +97,7 @@ pub struct NoteLinks {
     pub metadata: crate::model::ViewMetadata,
     pub outgoing: Vec<mneme_notes::linking::NoteLink>,
     pub backlinks: Vec<mneme_notes::vault::NoteSummary>,
+    pub mentions: mneme_notes::linking::mentions::ScanReport,
     /// Why this note's own source produced no outgoing links, when it has none.
     ///
     /// An unavailable or non-UTF-8 source is a failure to read, never evidence
@@ -118,12 +119,14 @@ impl NoteLinks {
     /// Label one core link report with the index's revision.
     pub fn from_report(
         index: &mneme_notes::vault::NoteIndex,
+        document: mneme_core::RecordId,
         report: mneme_notes::vault::LinkReport,
     ) -> NoteLinks {
         NoteLinks {
             metadata: catalog_metadata(index.key()),
             outgoing: report.outgoing,
             backlinks: report.backlinks,
+            mentions: pending_mentions(index, document),
             outgoing_unavailable: report.outgoing_unavailable,
             scanned: report.scanned,
             total_in_scope: report.total_in_scope,
@@ -797,8 +800,14 @@ impl Vault {
             .links(document)
             .map(|report| report.backlinks)
             .unwrap_or_default();
+        let aliases: std::collections::BTreeSet<String> = index
+            .aliases(document)
+            .iter()
+            .map(|alias| mneme_notes::linking::normalize(alias))
+            .collect();
         let names_note = |candidate: &str| {
-            index.resolve(candidate) == mneme_notes::linking::Resolution::Resolved(document)
+            !aliases.contains(&mneme_notes::linking::normalize(candidate))
+                && index.resolve(candidate) == mneme_notes::linking::Resolution::Resolved(document)
         };
         let documents = backlinks
             .iter()
@@ -832,11 +841,7 @@ impl Vault {
     ) -> Result<String, crate::model::UiError> {
         let mut controller = self.open_note(document)?;
         let title = controller.state().title.clone();
-        if controller.state().draft.is_some() {
-            return Err(crate::model::UiError::State(format!(
-                "\"{title}\" has unsaved changes; open it to change its properties"
-            )));
-        }
+        ensure_no_note_draft(&controller, "open it to change its properties")?;
         let format = mneme_notes::Format::of_path(&controller.state().path);
         let updated =
             mneme_notes::vault::properties::set(controller.draft_source(), format, name, value)
@@ -958,7 +963,89 @@ impl Vault {
     ) -> Result<NoteLinks, crate::model::UiError> {
         let index = self.index()?;
         let report = index.links(document).ok_or(crate::model::UiError::Denied)?;
-        Ok(NoteLinks::from_report(&index, report))
+        let mut links = NoteLinks::from_report(&index, document, report);
+        links.mentions = index
+            .unlinked_occurrences(document)
+            .ok_or(crate::model::UiError::Denied)?;
+        Ok(links)
+    }
+
+    /// Turn one exact listed occurrence into a committed wiki link.
+    ///
+    /// Both the catalog revision and source bytes must still match the
+    /// occurrence. A note with a recoverable draft is refused rather than
+    /// overwritten.
+    pub fn link_mention(
+        &self,
+        target: mneme_core::RecordId,
+        occurrence: &mneme_notes::linking::mentions::Occurrence,
+    ) -> Result<String, crate::model::UiError> {
+        let index = self.index()?;
+        if index.key().revision != occurrence.revision {
+            return Err(crate::model::UiError::Conflict(
+                "the vault changed since this mention was listed; refresh Links before linking it"
+                    .to_owned(),
+            ));
+        }
+        let target = index.note(target).ok_or(crate::model::UiError::Denied)?;
+        let source_note = index
+            .note(occurrence.note.document)
+            .ok_or(crate::model::UiError::Denied)?;
+        let indexed_source = index.source(source_note.document).ok_or_else(|| {
+            crate::model::UiError::State("the mentioned note source is unavailable".to_owned())
+        })?;
+        if mneme_core::ContentDigest::of_source_bytes(indexed_source.as_bytes())
+            != occurrence.source_digest
+            || indexed_source.get(occurrence.start..occurrence.end)
+                != Some(occurrence.text.as_str())
+        {
+            return Err(stale_mention());
+        }
+        self.commit_mention(target.title.as_str(), occurrence, indexed_source)
+    }
+
+    /// Re-open and compare the source, then commit the one replacement.
+    fn commit_mention(
+        &self,
+        target_title: &str,
+        occurrence: &mneme_notes::linking::mentions::Occurrence,
+        indexed_source: &str,
+    ) -> Result<String, crate::model::UiError> {
+        let mut controller = self.open_note(occurrence.note.document)?;
+        let state = controller.state();
+        ensure_no_note_draft(
+            &controller,
+            "save or discard its draft before linking this mention",
+        )?;
+        if state.revision != occurrence.revision
+            || state.source != indexed_source
+            || mneme_core::ContentDigest::of_source_bytes(state.source.as_bytes())
+                != occurrence.source_digest
+            || state.source.get(occurrence.start..occurrence.end) != Some(occurrence.text.as_str())
+        {
+            return Err(stale_mention());
+        }
+        let replacement = if occurrence.text == target_title {
+            format!("[[{target_title}]]")
+        } else {
+            format!("[[{target_title}|{}]]", occurrence.text)
+        };
+        let mut updated = String::with_capacity(
+            state
+                .source
+                .len()
+                .saturating_add(replacement.len())
+                .saturating_sub(occurrence.end.saturating_sub(occurrence.start)),
+        );
+        updated.push_str(&state.source[..occurrence.start]);
+        updated.push_str(&replacement);
+        updated.push_str(&state.source[occurrence.end..]);
+        let source_title = state.title.clone();
+        controller.set_draft(updated)?;
+        controller.save_draft()?;
+        Ok(format!(
+            "linked the mention in \"{source_title}\" to \"{target_title}\""
+        ))
     }
 
     /// Resolve a link target from unsaved draft text against every committed
@@ -968,6 +1055,53 @@ impl Vault {
         target: &str,
     ) -> Result<mneme_notes::linking::Resolution, crate::model::UiError> {
         Ok(self.index()?.resolve(target))
+    }
+}
+
+fn stale_mention() -> crate::model::UiError {
+    crate::model::UiError::Conflict(
+        "the mentioned note changed since this occurrence was listed; refresh Links before linking it"
+            .to_owned(),
+    )
+}
+
+fn ensure_no_note_draft(
+    controller: &crate::model::WorkspaceController,
+    action: &str,
+) -> Result<(), crate::model::UiError> {
+    let title = controller.state().title.clone();
+    if controller.state().draft.is_some() {
+        return Err(crate::model::UiError::State(format!(
+            "\"{title}\" has unsaved changes; {action}"
+        )));
+    }
+    let inventory = controller.available_drafts()?;
+    if !inventory.complete {
+        return Err(crate::model::UiError::State(format!(
+            "could not verify whether \"{title}\" has unsaved changes; refusing this edit"
+        )));
+    }
+    if !inventory.candidates.is_empty() {
+        return Err(crate::model::UiError::State(format!(
+            "\"{title}\" has unsaved changes; {action}"
+        )));
+    }
+    Ok(())
+}
+
+/// The links panel's mention scan has not run for this index yet.
+fn pending_mentions(
+    index: &mneme_notes::vault::NoteIndex,
+    document: mneme_core::RecordId,
+) -> mneme_notes::linking::mentions::ScanReport {
+    mneme_notes::linking::mentions::ScanReport {
+        target: document,
+        occurrences: Vec::new(),
+        scanned: 0,
+        total_in_scope: index.total(),
+        skipped: Vec::new(),
+        truncated: false,
+        exhaustive: false,
     }
 }
 

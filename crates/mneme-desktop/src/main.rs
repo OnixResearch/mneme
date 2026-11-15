@@ -791,6 +791,10 @@ enum Message {
     CreateNote,
     OpenNote(mneme_core::RecordId),
     OpenLink(String),
+    LinkMention {
+        target: mneme_core::RecordId,
+        occurrence: mneme_notes::linking::mentions::Occurrence,
+    },
     /// Switch between the rendered view and the whole source.
     ToggleSource,
     SetContextTab(ContextTab),
@@ -1704,16 +1708,17 @@ fn apply_note_load(
     if let Some(settings) = announcement.settings.as_deref() {
         state.settings_message = settings.to_owned();
     }
+    let mentions = reads::begin_mentions(state);
     if announcement.is_focus_requested && state.editing.writing == editing::Writing::Source {
         let images = reads::begin_images(state);
-        return iced::Task::batch([focus_source_editor(state), images]);
+        return iced::Task::batch([focus_source_editor(state), images, mentions]);
     }
     if announcement.is_focus_requested {
         // The rendered view opens with every part rendered: nothing has focus.
         state.focus_target = None;
         state.focus_status.clear();
     }
-    reads::begin_images(state)
+    iced::Task::batch([reads::begin_images(state), mentions])
 }
 
 /// Clear the panels that belong to the previously open note.
@@ -1912,7 +1917,22 @@ fn refresh_links(state: &mut State) {
     }
     match index.links(document.document) {
         Some(report) => {
-            state.links = Some(mneme_desktop::notes::NoteLinks::from_report(index, report));
+            let mentions = state
+                .links
+                .as_ref()
+                .filter(|links| {
+                    links.metadata.revision == key.revision
+                        && links.metadata.generation == key.generation
+                        && links.metadata.scope == key.scope
+                        && links.mentions.target == document.document
+                })
+                .map(|links| links.mentions.clone());
+            let mut links =
+                mneme_desktop::notes::NoteLinks::from_report(index, document.document, report);
+            if let Some(mentions) = mentions {
+                links.mentions = mentions;
+            }
+            state.links = Some(links);
             state.links_message.clear();
         }
         None => {
@@ -2209,6 +2229,9 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
+        Message::LinkMention { target, occurrence } => {
+            handle_link_mention(state, target, occurrence)
+        }
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
@@ -2222,6 +2245,20 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_attachments(state, message),
     }
+}
+
+fn handle_link_mention(
+    state: &mut State,
+    target: mneme_core::RecordId,
+    occurrence: mneme_notes::linking::mentions::Occurrence,
+) -> iced::Task<Message> {
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::LinkMention {
+            target,
+            occurrence,
+        }),
+    )
 }
 
 /// Record the sidebar viewport so the list renders the rows in view.

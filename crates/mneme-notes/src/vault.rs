@@ -61,6 +61,8 @@ pub(crate) struct Entry {
     pub(crate) digest: Option<mneme_core::ContentDigest>,
     /// The note's tags, lowercase, when its source was parsed.
     pub(crate) tags: Vec<String>,
+    /// The note's aliases, as authored, when its source was parsed.
+    pub(crate) aliases: Vec<String>,
     /// The note's properties, when its source was parsed.
     pub(crate) properties: Vec<properties::Property>,
     /// Whether the parsed source holds an unfinished git merge.
@@ -167,6 +169,12 @@ impl NoteIndex {
     pub fn note_tags(&self, document: mneme_core::RecordId) -> &[String] {
         self.entry(document)
             .map_or(&[], |entry| entry.tags.as_slice())
+    }
+
+    /// One note's aliases, as authored; none when its source was not parsed.
+    pub fn aliases(&self, document: mneme_core::RecordId) -> &[String] {
+        self.entry(document)
+            .map_or(&[], |entry| entry.aliases.as_slice())
     }
 
     /// Every resolved link between two different notes, as (source, target).
@@ -288,6 +296,74 @@ impl NoteIndex {
         })
     }
 
+    /// Case-insensitive, whole-word mentions of this note in other committed
+    /// sources, excluding links and code and returning at most the declared cap.
+    #[allow(unknown_lints, usize_in_public_api)] // counts and byte offsets mirror source positions
+    pub fn unlinked_occurrences(
+        &self,
+        document: mneme_core::RecordId,
+    ) -> Option<crate::linking::mentions::ScanReport> {
+        let target = self.entry(document)?;
+        let mut terms = Vec::with_capacity(target.aliases.len().saturating_add(1));
+        terms.push(target.summary.title.clone());
+        terms.extend(target.aliases.iter().cloned());
+        let mut normalized = std::collections::BTreeSet::new();
+        terms.retain(|term| normalized.insert(term.to_lowercase()));
+        let mut occurrences = Vec::with_capacity(crate::linking::mentions::MENTION_LIMIT);
+        let mut skipped = Vec::with_capacity(self.entries.len());
+        let mut scanned = 0_usize;
+        let mut is_truncated = false;
+        for entry in &self.entries {
+            if entry.summary.document == document {
+                continue;
+            }
+            match &entry.body {
+                Body::Skipped(reason) => {
+                    skipped.push(format!("{}: {reason}", entry.summary.title));
+                }
+                Body::Indexed { text, .. } => {
+                    scanned = scanned.saturating_add(1);
+                    let remaining =
+                        crate::linking::mentions::MENTION_LIMIT.saturating_sub(occurrences.len());
+                    let found = crate::linking::mentions::scan_source(
+                        crate::linking::mentions::ScanInput {
+                            note: &entry.summary,
+                            source: text,
+                            format: crate::Format::of_path(
+                                entry.path.as_deref().unwrap_or_default(),
+                            ),
+                            terms: &terms,
+                            revision: self.key.revision,
+                            source_digest: entry.digest.unwrap_or_else(|| {
+                                mneme_core::ContentDigest::of_source_bytes(text.as_bytes())
+                            }),
+                            limit: remaining.saturating_add(1),
+                        },
+                    );
+                    if found.len() > remaining {
+                        occurrences.extend(found.into_iter().take(remaining));
+                        is_truncated = true;
+                        break;
+                    }
+                    occurrences.extend(found);
+                }
+            }
+            if is_truncated {
+                break;
+            }
+        }
+        let is_exhaustive = skipped.is_empty() && !self.is_truncated() && !is_truncated;
+        Some(crate::linking::mentions::ScanReport {
+            target: document,
+            occurrences,
+            scanned,
+            total_in_scope: self.total(),
+            skipped,
+            truncated: is_truncated,
+            exhaustive: is_exhaustive,
+        })
+    }
+
     /// Every indexed note, for the search and listing modules.
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
@@ -310,13 +386,15 @@ impl NoteIndex {
             .enumerate()
             .map(|(position, entry)| (entry.summary.document, position))
             .collect();
-        let resolver = crate::linking::Resolver::from_names(entries.iter().map(|entry| {
-            (
-                entry.summary.document,
-                entry.summary.title.as_str(),
-                entry.path.as_deref(),
-            )
-        }));
+        let resolver =
+            crate::linking::Resolver::from_names_and_aliases(entries.iter().map(|entry| {
+                (
+                    entry.summary.document,
+                    entry.summary.title.as_str(),
+                    entry.path.as_deref(),
+                    entry.aliases.as_slice(),
+                )
+            }));
         let backlinks = backlinks(&entries, &resolver);
         NoteIndex {
             key,
@@ -357,6 +435,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
             (Vec::new(), Vec::new(), false)
         }
     };
+    let aliases = aliases(&properties);
     let body = match text {
         crate::ports::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
             Body::Skipped("exceeds the index byte bound".to_owned())
@@ -382,9 +461,38 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         body,
         digest,
         tags,
+        aliases,
         properties,
         is_unmerged,
     }
+}
+
+/// The property values a note answers to; a parsed list contributes each item.
+fn aliases(properties: &[properties::Property]) -> Vec<String> {
+    let Some(property) = properties::value_of(properties, "aliases") else {
+        return Vec::new();
+    };
+    let values: Vec<String> = match property.kind {
+        properties::Kind::List => property
+            .value
+            .split(", ")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        properties::Kind::Text
+        | properties::Kind::Number
+        | properties::Kind::Date
+        | properties::Kind::Checkbox => {
+            let value = property.value.trim();
+            if value.is_empty() {
+                Vec::new()
+            } else {
+                vec![value.to_owned()]
+            }
+        }
+    };
+    values
 }
 
 /// The vault listing order: normalized title, then path, then identity.
@@ -520,6 +628,57 @@ pub(crate) mod tests {
         let beta = index.links(id(2)).expect("beta");
         assert_eq!(titles(&beta.backlinks), vec!["Gamma"]);
         assert!(index.links(id(9)).is_none());
+    }
+
+    #[test]
+    fn aliases_from_markdown_lists_and_asciidoc_values_resolve_and_link_back() {
+        let index = index(vec![
+            markdown_note(
+                1,
+                "Garden plan",
+                "---\naliases:\n  - Herb notes\n  - Kitchen garden\n---\n",
+            ),
+            note(2, "Old title", "= Old title\n:aliases: Herb journal\n\n"),
+            note(3, "Source", "See [[HERB NOTES]] and [[Herb journal]].\n"),
+            note(4, "Herb journal", ""),
+        ]);
+        assert_eq!(
+            index.resolve("herb notes"),
+            crate::linking::Resolution::Resolved(id(1))
+        );
+        assert_eq!(
+            index.resolve("HERB JOURNAL"),
+            crate::linking::Resolution::Ambiguous,
+            "an alias that collides with a title is not guessed"
+        );
+        assert_eq!(
+            titles(&index.links(id(1)).expect("garden").backlinks),
+            vec!["Source"]
+        );
+        assert_eq!(index.aliases(id(1)), &["Herb notes", "Kitchen garden"]);
+        assert_eq!(index.aliases(id(2)), &["Herb journal"]);
+    }
+
+    #[test]
+    fn mention_scan_uses_aliases_and_reports_capped_results() {
+        let prose = (0..=crate::linking::mentions::MENTION_LIMIT)
+            .map(|_| "Herb notes")
+            .collect::<Vec<_>>()
+            .join(" ");
+        let index = index(vec![
+            markdown_note(1, "Garden plan", "---\naliases: [Herb notes]\n---\n"),
+            markdown_note(2, "Source", &prose),
+        ]);
+        let report = index.unlinked_occurrences(id(1)).expect("mentions");
+        assert_eq!(
+            report.occurrences.len(),
+            crate::linking::mentions::MENTION_LIMIT
+        );
+        assert!(report.truncated);
+        assert!(!report.exhaustive);
+        assert_eq!(report.occurrences[0].note.document, id(2));
+        assert_eq!(report.occurrences[0].line, 1);
+        assert_eq!(report.occurrences[0].text, "Herb notes");
     }
 
     /// `note` at a Markdown path.

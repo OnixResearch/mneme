@@ -93,6 +93,12 @@
       "description": "Markdown notes: format by path, engine titles, wiki links, highlighting, reading view, checklists, renames and the default format."
     },
     {
+      "id": "ui-mentions",
+      "suite": "ui/mentions",
+      "path": "ui/mentions.json",
+      "description": "Aliases and unlinked mentions: collisions, rename preservation, Markdown and AsciiDoc scan exclusions, one-occurrence linking, stale revisions and drafts."
+    },
+    {
       "id": "ui-folder-vault",
       "suite": "ui/folder-vault",
       "path": "ui/folder-vault.json",

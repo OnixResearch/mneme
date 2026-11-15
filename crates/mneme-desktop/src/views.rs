@@ -1979,6 +1979,7 @@ fn links_section(state: &State) -> iced::Element<'_, Message> {
         Some(links) => {
             content = content.push(outgoing_links(state, links));
             content = content.push(backlinks(state, links));
+            content = content.push(unlinked_mentions(state, links));
         }
         None => {
             content = content.push(
@@ -1994,6 +1995,100 @@ fn links_section(state: &State) -> iced::Element<'_, Message> {
     }
     content = content.push(iced::widget::text(state.links_message.clone()).size(11));
     content.into()
+}
+
+/// Unlinked title and alias matches in other committed notes.
+fn unlinked_mentions<'a>(
+    state: &'a State,
+    links: &'a mneme_desktop::notes::NoteLinks,
+) -> iced::Element<'a, Message> {
+    let report = &links.mentions;
+    let mut content = iced::widget::column![
+        iced::widget::text(format!("Unlinked mentions · {}", report.occurrences.len())).size(14)
+    ]
+    .spacing(8);
+    if let Some(status) = mention_status(report) {
+        content = content.push(
+            iced::widget::text(status)
+                .size(12)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    let target = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    for occurrence in &report.occurrences {
+        content = content.push(mention_row(target, occurrence));
+    }
+    content.into()
+}
+
+fn mention_row<'a>(
+    target: Option<mneme_core::RecordId>,
+    occurrence: &'a mneme_notes::linking::mentions::Occurrence,
+) -> iced::Element<'a, Message> {
+    let details = iced::widget::column![
+        iced::widget::text(occurrence.note.title.clone()).size(mneme_desktop::design::TEXT_BODY),
+        iced::widget::text(format!("Line {} · {}", occurrence.line, occurrence.excerpt))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        iced::widget::text(occurrence.note.path.clone())
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(1);
+    let row = if let Some(target) = target {
+        iced::widget::row![
+            details.width(iced::Length::Fill),
+            iced::widget::button("Link")
+                .padding([4, 8])
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::LinkMention {
+                    target,
+                    occurrence: occurrence.clone(),
+                }),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+    } else {
+        iced::widget::row![details.width(iced::Length::Fill)]
+    };
+    iced::widget::container(row)
+        .width(iced::Length::Fill)
+        .padding([5, 7])
+        .style(mneme_desktop::design::card)
+        .into()
+}
+
+fn mention_status(report: &mneme_notes::linking::mentions::ScanReport) -> Option<String> {
+    if report.occurrences.is_empty() {
+        if report.exhaustive {
+            Some("No unlinked mentions.".to_owned())
+        } else if report.scanned == 0 && report.skipped.is_empty() {
+            Some("Scanning committed notes for mentions …".to_owned())
+        } else {
+            Some("No matches found in all readable notes; the scan is incomplete.".to_owned())
+        }
+    } else if report.truncated {
+        Some(format!(
+            "Showing the first {} mentions; more may exist.",
+            report.occurrences.len()
+        ))
+    } else if !report.exhaustive {
+        Some(mention_coverage(report))
+    } else {
+        None
+    }
+}
+
+fn mention_coverage(report: &mneme_notes::linking::mentions::ScanReport) -> String {
+    format!(
+        "Checked {} of {} notes; {} source(s) could not be scanned.",
+        report.scanned,
+        report.total_in_scope,
+        report.skipped.len()
+    )
 }
 
 /// The note's outgoing links, or the read failure that stopped the scan.

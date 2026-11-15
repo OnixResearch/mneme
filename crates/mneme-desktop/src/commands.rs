@@ -202,6 +202,11 @@ pub(super) enum NoteInstruction {
         name: String,
         value: String,
     },
+    /// Turn one listed unlinked occurrence into a committed wiki link.
+    LinkMention {
+        target: mneme_core::RecordId,
+        occurrence: mneme_notes::linking::mentions::Occurrence,
+    },
     /// Bring a note file from outside the vault in as a new note.
     ImportFile(std::path::PathBuf),
     /// Keep one version of a note, or both, after a file-sync conflict.
@@ -223,6 +228,7 @@ impl NoteInstruction {
             NoteInstruction::Restore => "restoring the note",
             NoteInstruction::Delete => "deleting the note",
             NoteInstruction::SetProperty { .. } => "moving the card",
+            NoteInstruction::LinkMention { .. } => "linking the mention",
             NoteInstruction::ImportFile(_) => "importing the note file",
             NoteInstruction::Settle { .. } => "settling the conflict",
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
@@ -237,6 +243,7 @@ impl NoteInstruction {
             NoteInstruction::Create { .. }
             | NoteInstruction::Delete
             | NoteInstruction::SetProperty { .. }
+            | NoteInstruction::LinkMention { .. }
             | NoteInstruction::ImportFile(_)
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace => Panel::Header,
@@ -291,6 +298,8 @@ pub(super) enum CommandOutcome {
     Deleted(mneme_core::RecordId),
     /// Another note's property changed; the message says how.
     PropertySet(String),
+    /// One mention in another note was replaced by a committed wiki link.
+    NoteUpdated(String),
     /// The folder's files changed: a conflict was settled, when `settled`
     /// names its copy, or ignore files were written.
     FolderChanged {
@@ -777,6 +786,10 @@ fn run_note_command(
                     format!("moved \"{title}\" to {name} {value}")
                 })
             })
+            .map_err(|error| failure(error.to_string(), false)),
+        NoteInstruction::LinkMention { target, occurrence } => vault
+            .link_mention(target, &occurrence)
+            .map(CommandOutcome::NoteUpdated)
             .map_err(|error| failure(error.to_string(), false)),
         NoteInstruction::ImportFile(path) => import_file_command(vault, &path),
         NoteInstruction::Settle {
@@ -1312,6 +1325,21 @@ fn apply_property_set(state: &mut State, message: String) -> iced::Task<Message>
     reads::begin_read(state, reads::ReadKind::Notes, None)
 }
 
+/// Reload the catalog and the open document after another note was committed.
+fn apply_note_updated(state: &mut State, message: String) -> iced::Task<Message> {
+    state.message = message;
+    let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
+    let refresh = if state.controller.is_some() {
+        begin_command(
+            state,
+            CommandInstruction::Document(DocumentInstruction::Refresh(RefreshCause::Changed)),
+        )
+    } else {
+        iced::Task::none()
+    };
+    iced::Task::batch([notes, refresh])
+}
+
 /// Show a refreshed draft inventory.
 fn apply_draft_inventory(
     state: &mut State,
@@ -1321,6 +1349,20 @@ fn apply_draft_inventory(
     state.draft_inventory_message =
         "draft inventory updated; choose a candidate to recover it".to_owned();
     iced::Task::none()
+}
+
+fn apply_draft_inventory_result(
+    state: &mut State,
+    has_moved_note: bool,
+    label: &str,
+    subject: Option<mneme_core::RecordId>,
+    inventory: mneme_desktop::model::DraftInventory,
+) -> iced::Task<Message> {
+    if has_moved_note {
+        report_other_note(state, label, subject, None);
+        return iced::Task::none();
+    }
+    apply_draft_inventory(state, inventory)
 }
 
 /// Leave a deleted note: drop it from the history and the tabs, reload the
@@ -1416,15 +1458,12 @@ fn apply_command_result(
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
         Ok(CommandOutcome::PropertySet(message)) => apply_property_set(state, message),
+        Ok(CommandOutcome::NoteUpdated(message)) => apply_note_updated(state, message),
         Ok(CommandOutcome::FolderChanged { settled, message }) => {
             apply_folder_change(state, settled, message)
         }
         Ok(CommandOutcome::DraftInventory(inventory)) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
-                return iced::Task::none();
-            }
-            apply_draft_inventory(state, inventory)
+            apply_draft_inventory_result(state, has_moved_note, label, subject, inventory)
         }
         Err(mut error) => {
             if has_moved_note {
