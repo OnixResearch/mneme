@@ -2201,6 +2201,7 @@ pub(super) fn context_pane(
         ContextTab::Properties => properties_section(state),
         ContextTab::Engine => memory_hint(state),
         ContextTab::Assistant => assistant_section(state),
+        ContextTab::History => history_section(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -2210,6 +2211,7 @@ pub(super) fn context_pane(
                 tab_button("Properties", ContextTab::Properties, state.context_tab),
                 tab_button("Memory", ContextTab::Engine, state.context_tab),
                 tab_button("Assistant", ContextTab::Assistant, state.context_tab),
+                tab_button("History", ContextTab::History, state.context_tab),
             ]
             .spacing(4),
             iced::widget::scrollable(content)
@@ -2377,6 +2379,202 @@ fn assistant_source_rows(
         );
     }
     rows.into()
+}
+
+fn history_section(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text("Committed history")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text("Browse retained versions from workspace commits.")
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::muted_text),
+        history_page(state),
+        history_comparison(state),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .into()
+}
+
+fn history_page(state: &State) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    let Some(page) = state.history_pages.get(state.history_page_index) else {
+        if state.controller.is_none() {
+            content = content.push(
+                iced::widget::text("Open a note to browse its committed versions.")
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+            );
+        }
+        return content.into();
+    };
+    content = content.push(history_controls());
+    content = content.push(
+        iced::widget::text(format!(
+            "Page {} of {} · revision {} · generation {}{}",
+            state.history_page_index.saturating_add(1),
+            state.history_pages.len(),
+            page.revision,
+            page.generation,
+            if page.has_more {
+                " · older versions available"
+            } else {
+                ""
+            },
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
+    );
+    for entry in &page.entries {
+        content = content.push(history_entry(entry, state.history_selected_sequence));
+    }
+    if !state.history_message.is_empty() {
+        content = content.push(
+            iced::widget::text(state.history_message.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
+    content.into()
+}
+
+fn history_controls() -> iced::Element<'static, Message> {
+    iced::widget::row![
+        iced::widget::button("Newer")
+            .padding([4, 8])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::HistoryNewer),
+        iced::widget::button("Older")
+            .padding([4, 8])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::HistoryOlder),
+        iced::widget::button("Reload")
+            .padding([4, 8])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::HistoryReload),
+    ]
+    .spacing(4)
+    .into()
+}
+
+fn history_entry(
+    entry: &mneme_desktop::notes::NoteHistoryEntry,
+    selected_sequence: Option<u64>,
+) -> iced::Element<'static, Message> {
+    let timestamp = entry.committed_at_ns;
+    let time = format!(
+        "Unix {}.{:09} s",
+        timestamp.div_euclid(1_000_000_000),
+        timestamp.rem_euclid(1_000_000_000),
+    );
+    let label = iced::widget::column![
+        iced::widget::text(format!("Revision {} · {}", entry.sequence, time))
+            .size(mneme_desktop::design::TEXT_XS),
+        iced::widget::text(format!(
+            "{} · current − version {:+} B",
+            entry.actor, entry.current_minus_revision_bytes,
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(2);
+    let is_selected = selected_sequence == Some(entry.sequence);
+    iced::widget::button(label)
+        .width(iced::Length::Fill)
+        .padding([6, 8])
+        .style(mneme_desktop::design::selectable(if is_selected {
+            mneme_desktop::design::Selected::Yes
+        } else {
+            mneme_desktop::design::Selected::No
+        }))
+        .on_press(Message::HistorySelect(entry.sequence))
+        .into()
+}
+
+fn history_comparison(state: &State) -> iced::Element<'_, Message> {
+    let Some(comparison) = state.history_comparison.as_ref() else {
+        let (message, style): (&str, fn(&iced::Theme) -> iced::widget::text::Style) =
+            if state.history_comparison_message.is_empty() {
+                (
+                    "Select a retained version to compare it with the current note.",
+                    mneme_desktop::design::faint_text,
+                )
+            } else {
+                (
+                    state.history_comparison_message.as_str(),
+                    mneme_desktop::design::danger_text,
+                )
+            };
+        return iced::widget::text(message)
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(style)
+            .into();
+    };
+    let mut content = iced::widget::column![
+        iced::widget::text(format!(
+            "Compare revision {} with current text",
+            comparison.sequence
+        ))
+        .size(mneme_desktop::design::TEXT_SM)
+        .font(bold_font()),
+        history_diff(comparison),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if history_has_unsaved_changes(state) {
+        content = content.push(
+            iced::widget::text("Save or discard unsaved changes before restoring.")
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
+    if !state.history_comparison_message.is_empty() {
+        content = content.push(
+            iced::widget::text(state.history_comparison_message.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
+    content = content.push(
+        iced::widget::button("Restore as new revision")
+            .padding([5, 10])
+            .style(mneme_desktop::design::primary_button)
+            .on_press(Message::RestoreHistory),
+    );
+    content.into()
+}
+
+fn history_diff(
+    comparison: &mneme_desktop::notes::NoteHistoryComparison,
+) -> iced::Element<'static, Message> {
+    let mut lines = iced::widget::column![].spacing(1);
+    for line in &comparison.lines {
+        let (marker, style): (&str, fn(&iced::Theme) -> iced::widget::text::Style) = match line.kind
+        {
+            mneme_notes::listing::revisions::Kind::Unchanged => {
+                ("  ", mneme_desktop::design::faint_text)
+            }
+            mneme_notes::listing::revisions::Kind::Removed => {
+                ("− ", mneme_desktop::design::danger_text)
+            }
+            mneme_notes::listing::revisions::Kind::Added => {
+                ("+ ", mneme_desktop::design::accent_text)
+            }
+        };
+        lines = lines.push(
+            iced::widget::text(format!("{marker}{}", line.text))
+                .size(mneme_desktop::design::TEXT_XS)
+                .font(monospace_font())
+                .style(style),
+        );
+    }
+    lines.into()
+}
+
+fn history_has_unsaved_changes(state: &State) -> bool {
+    state.controller.as_ref().is_some_and(|controller| {
+        controller.state().draft.is_some()
+            || controller.draft_source() != state.editor.text().as_str()
+    })
 }
 
 fn memory_hint(state: &State) -> iced::Element<'_, Message> {

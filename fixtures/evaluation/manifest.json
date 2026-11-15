@@ -505,6 +505,12 @@
       "suite": "api/errors",
       "path": "api/errors.json",
       "description": "Denied scope, idempotency conflicts, and unsupported versions."
+    },
+    {
+      "id": "ui-history",
+      "suite": "ui/history",
+      "path": "ui/history.json",
+      "description": "Bounded note revision history, engine attribution, comparison, restore, and erasure."
     }
   ]
 }

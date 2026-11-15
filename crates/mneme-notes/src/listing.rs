@@ -14,6 +14,7 @@ pub mod history;
 pub mod inbox;
 pub mod query;
 pub mod ranking;
+pub mod revisions;
 pub mod tree;
 
 /// Whether the vault list includes archived notes.

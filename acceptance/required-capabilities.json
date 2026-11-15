@@ -940,6 +940,22 @@
           "forgotten-notes-are-absent"
         ]
       }
+    },
+    {
+      "capability": "version-history",
+      "change": "add-version-history",
+      "suites": [
+        "ui/history"
+      ],
+      "cases": {
+        "ui/history": [
+          "versions-list-newest-first-with-engine-metadata-and-size",
+          "comparison-shows-removed-and-added-lines",
+          "restoration-creates-a-new-revision-and-keeps-later-versions",
+          "history-pages-stay-within-the-engine-bound",
+          "forgotten-source-is-absent-from-history-and-comparison"
+        ]
+      }
     }
   ]
 }
