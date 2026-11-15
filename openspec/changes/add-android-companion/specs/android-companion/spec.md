@@ -1,93 +1,83 @@
 ## ADDED Requirements
 
-### Requirement: Android and desktop share the application shell
+### Requirement: Android and desktop run on one library
 
-The Mneme desktop binary and Android companion SHALL use the same library-owned application state, update handling, note commands and view construction; Android SHALL NOT carry a separate implementation of note behavior.
+The desktop binary and the Android companion SHALL run from the `mneme-desktop`
+library. The desktop shell's state, update and view SHALL live in the library,
+and the phone's one-pane presentation SHALL list, search, capture, open the
+Inbox and decide proposals through the same library vault and review code; the
+Android crate SHALL NOT implement note behavior of its own.
 
-#### Scenario: A note action has one application implementation
+#### Scenario: A phone action uses the library vault
 
-- **WHEN** the user opens, searches or captures a note on Android
-- **THEN** the Android route uses the shared Mneme library state and command path that the desktop application uses
+- **WHEN** the user captures a note on the phone
+- **THEN** the note is created through the library's folder-vault commit path and appears in its note listing
 
-### Requirement: Android runs as a Gradle-free native Iced app
+### Requirement: Android runs as a Gradle-free native app
 
-The Android companion SHALL launch the shared shell through a native Android activity using the repository's pinned Iced/Rats stack and SHALL be packageable as an APK without Gradle.
+The Android companion SHALL start through a NativeActivity on the pinned Iced
+fork and SHALL be packaged as a signed APK without Gradle.
 
-#### Scenario: The Android package launches
+#### Scenario: The APK starts on a phone
 
-- **WHEN** the built APK is installed and opened on a physical Android device
-- **THEN** the native activity starts the Mneme shared shell rather than a web-only or placeholder screen
+- **WHEN** the APK built by `tools/build-mneme-android.sh` is installed and opened on a physical phone
+- **THEN** the phone shell starts and shows the configured folder vault or the access screen
 
-### Requirement: The phone shell is one-pane and navigable
+### Requirement: The phone shell is one-pane with Back
 
-The Android UI SHALL show one primary route at a time: note list, open note or details. It SHALL expose an in-app Back action and honor Android system Back by returning to the preceding route, with the note list as the root route.
+The phone SHALL show one route at a time and SHALL return to the previous route
+on its Back button and on Android's system Back, with the note list as the root.
 
-#### Scenario: Opening and leaving a note
+#### Scenario: Leaving details and a note
 
-- **WHEN** the user selects a note from the list and then presses Back
-- **THEN** the note is shown in the one-pane view and Back returns to the list
+- **WHEN** the user opens a note, opens its details and presses Back twice
+- **THEN** the details close to the note and the note closes to the list
 
-#### Scenario: Opening and leaving note details
+### Requirement: The workspace stays outside the synced folder
 
-- **WHEN** the user opens details from a note and then presses Android Back
-- **THEN** the details route closes and the previously open note is restored
+The phone SHALL keep each folder's workspace in the app's private storage, keyed
+by the folder path, and SHALL read and publish notes in the folder itself. It
+SHALL NOT create a workspace, lock or temporary workspace directory in the
+folder.
 
-### Requirement: Folder access is limited to the selected SAF tree
+#### Scenario: Opening a synced folder
 
-The Android companion SHALL obtain folder access through an explicit user selection in the Storage Access Framework and SHALL persist only the read/write grant for that selected tree. It SHALL perform folder-vault reads and writes in place within that tree, including the existing hidden `.mneme` workspace, and SHALL NOT request broad shared-storage access or silently copy the vault to a private mirror.
+- **WHEN** the phone opens a folder holding note files
+- **THEN** the folder holds only its own files and one workspace with a ledger exists in app storage
 
-#### Scenario: The user grants one folder
+### Requirement: Folder access is granted by the user
 
-- **WHEN** the user selects a folder and grants access
-- **THEN** Mneme can reopen that folder vault using the persisted tree grant and does not enumerate or write outside it
+The phone SHALL open a folder on shared storage only with Android's all-files
+access. Without it, the phone SHALL explain why access is needed and offer the
+system grant page for this app; it SHALL NOT fall back to another folder.
 
-#### Scenario: The selected tree grant is revoked
+#### Scenario: Access is missing
 
-- **WHEN** Android no longer grants access to the selected tree
-- **THEN** Mneme reports that access must be granted again, preserves the vault data, and does not fall back to a different folder or request general storage permission
+- **WHEN** the configured folder cannot be read
+- **THEN** the access screen explains the permission and offers the grant page, and no vault is opened
 
-#### Scenario: The provider cannot perform a required vault operation
+### Requirement: The phone reads, searches and captures
 
-- **WHEN** the selected document provider cannot perform a required bounded read or safe publication operation
-- **THEN** Mneme reports the unsupported operation and refuses the unsafe write without changing files outside the selected tree
+The phone SHALL list the folder's notes, open a note's source and details,
+search with the library's bounded search, and capture a new note whose file is
+written into the folder.
 
-### Requirement: The companion reads and searches the folder vault
+#### Scenario: Search finds a synced note
 
-The note-list route SHALL use Mneme's existing folder-vault index and SHALL let the user search the selected vault using the existing search behavior. It SHALL respect folder-vault note-file and hidden-path rules.
+- **WHEN** a note in the folder matches the query
+- **THEN** the phone lists it among the search results
 
-#### Scenario: Search finds a selected-vault note
+#### Scenario: A capture is a note file
 
-- **WHEN** a note in the selected folder matches the user's query
-- **THEN** the note appears in the search results and can be opened from the one-pane list
+- **WHEN** the user saves a capture with a title and body
+- **THEN** a note file holding the body is in the folder and the list shows one more note
 
-### Requirement: Capture commits a normal folder-vault note
+### Requirement: The Inbox keeps its review decisions
 
-The Android companion SHALL let the user capture a new note into the selected folder vault through Mneme's existing note-creation and publication path. It SHALL apply the current title, path, size and conflict rules and SHALL NOT report capture as complete until the note is committed to the selected tree.
+The phone SHALL show the vault's Inbox, proposals, activity and conflict copies
+and SHALL change a proposal only when the user accepts or rejects it.
 
-#### Scenario: A captured note is saved
+#### Scenario: Opening the Inbox
 
-- **WHEN** the user captures and commits a note
-- **THEN** the note is listed in the selected folder vault and its ordinary note file is present there
-
-### Requirement: Inbox items retain existing review decisions
-
-The Android companion SHALL expose the selected vault's Inbox for review and SHALL preserve the existing item details, refusal states and explicit user decisions. It SHALL NOT auto-accept, discard or rewrite proposals, activity, merge markers or conflict copies as a side effect of opening the Inbox.
-
-#### Scenario: A proposal is reviewed on the phone
-
-- **WHEN** the user opens an Inbox proposal
-- **THEN** its existing evidence and available review actions are shown, and the proposal changes only after the user takes an allowed action
-
-### Requirement: Syncthing remains outside the app's authority
-
-The Android companion SHALL write only to the user-selected folder and SHALL NOT configure or change Syncthing, accounts, peers or folder-sharing settings. Mneme SHALL NOT claim that a local capture has propagated to desktop unless the owner confirms that the selected folder is shared with that desktop and the capture is observed there after synchronization.
-
-#### Scenario: A folder has not been confirmed as shared
-
-- **WHEN** the owner has not confirmed that Syncthing shares the selected folder with desktop
-- **THEN** Mneme may report the local capture as saved but does not claim cross-device synchronization
-
-#### Scenario: An owner-confirmed Syncthing folder converges
-
-- **WHEN** the owner confirms that the selected folder is shared with desktop and Syncthing completes synchronization
-- **THEN** the committed capture's file is present in the corresponding desktop folder
+- **WHEN** the user opens the Inbox
+- **THEN** its proposals, activity and conflict copies are shown and nothing is decided

@@ -1015,7 +1015,7 @@ fn native_preview_renders_decoded_rgba_through_iced_image_widget() {
 }
 
 #[test]
-fn shell_creates_and_opens_a_note() {
+fn creating_a_note_opens_it() {
     let (_temp, mut state) = demo_state();
     assert_eq!(state.notes.len(), 2);
     assert_eq!(
@@ -1034,7 +1034,7 @@ fn shell_creates_and_opens_a_note() {
 }
 
 #[test]
-fn shell_refuses_empty_and_duplicate_titles() {
+fn empty_and_duplicate_titles_are_refused() {
     let (_temp, mut state) = demo_state();
     let _ = update(&mut state, Message::CreateNote);
     assert_eq!(state.notes.len(), 2);
@@ -1154,7 +1154,7 @@ fn unsaved_draft_link_still_opens_a_committed_note() {
     );
 }
 
-fn commit_source_through_shell(state: &mut State, document: mneme_core::RecordId, source: &str) {
+fn commit_source_through_updates(state: &mut State, document: mneme_core::RecordId, source: &str) {
     let _ = update(state, Message::OpenNote(document));
     state.editor = iced::widget::text_editor::Content::with_text(source);
     state
@@ -1172,8 +1172,8 @@ fn alias_links_open_the_owner_and_appear_as_backlinks() {
     let (_temp, mut state) = demo_state();
     let alpha = note_document(&state, "Alpha");
     let beta = note_document(&state, "Beta");
-    commit_source_through_shell(&mut state, alpha, "= Alpha\n:aliases: Garden Alias\n\n");
-    commit_source_through_shell(&mut state, beta, "= Beta\n\nSee [[garden alias]].\n");
+    commit_source_through_updates(&mut state, alpha, "= Alpha\n:aliases: Garden Alias\n\n");
+    commit_source_through_updates(&mut state, beta, "= Beta\n\nSee [[garden alias]].\n");
     let _ = update(&mut state, Message::OpenLink("Garden Alias".to_owned()));
     assert_eq!(
         opened(&state),
@@ -1192,11 +1192,11 @@ fn alias_links_open_the_owner_and_appear_as_backlinks() {
 }
 
 #[test]
-fn shell_linking_a_mention_commits_one_link_and_refreshes_backlinks() {
+fn linking_a_mention_commits_one_link_and_refreshes_backlinks() {
     let (_temp, mut state) = demo_state();
     let alpha = note_document(&state, "Alpha");
     let beta = note_document(&state, "Beta");
-    commit_source_through_shell(&mut state, beta, "= Beta\n\nAlpha appears here.\n");
+    commit_source_through_updates(&mut state, beta, "= Beta\n\nAlpha appears here.\n");
     let _ = update(&mut state, Message::OpenNote(alpha));
     let occurrence = state
         .links
@@ -1246,12 +1246,12 @@ fn shell_linking_a_mention_commits_one_link_and_refreshes_backlinks() {
 }
 
 #[test]
-fn shell_refuses_to_link_a_mention_when_its_source_has_a_draft() {
+fn linking_a_mention_is_refused_when_its_source_has_a_draft() {
     let (_temp, mut state) = demo_state();
     let alpha = note_document(&state, "Alpha");
     let beta = note_document(&state, "Beta");
     let committed = "= Beta\n\nAlpha appears here.\n";
-    commit_source_through_shell(&mut state, beta, committed);
+    commit_source_through_updates(&mut state, beta, committed);
     let _ = update(&mut state, Message::OpenNote(alpha));
     let occurrence = state
         .links
@@ -1297,7 +1297,7 @@ fn shell_refuses_to_link_a_mention_when_its_source_has_a_draft() {
 }
 
 #[test]
-fn notes_shell_renders_sidebar_editor_and_context() {
+fn notes_window_renders_sidebar_editor_and_context() {
     let (_temp, state) = demo_state();
     // DesktopAudit-8: render the real shell and require content in every
     // pane, not merely a non-empty surface.
@@ -1327,7 +1327,7 @@ fn notes_shell_renders_sidebar_editor_and_context() {
 }
 
 #[test]
-fn notes_shell_renders_in_both_themes() {
+fn notes_window_renders_in_both_themes() {
     let (_temp, state) = demo_state();
     let dark = mneme_desktop::design::render_shell(SHELL_RENDER_WIDTH, SHELL_RENDER_HEIGHT, || {
         view(&state)
@@ -1387,7 +1387,7 @@ fn theme_toggle_preserves_note_draft_and_projection() {
 }
 
 #[test]
-fn shell_rename_updates_title_path_and_identity() {
+fn rename_updates_title_path_and_identity() {
     let (_temp, mut state) = demo_state();
     let alpha = state
         .notes
@@ -1413,7 +1413,7 @@ fn shell_rename_updates_title_path_and_identity() {
 }
 
 #[test]
-fn shell_refuses_rename_or_archive_with_a_draft() {
+fn rename_or_archive_with_a_draft_is_refused() {
     let (_temp, mut state) = demo_state();
     let alpha = state
         .notes
@@ -1443,7 +1443,7 @@ fn shell_refuses_rename_or_archive_with_a_draft() {
 }
 
 #[test]
-fn shell_archive_and_restore_move_the_note_path() {
+fn archive_and_restore_move_the_note_path() {
     let (_temp, mut state) = demo_state();
     let alpha = state
         .notes
@@ -1470,7 +1470,7 @@ fn shell_archive_and_restore_move_the_note_path() {
 }
 
 #[test]
-fn shell_content_search_opens_a_hit() {
+fn content_search_opens_a_hit() {
     let (_temp, mut state) = demo_state();
     let alpha = state
         .notes
@@ -2603,7 +2603,7 @@ fn draft_actions_discard_rebase_and_save_as_copy() {
 }
 
 #[test]
-fn shell_lists_and_explicitly_recovers_a_selected_draft_version() {
+fn draft_versions_are_listed_and_one_is_recovered_explicitly() {
     let (_temp, mut state) = model_state();
     let document = state
         .controller
@@ -3399,14 +3399,14 @@ fn rendered(state: &mut State, block: mneme_desktop::preview::Block) {
 }
 
 #[test]
-fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
+fn window_renders_each_panel_content_the_acceptance_suite_credits() {
     // DesktopAudit-8: each required panel must change the rendered shell;
     // a shell that drops the panel leaves the digest equal.
     fn changes(name: &str, mutate: impl FnOnce(&mut State)) {
         let (_temp, mut state) = demo_state();
-        let before = shell_digest(&state).expect("before render");
+        let before = window_digest(&state).expect("before render");
         mutate(&mut state);
-        let after = shell_digest(&state).expect("after render");
+        let after = window_digest(&state).expect("after render");
         assert_ne!(before, after, "the shell did not render {name}");
     }
     changes("the status message", |state| {
@@ -3553,9 +3553,9 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
 }
 
 #[test]
-fn shell_views_identify_the_erasure_generation() {
+fn views_identify_the_erasure_generation() {
     let (_temp, state) = demo_state();
-    let before = shell_digest(&state).expect("before render");
+    let before = window_digest(&state).expect("before render");
     let mut bumped = state;
     // The note header renders `revision … erasure generation …`, so a
     // changed generation must change the rendered shell (DesktopAudit-15).
@@ -3578,7 +3578,7 @@ fn shell_views_identify_the_erasure_generation() {
             .generation,
         generation
     );
-    let after = shell_digest(&bumped).expect("after render");
+    let after = window_digest(&bumped).expect("after render");
     assert_ne!(before, after);
 }
 

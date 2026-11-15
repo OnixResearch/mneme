@@ -437,6 +437,36 @@ impl Vault {
         Self::ensure(root, actor, scope).map(|vault| vault.with_canvas_directory(folder))
     }
 
+    /// Open the vault of an existing folder of notes whose workspace lives at
+    /// `workspace`, outside the folder, creating it on first use. A folder on a
+    /// file system without advisory locks, such as Android's shared storage,
+    /// keeps only its notes this way, and a sync tool never sees the workspace.
+    pub fn ensure_external_folder(
+        workspace: impl AsRef<std::path::Path>,
+        folder: impl AsRef<std::path::Path>,
+        actor: impl Into<String>,
+        scope: mneme_core::ScopeId,
+    ) -> Result<Self, crate::model::UiError> {
+        let (workspace, folder) = (workspace.as_ref(), folder.as_ref());
+        if !folder.is_dir() {
+            return Err(crate::model::UiError::State(format!(
+                "{} is not a folder",
+                folder.display()
+            )));
+        }
+        if !workspace.join(mneme_store::LEDGER_FILE).exists() {
+            mneme_store::Workspace::create_for_external_folder(
+                workspace,
+                folder,
+                mneme_store::WorkspaceConfig::new(
+                    Box::new(mneme_store::SystemClock),
+                    Box::new(mneme_store::NoFaults),
+                ),
+            )?;
+        }
+        Self::ensure(workspace, actor, scope).map(|vault| vault.with_canvas_directory(folder))
+    }
+
     /// Set the directory holding this vault's JSON Canvas files.
     pub fn with_canvas_directory(mut self, directory: impl AsRef<std::path::Path>) -> Self {
         self.canvas_directory = Some(directory.as_ref().to_path_buf());
@@ -452,7 +482,7 @@ impl Vault {
     /// notes in place.
     pub fn folder(&self) -> Option<std::path::PathBuf> {
         let tree = mneme_store::payload::WorkingTree::of(&self.root).ok()?;
-        (tree == mneme_store::payload::WorkingTree::Parent)
+        (tree != mneme_store::payload::WorkingTree::Internal)
             .then(|| tree.directory(&self.root))
             .and_then(|folder| std::fs::canonicalize(folder).ok())
     }

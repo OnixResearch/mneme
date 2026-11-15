@@ -1074,6 +1074,19 @@
           "settings-survive-reopening"
         ]
       }
+    },
+    {
+      "capability": "android-companion",
+      "change": "add-android-companion",
+      "suites": ["ui/companion"],
+      "cases": {
+        "ui/companion": [
+          "back-returns-through-each-phone-route",
+          "capture-writes-a-note-file-into-the-synced-folder",
+          "workspace-stays-outside-the-synced-folder",
+          "search-and-inbox-work-in-the-phone-layout"
+        ]
+      }
     }
   ]
 }

@@ -2154,7 +2154,7 @@ fn is_title_part(state: &State, index: usize, part: &mneme_desktop::preview::Par
 /// Every part of the open note in source order: rendered and clickable, the
 /// open part as its source editor. Parts touch, so a click between two parts
 /// opens one of them.
-pub(crate) fn rendered_parts(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn rendered_parts(state: &State) -> iced::Element<'_, Message> {
     let open = state.editing.active_part.as_ref();
     let mut column = iced::widget::column![];
     let mut is_open_shown = false;

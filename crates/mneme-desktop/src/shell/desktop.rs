@@ -114,14 +114,14 @@ enum Startup {
     Version,
 }
 
-pub fn run_desktop() -> iced::Result {
+pub fn run() -> iced::Result {
     let config = match parse_args() {
         Ok(Startup::Run(config)) => Config {
             settings: mneme_desktop::notes::prefs::Store::directory(),
             ..config
         },
         Ok(Startup::RenderShell(config)) => {
-            match render_shell_report(&config) {
+            match render_headless_report(&config) {
                 Ok(report) => println!("{report}"),
                 Err(error) => {
                     eprintln!("mneme-desktop: shell render failed: {error}");
@@ -3245,7 +3245,7 @@ fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Me
     begin_note_load(state, document, open_announcement())
 }
 
-pub(crate) fn open_daily_note(
+pub(in crate::shell::desktop) fn open_daily_note(
     state: &mut State,
     document: mneme_core::RecordId,
     path: &str,
@@ -4424,7 +4424,7 @@ const SHELL_DIGEST_HEIGHT: u32 = 640;
 /// pane produced no content, and prints the region ink so a caller can see that
 /// the sidebar, editor and context panes were painted (DesktopAudit-8,
 /// EvalSuitesAudit-11).
-fn render_shell_report(config: &Config) -> Result<String, String> {
+fn render_headless_report(config: &Config) -> Result<String, String> {
     let state = State::new(config.clone());
     let render =
         mneme_desktop::design::render_shell(SHELL_RENDER_WIDTH, SHELL_RENDER_HEIGHT, || {
@@ -4444,7 +4444,7 @@ fn render_shell_report(config: &Config) -> Result<String, String> {
 
 /// Digest of one shell render of a model state.
 #[cfg(test)]
-fn shell_digest(state: &State) -> Result<String, String> {
+fn window_digest(state: &State) -> Result<String, String> {
     let theme = navigation::remembered::window_theme(state);
     let mut surface = iced_widgets::headless::HeadlessSurface::new(
         SHELL_DIGEST_WIDTH,

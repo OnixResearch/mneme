@@ -1,0 +1,45 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/companion",
+  "cases": [
+    {
+      "id": "back-returns-through-each-phone-route",
+      "expect": "back-returns-through-each-phone-route",
+      "value": {
+        "notes": [{"path": "Welcome.md", "text": "# Welcome\n\nWritten on the desktop.\n"}],
+        "routes": ["Note", "Details", "Note", "List"]
+      }
+    },
+    {
+      "id": "capture-writes-a-note-file-into-the-synced-folder",
+      "expect": "capture-writes-a-note-file-into-the-synced-folder",
+      "value": {
+        "notes": [{"path": "Welcome.md", "text": "# Welcome\n"}],
+        "title": "Phone capture",
+        "body": "Written on the phone.",
+        "path": "phone-capture.md"
+      }
+    },
+    {
+      "id": "workspace-stays-outside-the-synced-folder",
+      "expect": "workspace-stays-outside-the-synced-folder",
+      "value": {
+        "notes": [{"path": "Shopping.md", "text": "# Shopping\n\n- [ ] seeds\n"}],
+        "folderEntries": ["Shopping.md"]
+      }
+    },
+    {
+      "id": "search-and-inbox-work-in-the-phone-layout",
+      "expect": "search-and-inbox-work-in-the-phone-layout",
+      "value": {
+        "notes": [
+          {"path": "Welcome.md", "text": "# Welcome\n\nThe needle is here.\n"},
+          {"path": "Shopping.md", "text": "# Shopping\n"}
+        ],
+        "query": "needle",
+        "hits": 1
+      }
+    }
+  ]
+}

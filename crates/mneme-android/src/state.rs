@@ -26,7 +26,11 @@ impl AppState {
                     DEFAULT_SCOPE.to_owned(),
                 )
             });
-        let mut shell = mobile::State::open_folder_with_scope(folder, scope);
+        let workspaces = android_app
+            .internal_data_path()
+            .map(|directory| directory.join("workspaces"))
+            .unwrap_or_default();
+        let mut shell = mobile::State::open_folder_with_scope(folder, workspaces, scope);
         if shell.route() == mobile::Route::List {
             if let Some(path) = settings_file.as_deref() {
                 if let Err(error) = write_settings(path, &shell) {

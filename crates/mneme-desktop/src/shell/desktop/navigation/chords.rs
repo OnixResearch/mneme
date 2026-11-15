@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
+pub(in crate::shell::desktop) fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
     let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
         return None;
     };
@@ -77,7 +77,7 @@ pub(crate) fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
 }
 
 /// The shortcut Ctrl and one character mean, with or without Shift.
-pub(crate) fn control_shortcut(
+pub(in crate::shell::desktop) fn control_shortcut(
     character: &str,
     modifiers: iced::keyboard::Modifiers,
 ) -> Option<Message> {
@@ -107,7 +107,7 @@ pub(crate) fn control_shortcut(
     }
 }
 
-pub(crate) fn shortcut_for_keymap(
+pub(in crate::shell::desktop) fn shortcut_for_keymap(
     event: &iced::keyboard::Event,
     keymap: &mneme_desktop::keys::Keymap,
     is_vim_normal: bool,
@@ -124,7 +124,7 @@ pub(crate) fn shortcut_for_keymap(
     shortcut_for(event)
 }
 
-pub(crate) fn is_control_r(event: &iced::keyboard::Event) -> bool {
+pub(in crate::shell::desktop) fn is_control_r(event: &iced::keyboard::Event) -> bool {
     let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
         return false;
     };
@@ -134,7 +134,7 @@ pub(crate) fn is_control_r(event: &iced::keyboard::Event) -> bool {
         && key.as_ref() == iced::keyboard::Key::Character("r")
 }
 
-pub(crate) fn is_escape_key(event: &iced::keyboard::Event) -> bool {
+pub(in crate::shell::desktop) fn is_escape_key(event: &iced::keyboard::Event) -> bool {
     matches!(
         event,
         iced::keyboard::Event::KeyPressed {
@@ -144,7 +144,7 @@ pub(crate) fn is_escape_key(event: &iced::keyboard::Event) -> bool {
     )
 }
 
-pub(crate) fn shortcut_message(command: &str) -> Option<Message> {
+pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Message> {
     match command {
         "back" => Some(Message::Navigation(navigation::Action::Back)),
         "forward" => Some(Message::Navigation(navigation::Action::Forward)),
@@ -202,7 +202,7 @@ pub(crate) fn shortcut_message(command: &str) -> Option<Message> {
 ///
 /// Escape is shared: the shell cancels or returns, and a focused widget still
 /// releases its focus.
-pub(crate) fn claim_key(
+pub(in crate::shell::desktop) fn claim_key(
     event: &iced::keyboard::Event,
     keymap: &mneme_desktop::keys::Keymap,
     vim: VimKeyRouting,
@@ -221,7 +221,7 @@ pub(crate) fn claim_key(
     )
 }
 
-pub(crate) fn shortcut_hint(state: &State) -> String {
+pub(in crate::shell::desktop) fn shortcut_hint(state: &State) -> String {
     [
         ("open_switcher", "open"),
         ("open_palette", "commands"),
@@ -237,7 +237,7 @@ pub(crate) fn shortcut_hint(state: &State) -> String {
     .join(" · ")
 }
 
-pub(crate) fn shortcut_legend(state: &State) -> String {
+pub(in crate::shell::desktop) fn shortcut_legend(state: &State) -> String {
     const ENTRIES: &[(&str, &str)] = &[
         ("open_switcher", "open note"),
         ("open_palette", "commands"),

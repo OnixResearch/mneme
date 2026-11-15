@@ -4,13 +4,6 @@
 //! indexing, search, capture, Inbox reads, proposal decisions and conflict
 //! settlement stay in the existing desktop library and vault model.
 
-use std::path::{Path, PathBuf};
-
-use crate::design;
-use crate::model::{ClaimInspector, WorkspaceController};
-use crate::notes::{NoteListing, NoteSearch, Vault, folder};
-use iced::widget::text_editor;
-
 pub const DEFAULT_VAULT_PATH: &str = "/sdcard/Sync/Mneme";
 const MOBILE_ACTOR: &str = "android-user";
 const SEARCH_LIMIT: usize = 50;
@@ -44,7 +37,7 @@ pub enum Message {
     RunSearch,
     StartCapture,
     CaptureTitle(String),
-    CaptureEdit(text_editor::Action),
+    CaptureEdit(iced::widget::text_editor::Action),
     SaveCapture,
     OpenInbox,
     OpenProposal(mneme_core::RecordId),
@@ -53,7 +46,7 @@ pub enum Message {
     },
     SettleConflict {
         copy_path: String,
-        resolution: folder::Resolution,
+        resolution: crate::notes::folder::Resolution,
     },
 }
 
@@ -64,42 +57,50 @@ pub enum Effect {
 }
 
 pub struct State {
-    root: PathBuf,
+    root: std::path::PathBuf,
+    /// Where the workspaces of opened folders live, apart from the folders:
+    /// a sync tool never sees them, and shared storage needs no file locks.
+    workspaces: std::path::PathBuf,
     scope_text: String,
     route: Route,
     routes: Vec<Route>,
-    vault: Option<Vault>,
-    listing: Option<NoteListing>,
-    folder_scan: folder::Scan,
-    folder_report: Option<folder::Report>,
+    vault: Option<crate::notes::Vault>,
+    listing: Option<crate::notes::NoteListing>,
+    folder_scan: crate::notes::folder::Scan,
+    folder_report: Option<crate::notes::folder::Report>,
     status: Option<String>,
     is_access_denied: bool,
     query: String,
-    search: Option<NoteSearch>,
-    controller: Option<WorkspaceController>,
+    search: Option<crate::notes::NoteSearch>,
+    controller: Option<crate::model::WorkspaceController>,
     capture_title: String,
-    capture_source: text_editor::Content,
+    capture_source: iced::widget::text_editor::Content,
     inbox: Option<crate::model::review::Inbox>,
-    proposal: Option<ClaimInspector>,
+    proposal: Option<crate::model::ClaimInspector>,
 }
 
 impl State {
-    pub fn open_folder(root: impl Into<PathBuf>) -> State {
-        State::open_folder_with_scope(root, "user:default")
+    pub fn open_folder(
+        root: impl Into<std::path::PathBuf>,
+        workspaces: impl Into<std::path::PathBuf>,
+    ) -> State {
+        State::open_folder_with_scope(root, workspaces, "user:default")
     }
 
     pub fn open_folder_with_scope(
-        root: impl Into<PathBuf>,
+        root: impl Into<std::path::PathBuf>,
+        workspaces: impl Into<std::path::PathBuf>,
         scope_text: impl Into<String>,
     ) -> State {
         let mut state = State {
             root: root.into(),
+            workspaces: workspaces.into(),
             scope_text: scope_text.into(),
             route: Route::Access,
             routes: Vec::new(),
             vault: None,
             listing: None,
-            folder_scan: folder::Scan::empty(),
+            folder_scan: crate::notes::folder::Scan::empty(),
             folder_report: None,
             status: None,
             is_access_denied: false,
@@ -107,7 +108,7 @@ impl State {
             search: None,
             controller: None,
             capture_title: String::new(),
-            capture_source: text_editor::Content::new(),
+            capture_source: iced::widget::text_editor::Content::new(),
             inbox: None,
             proposal: None,
         };
@@ -123,7 +124,7 @@ impl State {
         self.routes.is_empty()
     }
 
-    pub fn folder_path(&self) -> &Path {
+    pub fn folder_path(&self) -> &std::path::Path {
         &self.root
     }
 
@@ -131,11 +132,11 @@ impl State {
         &self.scope_text
     }
 
-    pub fn listing(&self) -> Option<&NoteListing> {
+    pub fn listing(&self) -> Option<&crate::notes::NoteListing> {
         self.listing.as_ref()
     }
 
-    pub fn search_results(&self) -> Option<&NoteSearch> {
+    pub fn search_results(&self) -> Option<&crate::notes::NoteSearch> {
         self.search.as_ref()
     }
 
@@ -151,7 +152,7 @@ impl State {
         match message {
             Message::Back => self.back(),
             Message::RequestStorageAccess => return Effect::OpenAllFilesSettings,
-            Message::FolderPath(path) => self.root = PathBuf::from(path),
+            Message::FolderPath(path) => self.root = std::path::PathBuf::from(path),
             Message::Scope(scope) => self.scope_text = scope,
             Message::StorageSettingsFailed(error) => {
                 self.status = Some(format!("Cannot open Android storage settings: {error}"));
@@ -196,12 +197,12 @@ impl State {
             Route::Proposal => self.proposal_view(),
         };
         let page = iced::widget::column![self.header(), self.status_view(), body]
-            .spacing(design::SPACE_SM)
-            .padding(design::SPACE_MD);
+            .spacing(crate::design::SPACE_SM)
+            .padding(crate::design::SPACE_MD);
         iced::widget::container(page)
             .width(iced::Length::Fill)
             .height(iced::Length::Fill)
-            .style(design::card)
+            .style(crate::design::card)
             .into()
     }
 
@@ -238,7 +239,10 @@ impl State {
                 return;
             }
         };
-        let vault = match Vault::ensure_folder(&self.root, MOBILE_ACTOR, scope) {
+        let vault = match self.workspace_path().and_then(|workspace| {
+            crate::notes::Vault::ensure_external_folder(&workspace, &self.root, MOBILE_ACTOR, scope)
+                .map_err(|error| error.to_string())
+        }) {
             Ok(vault) => vault,
             Err(error) => {
                 self.status = Some(format!("Cannot open folder vault: {error}"));
@@ -250,6 +254,17 @@ impl State {
         self.route = Route::List;
         self.routes.clear();
         self.refresh_folder();
+    }
+
+    /// The workspace of the selected folder: one per folder path, so choosing
+    /// another folder never reuses the first folder's notes.
+    fn workspace_path(&self) -> Result<std::path::PathBuf, String> {
+        if !self.workspaces.is_absolute() {
+            return Err("Android reported no app storage for Mneme's workspaces.".to_owned());
+        }
+        let key =
+            mneme_core::ContentDigest::of_source_bytes(self.root.as_os_str().as_encoded_bytes());
+        Ok(self.workspaces.join(&key.to_hex()[..16]))
     }
 
     fn refresh_folder(&mut self) {
@@ -269,7 +284,7 @@ impl State {
     }
 
     fn reload_listing(&mut self) {
-        let listing = self.vault.as_ref().map(Vault::notes);
+        let listing = self.vault.as_ref().map(crate::notes::Vault::notes);
         match listing {
             Some(Ok(listing)) => self.listing = Some(listing),
             Some(Err(error)) => self.status = Some(format!("Note list failed: {error}")),
@@ -302,7 +317,7 @@ impl State {
 
     fn start_capture(&mut self) {
         self.capture_title.clear();
-        self.capture_source = text_editor::Content::new();
+        self.capture_source = iced::widget::text_editor::Content::new();
         self.push_route(Route::Capture);
     }
 
@@ -345,7 +360,7 @@ impl State {
 
     fn open_inbox(&mut self) {
         self.refresh_folder();
-        let inbox = self.vault.as_ref().map(Vault::inbox);
+        let inbox = self.vault.as_ref().map(crate::notes::Vault::inbox);
         match inbox {
             Some(Ok(inbox)) => {
                 self.inbox = Some(inbox);
@@ -360,11 +375,11 @@ impl State {
     }
 
     fn open_proposal(&mut self, claim: mneme_core::RecordId) {
-        if self.controller.is_none() {
-            if let Err(error) = self.ensure_review_controller() {
-                self.status = Some(error);
-                return;
-            }
+        if self.controller.is_none()
+            && let Err(error) = self.ensure_review_controller()
+        {
+            self.status = Some(error);
+            return;
         }
         let result = self
             .controller
@@ -427,7 +442,7 @@ impl State {
         }
     }
 
-    fn settle_conflict(&mut self, copy_path: &str, resolution: folder::Resolution) {
+    fn settle_conflict(&mut self, copy_path: &str, resolution: crate::notes::folder::Resolution) {
         let result = match (self.vault.as_ref(), self.folder_report.as_ref()) {
             (Some(vault), Some(report)) => report
                 .conflicts
@@ -454,7 +469,7 @@ impl State {
 
     fn load_inbox(&mut self) {
         self.refresh_folder();
-        match self.vault.as_ref().map(Vault::inbox) {
+        match self.vault.as_ref().map(crate::notes::Vault::inbox) {
             Some(Ok(inbox)) => self.inbox = Some(inbox),
             Some(Err(error)) => self.status = Some(format!("Inbox refresh failed: {error}")),
             None => self.status = Some("No folder vault is open.".to_owned()),
@@ -485,13 +500,13 @@ impl State {
             Route::Inbox => "Inbox",
             Route::Proposal => "Review proposal",
         };
-        let mut row = iced::widget::row![iced::widget::text(title).size(design::TEXT_TITLE)]
-            .spacing(design::SPACE_SM)
+        let mut row = iced::widget::row![iced::widget::text(title).size(crate::design::TEXT_TITLE)]
+            .spacing(crate::design::SPACE_SM)
             .align_y(iced::Alignment::Center);
         if !self.is_root_route() {
             row = row.push(
                 iced::widget::button("Back")
-                    .style(design::secondary_button)
+                    .style(crate::design::secondary_button)
                     .on_press(Message::Back),
             );
         }
@@ -502,11 +517,11 @@ impl State {
         match self.status.as_deref() {
             Some(status) => iced::widget::container(
                 iced::widget::text(status)
-                    .size(design::TEXT_SM)
-                    .style(design::muted_text),
+                    .size(crate::design::TEXT_SM)
+                    .style(crate::design::muted_text),
             )
-            .padding(design::SPACE_SM)
-            .style(design::card)
+            .padding(crate::design::SPACE_SM)
+            .style(crate::design::card)
             .into(),
             None => iced::widget::Space::new().into(),
         }
@@ -521,28 +536,28 @@ impl State {
         };
         iced::widget::column![
             iced::widget::text("Connect an existing folder vault")
-                .size(design::TEXT_LG),
-            iced::widget::text(detail).size(design::TEXT_BODY),
-            iced::widget::text("Folder path").size(design::TEXT_SM),
+                .size(crate::design::TEXT_LG),
+            iced::widget::text(detail).size(crate::design::TEXT_BODY),
+            iced::widget::text("Folder path").size(crate::design::TEXT_SM),
             iced::widget::text_input(DEFAULT_VAULT_PATH, &path)
                 .on_input(Message::FolderPath)
-                .style(design::text_input_style)
+                .style(crate::design::text_input_style)
                 .width(iced::Length::Fill),
             iced::widget::text_input("Scope: class:local", &self.scope_text)
                 .on_input(Message::Scope)
-                .style(design::text_input_style)
+                .style(crate::design::text_input_style)
                 .width(iced::Length::Fill),
             iced::widget::button("Open Android All files access settings")
-                .style(design::primary_button)
+                .style(crate::design::primary_button)
                 .on_press(Message::RequestStorageAccess),
             iced::widget::button("Check access and open folder")
-                .style(design::secondary_button)
+                .style(crate::design::secondary_button)
                 .on_press(Message::RetryAccess),
-            iced::widget::text("Keep the hidden .mneme workspace local: Syncthing must ignore it on each device. The note files remain in the selected folder.")
-                .size(design::TEXT_SM)
-                .style(design::muted_text),
+            iced::widget::text("Mneme keeps this folder's workspace in its own app storage, so only the note files sync. The note files remain in the selected folder.")
+                .size(crate::design::TEXT_SM)
+                .style(crate::design::muted_text),
         ]
-        .spacing(design::SPACE_MD)
+        .spacing(crate::design::SPACE_MD)
         .into()
     }
 
@@ -553,8 +568,8 @@ impl State {
             action_button("Inbox", Message::OpenInbox, false),
             action_button("Refresh", Message::Refresh, false),
         ]
-        .spacing(design::SPACE_XS);
-        let mut rows = iced::widget::column![].spacing(design::SPACE_SM);
+        .spacing(crate::design::SPACE_XS);
+        let mut rows = iced::widget::column![].spacing(crate::design::SPACE_SM);
         if let Some(listing) = &self.listing {
             for note in &listing.notes {
                 rows = rows.push(note_button(&note.title, &note.path, note.document));
@@ -575,12 +590,12 @@ impl State {
                 self.listing.as_ref().map_or(0, |list| list.total),
                 self.root.display()
             ))
-            .size(design::TEXT_SM)
-            .style(design::muted_text),
+            .size(crate::design::TEXT_SM)
+            .style(crate::design::muted_text),
             actions,
             iced::widget::scrollable(rows).height(iced::Length::Fill),
         ]
-        .spacing(design::SPACE_SM)
+        .spacing(crate::design::SPACE_SM)
         .into()
     }
 
@@ -590,21 +605,21 @@ impl State {
         };
         let document = controller.state();
         iced::widget::column![
-            iced::widget::text(&document.title).size(design::TEXT_XL),
+            iced::widget::text(&document.title).size(crate::design::TEXT_XL),
             iced::widget::text(&document.path)
-                .size(design::TEXT_SM)
-                .style(design::muted_text),
+                .size(crate::design::TEXT_SM)
+                .style(crate::design::muted_text),
             iced::widget::button("Details")
-                .style(design::secondary_button)
+                .style(crate::design::secondary_button)
                 .on_press(Message::ShowDetails),
             iced::widget::scrollable(
                 iced::widget::text(controller.draft_source())
-                    .size(design::TEXT_BODY)
+                    .size(crate::design::TEXT_BODY)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             )
             .height(iced::Length::Fill),
         ]
-        .spacing(design::SPACE_SM)
+        .spacing(crate::design::SPACE_SM)
         .into()
     }
 
@@ -622,12 +637,12 @@ impl State {
             detail_line("Status", &note.status),
             detail_line("Publication", &note.publication),
         ]
-        .spacing(design::SPACE_SM)
+        .spacing(crate::design::SPACE_SM)
         .into()
     }
 
     fn search_view(&self) -> iced::Element<'_, Message> {
-        let mut rows = iced::widget::column![].spacing(design::SPACE_SM);
+        let mut rows = iced::widget::column![].spacing(crate::design::SPACE_SM);
         if let Some(search) = &self.search {
             for hit in &search.hits {
                 let snippet = hit
@@ -644,14 +659,14 @@ impl State {
             iced::widget::text_input("Search titles, paths and note text", &self.query)
                 .on_input(Message::SearchInput)
                 .on_submit(Message::RunSearch)
-                .style(design::text_input_style)
+                .style(crate::design::text_input_style)
                 .width(iced::Length::Fill),
             iced::widget::button("Search")
-                .style(design::primary_button)
+                .style(crate::design::primary_button)
                 .on_press(Message::RunSearch),
             iced::widget::scrollable(rows).height(iced::Length::Fill),
         ]
-        .spacing(design::SPACE_SM)
+        .spacing(crate::design::SPACE_SM)
         .into()
     }
 
@@ -659,30 +674,30 @@ impl State {
         iced::widget::column![
             iced::widget::text_input("Note title", &self.capture_title)
                 .on_input(Message::CaptureTitle)
-                .style(design::text_input_style)
+                .style(crate::design::text_input_style)
                 .width(iced::Length::Fill),
             iced::widget::text_editor(&self.capture_source)
                 .on_action(Message::CaptureEdit)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 .height(iced::Length::Fill),
             iced::widget::button("Save note")
-                .style(design::primary_button)
+                .style(crate::design::primary_button)
                 .on_press(Message::SaveCapture),
         ]
-        .spacing(design::SPACE_SM)
+        .spacing(crate::design::SPACE_SM)
         .into()
     }
 
     fn inbox_view(&self) -> iced::Element<'_, Message> {
         let content = iced::widget::column![
             iced::widget::button("Refresh Inbox")
-                .style(design::secondary_button)
+                .style(crate::design::secondary_button)
                 .on_press(Message::OpenInbox),
             self.inbox_proposals_view(),
             self.inbox_activity_view(),
             self.folder_conflicts_view(),
         ]
-        .spacing(design::SPACE_MD);
+        .spacing(crate::design::SPACE_MD);
         iced::widget::scrollable(content)
             .height(iced::Length::Fill)
             .into()
@@ -690,7 +705,7 @@ impl State {
 
     fn inbox_proposals_view(&self) -> iced::Element<'_, Message> {
         let mut items =
-            iced::widget::column![iced::widget::text("Proposals").size(design::TEXT_MD)];
+            iced::widget::column![iced::widget::text("Proposals").size(crate::design::TEXT_MD)];
         if let Some(inbox) = &self.inbox {
             for proposal in &inbox.proposals.items {
                 items = items.push(
@@ -698,13 +713,13 @@ impl State {
                         iced::widget::text(&proposal.subject),
                         iced::widget::text(&proposal.predicate),
                         iced::widget::text(&proposal.value)
-                            .size(design::TEXT_SM)
-                            .style(design::muted_text),
+                            .size(crate::design::TEXT_SM)
+                            .style(crate::design::muted_text),
                         iced::widget::text(&proposal.proposed_by)
-                            .size(design::TEXT_SM)
-                            .style(design::muted_text),
+                            .size(crate::design::TEXT_SM)
+                            .style(crate::design::muted_text),
                     ])
-                    .style(design::secondary_button)
+                    .style(crate::design::secondary_button)
                     .width(iced::Length::Fill)
                     .on_press(Message::OpenProposal(proposal.claim)),
                 );
@@ -718,38 +733,39 @@ impl State {
                     inbox.proposals.items.len(),
                     inbox.proposals.total
                 ))
-                .size(design::TEXT_XS)
-                .style(design::muted_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::muted_text),
             );
         }
-        items.spacing(design::SPACE_XS).into()
+        items.spacing(crate::design::SPACE_XS).into()
     }
 
     fn inbox_activity_view(&self) -> iced::Element<'_, Message> {
-        let mut items = iced::widget::column![iced::widget::text("Activity").size(design::TEXT_MD)];
+        let mut items =
+            iced::widget::column![iced::widget::text("Activity").size(crate::design::TEXT_MD)];
         if let Some(inbox) = &self.inbox {
             for event in &inbox.activity.items {
                 items = items.push(
                     iced::widget::column![
-                        iced::widget::text(event.act.verb()).size(design::TEXT_XS),
-                        iced::widget::text(&event.summary).size(design::TEXT_SM),
+                        iced::widget::text(event.act.verb()).size(crate::design::TEXT_XS),
+                        iced::widget::text(&event.summary).size(crate::design::TEXT_SM),
                         iced::widget::text(&event.actor)
-                            .size(design::TEXT_XS)
-                            .style(design::muted_text),
+                            .size(crate::design::TEXT_XS)
+                            .style(crate::design::muted_text),
                     ]
-                    .spacing(design::SPACE_XS),
+                    .spacing(crate::design::SPACE_XS),
                 );
             }
             if inbox.activity.items.is_empty() {
                 items = items.push(iced::widget::text("No other-actor activity."));
             }
         }
-        items.spacing(design::SPACE_XS).into()
+        items.spacing(crate::design::SPACE_XS).into()
     }
 
     fn folder_conflicts_view(&self) -> iced::Element<'_, Message> {
         let mut items = iced::widget::column![
-            iced::widget::text("Syncthing conflict copies").size(design::TEXT_MD)
+            iced::widget::text("Syncthing conflict copies").size(crate::design::TEXT_MD)
         ];
         if let Some(report) = &self.folder_report {
             for conflict in &report.conflicts {
@@ -761,7 +777,7 @@ impl State {
                 ));
             }
         }
-        items.spacing(design::SPACE_SM).into()
+        items.spacing(crate::design::SPACE_SM).into()
     }
 
     fn proposal_view(&self) -> iced::Element<'_, Message> {
@@ -769,13 +785,15 @@ impl State {
             return iced::widget::text("No proposal is open.").into();
         };
         match inspector {
-            ClaimInspector::Unavailable { target, reason, .. } => iced::widget::column![
-                iced::widget::text(format!("Claim {target} is unavailable.")),
-                iced::widget::text(reason.clone()).style(design::muted_text),
-            ]
-            .spacing(design::SPACE_SM)
-            .into(),
-            ClaimInspector::Available {
+            crate::model::ClaimInspector::Unavailable { target, reason, .. } => {
+                iced::widget::column![
+                    iced::widget::text(format!("Claim {target} is unavailable.")),
+                    iced::widget::text(reason.clone()).style(crate::design::muted_text),
+                ]
+                .spacing(crate::design::SPACE_SM)
+                .into()
+            }
+            crate::model::ClaimInspector::Available {
                 metadata,
                 explanation,
                 evidence,
@@ -784,7 +802,7 @@ impl State {
                 let claim = &explanation.assertion;
                 let mut content = iced::widget::column![
                     iced::widget::text(format!("{} · {}", claim.subject, claim.predicate))
-                        .size(design::TEXT_LG),
+                        .size(crate::design::TEXT_LG),
                     iced::widget::text(format!(
                         "Value: {}",
                         mneme_core::text::render(&claim.value)
@@ -799,25 +817,25 @@ impl State {
                         "Base revision {} · generation {}",
                         metadata.revision, metadata.generation
                     ))
-                    .size(design::TEXT_SM)
-                    .style(design::muted_text),
+                    .size(crate::design::TEXT_SM)
+                    .style(crate::design::muted_text),
                 ]
-                .spacing(design::SPACE_SM);
+                .spacing(crate::design::SPACE_SM);
                 if claim.lifecycle == mneme_core::Lifecycle::Proposed {
                     content = content.push(
                         iced::widget::row![
                             iced::widget::button("Accept")
-                                .style(design::primary_button)
+                                .style(crate::design::primary_button)
                                 .on_press(Message::DecideProposal {
                                     should_accept: true
                                 }),
                             iced::widget::button("Reject")
-                                .style(design::secondary_button)
+                                .style(crate::design::secondary_button)
                                 .on_press(Message::DecideProposal {
                                     should_accept: false
                                 }),
                         ]
-                        .spacing(design::SPACE_SM),
+                        .spacing(crate::design::SPACE_SM),
                     );
                 }
                 content.into()
@@ -841,11 +859,11 @@ fn action_button(
     is_primary: bool,
 ) -> iced::Element<'static, Message> {
     let style = if is_primary {
-        design::primary_button
+        crate::design::primary_button
     } else {
-        design::secondary_button
+        crate::design::secondary_button
     };
-    iced::widget::button(iced::widget::text(label).size(design::TEXT_SM))
+    iced::widget::button(iced::widget::text(label).size(crate::design::TEXT_SM))
         .style(style)
         .on_press(message)
         .into()
@@ -858,14 +876,14 @@ fn note_button<'a>(
 ) -> iced::Element<'a, Message> {
     iced::widget::button(
         iced::widget::column![
-            iced::widget::text(title).size(design::TEXT_MD),
+            iced::widget::text(title).size(crate::design::TEXT_MD),
             iced::widget::text(subtitle)
-                .size(design::TEXT_SM)
-                .style(design::muted_text),
+                .size(crate::design::TEXT_SM)
+                .style(crate::design::muted_text),
         ]
-        .spacing(design::SPACE_XS),
+        .spacing(crate::design::SPACE_XS),
     )
-    .style(design::secondary_button)
+    .style(crate::design::secondary_button)
     .width(iced::Length::Fill)
     .on_press(Message::OpenNote(document))
     .into()
@@ -875,15 +893,15 @@ fn detail_line<'a>(label: &'a str, value: &'a str) -> iced::Element<'a, Message>
     iced::widget::container(
         iced::widget::column![
             iced::widget::text(label)
-                .size(design::TEXT_XS)
-                .style(design::muted_text),
-            iced::widget::text(value).size(design::TEXT_BODY),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::muted_text),
+            iced::widget::text(value).size(crate::design::TEXT_BODY),
         ]
-        .spacing(design::SPACE_XS),
+        .spacing(crate::design::SPACE_XS),
     )
-    .padding(design::SPACE_SM)
+    .padding(crate::design::SPACE_SM)
     .width(iced::Length::Fill)
-    .style(design::card)
+    .style(crate::design::card)
     .into()
 }
 
@@ -891,56 +909,68 @@ fn detail_line_owned(label: &'static str, value: String) -> iced::Element<'stati
     iced::widget::container(
         iced::widget::column![
             iced::widget::text(label)
-                .size(design::TEXT_XS)
-                .style(design::muted_text),
-            iced::widget::text(value).size(design::TEXT_BODY),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::muted_text),
+            iced::widget::text(value).size(crate::design::TEXT_BODY),
         ]
-        .spacing(design::SPACE_XS),
+        .spacing(crate::design::SPACE_XS),
     )
-    .padding(design::SPACE_SM)
+    .padding(crate::design::SPACE_SM)
     .width(iced::Length::Fill)
-    .style(design::card)
+    .style(crate::design::card)
     .into()
 }
 
-fn conflict_card(conflict: &folder::Conflicted) -> iced::Element<'static, Message> {
+fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'static, Message> {
     let copy_path = conflict.conflict.copy.clone();
     let comparison = match &conflict.comparison {
         Ok(lines) => format!("{} changed line(s) compared", lines.len()),
         Err(reason) => reason.clone(),
     };
     let buttons = iced::widget::row![
-        conflict_action("Keep current", &copy_path, folder::Resolution::KeepCurrent),
-        conflict_action("Use other", &copy_path, folder::Resolution::UseOther),
-        conflict_action("Keep both", &copy_path, folder::Resolution::KeepBoth),
+        conflict_action(
+            "Keep current",
+            &copy_path,
+            crate::notes::folder::Resolution::KeepCurrent
+        ),
+        conflict_action(
+            "Use other",
+            &copy_path,
+            crate::notes::folder::Resolution::UseOther
+        ),
+        conflict_action(
+            "Keep both",
+            &copy_path,
+            crate::notes::folder::Resolution::KeepBoth
+        ),
     ]
-    .spacing(design::SPACE_XS);
+    .spacing(crate::design::SPACE_XS);
     iced::widget::container(
         iced::widget::column![
             iced::widget::text(format!(
                 "{} · copy of {}",
                 copy_path, conflict.conflict.original
             ))
-            .size(design::TEXT_SM),
+            .size(crate::design::TEXT_SM),
             iced::widget::text(comparison)
-                .size(design::TEXT_XS)
-                .style(design::muted_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::muted_text),
             buttons,
         ]
-        .spacing(design::SPACE_XS),
+        .spacing(crate::design::SPACE_XS),
     )
-    .padding(design::SPACE_SM)
-    .style(design::card)
+    .padding(crate::design::SPACE_SM)
+    .style(crate::design::card)
     .into()
 }
 
 fn conflict_action(
     label: &'static str,
     copy_path: &str,
-    resolution: folder::Resolution,
+    resolution: crate::notes::folder::Resolution,
 ) -> iced::Element<'static, Message> {
-    iced::widget::button(iced::widget::text(label).size(design::TEXT_XS))
-        .style(design::secondary_button)
+    iced::widget::button(iced::widget::text(label).size(crate::design::TEXT_XS))
+        .style(crate::design::secondary_button)
         .on_press(Message::SettleConflict {
             copy_path: copy_path.to_owned(),
             resolution,
@@ -957,7 +987,8 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder vault");
         std::fs::write(folder.path().join("Existing.md"), "# Existing\n")
             .expect("seed synced note");
-        let mut state = State::open_folder(folder.path());
+        let workspaces = tempfile::tempdir().expect("workspaces");
+        let mut state = State::open_folder(folder.path(), workspaces.path());
 
         assert!(state.controller.is_none());
         assert!(state.ensure_review_controller().is_ok());
@@ -965,16 +996,21 @@ mod tests {
     }
 
     #[test]
-    fn folder_shell_lists_searches_captures_and_navigates_back() {
+    fn folder_vault_lists_searches_captures_and_navigates_back() {
         let folder = tempfile::tempdir().expect("folder vault");
         std::fs::write(
             folder.path().join("Existing.md"),
             "# Existing\n\nneedle in the synced folder\n",
         )
         .expect("seed synced note");
-        let mut state = State::open_folder(folder.path());
+        let workspaces = tempfile::tempdir().expect("workspaces");
+        let mut state = State::open_folder(folder.path(), workspaces.path());
         assert_eq!(state.route(), Route::List);
         assert_eq!(state.listing().map(|listing| listing.total), Some(1));
+        assert!(
+            !folder.path().join(".mneme").exists(),
+            "the workspace lives outside the synced folder"
+        );
 
         let document = state.listing().expect("note listing").notes[0].document;
         state.update(Message::OpenNote(document));
@@ -1001,9 +1037,11 @@ mod tests {
 
         state.update(Message::StartCapture);
         state.update(Message::CaptureTitle("Phone capture".to_owned()));
-        state.update(Message::CaptureEdit(text_editor::Action::Edit(
-            text_editor::Edit::Paste(std::sync::Arc::new("phone capture body".to_owned())),
-        )));
+        state.update(Message::CaptureEdit(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+                std::sync::Arc::new("phone capture body".to_owned()),
+            )),
+        ));
         state.update(Message::SaveCapture);
         assert_eq!(state.listing().map(|listing| listing.total), Some(2));
         assert_eq!(

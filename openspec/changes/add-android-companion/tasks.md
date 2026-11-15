@@ -1,9 +1,20 @@
-## Tasks
+## 1. Shared library shell
 
-- [ ] 1.1 Move the desktop shell's state, messages, initialization, update and view into the `mneme-desktop` library; keep the desktop executable as a thin launcher and preserve one implementation of application behavior.
-- [ ] 1.2 Gate host-only integrations by platform and cross-compile the shared shell and its reachable dependency graph for `aarch64-linux-android` using the pinned Iced/Rats stack.
-- [ ] 1.3 Add the native Android activity entry point and Gradle-free APK packaging path; install and launch the APK on a physical Android device.
-- [ ] 1.4 Add SAF tree selection, persisted read/write grant handling and an in-place Android folder-vault adapter. Preserve `.mneme` workspace, note-file, publication and refusal semantics; test missing and revoked grants and unsupported provider operations without widening access.
-- [ ] 1.5 Add the one-pane list, note and details routes with visible/system Back navigation; wire existing vault listing, search, note capture and Inbox review through shared application state and commands.
-- [ ] 1.6 Add focused acceptance coverage for shared-shell behavior, phone navigation, scoped folder access, search, capture, Inbox actions and failure/refusal states; run the repository's required Rust and OpenSpec gates in the integration branch.
-- [ ] 1.7 Verify on a physical device that the APK opens a granted folder vault and lists its notes. For the Syncthing end-to-end acceptance, obtain owner confirmation that the selected folder is shared with desktop, capture a note, and observe that exact committed file on desktop after synchronization; otherwise report that external prerequisite as unverified without changing Syncthing settings.
+- [x] 1.1 Move the desktop shell's state, update and view with its modules into `mneme_desktop::shell::desktop`, leave `main.rs` as a runner, and move `typeface` under `design`; verified by the desktop tests, clippy and the Octet gates.
+- [x] 1.2 Add `shell::mobile`, the one-pane phone presentation over the library's vault, search, capture and review code; verified by its unit tests and `ui/companion`.
+
+## 2. Storage
+
+- [x] 2.1 Add the engine's external working tree and `Workspace::create_for_external_folder` (mneme-core `b6d5cc4`), with tests that the ledger and lock stay out of the folder and hidden paths stay out of the working tree.
+- [x] 2.2 Add `notes::Vault::ensure_external_folder` and open each phone folder with a workspace under app storage keyed by the folder path; verified by `workspace-stays-outside-the-synced-folder`.
+- [x] 2.3 Explain and request all-files access from the Access route, opening the system grant page for this app only.
+
+## 3. Android app
+
+- [x] 3.1 Add `crates/mneme-android` (NativeActivity on the pinned Iced fork) and `tools/build-mneme-android.sh`, which builds, signs, installs and starts the APK without Gradle; gate `arboard` to non-Android targets.
+- [x] 3.2 Verify on a Pixel 9 Pro Fold with Syncthing-Fork sharing `/sdcard/Sync/Mneme` with the desktop's `~/Sync/Mneme`: the phone listed the two desktop notes, opened a note and its details, returned with Back, searched, opened the Inbox, and a capture saved on the phone appeared on the desktop and in the desktop app's note list.
+
+## 4. Acceptance and records
+
+- [x] 4.1 Register `ui/companion` with cases for Back through the phone routes, capture into the folder, the workspace outside the folder, and search with the Inbox; verified by the strict acceptance run.
+- [x] 4.2 Validate this change with strict OpenSpec and pass the format, clippy, Rust test and Octet gates.

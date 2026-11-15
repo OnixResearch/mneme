@@ -2,7 +2,10 @@
 
 use super::*;
 
-pub(crate) fn update_canvas(state: &mut State, action: CanvasAction) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn update_canvas(
+    state: &mut State,
+    action: CanvasAction,
+) -> iced::Task<Message> {
     match action {
         CanvasAction::New => begin_canvas_prompt(state, CanvasMode::New),
         CanvasAction::Open => begin_canvas_prompt(state, CanvasMode::Open),
@@ -49,7 +52,10 @@ pub(crate) fn update_canvas(state: &mut State, action: CanvasAction) -> iced::Ta
     }
 }
 
-pub(crate) fn begin_canvas_prompt(state: &mut State, mode: CanvasMode) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn begin_canvas_prompt(
+    state: &mut State,
+    mode: CanvasMode,
+) -> iced::Task<Message> {
     state.canvas.mode = mode;
     state.canvas.path = if mode == CanvasMode::New {
         "Canvas.canvas".to_owned()
@@ -65,7 +71,7 @@ pub(crate) fn begin_canvas_prompt(state: &mut State, mode: CanvasMode) -> iced::
     iced::Task::none()
 }
 
-pub(crate) fn create_canvas(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn create_canvas(state: &mut State) -> iced::Task<Message> {
     let Some(directory) = state.canvas.directory.as_deref() else {
         state.canvas.message =
             "canvas storage is unavailable; configure a user settings directory".to_owned();
@@ -89,7 +95,7 @@ pub(crate) fn create_canvas(state: &mut State) -> iced::Task<Message> {
     iced::Task::none()
 }
 
-pub(crate) fn load_canvas(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn load_canvas(state: &mut State) -> iced::Task<Message> {
     let Some(directory) = state.canvas.directory.as_deref() else {
         state.canvas.message =
             "canvas storage is unavailable; configure a user settings directory".to_owned();
@@ -108,7 +114,7 @@ pub(crate) fn load_canvas(state: &mut State) -> iced::Task<Message> {
     iced::Task::none()
 }
 
-pub(crate) fn save_canvas_candidate(
+pub(in crate::shell::desktop) fn save_canvas_candidate(
     state: &mut State,
     document: mneme_desktop::model::canvas::Document,
 ) -> bool {
@@ -138,7 +144,7 @@ pub(crate) fn save_canvas_candidate(
     true
 }
 
-pub(crate) fn undo_canvas(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn undo_canvas(state: &mut State) -> iced::Task<Message> {
     let Some(previous) = state.canvas.undo.last().cloned() else {
         state.canvas.message = "nothing to undo".to_owned();
         return iced::Task::none();
@@ -159,7 +165,10 @@ pub(crate) fn undo_canvas(state: &mut State) -> iced::Task<Message> {
     iced::Task::none()
 }
 
-pub(crate) fn add_canvas_node(state: &mut State, is_group: bool) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn add_canvas_node(
+    state: &mut State,
+    is_group: bool,
+) -> iced::Task<Message> {
     let Some(mut document) = state.canvas.document.clone() else {
         state.canvas.message = "open a canvas before adding a card".to_owned();
         return iced::Task::none();
@@ -181,7 +190,7 @@ pub(crate) fn add_canvas_node(state: &mut State, is_group: bool) -> iced::Task<M
     task
 }
 
-pub(crate) fn add_note_card(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn add_note_card(state: &mut State) -> iced::Task<Message> {
     let Some(index) = state.index.as_ref() else {
         state.canvas.message = "the note index is not ready".to_owned();
         return iced::Task::none();
@@ -219,7 +228,10 @@ pub(crate) fn add_note_card(state: &mut State) -> iced::Task<Message> {
     iced::Task::none()
 }
 
-pub(crate) fn select_canvas_text(state: &mut State, id: &str) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn select_canvas_text(
+    state: &mut State,
+    id: &str,
+) -> iced::Task<Message> {
     let text = state
         .canvas
         .document
@@ -233,7 +245,10 @@ pub(crate) fn select_canvas_text(state: &mut State, id: &str) -> iced::Task<Mess
     iced::Task::none()
 }
 
-pub(crate) fn open_canvas_file(state: &mut State, path: &str) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn open_canvas_file(
+    state: &mut State,
+    path: &str,
+) -> iced::Task<Message> {
     let Some(index) = state.index.as_ref() else {
         state.canvas.message = "the note index is not ready".to_owned();
         return iced::Task::none();
@@ -254,7 +269,7 @@ pub(crate) fn open_canvas_file(state: &mut State, path: &str) -> iced::Task<Mess
     }
 }
 
-pub(crate) fn edit_canvas(
+pub(in crate::shell::desktop) fn edit_canvas(
     state: &mut State,
     change: impl FnOnce(&mut mneme_desktop::model::canvas::Document) -> Result<(), String>,
 ) -> iced::Task<Message> {
@@ -271,7 +286,7 @@ pub(crate) fn edit_canvas(
     iced::Task::none()
 }
 
-pub(crate) fn edit_canvas_text(
+pub(in crate::shell::desktop) fn edit_canvas_text(
     state: &mut State,
     action: iced::widget::text_editor::Action,
 ) -> iced::Task<Message> {

@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn add_bookmark(
+pub(in crate::shell::desktop) fn add_bookmark(
     state: &mut State,
     target: mneme_desktop::notes::pins::Target,
 ) -> iced::Task<Message> {
@@ -19,7 +19,7 @@ pub(crate) fn add_bookmark(
     iced::Task::none()
 }
 
-pub(crate) fn replace_bookmarks(
+pub(in crate::shell::desktop) fn replace_bookmarks(
     state: &mut State,
     bookmarks: Vec<mneme_desktop::notes::pins::Target>,
 ) -> bool {
@@ -47,7 +47,10 @@ pub(crate) fn replace_bookmarks(
     }
 }
 
-pub(crate) fn open_bookmark(state: &mut State, position: usize) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn open_bookmark(
+    state: &mut State,
+    position: usize,
+) -> iced::Task<Message> {
     let Some(target) = state.bookmarks.get(position).cloned() else {
         return iced::Task::none();
     };
@@ -73,7 +76,7 @@ pub(crate) fn open_bookmark(state: &mut State, position: usize) -> iced::Task<Me
     }
 }
 
-pub(crate) fn open_bookmarked_note(
+pub(in crate::shell::desktop) fn open_bookmarked_note(
     state: &mut State,
     target: &mneme_desktop::notes::pins::Target,
     heading: Option<(&str, u8, usize)>,
@@ -105,7 +108,7 @@ pub(crate) fn open_bookmarked_note(
     open_note(state, document)
 }
 
-pub(crate) fn move_bookmark(
+pub(in crate::shell::desktop) fn move_bookmark(
     state: &mut State,
     position: usize,
     direction: mneme_desktop::notes::pins::MoveDirection,
@@ -120,7 +123,10 @@ pub(crate) fn move_bookmark(
     iced::Task::none()
 }
 
-pub(crate) fn remove_bookmark(state: &mut State, position: usize) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn remove_bookmark(
+    state: &mut State,
+    position: usize,
+) -> iced::Task<Message> {
     let Some(bookmarks) = mneme_desktop::notes::pins::removed(&state.bookmarks, position) else {
         return iced::Task::none();
     };
@@ -130,7 +136,7 @@ pub(crate) fn remove_bookmark(state: &mut State, position: usize) -> iced::Task<
     iced::Task::none()
 }
 
-pub(crate) fn handle_more_search_lines(
+pub(in crate::shell::desktop) fn handle_more_search_lines(
     state: &mut State,
     document: mneme_core::RecordId,
 ) -> iced::Task<Message> {
@@ -184,7 +190,10 @@ pub(crate) fn handle_more_search_lines(
     iced::Task::none()
 }
 
-pub(crate) fn handle_search_results_page(state: &mut State, forward: bool) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn handle_search_results_page(
+    state: &mut State,
+    forward: bool,
+) -> iced::Task<Message> {
     let total = state.search.as_ref().map_or(0, |search| search.hits.len());
     let last_start = total.saturating_sub(1) / SEARCH_NOTE_PAGE_SIZE * SEARCH_NOTE_PAGE_SIZE;
     state.search_offset = if forward {
@@ -198,7 +207,7 @@ pub(crate) fn handle_search_results_page(state: &mut State, forward: bool) -> ic
     scroll_sidebar_to_top(state)
 }
 
-pub(crate) fn handle_replacement_review_page(
+pub(in crate::shell::desktop) fn handle_replacement_review_page(
     state: &mut State,
     forward: bool,
 ) -> iced::Task<Message> {
@@ -221,7 +230,7 @@ pub(crate) fn handle_replacement_review_page(
     scroll_sidebar_to_top(state)
 }
 
-pub(crate) fn handle_preview_replace(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn handle_preview_replace(state: &mut State) -> iced::Task<Message> {
     let Some(search) = state.search.as_ref() else {
         state.replacement_message = "run Search before previewing a replacement".to_owned();
         return iced::Task::none();
@@ -249,7 +258,7 @@ pub(crate) fn handle_preview_replace(state: &mut State) -> iced::Task<Message> {
     commands::begin_command(state, instruction)
 }
 
-pub(crate) fn handle_commit_replace(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn handle_commit_replace(state: &mut State) -> iced::Task<Message> {
     let Some(preview) = state.replacement_preview.clone() else {
         state.replacement_message = "preview the replacement before committing it".to_owned();
         return iced::Task::none();
@@ -261,7 +270,7 @@ pub(crate) fn handle_commit_replace(state: &mut State) -> iced::Task<Message> {
     )
 }
 
-pub(crate) fn open_search_line(
+pub(in crate::shell::desktop) fn open_search_line(
     state: &mut State,
     document: mneme_core::RecordId,
     line: usize,

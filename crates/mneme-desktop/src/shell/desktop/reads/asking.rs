@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn assistant_setup_message(state: &State) -> String {
+pub(in crate::shell::desktop) fn assistant_setup_message(state: &State) -> String {
     let path = state.settings_dir.as_ref().map_or_else(
         || {
             "$XDG_CONFIG_HOME/mneme/note-assistant.json (or ~/.config/mneme/note-assistant.json)"
@@ -16,7 +16,7 @@ pub(crate) fn assistant_setup_message(state: &State) -> String {
     )
 }
 
-pub(crate) fn assistant_is_configured(state: &mut State) -> bool {
+pub(in crate::shell::desktop) fn assistant_is_configured(state: &mut State) -> bool {
     if let Some(problem) = state.assistant_config_problem.as_ref() {
         state.assistant.message = format!("assistant configuration unavailable: {problem}");
         return false;
@@ -28,7 +28,7 @@ pub(crate) fn assistant_is_configured(state: &mut State) -> bool {
     true
 }
 
-pub(crate) fn open_assistant(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn open_assistant(state: &mut State) -> iced::Task<Message> {
     state.context_tab = ContextTab::Assistant;
     state.assistant.output = None;
     state.assistant.message.clear();
@@ -38,7 +38,7 @@ pub(crate) fn open_assistant(state: &mut State) -> iced::Task<Message> {
     iced::widget::operation::focus(FOCUS_ASSISTANT_QUERY)
 }
 
-pub(crate) fn start_assistant_ask(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn start_assistant_ask(state: &mut State) -> iced::Task<Message> {
     state.context_tab = ContextTab::Assistant;
     if !assistant_is_configured(state) {
         return iced::Task::none();
@@ -54,7 +54,7 @@ pub(crate) fn start_assistant_ask(state: &mut State) -> iced::Task<Message> {
     )
 }
 
-pub(crate) fn start_assistant_summary(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn start_assistant_summary(state: &mut State) -> iced::Task<Message> {
     state.context_tab = ContextTab::Assistant;
     if !assistant_is_configured(state) {
         return iced::Task::none();
@@ -80,7 +80,7 @@ pub(crate) fn start_assistant_summary(state: &mut State) -> iced::Task<Message> 
     )
 }
 
-pub(crate) fn start_assistant_draft(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn start_assistant_draft(state: &mut State) -> iced::Task<Message> {
     state.context_tab = ContextTab::Assistant;
     if !assistant_is_configured(state) {
         return iced::Task::none();
@@ -116,7 +116,7 @@ pub(crate) fn start_assistant_draft(state: &mut State) -> iced::Task<Message> {
     )
 }
 
-pub(crate) fn start_assistant(
+pub(in crate::shell::desktop) fn start_assistant(
     state: &mut State,
     request: mneme_desktop::notes::workers::assistant::Request,
 ) -> iced::Task<Message> {
@@ -156,7 +156,7 @@ pub(crate) fn start_assistant(
     )
 }
 
-pub(crate) fn cancel_assistant(state: &mut State) {
+pub(in crate::shell::desktop) fn cancel_assistant(state: &mut State) {
     if let Some(active) = state.assistant.active.as_ref() {
         active.control.cancel();
         state.assistant.message = "cancellation requested".to_owned();
@@ -165,7 +165,7 @@ pub(crate) fn cancel_assistant(state: &mut State) {
     }
 }
 
-pub(crate) fn finish_assistant(
+pub(in crate::shell::desktop) fn finish_assistant(
     state: &mut State,
     run_id: u64,
     result: Result<mneme_desktop::notes::workers::assistant::Output, String>,
@@ -191,7 +191,9 @@ pub(crate) fn finish_assistant(
     }
 }
 
-pub(crate) fn insert_assistant_proposal(state: &mut State) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn insert_assistant_proposal(
+    state: &mut State,
+) -> iced::Task<Message> {
     let proposal = match state.assistant.output.as_ref() {
         Some(mneme_desktop::notes::workers::assistant::Output::Proposal {
             text, sources, ..
@@ -235,7 +237,10 @@ pub(crate) fn insert_assistant_proposal(state: &mut State) -> iced::Task<Message
     insert_assistant_part(state, &text)
 }
 
-pub(crate) fn insert_assistant_part(state: &mut State, text: &str) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn insert_assistant_part(
+    state: &mut State,
+    text: &str,
+) -> iced::Task<Message> {
     let line = state.editing.active_part.as_ref().map_or_else(
         || state.editor.line_count().saturating_sub(1),
         |part| part.start,

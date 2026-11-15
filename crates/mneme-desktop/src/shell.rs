@@ -4,6 +4,6 @@
 mod desktop;
 
 #[cfg(not(target_os = "android"))]
-pub use desktop::run_desktop;
+pub use desktop::run;
 
 pub mod mobile;
