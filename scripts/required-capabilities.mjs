@@ -44,4 +44,5 @@ export const expectedCapabilities = {
   'add-folder-vaults': 'folder-vaults',
   'add-note-navigation': 'note-navigation',
   'add-notes-first-surface': 'notes-first-surface',
+  'add-structured-views': 'structured-views',
 };

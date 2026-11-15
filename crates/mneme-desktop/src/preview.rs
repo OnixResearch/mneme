@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod markdown;
+pub mod queries;
 pub mod transclusion;
 
 /// Sources above this bound are not previewed; the editor still shows them.
@@ -69,6 +70,11 @@ pub enum Block {
     /// the shell shows that note, or that heading's section, in place.
     Embed {
         target: String,
+    },
+    /// A Markdown `mneme-view` fenced block: a table or board view over the
+    /// vault, by its definition.
+    View {
+        definition: String,
     },
     /// A `|===` table: an optional header row and body rows of inline cells.
     Table {

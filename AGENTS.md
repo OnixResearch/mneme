@@ -7,18 +7,19 @@ This repository contains specifications and four application crates:
 `mneme-cli`. Eleven backend libraries and the
 kernel proofs belong to private `OnixResearch/mneme-core`; the application
 consumes one exact engine revision, not a sibling checkout or local source copy.
-[`docs/plan.json`](docs/plan.json) lists forty-three implemented and archived
-changes: thirty-two product capabilities and eleven tooling capabilities. All
-forty-three have populated baselines, including authenticated import, bounded
+[`docs/plan.json`](docs/plan.json) lists forty-four implemented and archived
+changes: thirty-three product capabilities and eleven tooling capabilities. All
+forty-four have populated baselines, including authenticated import, bounded
 query modes, branching scenarios, draft custody, typed MCP tools, optional
 semantic retrieval, bounded model extraction, versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-scaling, the per-revision vault index, the editor essentials, note navigation and the notes-first surface. The baselines are typed records, workspace
+scaling, the per-revision vault index, the editor essentials, note navigation, the notes-first surface and structured views. The baselines are typed records, workspace
 transactions, evidence memory, memory retention, Datalog views,
 memory retrieval, lexical relevance and auxiliary rank fusion, document authoring
 and image attachments, the agent memory API and stdio MCP, the native
 desktop workspace (notes vault, note management, vault index, note editing,
-note navigation, notes-first surface, visual system, launcher),
+note navigation, notes-first surface, structured views, visual system,
+launcher),
 memory consolidation, the optional Prolog adapter, memory evaluation, the three
 Octet lint gates, the verified decision kernel, and the external retrieval
 benchmarks including BEIR (`mneme eval benchmark`, results in

@@ -610,6 +610,24 @@
       }
     },
     {
+      "capability": "structured-views",
+      "change": "add-structured-views",
+      "suites": [
+        "ui/structured"
+      ],
+      "cases": {
+        "ui/structured": [
+          "properties-are-read-and-written",
+          "a-table-view-filters-sorts-and-fills-columns",
+          "a-board-groups-notes-into-lanes",
+          "a-card-moves-by-committing-its-property",
+          "a-malformed-view-is-refused",
+          "the-graph-follows-links",
+          "view-fences-become-views"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

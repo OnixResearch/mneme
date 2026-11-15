@@ -790,6 +790,21 @@ The change is app-only.
 | Other actors' activity is listed | `listing::inbox::{feed, sentence}`; decided claims reported by their decision | `the_feed_leaves_out_the_reader_and_words_each_event`, `the_inbox_lists_proposals_and_what_other_actors_recorded`; `ui/inbox` case `activity-leaves-out-the-reader`; Xvfb review | passed |
 | The inbox follows the vault | `ReadKind::Inbox` kept across note switches, superseded on erasure; read at boot, when shown and after an outside change | `the_inbox_reviews_a_proposal_and_drops_it_once_decided` (startup read); Xvfb: agent commits while the window ran raised the count to 3 | passed |
 
+## Structured views (`add-structured-views`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-structured-views`; the baseline is
+[`openspec/specs/structured-views/spec.md`](../openspec/specs/structured-views/spec.md).
+The change is app-only.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Notes carry properties | `vault::properties::of_source`; the index's per-note properties; the Properties tab | `front_matter_fields_lists_and_kinds_are_read`, `asciidoc_header_attributes_end_at_the_first_blank_line`; `ui/structured` case `properties-are-read-and-written`; Xvfb review | passed |
+| Properties are edited as source | `vault::properties::{set, remove}`; `navigation::structured` through `editing::replace_source` | `writing_replaces_adds_creates_and_removes_entries`, `properties_are_edited_added_and_removed_as_source_edits`; Xvfb edit, add and remove | passed |
+| Views show notes as tables and boards | `listing::query::{parse, run}`; `Block::View`; `preview::queries::of_blocks`; table and board rendering; palette templates | `a_table_filters_sorts_and_fills_its_columns`, `a_board_orders_named_lanes_then_others_then_unset`, `a_malformed_view_is_refused_with_its_line`, `a_lone_embed_line_is_an_embed_and_wiki_links_keep_their_heading`; `ui/structured` cases `a-table-view-filters-sorts-and-fills-columns`, `a-board-groups-notes-into-lanes`, `a-malformed-view-is-refused`, `view-fences-become-views`; Xvfb review | passed |
+| A board card moves by its property | open note through the editor; other notes through `Vault::set_property` | `a_board_card_moves_another_note_to_the_next_lane`, `setting_another_notes_property_commits_it_unless_it_has_a_draft`; `ui/structured` case `a-card-moves-by-committing-its-property`; Xvfb move rewriting the note's file | passed |
+| The link graph is drawn | `listing::graph::{around, whole}` and the layout; `notes::graph::Canvas` | `a_neighbourhood_grows_by_links_in_either_direction`, `the_whole_vault_puts_the_most_linked_first_and_lays_out_in_the_unit_square`, `a_view_block_is_inserted_and_the_graph_follows_the_open_note`; `ui/structured` case `the-graph-follows-links`; Xvfb both scopes, click and zoom | passed |
+
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
 Archived 2026-11-11 as
@@ -908,13 +923,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-three changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-four changes are archived.
 
 ## Open items and limits
 
-All thirty-two product capabilities in
+All thirty-three product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-three changes are implemented and
+have a registered required suite set. All forty-four changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -936,6 +951,7 @@ Open rows in this file, with the reason each is not a pass:
 | folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
 | note-navigation | navigation limits | a note's links to itself keep the old name after its rename; `xref:` macros and Markdown path links are not rewritten; embeds are Markdown-only, one level deep and show committed text; tabs, history and collapsed folders are not kept across restarts; the folder view and tag list read at most the listed notes |
 | notes-first-surface | inbox scope | notes created or edited through the agent API are not activity, since documents carry no actor in the memory view; the inbox shows the newest 200 proposals and 50 events; it follows the window's revision checks rather than a push |
+| structured-views | view and graph scope | front matter is `name: value` lines, not YAML; views live in Markdown notes; cards move by buttons, not by dragging; a view shows 500 rows and a note runs 8 views; the graph shows 400 notes, its layout costs time quadratic in them, and its pan and zoom are not kept |
 | markdown-notes | Markdown subset | setext headings, reference links, HTML blocks, footnotes and lazy quote continuation are read as text; front matter is `key: value` lines, not YAML; a Markdown image's pinned target is not an include dependency |
 | note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |

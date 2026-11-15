@@ -111,6 +111,12 @@
       "description": "The inbox: proposals waiting in the scope, other actors' activity, a decision taking a proposal out, list bounds and elapsed time in words."
     },
     {
+      "id": "ui-structured",
+      "suite": "ui/structured",
+      "path": "ui/structured.json",
+      "description": "Structured views: note properties read and written, table and board views, a card moved by its property, refused view definitions, the link graph and view fences."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

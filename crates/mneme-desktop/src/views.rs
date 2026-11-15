@@ -131,14 +131,7 @@ pub(super) fn sidebar(
     };
     iced::widget::container(
         iced::widget::column![
-            iced::widget::row![
-                iced::widget::text("Notes")
-                    .size(mneme_desktop::design::TEXT_MD)
-                    .font(bold_font())
-                    .width(iced::Length::Fill),
-                sidebar_inbox_button(state),
-            ]
-            .align_y(iced::Alignment::Center),
+            sidebar_header(state),
             iced::widget::text_input("Filter notes (Ctrl+P)", &state.note_filter)
                 .id(FOCUS_NOTE_FILTER)
                 .on_input(Message::NoteFilter)
@@ -201,6 +194,35 @@ fn sidebar_inbox_button(state: &State) -> iced::Element<'static, Message> {
             navigation::Action::OpenInbox
         }))
         .into()
+}
+
+/// The sidebar title with the Graph and Inbox buttons.
+fn sidebar_header(state: &State) -> iced::Element<'static, Message> {
+    iced::widget::row![
+        iced::widget::text("Notes")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font())
+            .width(iced::Length::Fill),
+        iced::widget::button(iced::widget::text("Graph").size(mneme_desktop::design::TEXT_SM))
+            .padding([4, 9])
+            .style(mneme_desktop::design::selectable(
+                if state.navigation.link_graph.is_some() {
+                    mneme_desktop::design::Selected::Yes
+                } else {
+                    mneme_desktop::design::Selected::No
+                }
+            ))
+            .on_press(Message::Structured(
+                if state.navigation.link_graph.is_some() {
+                    navigation::Structured::CloseGraph
+                } else {
+                    navigation::Structured::OpenGraph
+                }
+            )),
+        sidebar_inbox_button(state),
+    ]
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 fn sidebar_archive_button(state: &State, label: String) -> iced::Element<'static, Message> {
@@ -523,6 +545,9 @@ pub(super) fn main_pane(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    if state.navigation.link_graph.is_some() {
+        return graph_pane(state);
+    }
     if state.navigation.is_inbox_open {
         return inbox_pane(state);
     }
@@ -530,6 +555,88 @@ pub(super) fn main_pane(
         return memory_pane(state);
     }
     note_pane(state, layout)
+}
+
+/// The graph pane's title, counts, scope switch and way back.
+fn graph_heading(state: &State) -> iced::Element<'static, Message> {
+    let scope = state.navigation.link_graph;
+    let scope_button = |label: &'static str, choice: navigation::GraphScope| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+            .padding([4, 9])
+            .style(mneme_desktop::design::selectable(
+                if scope == Some(choice) {
+                    mneme_desktop::design::Selected::Yes
+                } else {
+                    mneme_desktop::design::Selected::No
+                },
+            ))
+            .on_press(Message::Structured(navigation::Structured::SetGraphScope(
+                choice,
+            )))
+    };
+    let summary = match state.link_graph.as_ref() {
+        Some(graph) if graph.is_truncated() => format!(
+            "{} notes · {} links · the {} most linked of {}",
+            graph.nodes.len(),
+            graph.edges.len(),
+            graph.nodes.len(),
+            graph.total
+        ),
+        Some(graph) => format!("{} notes · {} links", graph.nodes.len(), graph.edges.len()),
+        None => "Indexing the notes …".to_owned(),
+    };
+    let heading = iced::widget::row![
+        iced::widget::column![
+            iced::widget::text("Graph")
+                .size(mneme_desktop::design::TEXT_XL)
+                .font(bold_font()),
+            iced::widget::text(summary)
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+        ]
+        .spacing(2)
+        .width(iced::Length::Fill),
+        scope_button("This note", navigation::GraphScope::Around),
+        scope_button("Whole vault", navigation::GraphScope::Whole),
+        iced::widget::button("Back to notes")
+            .padding([5, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Structured(navigation::Structured::CloseGraph)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .align_y(iced::Alignment::Center);
+    heading.into()
+}
+
+/// The link graph: the open note's neighbourhood or the most linked notes,
+/// drawn on a canvas where a click opens a note.
+fn graph_pane(state: &State) -> iced::Element<'_, Message> {
+    let heading = graph_heading(state);
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let body: iced::Element<'_, Message> = match state.link_graph.as_ref() {
+        Some(graph) if !graph.nodes.is_empty() => iced::widget::canvas(
+            mneme_desktop::notes::graph::Canvas::new(graph, open, Message::OpenNote),
+        )
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill)
+        .into(),
+        Some(_) | None => iced::widget::text("No notes to draw yet.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+            .into(),
+    };
+    iced::widget::container(
+        iced::widget::column![heading, body]
+            .spacing(mneme_desktop::design::SPACE_MD)
+            .padding(mneme_desktop::design::SPACE_LG),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
+    .into()
 }
 
 /// The inbox: proposals waiting for a decision, the inspector of the one
@@ -1637,13 +1744,129 @@ fn link_row<'a>(
     entry.into()
 }
 
+/// The note's own properties: front matter fields or header attributes, each
+/// editable in place, and a row to add one.
+fn note_properties_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![
+        iced::widget::text("Properties")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font())
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if state.note_properties.is_empty() {
+        section = section.push(
+            iced::widget::text("This note has no properties yet.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    for property in &state.note_properties {
+        section = section.push(note_property_row(state, property));
+    }
+    let add = iced::widget::row![
+        iced::widget::text_input("name", &state.new_property_name)
+            .on_input(|name| Message::Structured(navigation::Structured::NewPropertyName(name)))
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::FillPortion(2)),
+        iced::widget::text_input("value", &state.new_property_value)
+            .on_input(|value| Message::Structured(navigation::Structured::NewPropertyValue(value)))
+            .on_submit(Message::Structured(navigation::Structured::AddProperty))
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::FillPortion(3)),
+        iced::widget::button(iced::widget::text("Add").size(mneme_desktop::design::TEXT_SM))
+            .padding([4, 9])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Structured(navigation::Structured::AddProperty)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .align_y(iced::Alignment::Center);
+    section.push(add).into()
+}
+
+/// One property: its name and kind, its value (a box for a checkbox) and a
+/// remove button.
+fn note_property_row<'a>(
+    state: &'a State,
+    property: &'a mneme_notes::vault::properties::Property,
+) -> iced::Element<'a, Message> {
+    let kind = match property.kind {
+        mneme_notes::vault::properties::Kind::Text => "text",
+        mneme_notes::vault::properties::Kind::Number => "number",
+        mneme_notes::vault::properties::Kind::Date => "date",
+        mneme_notes::vault::properties::Kind::Checkbox => "checkbox",
+        mneme_notes::vault::properties::Kind::List => "list",
+    };
+    let name = property.name.clone();
+    let value: iced::Element<'a, Message> =
+        if property.kind == mneme_notes::vault::properties::Kind::Checkbox {
+            let document = state
+                .controller
+                .as_ref()
+                .map(|controller| controller.state().document);
+            let mut checkbox = iced::widget::checkbox(property.value == "true").size(14);
+            if let Some(document) = document {
+                let toggled = name.clone();
+                checkbox = checkbox.on_toggle(move |is_checked| {
+                    Message::Structured(navigation::Structured::MoveCard {
+                        document,
+                        name: toggled.clone(),
+                        value: if is_checked { "true" } else { "false" }.to_owned(),
+                    })
+                });
+            }
+            checkbox.into()
+        } else {
+            let typed = name.clone();
+            let committed = name.clone();
+            iced::widget::text_input(
+                "",
+                state
+                    .property_edits
+                    .get(&property.name)
+                    .map_or(property.value.as_str(), String::as_str),
+            )
+            .on_input(move |value| {
+                Message::Structured(navigation::Structured::PropertyValue(typed.clone(), value))
+            })
+            .on_submit(Message::Structured(navigation::Structured::CommitProperty(
+                committed,
+            )))
+            .style(mneme_desktop::design::text_input_style)
+            .width(iced::Length::Fill)
+            .into()
+        };
+    iced::widget::row![
+        iced::widget::column![
+            iced::widget::text(property.name.clone()).size(mneme_desktop::design::TEXT_SM),
+            iced::widget::text(kind)
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        ]
+        .width(iced::Length::Fixed(96.0)),
+        value,
+        iced::widget::button(iced::widget::text("×").size(mneme_desktop::design::TEXT_SM))
+            .padding([2, 6])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::Structured(navigation::Structured::RemoveProperty(
+                name
+            ))),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
 fn properties_section(state: &State) -> iced::Element<'_, Message> {
     if state.controller.is_none() {
         return iced::widget::column![iced::widget::text("No note is open.").size(12)]
             .spacing(8)
             .into();
     }
-    let mut content = iced::widget::column![property_settings_section(state)].spacing(8);
+    let mut content = iced::widget::column![
+        note_properties_section(state),
+        property_settings_section(state)
+    ]
+    .spacing(8);
     if let Some(metadata) = property_metadata_section(state) {
         content = content.push(metadata);
     }
@@ -2011,7 +2234,199 @@ fn preview_block<'a>(
             .style(mneme_desktop::design::rule)
             .into(),
         mneme_desktop::preview::Block::Embed { target } => embed_block(state, target),
+        mneme_desktop::preview::Block::View { definition } => view_block(state, definition),
     }
+}
+
+/// A table or board view: its notes from the committed index, each opening
+/// its note; a board's cards move between lanes.
+fn view_block<'a>(state: &'a State, definition: &'a str) -> iced::Element<'a, Message> {
+    let content: iced::Element<'a, Message> = match state.views.get(definition) {
+        Some(Ok(shown)) if !shown.lanes.is_empty() => {
+            let group = mneme_notes::listing::query::parse(definition)
+                .ok()
+                .and_then(|view| view.group)
+                .unwrap_or_default();
+            board(shown, group)
+        }
+        Some(Ok(shown)) => view_table(shown),
+        Some(Err(error)) => iced::widget::text(format!("This view cannot be read: {error}"))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::danger_text)
+            .into(),
+        None => iced::widget::text("The view runs once the notes are indexed.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+            .into(),
+    };
+    iced::widget::container(content)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
+}
+
+/// How many notes a view shows of how many matched.
+fn view_count(shown_rows: usize, total: usize) -> String {
+    match (shown_rows, total) {
+        (_, 0) => "No notes match this view.".to_owned(),
+        (1, 1) => "1 note".to_owned(),
+        (shown, total) if shown == total => format!("{total} notes"),
+        (shown, total) => format!("Showing {shown} of {total} notes"),
+    }
+}
+
+/// A table: the title column, then one column per property.
+fn view_table(shown: &mneme_notes::listing::query::Shown) -> iced::Element<'_, Message> {
+    let cell = |text: String| {
+        iced::widget::container(
+            iced::widget::text(text)
+                .size(mneme_desktop::design::TEXT_SM)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .width(iced::Length::FillPortion(1))
+        .clip(true)
+    };
+    let mut header = iced::widget::row![
+        iced::widget::container(
+            iced::widget::text("Title")
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text)
+        )
+        .width(iced::Length::FillPortion(2))
+    ];
+    for column in &shown.columns {
+        header = header.push(
+            iced::widget::container(
+                iced::widget::text(column.clone())
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            )
+            .width(iced::Length::FillPortion(1)),
+        );
+    }
+    let mut table =
+        iced::widget::column![header.spacing(mneme_desktop::design::SPACE_SM)].spacing(2);
+    for row in &shown.rows {
+        let mut line = iced::widget::row![
+            iced::widget::button(
+                iced::widget::text(row.note.title.clone())
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .padding([2, 4])
+            .width(iced::Length::FillPortion(2))
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::OpenNote(row.note.document))
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .align_y(iced::Alignment::Center);
+        for value in &row.cells {
+            line = line.push(cell(value.clone()));
+        }
+        table = table.push(line);
+    }
+    table
+        .push(
+            iced::widget::text(view_count(shown.rows.len(), shown.total))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        )
+        .into()
+}
+
+/// A board: one lane per value of `group`, cards that open their note and
+/// move to the neighbouring lane.
+fn board(shown: &mneme_notes::listing::query::Shown, group: String) -> iced::Element<'_, Message> {
+    let values: Vec<&str> = shown.lanes.iter().map(|lane| lane.value.as_str()).collect();
+    let mut lanes = iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+    for (position, lane) in shown.lanes.iter().enumerate() {
+        let title = if lane.value.is_empty() {
+            format!("No {group} · {}", lane.rows.len())
+        } else {
+            format!("{} · {}", lane.value, lane.rows.len())
+        };
+        let mut column = iced::widget::column![
+            iced::widget::text(title)
+                .size(mneme_desktop::design::TEXT_SM)
+                .font(bold_font())
+        ]
+        .spacing(mneme_desktop::design::SPACE_XS)
+        .width(iced::Length::Fixed(210.0));
+        let neighbour = |offset: isize| {
+            position
+                .checked_add_signed(offset)
+                .and_then(|other| values.get(other).copied())
+        };
+        for row in &lane.rows {
+            column = column.push(board_card(shown, row, &group, neighbour(-1), neighbour(1)));
+        }
+        lanes = lanes.push(column);
+    }
+    iced::widget::column![
+        iced::widget::scrollable(lanes)
+            .direction(iced::widget::scrollable::Direction::Horizontal(
+                iced::widget::scrollable::Scrollbar::new()
+                    .width(4)
+                    .scroller_width(4),
+            ))
+            .style(mneme_desktop::design::scrollable_style),
+        iced::widget::text(view_count(
+            shown.lanes.iter().map(|lane| lane.rows.len()).sum(),
+            shown.total
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .into()
+}
+
+/// One board card: the note's title, its column values and move buttons.
+fn board_card<'a>(
+    shown: &'a mneme_notes::listing::query::Shown,
+    row: &'a mneme_notes::listing::query::Row,
+    group: &str,
+    previous: Option<&str>,
+    next: Option<&str>,
+) -> iced::Element<'a, Message> {
+    let mut card = iced::widget::column![
+        iced::widget::button(
+            iced::widget::text(row.note.title.clone()).size(mneme_desktop::design::TEXT_SM)
+        )
+        .padding([2, 4])
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::ghost_button)
+        .on_press(Message::OpenNote(row.note.document))
+    ]
+    .spacing(2);
+    for (column, value) in shown.columns.iter().zip(&row.cells) {
+        if !value.is_empty() {
+            card = card.push(
+                iced::widget::text(format!("{column}: {value}"))
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            );
+        }
+    }
+    let mover = |label: &'static str, value: Option<&str>| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_XS))
+            .padding([1, 6])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press_maybe(value.map(|value| {
+                Message::Structured(navigation::Structured::MoveCard {
+                    document: row.note.document,
+                    name: group.to_owned(),
+                    value: value.to_owned(),
+                })
+            }))
+    };
+    card = card.push(iced::widget::row![mover("◀", previous), mover("▶", next)].spacing(2));
+    iced::widget::container(card)
+        .padding(mneme_desktop::design::SPACE_XS)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::card)
+        .into()
 }
 
 /// An embedded note or section, framed, with a link to open it. Embeds inside

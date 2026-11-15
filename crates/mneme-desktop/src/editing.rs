@@ -268,7 +268,7 @@ fn edit_kind(edit: &iced::widget::text_editor::Edit) -> mneme_notes::editing::un
     }
 }
 
-fn caret(position: iced::widget::text_editor::Position) -> mneme_notes::editing::Caret {
+pub(super) fn caret(position: iced::widget::text_editor::Position) -> mneme_notes::editing::Caret {
     mneme_notes::editing::Caret {
         line: position.line,
         column: position.column,
@@ -354,7 +354,7 @@ fn load_snapshot(state: &mut State, restored: &mneme_notes::editing::undo::Snaps
 }
 
 /// Replace the whole source as one undo step and persist it.
-fn replace_source(
+pub(super) fn replace_source(
     state: &mut State,
     source: &str,
     caret: mneme_notes::editing::Caret,

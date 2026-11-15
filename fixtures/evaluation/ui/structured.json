@@ -1,0 +1,255 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/structured",
+  "cases": [
+    {
+      "id": "properties-are-read-and-written",
+      "expect": "properties-are-read-and-written",
+      "value": {
+        "source": "---\nstatus: doing\ndue: 2026-05-03\ndone: false\nowners: [Ann, Bo]\n---\n# Beds\n",
+        "format": "markdown",
+        "properties": [
+          [
+            "status",
+            "doing",
+            "text"
+          ],
+          [
+            "due",
+            "2026-05-03",
+            "date"
+          ],
+          [
+            "done",
+            "false",
+            "checkbox"
+          ],
+          [
+            "owners",
+            "Ann, Bo",
+            "list"
+          ]
+        ],
+        "set": [
+          "priority",
+          "high"
+        ],
+        "afterSet": "---\nstatus: doing\ndue: 2026-05-03\ndone: false\nowners: [Ann, Bo]\npriority: high\n---\n# Beds\n",
+        "removed": "due",
+        "afterRemove": "---\nstatus: doing\ndone: false\nowners: [Ann, Bo]\n---\n# Beds\n"
+      }
+    },
+    {
+      "id": "a-table-view-filters-sorts-and-fills-columns",
+      "expect": "a-table-view-filters-sorts-and-fills-columns",
+      "value": {
+        "notes": [
+          {
+            "title": "Beds",
+            "source": "---\nstatus: doing\ndue: 2026-05-03\n---\n# Beds\n\n#garden\n"
+          },
+          {
+            "title": "Seeds",
+            "source": "---\nstatus: todo\ndue: 2026-04-10\n---\n# Seeds\n\n#garden\n"
+          },
+          {
+            "title": "Paths",
+            "source": "---\nstatus: done\ndue: 2026-03-01\n---\n# Paths\n\n#garden\n"
+          },
+          {
+            "title": "Fence",
+            "source": "---\nstatus: todo\n---\n# Fence\n\n#garden\n"
+          },
+          {
+            "title": "Taxes",
+            "source": "---\nstatus: todo\ndue: 2026-04-15\n---\n# Taxes\n"
+          }
+        ],
+        "view": "from: #garden\nwhere: status != done\ncolumns: status, due\nsort: due",
+        "rows": [
+          [
+            "Seeds",
+            [
+              "todo",
+              "2026-04-10"
+            ]
+          ],
+          [
+            "Beds",
+            [
+              "doing",
+              "2026-05-03"
+            ]
+          ],
+          [
+            "Fence",
+            [
+              "todo",
+              ""
+            ]
+          ]
+        ],
+        "total": 3
+      }
+    },
+    {
+      "id": "a-board-groups-notes-into-lanes",
+      "expect": "a-board-groups-notes-into-lanes",
+      "value": {
+        "notes": [
+          {
+            "title": "Beds",
+            "source": "---\nstatus: doing\ndue: 2026-05-03\n---\n# Beds\n\n#garden\n"
+          },
+          {
+            "title": "Seeds",
+            "source": "---\nstatus: todo\ndue: 2026-04-10\n---\n# Seeds\n\n#garden\n"
+          },
+          {
+            "title": "Paths",
+            "source": "---\nstatus: done\ndue: 2026-03-01\n---\n# Paths\n\n#garden\n"
+          },
+          {
+            "title": "Fence",
+            "source": "---\nstatus: todo\n---\n# Fence\n\n#garden\n"
+          },
+          {
+            "title": "Taxes",
+            "source": "---\nstatus: todo\ndue: 2026-04-15\n---\n# Taxes\n"
+          }
+        ],
+        "view": "layout: board\nfrom: all\ngroup: status\nlanes: todo, doing, blocked",
+        "lanes": [
+          [
+            "todo",
+            [
+              "Fence",
+              "Seeds",
+              "Taxes"
+            ]
+          ],
+          [
+            "doing",
+            [
+              "Beds"
+            ]
+          ],
+          [
+            "blocked",
+            []
+          ],
+          [
+            "done",
+            [
+              "Paths"
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "id": "a-card-moves-by-committing-its-property",
+      "expect": "a-card-moves-by-committing-its-property",
+      "value": {
+        "notes": [
+          {
+            "title": "Beds",
+            "source": "---\nstatus: todo\n---\n# Beds\n"
+          }
+        ],
+        "moved": "Beds",
+        "name": "status",
+        "value": "done",
+        "source": "---\nstatus: done\n---\n# Beds\n"
+      }
+    },
+    {
+      "id": "a-malformed-view-is-refused",
+      "expect": "a-malformed-view-is-refused",
+      "value": {
+        "views": [
+          [
+            "layout: board",
+            "a board needs `group:`"
+          ],
+          [
+            "column: status",
+            "line 1: unknown setting `column`"
+          ],
+          [
+            "where: status",
+            "line 1: cannot read the filter `status`"
+          ],
+          [
+            "limit: 0",
+            "line 1: limit must be 1 to 500"
+          ],
+          [
+            "layout: grid",
+            "line 1: unknown layout `grid`"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "the-graph-follows-links",
+      "expect": "the-graph-follows-links",
+      "value": {
+        "notes": [
+          {
+            "title": "Hub",
+            "source": "# Hub\n\n[[One]] [[Two]]\n"
+          },
+          {
+            "title": "One",
+            "source": "# One\n\n[[Leaf]]\n"
+          },
+          {
+            "title": "Two",
+            "source": "# Two\n\n[[Hub]]\n"
+          },
+          {
+            "title": "Leaf",
+            "source": "# Leaf\n"
+          },
+          {
+            "title": "Far",
+            "source": "# Far\n\n[[Away]]\n"
+          },
+          {
+            "title": "Away",
+            "source": "# Away\n"
+          }
+        ],
+        "center": "Hub",
+        "around": [
+          "Hub",
+          "Leaf",
+          "One",
+          "Two"
+        ],
+        "whole": [
+          "Hub",
+          "One",
+          "Away",
+          "Far",
+          "Leaf",
+          "Two"
+        ],
+        "edges": 4
+      }
+    },
+    {
+      "id": "view-fences-become-views",
+      "expect": "view-fences-become-views",
+      "value": {
+        "preview": "```mneme-view\nlayout: table\n```\n\n```rust\nlet x = 1;\n```\n",
+        "blocks": [
+          "view:layout: table",
+          "code:rust"
+        ]
+      }
+    }
+  ]
+}

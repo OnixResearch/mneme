@@ -18,7 +18,7 @@ mneme-recall.workspace = true
 mneme-retention.workspace = true
 mneme-store.workspace = true
 num-bigint.workspace = true
-iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "fira-sans", "image-without-codecs", "tiny-skia", "thread-pool", "tokio", "wayland", "x11"] }
+iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "canvas", "fira-sans", "image-without-codecs", "tiny-skia", "thread-pool", "tokio", "wayland", "x11"] }
 # Local builds resolve `iced-widgets` and `ratcore` through the gitignored
 # `vendor/rats` symlink, while the flake builds the same sources from
 # `fetchTree` with the rev and narHash pinned in flake.nix. The two must name

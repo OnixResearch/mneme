@@ -30,7 +30,8 @@ pub fn of_blocks(
         .iter()
         .filter_map(|block| match block {
             super::Block::Embed { target } => Some(target),
-            super::Block::Heading { .. }
+            super::Block::View { .. }
+            | super::Block::Heading { .. }
             | super::Block::Paragraph(_)
             | super::Block::List { .. }
             | super::Block::Code { .. }
@@ -91,6 +92,7 @@ fn heading_of(block: &super::Block) -> Option<(u8, &str)> {
         | super::Block::Image { .. }
         | super::Block::Rule
         | super::Block::Embed { .. }
+        | super::Block::View { .. }
         | super::Block::Table { .. } => None,
     }
 }

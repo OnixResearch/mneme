@@ -171,6 +171,12 @@ pub(super) enum NoteInstruction {
     Restore,
     /// Forget the open note for good.
     Delete,
+    /// Set one property of another note, as a board card moved to a lane.
+    SetProperty {
+        document: mneme_core::RecordId,
+        name: String,
+        value: String,
+    },
 }
 
 impl NoteInstruction {
@@ -182,6 +188,7 @@ impl NoteInstruction {
             NoteInstruction::Archive => "archiving the note",
             NoteInstruction::Restore => "restoring the note",
             NoteInstruction::Delete => "deleting the note",
+            NoteInstruction::SetProperty { .. } => "moving the card",
         }
     }
 
@@ -190,7 +197,9 @@ impl NoteInstruction {
     /// A success is announced with the note it opens.
     fn panel(&self) -> Panel {
         match self {
-            NoteInstruction::Create { .. } | NoteInstruction::Delete => Panel::Header,
+            NoteInstruction::Create { .. }
+            | NoteInstruction::Delete
+            | NoteInstruction::SetProperty { .. } => Panel::Header,
             NoteInstruction::Rename { .. }
             | NoteInstruction::Archive
             | NoteInstruction::Restore => Panel::Settings,
@@ -236,6 +245,8 @@ pub(super) enum CommandOutcome {
     FolderSynced(Box<mneme_desktop::notes::folder::Report>),
     /// The note was forgotten for good.
     Deleted(mneme_core::RecordId),
+    /// Another note's property changed; the message says how.
+    PropertySet(String),
     DraftInventory(mneme_desktop::model::DraftInventory),
 }
 
@@ -386,7 +397,7 @@ impl RefreshCause {
     fn report(self) -> &'static str {
         match self {
             RefreshCause::Requested => "reloaded the note",
-            RefreshCause::Changed => "updated after a change made outside this window",
+            RefreshCause::Changed => "updated to the vault's latest revision",
         }
     }
 }
@@ -684,6 +695,20 @@ fn run_note_command(
                 .map(|()| CommandOutcome::Deleted(document))
                 .map_err(|error| failure(error.to_string(), false))
         }
+        NoteInstruction::SetProperty {
+            document,
+            name,
+            value,
+        } => vault
+            .set_property(document, &name, &value)
+            .map(|title| {
+                CommandOutcome::PropertySet(if value.is_empty() {
+                    format!("cleared {name} of \"{title}\"")
+                } else {
+                    format!("moved \"{title}\" to {name} {value}")
+                })
+            })
+            .map_err(|error| failure(error.to_string(), false)),
     }
 }
 
@@ -1110,6 +1135,13 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
     apply_command_result(state, result, finished)
 }
 
+/// Report another note's changed property and reload the list, so views
+/// show it.
+fn apply_property_set(state: &mut State, message: String) -> iced::Task<Message> {
+    state.message = message;
+    reads::begin_read(state, reads::ReadKind::Notes, None)
+}
+
 /// Show a refreshed draft inventory.
 fn apply_draft_inventory(
     state: &mut State,
@@ -1213,6 +1245,7 @@ fn apply_command_result(
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
+        Ok(CommandOutcome::PropertySet(message)) => apply_property_set(state, message),
         Ok(CommandOutcome::DraftInventory(inventory)) => {
             if has_moved_note {
                 report_other_note(state, label, subject, None);

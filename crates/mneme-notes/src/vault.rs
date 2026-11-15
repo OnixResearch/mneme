@@ -5,8 +5,10 @@
 //! that committed revision without another storage read. It is a rebuildable
 //! projection labelled with its [`CatalogKey`](crate::ports::CatalogKey);
 //! nothing in it is a second source of truth. Its [`scan`] module compares a
-//! folder of note files with it.
+//! folder of note files with it, and [`properties`] reads and writes the
+//! properties it records for each note.
 
+pub mod properties;
 pub mod scan;
 
 /// Notes one index holds at most. A larger scope is indexed up to the bound
@@ -57,6 +59,8 @@ pub(crate) struct Entry {
     pub(crate) digest: Option<mneme_core::ContentDigest>,
     /// The note's tags, lowercase, when its source was parsed.
     pub(crate) tags: Vec<String>,
+    /// The note's properties, when its source was parsed.
+    pub(crate) properties: Vec<properties::Property>,
 }
 
 /// The outgoing links and backlinks of one note.
@@ -147,6 +151,32 @@ impl NoteIndex {
         } else {
             crate::Format::AsciiDoc
         }
+    }
+
+    /// One note's properties; none when its source was not parsed.
+    pub fn properties(&self, document: mneme_core::RecordId) -> &[properties::Property] {
+        self.entry(document)
+            .map_or(&[], |entry| entry.properties.as_slice())
+    }
+
+    /// One note's tags, lowercase; none when its source was not parsed.
+    pub fn note_tags(&self, document: mneme_core::RecordId) -> &[String] {
+        self.entry(document)
+            .map_or(&[], |entry| entry.tags.as_slice())
+    }
+
+    /// Every resolved link between two different notes, as (source, target).
+    pub fn link_pairs(&self) -> Vec<(mneme_core::RecordId, mneme_core::RecordId)> {
+        self.backlinks
+            .iter()
+            .flat_map(|(target, sources)| {
+                sources
+                    .iter()
+                    .filter_map(|position| self.entries.get(*position))
+                    .map(move |source| (source.summary.document, *target))
+            })
+            .filter(|(source, target)| source != target)
+            .collect()
     }
 
     /// The committed source of one indexed note, when it was parsed.
@@ -295,11 +325,14 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         }
         crate::ports::NoteText::Unavailable(_) => None,
     };
-    let tags = match &text {
-        crate::ports::NoteText::Text(text) if text.len() <= INDEX_SOURCE_LIMIT => {
-            crate::linking::tags::of_source(text, format)
+    let (tags, properties) = match &text {
+        crate::ports::NoteText::Text(text) if text.len() <= INDEX_SOURCE_LIMIT => (
+            crate::linking::tags::of_source(text, format),
+            properties::of_source(text, format),
+        ),
+        crate::ports::NoteText::Text(_) | crate::ports::NoteText::Unavailable(_) => {
+            (Vec::new(), Vec::new())
         }
-        crate::ports::NoteText::Text(_) | crate::ports::NoteText::Unavailable(_) => Vec::new(),
     };
     let body = match text {
         crate::ports::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
@@ -326,6 +359,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         body,
         digest,
         tags,
+        properties,
     }
 }
 
@@ -465,7 +499,7 @@ pub(crate) mod tests {
     }
 
     /// `note` at a Markdown path.
-    fn markdown_note(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {
+    pub(crate) fn markdown_note(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {
         let mut note = note(byte, title, text);
         note.path = Some(format!("{}.md", crate::linking::slug(title)));
         note

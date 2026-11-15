@@ -503,6 +503,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-notes-first-surface"
+    },
+    {
+      "id": "add-structured-views",
+      "capability": "structured-views",
+      "phase": 13,
+      "dependencies": [
+        "add-note-navigation",
+        "add-markdown-notes",
+        "add-vault-index"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-structured-views"
     }
   ]
 }

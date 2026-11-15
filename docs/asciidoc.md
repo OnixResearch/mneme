@@ -106,6 +106,13 @@ module is `mneme_doc::markdown` and the desktop reading view is
 - Tags are the `tags:` list of the front matter and `#tag` words in prose
   outside code; a tag needs one character that is not a digit. AsciiDoc notes
   take their tags from a `:tags:` attribute entry.
+- Every front matter field is a note property (`name: value`, `name: [a, b]`
+  or `name:` followed by `- item` lines); AsciiDoc properties are the
+  `:name: value` entries of the header. A fenced block whose language is
+  `mneme-view` is a table or board view: `layout: table|board`, `from:
+  all|#tag|folder`, `where: name = value` (also `!=`, `~`, `exists`,
+  `missing`), `columns:`, `sort: name` or `-name`, `limit:`, and for a board
+  `group:` and `lanes:`.
 - Raw HTML is escaped, links keep only `http`, `https`, `mailto` or
   scheme-less targets, and images are never fetched; an attached image is
   written as `![caption](mneme-image:…)` and shown from its pinned source.

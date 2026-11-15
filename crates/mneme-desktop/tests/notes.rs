@@ -877,6 +877,44 @@ fn deleting_a_note_forgets_it_and_its_working_file() {
 }
 
 #[test]
+fn setting_another_notes_property_commits_it_unless_it_has_a_draft() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let beds = vault
+        .create_note("Beds", mneme_notes::Format::Markdown)
+        .expect("beds");
+    save(&vault, beds, "---\nstatus: todo\n---\n# Beds\n");
+    assert_eq!(
+        vault.set_property(beds, "status", "done").expect("set"),
+        "Beds"
+    );
+    assert_eq!(committed(&vault, beds), "---\nstatus: done\n---\n# Beds\n");
+    let index = vault.index().expect("index");
+    assert_eq!(
+        index
+            .properties(beds)
+            .iter()
+            .map(|property| (property.name.as_str(), property.value.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("status", "done")]
+    );
+    let mut controller = vault.open_note(beds).expect("open");
+    controller
+        .set_draft("---\nstatus: done\n---\n# Beds\n\nUnsaved words.\n")
+        .expect("draft");
+    let refused = vault.set_property(beds, "status", "todo");
+    assert!(
+        matches!(&refused, Err(mneme_desktop::model::UiError::State(message)) if message.contains("unsaved changes")),
+        "{refused:?}"
+    );
+    let source = vault.open_note(beds).expect("open").state().source.clone();
+    assert_eq!(
+        source, "---\nstatus: done\n---\n# Beds\n",
+        "nothing is committed over the draft"
+    );
+}
+
+#[test]
 fn scans_never_read_out_of_scope_sources() {
     let temp = workspace();
     let cedar = vault(temp.path());

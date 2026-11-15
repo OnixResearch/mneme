@@ -664,6 +664,7 @@ pub(super) fn apply_notes(
             || state.navigation.is_inbox_open
             || state.navigation.is_inbox_stale);
     install_notes(state, outcome);
+    navigation::refresh_link_graph(state);
     if !is_inbox_due {
         return iced::Task::none();
     }

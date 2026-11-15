@@ -26,6 +26,7 @@ pub mod recall;
 pub mod reporting;
 pub mod retention;
 pub mod semanticrecall;
+pub mod structured;
 pub mod typedrecords;
 pub mod ui;
 pub mod workspace;
@@ -108,6 +109,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/folder-vault", folders::vaults),
     ("ui/navigation", navigation::wayfinding),
     ("ui/inbox", inbox::review),
+    ("ui/structured", structured::views),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

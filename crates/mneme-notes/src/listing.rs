@@ -5,11 +5,14 @@
 //! plus a margin, and fills the space above and below them so the scroll
 //! extent stays that of the whole list. [`ranking`] orders notes and commands
 //! by a typed query, [`history`] keeps the back and forward history and the
-//! open tabs, [`tree`] lays the notes out as folders, and [`inbox`] orders
-//! the proposals and the activity the inbox lists.
+//! open tabs, [`tree`] lays the notes out as folders, [`inbox`] orders the
+//! proposals and the activity the inbox lists, [`query`] runs table and board
+//! views, and [`graph`] lays out the link graph.
 
+pub mod graph;
 pub mod history;
 pub mod inbox;
+pub mod query;
 pub mod ranking;
 pub mod tree;
 

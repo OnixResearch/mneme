@@ -48,6 +48,39 @@ pub(super) enum Action {
     ToggleInspectorDetails,
 }
 
+/// Property edits, table and board views, and the link graph.
+#[derive(Debug, Clone)]
+pub(super) enum Structured {
+    /// A property value typed into its field, not yet applied.
+    PropertyValue(String, String),
+    /// Apply the typed value of one property to the note.
+    CommitProperty(String),
+    RemoveProperty(String),
+    NewPropertyName(String),
+    NewPropertyValue(String),
+    AddProperty,
+    /// Insert a view block of this layout at the caret.
+    InsertView(mneme_notes::listing::query::Layout),
+    /// Set one note's property, as a board card moved to another lane.
+    MoveCard {
+        document: mneme_core::RecordId,
+        name: String,
+        value: String,
+    },
+    OpenGraph,
+    CloseGraph,
+    SetGraphScope(GraphScope),
+}
+
+/// Which notes the link graph shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GraphScope {
+    /// The notes within two links of the open note.
+    Around,
+    /// The most linked notes of the vault.
+    Whole,
+}
+
 /// A step through the picker rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
@@ -106,6 +139,8 @@ pub(super) struct Navigator {
     pub(super) is_inspector_expanded: bool,
     /// What the inbox reports once the decision in flight is committed.
     pub(super) decided: Option<String>,
+    /// Whether the main pane shows the link graph, and of which notes.
+    pub(super) link_graph: Option<GraphScope>,
     /// Changes whenever a new note index is installed.
     pub(super) listing_generation: u64,
     /// The folder rows last laid out and what they were laid out from, so
@@ -149,6 +184,7 @@ impl Default for Navigator {
             is_draft_versions_shown: false,
             is_inspector_expanded: false,
             decided: None,
+            link_graph: None,
             listing_generation: 0,
             tree: std::cell::RefCell::new(None),
         }
@@ -204,6 +240,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             label: "Open inbox",
             message: Message::Navigation(Action::OpenInbox),
         },
+        Command {
+            label: "Open graph",
+            message: Message::Structured(Structured::OpenGraph),
+        },
     ]);
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
@@ -224,7 +264,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 9] {
+fn note_commands(state: &State) -> [Command; 11] {
     [
         Command {
             label: "Save note",
@@ -268,6 +308,18 @@ fn note_commands(state: &State) -> [Command; 9] {
         Command {
             label: "Find draft versions…",
             message: Message::Navigation(Action::ShowDraftVersions),
+        },
+        Command {
+            label: "Insert table view",
+            message: Message::Structured(Structured::InsertView(
+                mneme_notes::listing::query::Layout::Table,
+            )),
+        },
+        Command {
+            label: "Insert board view",
+            message: Message::Structured(Structured::InsertView(
+                mneme_notes::listing::query::Layout::Board,
+            )),
         },
     ]
 }
@@ -375,6 +427,170 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             navigator.is_inspector_expanded = !navigator.is_inspector_expanded;
         }),
     }
+}
+
+/// Apply one property, view or graph action.
+pub(super) fn structured(state: &mut State, action: Structured) -> iced::Task<Message> {
+    match action {
+        Structured::PropertyValue(name, value) => {
+            state.property_edits.insert(name, value);
+            iced::Task::none()
+        }
+        Structured::CommitProperty(name) => {
+            let value = state.property_edits.remove(&name).unwrap_or_default();
+            write_property(state, &name, Some(&value))
+        }
+        Structured::RemoveProperty(name) => {
+            state.property_edits.remove(&name);
+            write_property(state, &name, None)
+        }
+        Structured::NewPropertyName(name) => {
+            state.new_property_name = name;
+            iced::Task::none()
+        }
+        Structured::NewPropertyValue(value) => {
+            state.new_property_value = value;
+            iced::Task::none()
+        }
+        Structured::AddProperty => {
+            let name = std::mem::take(&mut state.new_property_name);
+            let value = std::mem::take(&mut state.new_property_value);
+            write_property(state, &name, Some(&value))
+        }
+        Structured::InsertView(layout) => insert_view(state, layout),
+        Structured::MoveCard {
+            document,
+            name,
+            value,
+        } => move_card(state, document, name, value),
+        Structured::OpenGraph => {
+            let scope = if state.controller.is_some() {
+                GraphScope::Around
+            } else {
+                GraphScope::Whole
+            };
+            show_graph(state, Some(scope))
+        }
+        Structured::CloseGraph => show_graph(state, None),
+        Structured::SetGraphScope(scope) => show_graph(state, Some(scope)),
+    }
+}
+
+/// Set (`Some`) or remove (`None`) one property of the open note, as one
+/// undoable edit of its source.
+fn write_property(state: &mut State, name: &str, value: Option<&str>) -> iced::Task<Message> {
+    if state.controller.is_none() {
+        state.message = "open a note to change its properties".to_owned();
+        return iced::Task::none();
+    }
+    let source = state.editor.text();
+    let format = open_note_format(state);
+    let updated = match value {
+        Some(value) => mneme_notes::vault::properties::set(&source, format, name, value),
+        None => mneme_notes::vault::properties::remove(&source, format, name),
+    };
+    let Some(updated) = updated else {
+        state.message =
+            "a property is one line, named with letters, digits, spaces, - and _".to_owned();
+        return iced::Task::none();
+    };
+    let caret = editing::caret(state.editor.cursor().position);
+    editing::replace_source(state, &updated, caret)
+}
+
+/// The view block a new table or board starts from.
+fn view_template(layout: mneme_notes::listing::query::Layout) -> &'static str {
+    match layout {
+        mneme_notes::listing::query::Layout::Table => {
+            "```mneme-view\nlayout: table\nfrom: all\ncolumns: status, due\nsort: title\n```\n"
+        }
+        mneme_notes::listing::query::Layout::Board => {
+            "```mneme-view\nlayout: board\nfrom: all\ngroup: status\nlanes: todo, doing, done\ncolumns: due\n```\n"
+        }
+    }
+}
+
+/// Insert a view block before the caret's line of the open Markdown note.
+fn insert_view(
+    state: &mut State,
+    layout: mneme_notes::listing::query::Layout,
+) -> iced::Task<Message> {
+    if state.controller.is_none() || open_note_format(state) != mneme_notes::Format::Markdown {
+        state.message = "views are written in Markdown notes".to_owned();
+        return iced::Task::none();
+    }
+    let source = state.editor.text();
+    let line = state.editor.cursor().position.line;
+    let at = source
+        .split_inclusive('\n')
+        .take(line)
+        .map(str::len)
+        .sum::<usize>()
+        .min(source.len());
+    let (before, after) = source.split_at(at);
+    let separator = if before.is_empty() || before.ends_with("\n\n") {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let updated = format!("{before}{separator}{}{after}", view_template(layout));
+    let caret = mneme_notes::editing::Caret { line, column: 0 };
+    editing::replace_source(state, &updated, caret)
+}
+
+/// Move a board card: set the note's group property to the lane's value.
+fn move_card(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    name: String,
+    value: String,
+) -> iced::Task<Message> {
+    let is_open = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == document);
+    if is_open {
+        return write_property(state, &name, Some(&value));
+    }
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::SetProperty {
+            document,
+            name,
+            value,
+        }),
+    )
+}
+
+/// Show the link graph of `scope`, or close it.
+fn show_graph(state: &mut State, scope: Option<GraphScope>) -> iced::Task<Message> {
+    state.navigation.link_graph = scope;
+    if scope.is_some() {
+        state.navigation.is_inbox_open = false;
+        state.navigation.picker = None;
+    }
+    refresh_link_graph(state);
+    iced::Task::none()
+}
+
+/// Lay out the link graph the main pane shows, from the current index.
+pub(super) fn refresh_link_graph(state: &mut State) {
+    let Some(scope) = state.navigation.link_graph else {
+        state.link_graph = None;
+        return;
+    };
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    state.link_graph = state.index.as_ref().map(|index| match (scope, open) {
+        (GraphScope::Around, Some(open)) => mneme_notes::listing::graph::around(index, open, 2),
+        (GraphScope::Around, None) | (GraphScope::Whole, _) => {
+            mneme_notes::listing::graph::whole(index)
+        }
+    });
 }
 
 /// Apply one change to the navigation state.
@@ -549,6 +765,10 @@ pub(super) fn after_note_opened(state: &mut State, document: mneme_core::RecordI
     );
     state.navigation.tabs = tabs.show(document);
     state.navigation.is_delete_armed = false;
+    state.property_edits.clear();
+    if state.navigation.link_graph == Some(GraphScope::Around) {
+        refresh_link_graph(state);
+    }
     if let Some(heading) = state.navigation.pending_heading.take() {
         // The load already chose its own focus; only the caret moves.
         let _ = jump_to_heading(state, &heading);

@@ -491,6 +491,16 @@ struct State {
     /// The last inbox read: proposals waiting and other actors' activity.
     inbox: Option<mneme_desktop::model::review::Inbox>,
     inbox_message: String,
+    /// The open note's properties, parsed with its preview.
+    note_properties: Vec<mneme_notes::vault::properties::Property>,
+    /// Property values typed but not yet applied, by property name.
+    property_edits: std::collections::BTreeMap<String, String>,
+    new_property_name: String,
+    new_property_value: String,
+    /// What each view block of the preview shows, by its definition.
+    views: std::collections::BTreeMap<String, mneme_desktop::preview::queries::Shown>,
+    /// The link graph the graph pane shows.
+    link_graph: Option<mneme_notes::listing::graph::Drawing>,
     message: String,
 }
 
@@ -611,6 +621,8 @@ impl State {
             self.preview_limited = false;
             self.embeds.clear();
             self.headings.clear();
+            self.note_properties.clear();
+            self.views.clear();
             return;
         };
         let source = controller.draft_source();
@@ -621,6 +633,8 @@ impl State {
             self.preview_limited = true;
             self.embeds.clear();
             self.headings.clear();
+            self.note_properties.clear();
+            self.views.clear();
             return;
         }
         if !self.preview_limited
@@ -634,6 +648,7 @@ impl State {
         }
         self.preview = mneme_desktop::preview::parse_in(format, source);
         self.headings = mneme_notes::editing::outline::headings(source, format);
+        self.note_properties = mneme_notes::vault::properties::of_source(source, format);
         self.preview_format = Some(format);
         self.preview_source.clear();
         self.preview_source.push_str(source);
@@ -647,8 +662,12 @@ impl State {
         match self.index.as_ref() {
             Some(index) => {
                 self.embeds = mneme_desktop::preview::transclusion::of_blocks(index, &self.preview);
+                self.views = mneme_desktop::preview::queries::of_blocks(index, &self.preview);
             }
-            None => self.embeds.clear(),
+            None => {
+                self.embeds.clear();
+                self.views.clear();
+            }
         }
     }
 
@@ -756,6 +775,7 @@ enum Message {
     Edit(iced::widget::text_editor::Action),
     Editor(editing::EditorMessage),
     Navigation(navigation::Action),
+    Structured(navigation::Structured),
     Save,
     Refresh,
     Revalidate,
@@ -2208,6 +2228,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Edit(action) => handle_edit(state, action),
         Message::Editor(message) => editing::update(state, message),
         Message::Navigation(message) => navigation::update(state, message),
+        Message::Structured(message) => navigation::structured(state, message),
         Message::Save => handle_save(state),
         Message::Refresh => handle_refresh(state),
         Message::Revalidate => handle_revalidate(state),
@@ -2482,6 +2503,9 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     }
     if state.claim_inspector.is_none() && state.navigation.is_inbox_open {
         state.navigation.is_inbox_open = false;
+        return Some(iced::Task::none());
+    }
+    if state.navigation.link_graph.take().is_some() {
         return Some(iced::Task::none());
     }
     if state.claim_inspector.is_none() {

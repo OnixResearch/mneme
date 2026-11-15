@@ -114,10 +114,7 @@ impl Reader {
             return true;
         }
         if let Some(fence) = self.fence.take() {
-            self.blocks.push(super::Block::Code {
-                language: fence.language,
-                lines: fence.lines,
-            });
+            self.blocks.push(fenced_block(fence));
         }
         true
     }
@@ -314,10 +311,7 @@ impl Reader {
     fn finish(mut self) -> super::ParseOutcome {
         self.flush();
         if let Some(fence) = self.fence.take() {
-            self.blocks.push(super::Block::Code {
-                language: fence.language,
-                lines: fence.lines,
-            });
+            self.blocks.push(fenced_block(fence));
         }
         super::ParseOutcome {
             blocks: self.blocks,
@@ -401,6 +395,20 @@ fn list_item(line: &str) -> Option<(super::ListKind, usize, &str)> {
         .strip_prefix(". ")
         .or_else(|| rest.strip_prefix(") "))?;
     (digits > 0 && digits <= 9).then_some((super::ListKind::Ordered, depth, text.trim_start()))
+}
+
+/// A closed or unclosed fenced block: a view when its language is
+/// `mneme-view`, code otherwise.
+fn fenced_block(fence: Fence) -> super::Block {
+    if fence.language.as_deref() == Some(super::queries::VIEW_LANGUAGE) {
+        return super::Block::View {
+            definition: fence.lines.join("\n"),
+        };
+    }
+    super::Block::Code {
+        language: fence.language,
+        lines: fence.lines,
+    }
 }
 
 /// The target of a line that is exactly one `![[Note]]` or `![[Note#Heading]]`.
@@ -975,6 +983,20 @@ mod tests {
 
     #[test]
     fn a_lone_embed_line_is_an_embed_and_wiki_links_keep_their_heading() {
+        let views =
+            parse("```mneme-view\nlayout: table\nfrom: all\n```\n```rust\nlet x = 1;\n```\n")
+                .blocks;
+        assert_eq!(
+            views[0],
+            super::super::Block::View {
+                definition: "layout: table\nfrom: all".to_owned()
+            },
+            "a mneme-view fence is a view"
+        );
+        assert!(
+            matches!(&views[1], super::super::Block::Code { .. }),
+            "other fences stay code"
+        );
         let blocks =
             parse("![[Seeds#Beans]]\n\nSee [[Seeds#Peas|peas]], [[#Top]] and [[Plan]].\n").blocks;
         assert_eq!(

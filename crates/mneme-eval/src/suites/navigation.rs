@@ -401,6 +401,7 @@ fn kind(block: &mneme_desktop::preview::Block) -> String {
         mneme_desktop::preview::Block::Image { .. } => "image".to_owned(),
         mneme_desktop::preview::Block::Rule => "rule".to_owned(),
         mneme_desktop::preview::Block::Embed { target } => format!("embed:{target}"),
+        mneme_desktop::preview::Block::View { .. } => "view".to_owned(),
         mneme_desktop::preview::Block::Table { .. } => "table".to_owned(),
     }
 }

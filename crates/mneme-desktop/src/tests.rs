@@ -2499,6 +2499,185 @@ fn the_inbox_reviews_a_proposal_and_drops_it_once_decided() {
     assert!(!state.navigation.is_inbox_open, "Escape leaves the inbox");
 }
 
+fn structured(state: &mut State, action: navigation::Structured) {
+    let _ = update(state, Message::Structured(action));
+}
+
+/// A workspace whose Markdown notes carry a status, and a board over them.
+fn board_state() -> (
+    tempfile::TempDir,
+    State,
+    mneme_core::RecordId,
+    mneme_core::RecordId,
+) {
+    let (temp, _) = demo_state();
+    let vault = mneme_desktop::notes::Vault::open(
+        temp.path(),
+        "ui-test",
+        parse_scope("project:cedar").expect("scope"),
+    );
+    let save = |title: &str, source: &str| {
+        let document = vault
+            .create_note(title, mneme_notes::Format::Markdown)
+            .expect("note");
+        let mut controller = vault.open_note(document).expect("open");
+        controller.set_draft(source).expect("draft");
+        controller.save_draft().expect("save");
+        document
+    };
+    let beds = save("Beds", "---\nstatus: todo\n---\n# Beds\n");
+    let board = save(
+        "Board",
+        "# Board\n\n\x60\x60\x60mneme-view\nlayout: board\nfrom: all\nwhere: status exists\ngroup: status\nlanes: todo, done\n\x60\x60\x60\n",
+    );
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: Some(board),
+        is_folder: false,
+    });
+    (temp, state, board, beds)
+}
+
+fn lanes_of(state: &State) -> Vec<(String, Vec<String>)> {
+    state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.lanes.iter())
+        .map(|lane| {
+            (
+                lane.value.clone(),
+                lane.rows.iter().map(|row| row.note.title.clone()).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_board_card_moves_another_note_to_the_next_lane() {
+    let (_temp, mut state, _board, beds) = board_state();
+    assert_eq!(
+        lanes_of(&state),
+        vec![
+            ("todo".to_owned(), vec!["Beds".to_owned()]),
+            ("done".to_owned(), Vec::new()),
+        ]
+    );
+    structured(
+        &mut state,
+        navigation::Structured::MoveCard {
+            document: beds,
+            name: "status".to_owned(),
+            value: "done".to_owned(),
+        },
+    );
+    assert_eq!(state.message, "moved \"Beds\" to status done");
+    assert_eq!(
+        lanes_of(&state),
+        vec![
+            ("todo".to_owned(), Vec::new()),
+            ("done".to_owned(), vec!["Beds".to_owned()]),
+        ],
+        "the board follows the committed move"
+    );
+}
+
+#[test]
+fn properties_are_edited_added_and_removed_as_source_edits() {
+    let (_temp, mut state, _board, beds) = board_state();
+    let _ = update(&mut state, Message::OpenNote(beds));
+    let shown = |state: &State| -> Vec<(String, String)> {
+        state
+            .note_properties
+            .iter()
+            .map(|property| (property.name.clone(), property.value.clone()))
+            .collect()
+    };
+    assert_eq!(
+        shown(&state),
+        vec![("status".to_owned(), "todo".to_owned())]
+    );
+    structured(
+        &mut state,
+        navigation::Structured::PropertyValue("status".to_owned(), "doing".to_owned()),
+    );
+    structured(
+        &mut state,
+        navigation::Structured::CommitProperty("status".to_owned()),
+    );
+    structured(
+        &mut state,
+        navigation::Structured::NewPropertyName("due".to_owned()),
+    );
+    structured(
+        &mut state,
+        navigation::Structured::NewPropertyValue("2026-05-01".to_owned()),
+    );
+    structured(&mut state, navigation::Structured::AddProperty);
+    assert_eq!(
+        state.editor.text(),
+        "---\nstatus: doing\ndue: 2026-05-01\n---\n# Beds\n"
+    );
+    structured(
+        &mut state,
+        navigation::Structured::RemoveProperty("status".to_owned()),
+    );
+    assert_eq!(state.editor.text(), "---\ndue: 2026-05-01\n---\n# Beds\n");
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
+    assert_eq!(
+        state.editor.text(),
+        "---\nstatus: doing\ndue: 2026-05-01\n---\n# Beds\n",
+        "each property change is one undoable edit"
+    );
+    structured(
+        &mut state,
+        navigation::Structured::NewPropertyName("bad:name".to_owned()),
+    );
+    structured(&mut state, navigation::Structured::AddProperty);
+    assert!(
+        state.message.contains("a property is one line"),
+        "{}",
+        state.message
+    );
+}
+
+#[test]
+fn a_view_block_is_inserted_and_the_graph_follows_the_open_note() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    structured(
+        &mut state,
+        navigation::Structured::InsertView(mneme_notes::listing::query::Layout::Table),
+    );
+    assert_eq!(state.message, "views are written in Markdown notes");
+    structured(&mut state, navigation::Structured::OpenGraph);
+    assert_eq!(
+        state.navigation.link_graph,
+        Some(navigation::GraphScope::Around)
+    );
+    let titles = |state: &State| -> Vec<String> {
+        state
+            .link_graph
+            .iter()
+            .flat_map(|graph| graph.nodes.iter())
+            .map(|node| node.title.clone())
+            .collect()
+    };
+    assert_eq!(titles(&state), vec!["Alpha".to_owned()]);
+    structured(
+        &mut state,
+        navigation::Structured::SetGraphScope(navigation::GraphScope::Whole),
+    );
+    assert_eq!(titles(&state), vec!["Alpha".to_owned(), "Beta".to_owned()]);
+    let _ = update(&mut state, Message::Escape);
+    assert!(
+        state.navigation.link_graph.is_none(),
+        "Escape leaves the graph"
+    );
+}
+
 #[test]
 fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
     // DesktopAudit-8: each required panel must change the rendered shell;
@@ -3436,10 +3615,7 @@ fn refresh_reports_why_it_ran() {
         .create_note("Gamma", mneme_notes::Format::AsciiDoc)
         .expect("external commit");
     let _ = update(&mut state, Message::Revalidate);
-    assert_eq!(
-        state.message,
-        "updated after a change made outside this window"
-    );
+    assert_eq!(state.message, "updated to the vault's latest revision");
 }
 
 #[test]

@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod folder;
+pub mod graph;
 
 /// Maximum title length accepted by note creation.
 pub const NOTE_TITLE_LIMIT: usize = 200;
@@ -775,6 +776,36 @@ impl Vault {
             render_config: import_render_config(),
             documents,
         })
+    }
+
+    /// Set property `name` of a note other than the one being edited to
+    /// `value`, committing the change; a note with unsaved changes is
+    /// refused so its draft is never overwritten. Returns the note's title.
+    pub fn set_property(
+        &self,
+        document: mneme_core::RecordId,
+        name: &str,
+        value: &str,
+    ) -> Result<String, crate::model::UiError> {
+        let mut controller = self.open_note(document)?;
+        let title = controller.state().title.clone();
+        if controller.state().draft.is_some() {
+            return Err(crate::model::UiError::State(format!(
+                "\"{title}\" has unsaved changes; open it to change its properties"
+            )));
+        }
+        let format = mneme_notes::Format::of_path(&controller.state().path);
+        let updated =
+            mneme_notes::vault::properties::set(controller.draft_source(), format, name, value)
+                .ok_or_else(|| {
+                    crate::model::UiError::State(
+                        "a property is one line, named with letters, digits, spaces, - and _"
+                            .to_owned(),
+                    )
+                })?;
+        controller.set_draft(updated)?;
+        controller.save_draft()?;
+        Ok(title)
     }
 
     /// Delete a note for good: its source is forgotten, so its content, its
