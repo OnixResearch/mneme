@@ -51,10 +51,11 @@ fn group_color(name: &str) -> iced::Color {
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    let slot = usize::try_from(hash % 8).unwrap_or(0);
+    let wanted = hash % 8;
     GROUP_COLORS
-        .get(slot)
-        .copied()
+        .iter()
+        .zip(0_u64..)
+        .find_map(|(color, slot)| (slot == wanted).then_some(*color))
         .unwrap_or(iced::Color::from_rgb(0.306, 0.475, 0.655))
 }
 

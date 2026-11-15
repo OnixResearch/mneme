@@ -52,4 +52,5 @@ export const expectedCapabilities = {
   'add-hover-preview': 'hover-preview',
   'add-keyboard-access': 'keyboard-access',
   'add-graph-filters': 'graph-filters',
+  'add-theme-files': 'theme-files',
 };

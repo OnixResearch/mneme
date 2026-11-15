@@ -159,6 +159,12 @@
       "description": "Graph filters: words, tags and paths filter both scopes, orphans and archived notes on request, groups by tag or folder that keep the layout, and a local graph of one to three links."
     },
     {
+      "id": "ui-themes",
+      "suite": "ui/themes",
+      "path": "ui/themes.json",
+      "description": "Theme files: a file restyles the mode it gives and leaves the other, and files that break a contrast rule, write a color wrongly or are not theme files are refused with the reason."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

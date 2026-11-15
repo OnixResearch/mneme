@@ -516,6 +516,21 @@ pub(super) fn pointer_commands(state: &State) -> Vec<(String, Message)> {
     commands
 }
 
+/// Using each theme file found, or Mneme's own theme.
+fn theme_commands(state: &State) -> Vec<(String, Message)> {
+    let mut commands = Vec::with_capacity(state.themes_found.len().saturating_add(1));
+    commands.extend(state.themes_found.iter().map(|name| {
+        (
+            format!("Use theme “{name}”"),
+            Message::UseTheme(Some(name.clone())),
+        )
+    }));
+    if state.custom_theme.is_some() {
+        commands.push(("Use Mneme's own theme".to_owned(), Message::UseTheme(None)));
+    }
+    commands
+}
+
 /// Moving each card of the open note's boards to each other lane.
 fn board_commands(state: &State) -> Vec<(String, Message)> {
     state
@@ -631,6 +646,7 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
                 .map(|command| (command.label.to_owned(), command.message))
                 .collect();
             entries.extend(pointer_commands(state));
+            entries.extend(theme_commands(state));
             let order = {
                 let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
                 mneme_notes::listing::ranking::labels(&labels, &picker.query)
@@ -650,7 +666,10 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
 pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> {
     match message {
         Action::OpenSwitcher => open_picker(state, PickerKind::Switcher),
-        Action::OpenPalette => open_picker(state, PickerKind::Palette),
+        Action::OpenPalette => {
+            super::scan_themes(state);
+            open_picker(state, PickerKind::Palette)
+        }
         Action::Query(query) => change(state, |navigator| {
             if let Some(picker) = navigator.picker.as_mut() {
                 picker.query = query;

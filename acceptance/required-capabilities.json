@@ -733,6 +733,19 @@
       }
     },
     {
+      "capability": "theme-files",
+      "change": "add-theme-files",
+      "suites": [
+        "ui/themes"
+      ],
+      "cases": {
+        "ui/themes": [
+          "a-theme-file-restyles-its-mode-only",
+          "a-broken-theme-file-is-refused-with-the-reason"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

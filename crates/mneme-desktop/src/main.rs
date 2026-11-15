@@ -137,13 +137,7 @@ fn main() -> iced::Result {
     };
     iced::application(move || State::start(config.clone()), update, view)
         .title("Mneme")
-        .theme(|state: &State| {
-            mneme_desktop::design::theme(if state.dark {
-                mneme_desktop::design::ThemeMode::Dark
-            } else {
-                mneme_desktop::design::ThemeMode::Light
-            })
-        })
+        .theme(window_theme)
         .window(window_settings())
         // The generic sans-serif family may resolve to no registered face; the
         // embedded face then keeps every label readable.
@@ -419,6 +413,12 @@ struct State {
     window_prefs: Option<mneme_desktop::notes::prefs::Store>,
     /// Why the window settings could not be read, until the boot reports it.
     window_problem: Option<String>,
+    /// Mneme's configuration directory, when there is one.
+    settings_dir: Option<std::path::PathBuf>,
+    /// The theme file this vault uses, when it uses one.
+    custom_theme: Option<mneme_desktop::design::Palettes>,
+    /// The theme files found the last time the palette opened.
+    themes_found: Vec<String>,
     /// The note index of the newest catalog read; listing, links, backlinks,
     /// search and link resolution are derived from it without another read.
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
@@ -592,6 +592,7 @@ impl State {
         if let Some(directory) = config.settings.as_deref() {
             recall_window(&mut state, directory);
         }
+        state.settings_dir = config.settings.clone();
         match dispatch {
             LoadDispatch::Inline => {
                 let task = apply_boot(&mut state, boot(config));
@@ -824,6 +825,8 @@ enum Message {
     },
     /// The hover card's delay timer.
     GlanceTick(std::time::Instant),
+    /// Use a theme file by name, or Mneme's own theme.
+    UseTheme(Option<String>),
     /// Switch between the rendered view and the whole source.
     ToggleSource,
     SetContextTab(ContextTab),
@@ -1420,6 +1423,120 @@ fn remember_window(state: &mut State) {
     }
 }
 
+/// The settings section that names the theme file a vault uses.
+const THEME_SECTION: &str = "theme";
+/// Theme files the palette lists at most.
+const THEME_LIMIT: usize = 64;
+
+/// The theme file a vault uses, by name.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ChosenTheme {
+    name: String,
+}
+
+/// The window's theme: the vault's theme file's palette for the mode, or
+/// Mneme's own.
+fn window_theme(state: &State) -> iced::Theme {
+    let mode = if state.dark {
+        mneme_desktop::design::ThemeMode::Dark
+    } else {
+        mneme_desktop::design::ThemeMode::Light
+    };
+    match state.custom_theme.as_ref() {
+        Some(palettes) => palettes.theme(mode),
+        None => mneme_desktop::design::theme(mode),
+    }
+}
+
+/// List the theme files in the configuration directory's `themes` folder,
+/// by name, for the palette.
+fn scan_themes(state: &mut State) {
+    let found = state
+        .settings_dir
+        .as_ref()
+        .and_then(|directory| std::fs::read_dir(directory.join("themes")).ok())
+        .map(|entries| {
+            let mut names: Vec<String> = entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let is_theme = path
+                        .extension()
+                        .is_some_and(|extension| extension == "json");
+                    is_theme
+                        .then(|| path.file_stem()?.to_str().map(str::to_owned))
+                        .flatten()
+                })
+                .take(THEME_LIMIT)
+                .collect();
+            names.sort();
+            names
+        });
+    state.themes_found = found.unwrap_or_default();
+}
+
+/// Read and check the theme file `name` from the configuration directory.
+fn load_theme(state: &State, name: &str) -> Result<mneme_desktop::design::Palettes, String> {
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err(format!("{name:?} is not a theme file name"));
+    }
+    let directory = state
+        .settings_dir
+        .as_ref()
+        .ok_or_else(|| "there is no configuration directory for theme files".to_owned())?;
+    let path = directory.join("themes").join(format!("{name}.json"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("theme {}: {error}", path.display()))?;
+    mneme_desktop::design::Palettes::parse(&text)
+        .map_err(|error| format!("theme {name} refused: {error}"))
+}
+
+/// Use the theme file `name`, or Mneme's own theme, for this vault, and keep
+/// the choice in the vault's settings. A refused file leaves the theme as it
+/// was.
+fn use_theme(state: &mut State, name: Option<String>) -> iced::Task<Message> {
+    let chosen = match name {
+        Some(name) => match load_theme(state, &name) {
+            Ok(palettes) => {
+                state.custom_theme = Some(palettes);
+                state.message = format!("using the theme {name}");
+                Some(ChosenTheme { name })
+            }
+            Err(error) => {
+                state.message = error;
+                return iced::Task::none();
+            }
+        },
+        None => {
+            state.custom_theme = None;
+            state.message = "using Mneme's theme".to_owned();
+            None
+        }
+    };
+    if let Some(store) = state.prefs.as_mut()
+        && let Err(error) = store.put(THEME_SECTION, &chosen)
+    {
+        state.message = format!("theme not kept: {error}");
+    }
+    iced::Task::none()
+}
+
+/// Use the theme file the vault's settings name, or return why it was not.
+fn recall_theme(state: &mut State) -> Option<String> {
+    let chosen = state
+        .prefs
+        .as_ref()
+        .and_then(|store| store.section::<Option<ChosenTheme>>(THEME_SECTION))
+        .flatten()?;
+    match load_theme(state, &chosen.name) {
+        Ok(palettes) => {
+            state.custom_theme = Some(palettes);
+            None
+        }
+        Err(error) => Some(format!("{error}; using Mneme's theme")),
+    }
+}
+
 /// Keep the vault's settings store, and return why it or the window's
 /// settings could not be read.
 fn adopt_prefs(
@@ -1430,7 +1547,7 @@ fn adopt_prefs(
         Some(Ok(store)) => {
             state.prefs = Some(store);
             navigation::recall_graph(state);
-            None
+            recall_theme(state)
         }
         Some(Err(error)) => Some(format!("{error}; settings are kept for this session only")),
         None => None,
@@ -2333,8 +2450,6 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
-        Message::Glance { left, entered } => navigation::glance(state, left, entered),
-        Message::GlanceTick(now) => navigation::glance_tick(state, now),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
@@ -2384,6 +2499,9 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
             iced::Task::none()
         }
         Message::AttachImage => handle_attach_image(state),
+        Message::Glance { left, entered } => navigation::glance(state, left, entered),
+        Message::GlanceTick(now) => navigation::glance_tick(state, now),
+        Message::UseTheme(name) => use_theme(state, name),
         _ => update_navigation(state, message),
     }
 }
@@ -3650,12 +3768,7 @@ fn render_shell_report(config: &Config) -> Result<String, String> {
 /// Digest of one shell render of a model state.
 #[cfg(test)]
 fn shell_digest(state: &State) -> Result<String, String> {
-    let mode = if state.dark {
-        mneme_desktop::design::ThemeMode::Dark
-    } else {
-        mneme_desktop::design::ThemeMode::Light
-    };
-    let theme = mneme_desktop::design::theme(mode);
+    let theme = window_theme(state);
     let mut surface = iced_widgets::headless::HeadlessSurface::new(
         SHELL_DIGEST_WIDTH,
         SHELL_DIGEST_HEIGHT,

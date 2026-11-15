@@ -117,6 +117,113 @@ pub fn theme(mode: ThemeMode) -> iced::Theme {
     }
 }
 
+/// A theme file's palettes: its own colors for the dark mode, the light mode,
+/// or both. A mode the file leaves out keeps Mneme's palette.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Palettes {
+    pub name: String,
+    pub dark: Option<iced::theme::Palette>,
+    pub light: Option<iced::theme::Palette>,
+}
+
+/// The format name a theme file declares.
+const THEME_FORMAT: &str = "mneme.theme";
+
+/// One mode's colors as a theme file writes them, `#rrggbb` each.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenPalette {
+    background: String,
+    text: String,
+    primary: String,
+    success: String,
+    warning: String,
+    danger: String,
+}
+
+/// A theme file as written.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenTheme {
+    format: String,
+    name: String,
+    dark: Option<WrittenPalette>,
+    light: Option<WrittenPalette>,
+}
+
+impl Palettes {
+    /// Read a theme file: `{"format": "mneme.theme", "name": …, "dark": {…},
+    /// "light": {…}}`, each palette giving `#rrggbb` colors for
+    /// `background`, `text`, `primary`, `success`, `warning` and
+    /// `danger`. A file whose palettes break the contrast rules every built-in
+    /// theme keeps is refused with the rule it breaks.
+    pub fn parse(text: &str) -> Result<Palettes, String> {
+        let written: WrittenTheme =
+            serde_json::from_str(text).map_err(|error| format!("not a theme file: {error}"))?;
+        if written.format != THEME_FORMAT {
+            return Err(format!("not a theme file: format is {:?}", written.format));
+        }
+        if written.dark.is_none() && written.light.is_none() {
+            return Err("the theme gives no dark or light palette".to_owned());
+        }
+        let palettes = Palettes {
+            name: written.name,
+            dark: written
+                .dark
+                .map(|palette| palette_of(&palette))
+                .transpose()?,
+            light: written
+                .light
+                .map(|palette| palette_of(&palette))
+                .transpose()?,
+        };
+        for (mode, label) in [(ThemeMode::Dark, "dark"), (ThemeMode::Light, "light")] {
+            check_theme(&palettes.theme(mode), label)?;
+        }
+        Ok(palettes)
+    }
+
+    /// The theme for `mode`: this file's palette when it has one, otherwise
+    /// Mneme's.
+    pub fn theme(&self, mode: ThemeMode) -> iced::Theme {
+        let palette = match mode {
+            ThemeMode::Dark => self.dark,
+            ThemeMode::Light => self.light,
+        };
+        match palette {
+            Some(palette) => iced::Theme::custom(self.name.clone(), palette),
+            None => theme(mode),
+        }
+    }
+}
+
+/// The palette a theme file writes, with every color read.
+fn palette_of(written: &WrittenPalette) -> Result<iced::theme::Palette, String> {
+    Ok(iced::theme::Palette {
+        background: hex_color("background", &written.background)?,
+        text: hex_color("text", &written.text)?,
+        primary: hex_color("primary", &written.primary)?,
+        success: hex_color("success", &written.success)?,
+        warning: hex_color("warning", &written.warning)?,
+        danger: hex_color("danger", &written.danger)?,
+    })
+}
+
+/// A `#rrggbb` color.
+fn hex_color(role: &str, text: &str) -> Result<iced::Color, String> {
+    let digits = text
+        .strip_prefix('#')
+        .filter(|digits| digits.len() == 6 && digits.is_ascii())
+        .ok_or_else(|| format!("{role} is {text:?}, not a #rrggbb color"))?;
+    let channel = |range: std::ops::Range<usize>| {
+        digits
+            .get(range)
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .ok_or_else(|| format!("{role} is {text:?}, not a #rrggbb color"))
+    };
+    Ok(color(channel(0..2)?, channel(2..4)?, channel(4..6)?))
+}
+
 fn dark_palette() -> iced::theme::Palette {
     iced::theme::Palette {
         background: color(0x0E, 0x10, 0x14),
@@ -706,8 +813,8 @@ pub fn scrollable_style(
 
 /// Validate the visual tokens without panicking, for the acceptance harness.
 pub fn token_self_check() -> Result<(), String> {
-    check_palette(ThemeMode::Dark, "dark")?;
-    check_palette(ThemeMode::Light, "light")?;
+    check_theme(&theme(ThemeMode::Dark), "dark")?;
+    check_theme(&theme(ThemeMode::Light), "light")?;
     let theme = theme(ThemeMode::Dark);
     check_button_states(&theme)?;
     check_selectable_states(&theme)?;
@@ -715,9 +822,8 @@ pub fn token_self_check() -> Result<(), String> {
     check_editor_states(&theme)
 }
 
-/// Check one mode's text contrast and surface separation.
-fn check_palette(mode: ThemeMode, label: &str) -> Result<(), String> {
-    let theme = theme(mode);
+/// Check one theme's text contrast and surface separation.
+fn check_theme(theme: &iced::Theme, label: &str) -> Result<(), String> {
     let palette = theme.palette();
     if !palette.text.is_readable_on(palette.background) {
         return Err(format!(
@@ -727,19 +833,19 @@ fn check_palette(mode: ThemeMode, label: &str) -> Result<(), String> {
     if palette.text.relative_contrast(palette.background) < 4.5 {
         return Err(format!("{label}: primary text contrast is below 4.5"));
     }
-    if muted(&theme).relative_contrast(palette.background) < 3.0 {
+    if muted(theme).relative_contrast(palette.background) < 3.0 {
         return Err(format!("{label}: muted text contrast is below 3.0"));
     }
-    if !palette.text.is_readable_on(surface(&theme)) {
+    if !palette.text.is_readable_on(surface(theme)) {
         return Err(format!("{label}: primary text is not readable on a card"));
     }
     // Caveat text ("showing 5 of 8", "results may be incomplete") carries
     // meaning, so every text tier reaches 4.5:1 on canvas and card.
-    for (tier, color) in [("muted", muted(&theme)), ("faint", faint(&theme))] {
+    for (tier, color) in [("muted", muted(theme)), ("faint", faint(theme))] {
         for (name, background) in [
             ("canvas", palette.background),
-            ("card", surface(&theme)),
-            ("raised", raised(&theme)),
+            ("card", surface(theme)),
+            ("raised", raised(theme)),
         ] {
             if color.relative_contrast(background) < 4.5 {
                 return Err(format!(
@@ -757,11 +863,11 @@ fn check_palette(mode: ThemeMode, label: &str) -> Result<(), String> {
         Role::Warning,
         Role::Danger,
     ] {
-        let (color, badge) = badge_colors(&theme, role);
+        let (color, badge) = badge_colors(theme, role);
         for (name, background) in [
             ("canvas", palette.background),
-            ("card", surface(&theme)),
-            ("raised", raised(&theme)),
+            ("card", surface(theme)),
+            ("raised", raised(theme)),
             ("badge", badge),
         ] {
             if color.relative_contrast(background) < 4.5 {
@@ -773,10 +879,10 @@ fn check_palette(mode: ThemeMode, label: &str) -> Result<(), String> {
     }
     // Layered surfaces need a visible separation: either the fill or the
     // border must differ from the canvas.
-    if surface(&theme) == palette.background {
+    if surface(theme) == palette.background {
         return Err(format!("{label}: card and canvas share one fill"));
     }
-    if border_color(&theme).a < 0.12 {
+    if border_color(theme).a < 0.12 {
         return Err(format!("{label}: the card border is invisible"));
     }
     Ok(())
@@ -1465,5 +1571,43 @@ mod tests {
         let error = render_shell(1200, 800, || labelled_shell(false))
             .expect_err("an empty shell has no ink to verify");
         assert!(error.contains("ink pixels"), "unexpected error: {error}");
+    }
+
+    /// A dark theme file whose colors keep every contrast rule.
+    const PAPER: &str = r##"{
+        "format": "mneme.theme",
+        "name": "Paper",
+        "dark": {
+            "background": "#101820",
+            "text": "#f2efe6",
+            "primary": "#8ab4f8",
+            "success": "#81c995",
+            "warning": "#fdd663",
+            "danger": "#f28b82"
+        }
+    }"##;
+
+    #[test]
+    fn a_theme_file_restyles_its_mode_and_leaves_the_other_alone() {
+        let palettes = super::Palettes::parse(PAPER).expect("a readable theme");
+        let dark = palettes.theme(super::ThemeMode::Dark);
+        assert_eq!(dark.palette().background, super::color(0x10, 0x18, 0x20));
+        assert_eq!(
+            palettes.theme(super::ThemeMode::Light).palette(),
+            super::theme(super::ThemeMode::Light).palette(),
+            "a mode the file leaves out keeps Mneme's palette"
+        );
+    }
+
+    #[test]
+    fn a_theme_file_that_breaks_a_rule_is_refused_with_the_rule() {
+        let faint = PAPER.replace("#f2efe6", "#2a3038");
+        let error = super::Palettes::parse(&faint).expect_err("unreadable text");
+        assert!(error.contains("dark: primary text"), "{error}");
+        let malformed = PAPER.replace("#8ab4f8", "blue");
+        let error = super::Palettes::parse(&malformed).expect_err("not a color");
+        assert!(error.contains("primary is \"blue\""), "{error}");
+        let empty = r#"{"format": "mneme.theme", "name": "None"}"#;
+        assert!(super::Palettes::parse(empty).is_err());
     }
 }

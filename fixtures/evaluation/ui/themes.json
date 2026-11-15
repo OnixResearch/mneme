@@ -1,0 +1,118 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/themes",
+  "cases": [
+    {
+      "id": "a-theme-file-restyles-its-mode-only",
+      "expect": "a-theme-file-restyles-its-mode-only",
+      "value": {
+        "theme": {
+          "format": "mneme.theme",
+          "name": "Linen",
+          "light": {
+            "background": "#faf6ee",
+            "text": "#1f1b16",
+            "primary": "#2b4f9e",
+            "success": "#1f6b42",
+            "warning": "#7a4d0f",
+            "danger": "#a3302f"
+          }
+        },
+        "mode": "light",
+        "background": "#faf6ee"
+      }
+    },
+    {
+      "id": "a-broken-theme-file-is-refused-with-the-reason",
+      "expect": "a-broken-theme-file-is-refused-with-the-reason",
+      "value": {
+        "files": [
+          [
+            {
+              "format": "mneme.theme",
+              "name": "Paper",
+              "dark": {
+                "background": "#101820",
+                "text": "#2a3038",
+                "primary": "#8ab4f8",
+                "success": "#81c995",
+                "warning": "#fdd663",
+                "danger": "#f28b82"
+              }
+            },
+            "dark: primary text"
+          ],
+          [
+            {
+              "format": "mneme.theme",
+              "name": "Paper",
+              "dark": {
+                "background": "#101820",
+                "text": "#f2efe6",
+                "primary": "#8ab4f8",
+                "success": "#81c995",
+                "warning": "#fdd663",
+                "danger": "#3a2020"
+              }
+            },
+            "Danger text contrast is below 4.5"
+          ],
+          [
+            {
+              "format": "mneme.theme",
+              "name": "Paper",
+              "dark": {
+                "background": "#101820",
+                "text": "#f2efe6",
+                "primary": "blue",
+                "success": "#81c995",
+                "warning": "#fdd663",
+                "danger": "#f28b82"
+              }
+            },
+            "primary is \"blue\""
+          ],
+          [
+            {
+              "format": "mneme.theme",
+              "name": "Empty"
+            },
+            "no dark or light palette"
+          ],
+          [
+            {
+              "format": "other",
+              "name": "Wrong",
+              "dark": {
+                "background": "#101820",
+                "text": "#f2efe6",
+                "primary": "#8ab4f8",
+                "success": "#81c995",
+                "warning": "#fdd663",
+                "danger": "#f28b82"
+              }
+            },
+            "not a theme file"
+          ],
+          [
+            {
+              "format": "mneme.theme",
+              "name": "Paper",
+              "dark": {
+                "background": "#101820",
+                "text": "#f2efe6",
+                "primary": "#8ab4f8",
+                "success": "#81c995",
+                "warning": "#fdd663",
+                "danger": "#f28b82"
+              },
+              "fonts": "Serif"
+            },
+            "not a theme file"
+          ]
+        ]
+      }
+    }
+  ]
+}

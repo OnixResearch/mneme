@@ -34,6 +34,7 @@ pub mod retention;
 pub mod semanticrecall;
 pub mod structured;
 pub mod syncing;
+pub mod theming;
 pub mod typedrecords;
 pub mod ui;
 pub mod workspace;
@@ -124,6 +125,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/glance", glancing::cards),
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),
+    ("ui/themes", theming::files),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];
