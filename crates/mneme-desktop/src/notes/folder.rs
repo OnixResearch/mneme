@@ -29,9 +29,17 @@ const IGNORE_FILES: [&str; 2] = [".gitignore", ".stignore"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scan {
     files: std::collections::BTreeMap<String, Scanned>,
-    /// Files whose import failed, with the digest that failed, so an unchanged
-    /// file is not imported again on every walk.
-    refused: std::collections::BTreeMap<String, mneme_core::ContentDigest>,
+    /// Files whose import failed, with the bytes that failed and why, so an
+    /// unchanged file is not imported again on every walk but is still
+    /// reported.
+    refused: std::collections::BTreeMap<String, Refusal>,
+}
+
+/// Why one file's import failed, kept with the digest of the bytes that failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Refusal {
+    digest: mneme_core::ContentDigest,
+    reason: String,
 }
 
 /// What one walk knows about one note file.
@@ -71,15 +79,31 @@ impl Scan {
     /// Whether the import of `path` failed for the bytes it holds now.
     pub(crate) fn is_refused(&self, path: &str) -> bool {
         match (self.refused.get(path), self.files.get(path)) {
-            (Some(refused), Some(scanned)) => *refused == scanned.digest,
+            (Some(refused), Some(scanned)) => refused.digest == scanned.digest,
             (Some(_), None) | (None, Some(_)) | (None, None) => false,
         }
     }
 
-    /// This scan, remembering that the import of `path` failed.
-    pub(crate) fn refusing(mut self, path: &str) -> Scan {
+    /// The files whose import failed for the bytes they hold now, with the
+    /// reason, in path order.
+    pub(crate) fn refusals(&self) -> Vec<(String, String)> {
+        self.refused
+            .iter()
+            .filter(|(path, _)| self.is_refused(path))
+            .map(|(path, refused)| (path.clone(), refused.reason.clone()))
+            .collect()
+    }
+
+    /// This scan, remembering that the import of `path` failed for `reason`.
+    pub(crate) fn refusing(mut self, path: &str, reason: &str) -> Scan {
         if let Some(scanned) = self.files.get(path) {
-            self.refused.insert(path.to_owned(), scanned.digest);
+            self.refused.insert(
+                path.to_owned(),
+                Refusal {
+                    digest: scanned.digest,
+                    reason: reason.to_owned(),
+                },
+            );
         }
         self
     }
@@ -98,8 +122,11 @@ pub struct Report {
     pub changed: usize,
     /// Paths of committed notes whose file is gone; the notes stay committed.
     pub missing: Vec<String>,
-    /// Files that could not be imported, with the reason.
+    /// Files this sync tried to import and could not, with the reason.
     pub failed: Vec<(String, String)>,
+    /// Files not tried again because their bytes are the ones whose import
+    /// failed before, with that reason: reported until they change.
+    pub refused: Vec<(String, String)>,
     /// Copies a file-sync tool left beside notes, in path order: not imported.
     pub conflicts: Vec<Conflicted>,
 }
@@ -139,11 +166,9 @@ impl Report {
         if !self.missing.is_empty() {
             parts.push(format!("{} missing from the folder", self.missing.len()));
         }
-        if let Some((path, reason)) = self.failed.first() {
-            parts.push(format!(
-                "{} not imported ({path}: {reason})",
-                self.failed.len()
-            ));
+        if let Some((path, reason)) = self.failed.first().or(self.refused.first()) {
+            let unimported = self.failed.len().saturating_add(self.refused.len());
+            parts.push(format!("{unimported} not imported ({path}: {reason})"));
         }
         (!parts.is_empty()).then(|| format!("notes: {}", parts.join(" · ")))
     }

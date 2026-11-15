@@ -253,6 +253,13 @@ fn refusal_case(case: &crate::cases::Case) -> Result<(), String> {
             "unchanged refused bytes were imported again: {again:?}"
         ));
     }
+    // Not retried, but still reported with the first sync's reason until the
+    // bytes change.
+    if again.refused != first.failed || again.summary().is_none() {
+        return Err(format!(
+            "the second sync no longer reports the refused file: {again:?}"
+        ));
+    }
     write_files(
         &root,
         &[File {
@@ -261,7 +268,7 @@ fn refusal_case(case: &crate::cases::Case) -> Result<(), String> {
         }],
     )?;
     let fixed = synced(&vault, &again.scan)?;
-    if fixed.added != 1 || !fixed.failed.is_empty() {
+    if fixed.added != 1 || !fixed.failed.is_empty() || !fixed.refused.is_empty() {
         return Err(format!("the fixed file gave {fixed:?}"));
     }
     Ok(())

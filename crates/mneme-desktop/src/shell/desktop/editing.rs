@@ -1970,7 +1970,10 @@ pub(super) fn feature_status(state: &State) -> iced::Element<'_, Message> {
             labels.push(format!("Dictionary {name}"));
         }
     } else if state.dictionary.is_none() {
-        labels.push("No Hunspell dictionary found; spellcheck off".to_owned());
+        labels.push(state.dictionary_problem.as_ref().map_or_else(
+            || "No Hunspell dictionary found; spellcheck off".to_owned(),
+            |problem| format!("Spellcheck off: {problem}"),
+        ));
     } else {
         labels.push("Spellcheck off".to_owned());
     }

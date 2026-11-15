@@ -2327,7 +2327,8 @@ pub(super) fn folder_rows(state: &State) -> std::sync::Arc<Vec<mneme_notes::list
     rows
 }
 
-/// The List, Folders, and Search switch of the sidebar.
+/// The List, Folders, and Results switch of the sidebar. "Results" shows the
+/// last content search; the Search button beside the filter runs one.
 pub(super) fn sidebar_modes(state: &State) -> iced::Element<'static, Message> {
     let button = |label: &'static str, mode: SidebarMode| {
         iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
@@ -2344,7 +2345,7 @@ pub(super) fn sidebar_modes(state: &State) -> iced::Element<'static, Message> {
     iced::widget::row![
         button("List", SidebarMode::List),
         button("Folders", SidebarMode::Folders),
-        button("Search", SidebarMode::Search)
+        button("Results", SidebarMode::Search)
     ]
     .spacing(2)
     .into()

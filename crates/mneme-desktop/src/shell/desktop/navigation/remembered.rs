@@ -247,7 +247,10 @@ pub(in crate::shell::desktop) fn recall_daily(
     has_invalid.then(|| "saved daily-note settings were invalid; defaults are in use".to_owned())
 }
 
-/// Load the vault's spell setting and keep its user list bounded.
+/// Load the vault's spell setting and keep its user list bounded. Return what
+/// the window should report at start: that this vault had spellcheck on but no
+/// dictionary is available, or that a dictionary is present but unusable. A
+/// missing dictionary alone is shown by the editor's status line only.
 pub(in crate::shell::desktop) fn recall_spelling(state: &mut State) -> Option<String> {
     state.spelling = state
         .prefs

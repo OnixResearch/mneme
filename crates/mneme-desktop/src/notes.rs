@@ -509,6 +509,7 @@ impl Vault {
         let unpublished = unpublished_paths(&workspace)?;
         drop(workspace);
         let mut scan = folder::walk(&self.root, previous)?;
+        let refused = scan.refusals();
         let plan = mneme_notes::vault::scan::plan(&scan.found(), &self.index()?)
             .map_err(|refusal| crate::model::UiError::State(refusal.reason()))?;
         let members: Vec<mneme_doc::BatchDocument> = plan
@@ -530,7 +531,7 @@ impl Vault {
         let mut failed = Vec::with_capacity(members.len());
         for batch in members.chunks(FOLDER_IMPORT_BATCH) {
             for (path, reason) in self.import_folder_batch(batch)? {
-                scan = scan.refusing(&path);
+                scan = scan.refusing(&path, &reason);
                 failed.push((path, reason));
             }
         }
@@ -553,6 +554,7 @@ impl Vault {
                 .map(|located| located.path)
                 .collect(),
             failed,
+            refused,
             conflicts,
             scan,
         })

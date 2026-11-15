@@ -1627,11 +1627,11 @@ fn find_hunspell_dictionary() -> (
             };
         }
     }
-    let message = failure.map_or_else(
-        || "no Hunspell .dic/.aff dictionary was found".to_owned(),
-        |error| format!("no usable Hunspell dictionary was found: {error}"),
-    );
-    (None, None, Some(message))
+    // No dictionary at all is the usual state and the editor's status line
+    // says so; only a dictionary that is present but unusable is a problem to
+    // report when the window starts.
+    let message = failure.map(|error| format!("no usable Hunspell dictionary was found: {error}"));
+    (None, None, message)
 }
 
 fn read_hunspell_pair(
