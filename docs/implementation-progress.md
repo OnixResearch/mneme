@@ -3267,6 +3267,49 @@ the Nix package, and the application flake checks including `macos-bundle` and
 both Octet profiles; the full-catalog baseline holds 2,093 identities with 0
 new and 0 stale. Only x86_64-linux was checked.
 
+## Rendered editing: 2026-11-14
+
+Archived `add-rendered-editing` (capability `rendered-editing`), the first
+change of the 2026-11-15 gap review (issues #22 to #47); it closes #22 and is
+app-only.
+
+`mneme_notes::editing::outline::parts` splits a Markdown or AsciiDoc note into
+parts that keep fenced code, front matter, comments, AsciiDoc delimited blocks
+and headers, lists and block attribute lines whole; `preview::parse_parts`
+parses each part on its own, reading a later part after a blank line so its
+first line is never front matter or a document title, and counts checklist
+lines from the note. The note pane now shows the note rendered at full width;
+a clicked part opens as its source in a second editor whose caret is carried
+into the source editor and whose edits run through the typing path, so undo,
+autosave, drafts, find, completion and checklist toggles are unchanged. Arrows
+open the neighbouring part at a part's edge, Escape renders every part, a
+click below the last part writes a new one, and Ctrl+E (**Edit source**)
+switches to one editor over the whole note; the side-by-side preview is gone.
+
+Under Xvfb with a release build on a folder vault: a Markdown note with front
+matter, a callout, fenced code, a table and a checklist rendered at full width
+with its title shown once; clicking the paragraph opened its Markdown, typing
+added a sentence that autosave committed to the file; Down moved through the
+heading into the list; Escape rendered everything; a click below the note and
+two Enters started a new paragraph; a checkbox ticked its own line; a wiki
+link opened its note instead of the part. An AsciiDoc note opened its list with
+its `+` continuation as one part, and Ctrl+E switched to the whole source and
+back to the part holding the caret. Rendering part by part matched rendering
+the whole note for both demo notes.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T04-22-06-923Z-43daa8e0/` passed all ten
+gates and recorded `complete` at `2026-11-15T04:40:40.200Z`, bound to source
+fingerprint
+`4d1b4501ec3b12c991d8213ddbc994b88d63ff9edd4e355af6d5cb5dc94275d0`: 458 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 303 cases passed (`ui/rendered` has four), the Nix package,
+and the application flake checks including both Octet profiles; the
+full-catalog baseline holds 2,128 identities with 0 new and 0 stale. Only
+x86_64-linux was checked.
+
+Next slice: #23, pasting and dropping images and files into notes.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
