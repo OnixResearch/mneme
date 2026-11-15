@@ -23,6 +23,11 @@ pub(super) enum CommandInstruction {
         base: mneme_core::WorkspaceRevisionId,
         key: String,
     },
+    /// Fetch one URL the user submitted and commit its readable page as a new note.
+    WebClip {
+        url: String,
+        settings: mneme_desktop::notes::clip::Settings,
+    },
 }
 
 /// One image an import command reads, with its caption.
@@ -49,6 +54,7 @@ impl CommandInstruction {
             CommandInstruction::Note(instruction) => instruction.label(),
             CommandInstruction::FolderSync(_) => "reading the folder",
             CommandInstruction::ImageImport { .. } => "importing the image",
+            CommandInstruction::WebClip { .. } => "fetching and clipping the page",
         }
     }
 
@@ -59,6 +65,7 @@ impl CommandInstruction {
             CommandInstruction::Note(instruction) => instruction.panel(),
             CommandInstruction::FolderSync(_) => Panel::Header,
             CommandInstruction::ImageImport { .. } => Panel::Image,
+            CommandInstruction::WebClip { .. } => Panel::Header,
         }
     }
 }
@@ -680,6 +687,35 @@ fn import_file_command(
         .map_err(|error| failure(error.to_string(), false))
 }
 
+fn web_clip_command(
+    vault: &mneme_desktop::notes::Vault,
+    url: &str,
+    settings: &mneme_desktop::notes::clip::Settings,
+) -> Result<CommandOutcome, CommandFailure> {
+    let page =
+        mneme_desktop::notes::clip::fetch(settings, url).map_err(|error| failure(error, false))?;
+    let captured =
+        mneme_desktop::notes::clip::captured_now().map_err(|error| failure(error, false))?;
+    let clipped = mneme_desktop::notes::clip::import_html(&page.html, &page.final_url, &captured)
+        .map_err(|error| failure(error, false))?;
+    let document = vault
+        .create_note_from_source(
+            &clipped.title,
+            mneme_notes::Format::Markdown,
+            &clipped.source,
+        )
+        .map_err(|error| failure(error.to_string(), false))?;
+    Ok(CommandOutcome::Opened {
+        document,
+        announcement: NoteAnnouncement {
+            message: Some(format!("clipped \"{}\"", clipped.title)),
+            settings: None,
+            suffix: Some(format!("source {}", clipped.final_url)),
+            is_focus_requested: true,
+        },
+    })
+}
+
 /// Create one note and announce it.
 fn create_command(
     vault: &mneme_desktop::notes::Vault,
@@ -884,6 +920,9 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
             base,
             key,
         } => import_images_command(&request.vault, images, scope, base, key),
+        CommandInstruction::WebClip { url, settings } => {
+            web_clip_command(&request.vault, &url, &settings)
+        }
     };
     CommandResult {
         generation,
@@ -909,10 +948,14 @@ pub(super) fn begin_command(
         state.message = "no workspace is open".to_owned();
         return iced::Task::none();
     };
-    let document = state
-        .controller
-        .as_ref()
-        .map(|controller| controller.state().document);
+    let document = if matches!(instruction, CommandInstruction::WebClip { .. }) {
+        None
+    } else {
+        state
+            .controller
+            .as_ref()
+            .map(|controller| controller.state().document)
+    };
     let is_document = matches!(instruction, CommandInstruction::Document(_));
     let needs_document =
         is_document || matches!(instruction, CommandInstruction::ImageImport { .. });

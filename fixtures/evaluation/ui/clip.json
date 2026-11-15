@@ -1,0 +1,75 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/clip",
+  "cases": [
+    {
+      "id": "article-keeps-headings-links-and-images",
+      "expect": "article-keeps-headings-links-and-images",
+      "value": {
+        "url": "https://example.test/stories/issue",
+        "finalUrl": "https://example.test/stories/issue?source=redirected",
+        "captured": "2026-11-15T12:00:00Z",
+        "contentType": "text/html; charset=utf-8",
+        "status": 200,
+        "title": "Field & Shore",
+        "html": "<!doctype html><html><head><title>Field &amp; Shore</title></head><body><nav>Site menu</nav><article><h1>Field notes</h1><p>Read <a href='../guide?x=1&amp;y=2'>the guide</a> for details.</p><p><img src='/images/cover.png' alt='Cover photo'></p></article></body></html>",
+        "contains": [
+          "# Field notes",
+          "[the guide](https://example.test/guide?x=1&y=2)",
+          "[Cover photo](https://example.test/images/cover.png)"
+        ],
+        "absent": []
+      }
+    },
+    {
+      "id": "navigation-and-script-are-dropped",
+      "expect": "navigation-and-script-are-dropped",
+      "value": {
+        "url": "https://example.test/article",
+        "finalUrl": "https://example.test/article",
+        "contentType": "text/html",
+        "status": 200,
+        "html": "<html><head><title>Readable</title><style>.site-noise{display:none}</style></head><body><nav>NAV_CHROME_SENTINEL</nav><main><p>Readable article text.</p><script>SCRIPT_CHROME_SENTINEL</script><aside>ASIDE_CHROME_SENTINEL</aside><footer>FOOTER_CHROME_SENTINEL</footer></main></body></html>",
+        "contains": ["Readable article text."],
+        "absent": ["NAV_CHROME_SENTINEL", "SCRIPT_CHROME_SENTINEL", "ASIDE_CHROME_SENTINEL", "FOOTER_CHROME_SENTINEL", ".site-noise"]
+      }
+    },
+    {
+      "id": "source-and-capture-time-are-recorded",
+      "expect": "source-and-capture-time-are-recorded",
+      "value": {
+        "url": "https://example.test/redirect",
+        "finalUrl": "https://example.test/story/final",
+        "captured": "2026-11-15T12:34:56Z",
+        "contentType": "application/xhtml+xml; charset=utf-8",
+        "status": 200,
+        "title": "Captured page",
+        "html": "<html><head><title>Captured page</title></head><body><main><h2>Saved heading</h2><p>Timestamped content.</p></main></body></html>",
+        "contains": ["# Saved heading", "Timestamped content."],
+        "absent": []
+      }
+    },
+    {
+      "id": "oversized-and-non-html-responses-are-refused",
+      "expect": "oversized-and-non-html-responses-are-refused",
+      "value": {
+        "url": "https://example.test/large",
+        "finalUrl": "https://example.test/large",
+        "contentType": "text/html",
+        "status": 200,
+        "bodyBytes": 524289,
+        "contains": [],
+        "absent": []
+      }
+    },
+    {
+      "id": "unconfigured-fetcher-does-nothing",
+      "expect": "unconfigured-fetcher-does-nothing",
+      "value": {
+        "contains": [],
+        "absent": []
+      }
+    }
+  ]
+}

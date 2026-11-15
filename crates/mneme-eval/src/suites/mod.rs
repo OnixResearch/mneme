@@ -9,6 +9,7 @@ pub mod auxiliary;
 pub mod baselines;
 pub mod bookmarks;
 pub mod branching;
+pub mod clip;
 pub mod consolidation;
 pub mod continuation;
 pub mod datalog;
@@ -124,6 +125,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
     ("ui/attach", attaching::files),
+    ("ui/clip", clip::pages),
     ("ui/glance", glancing::cards),
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),

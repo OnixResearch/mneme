@@ -164,6 +164,7 @@ pub(super) fn sidebar(
                 .style(mneme_desktop::design::faint_text),
             sidebar_folder_status(state),
             sidebar_new_note(state),
+            sidebar_clip_form(state),
         ]
         .spacing(mneme_desktop::design::SPACE_SM)
         .padding(mneme_desktop::design::SPACE_MD),
@@ -550,6 +551,38 @@ fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
             .style(mneme_desktop::design::faint_text),
     ]
     .spacing(mneme_desktop::design::SPACE_SM)
+    .into()
+}
+
+fn sidebar_clip_form(state: &State) -> iced::Element<'_, Message> {
+    if !state.is_clip_form_open {
+        return iced::widget::space().height(0).into();
+    }
+    iced::widget::column![
+        iced::widget::text("Clip a web page")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text_input("https://example.org/article", &state.clip_url)
+            .id(FOCUS_CLIP_URL)
+            .on_input(Message::ClipUrl)
+            .on_submit(Message::SubmitClip)
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::row![
+            iced::widget::button("Fetch and create note")
+                .padding([5, 8])
+                .style(mneme_desktop::design::primary_button)
+                .on_press(Message::SubmitClip),
+            iced::widget::button("Cancel")
+                .padding([5, 8])
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::CancelClip),
+        ]
+        .spacing(mneme_desktop::design::SPACE_XS),
+        iced::widget::text(&state.clip_message)
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
     .into()
 }
 

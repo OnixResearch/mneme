@@ -50,6 +50,7 @@ export const expectedCapabilities = {
   'add-desktop-reach': 'desktop-reach',
   'add-rendered-editing': 'rendered-editing',
   'add-paste-and-drop': 'paste-and-drop',
+  'add-web-clipper': 'web-clipper',
   'add-hover-preview': 'hover-preview',
   'add-keyboard-access': 'keyboard-access',
   'add-graph-filters': 'graph-filters',

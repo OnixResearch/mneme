@@ -7,6 +7,7 @@
 
 pub mod rewrite;
 pub mod tags;
+pub mod web;
 
 /// Prefix of the logical path an archived note is moved under.
 pub const ARCHIVE_PREFIX: &str = "archive/";

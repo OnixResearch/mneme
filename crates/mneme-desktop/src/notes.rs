@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod clip;
 pub mod folder;
 pub mod graph;
 pub mod pins;
@@ -585,9 +586,37 @@ impl Vault {
         format: mneme_notes::Format,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
-        let slug = mneme_notes::linking::slug(&title);
-        let path = format!("{slug}.{}", format.extension());
         let initial = format.initial_source(&title);
+        self.create_note_source(&title, format, &initial)
+    }
+
+    /// Create a new note whose first committed bytes are `source`.
+    pub fn create_note_from_source(
+        &self,
+        title: &str,
+        format: mneme_notes::Format,
+        source: &str,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let title = validate_title(title)?;
+        let source_length = u64::try_from(source.len()).map_err(|_| {
+            crate::model::UiError::State("source is larger than a note may be".to_owned())
+        })?;
+        if source_length > mneme_store::payload::MAX_WORKING_FILE_BYTES {
+            return Err(crate::model::UiError::State(
+                "source is larger than a note may be".to_owned(),
+            ));
+        }
+        self.create_note_source(&title, format, source)
+    }
+
+    fn create_note_source(
+        &self,
+        title: &str,
+        format: mneme_notes::Format,
+        initial: &str,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let slug = mneme_notes::linking::slug(title);
+        let path = format!("{slug}.{}", format.extension());
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         ensure_available(&path, &mut workspace)?;
         let base = workspace.current_revision()?;
@@ -616,7 +645,7 @@ impl Vault {
             idempotency_key,
             document_id: None,
             path: path.clone(),
-            title: Some(title),
+            title: Some(title.to_owned()),
             policy: import_policy(),
             render_config: import_render_config(),
         };

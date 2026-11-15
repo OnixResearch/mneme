@@ -19,6 +19,7 @@ pub(super) const PICKER_INPUT: &str = "mneme.navigation.picker";
 pub(super) enum Action {
     OpenSwitcher,
     OpenPalette,
+    ClipUrl,
     Query(String),
     /// Move the picker selection down (`true`) or up.
     Move(Direction),
@@ -359,6 +360,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         Command {
             label: "Open note…",
             message: Message::Navigation(Action::OpenSwitcher),
+        },
+        Command {
+            label: "Clip URL…",
+            message: Message::Navigation(Action::ClipUrl),
         },
         Command {
             label: "Filter notes",
@@ -769,6 +774,7 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             super::scan_themes(state);
             open_picker(state, PickerKind::Palette)
         }
+        Action::ClipUrl => open_clip_form(state),
         Action::Query(query) => change(state, |navigator| {
             if let Some(picker) = navigator.picker.as_mut() {
                 picker.query = query;
@@ -824,6 +830,32 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         Action::ToggleInspectorDetails => change(state, |navigator| {
             navigator.is_inspector_expanded = !navigator.is_inspector_expanded;
         }),
+    }
+}
+
+fn open_clip_form(state: &mut State) -> iced::Task<Message> {
+    let Some(directory) = state.settings_dir.as_deref() else {
+        state.message = "web clipping is not configured; create web-clipper.json in Mneme's configuration directory".to_owned();
+        return iced::Task::none();
+    };
+    match mneme_desktop::notes::clip::Settings::read(directory) {
+        Ok(Some(_)) => {
+            state.is_clip_form_open = true;
+            state.clip_url.clear();
+            state.clip_message.clear();
+            iced::widget::operation::focus(super::FOCUS_CLIP_URL)
+        }
+        Ok(None) => {
+            state.message = format!(
+                "web clipping is not configured; create {} with an absolute fetcher executable and fixed arguments",
+                directory.join("web-clipper.json").display()
+            );
+            iced::Task::none()
+        }
+        Err(error) => {
+            state.message = format!("web clipper configuration is invalid: {error}");
+            iced::Task::none()
+        }
     }
 }
 

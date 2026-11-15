@@ -147,6 +147,12 @@
       "description": "Pasting and dropping: files sorted by kind, clipboard images encoded within the bound, images placed after the caret's part, and a note file from elsewhere imported as a note."
     },
     {
+      "id": "ui-clip",
+      "suite": "ui/clip",
+      "path": "ui/clip.json",
+      "description": "Synthetic web-page captures: semantic Markdown, bounded fetcher limits, source and capture metadata, refusal reasons, and absent configuration."
+    },
+    {
       "id": "ui-glance",
       "suite": "ui/glance",
       "path": "ui/glance.json",

@@ -4,6 +4,7 @@
 
 use super::*;
 
+mod clip;
 mod hover;
 mod reach;
 mod typing;
