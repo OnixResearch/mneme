@@ -87,6 +87,12 @@
       "description": "Editor essentials: undo, find and replace, highlighting, link completion, autosave, checklists and tables."
     },
     {
+      "id": "ui-bookmarks",
+      "suite": "ui/bookmarks",
+      "path": "ui/bookmarks.json",
+      "description": "Bookmarks: per-vault settings round trips, rename-following note identity, missing archived or forgotten notes, and order/removal semantics."
+    },
+    {
       "id": "ui-markdown",
       "suite": "ui/markdown",
       "path": "ui/markdown.json",

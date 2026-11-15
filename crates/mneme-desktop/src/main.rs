@@ -449,6 +449,9 @@ struct State {
     settings_message: String,
     search: Option<mneme_desktop::notes::NoteSearch>,
     search_message: String,
+    /// Per-vault note, heading and search targets; in-memory without prefs.
+    bookmarks: Vec<mneme_desktop::notes::pins::Target>,
+    bookmarks_message: String,
     controller: Option<mneme_desktop::model::WorkspaceController>,
     editor: iced::widget::text_editor::Content,
     preview: Vec<mneme_desktop::preview::Block>,
@@ -807,6 +810,13 @@ enum Message {
     ToggleArchived,
     ToggleTheme,
     SearchNotes,
+    AddBookmark(mneme_desktop::notes::pins::Target),
+    OpenBookmark(usize),
+    MoveBookmark {
+        position: usize,
+        direction: mneme_desktop::notes::pins::MoveDirection,
+    },
+    RemoveBookmark(usize),
     NextNote(bool),
     RenameTitle(String),
     RenamePath(String),
@@ -1295,6 +1305,11 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         state.folder_status = summary.clone();
     }
     let settings_problem = adopt_prefs(state, result.prefs);
+    state.bookmarks = state
+        .prefs
+        .as_ref()
+        .and_then(|store| store.section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks"))
+        .unwrap_or_default();
     state.vault = Some(vault);
     let inbox = reads::apply_notes(state, index);
     let first = state.notes.first().map(|note| note.document);
@@ -2302,6 +2317,13 @@ fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message
 /// Graph and table navigation, selection and bounded paging messages.
 fn update_navigation(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
+        Message::AddBookmark(target) => add_bookmark(state, target),
+        Message::OpenBookmark(position) => open_bookmark(state, position),
+        Message::MoveBookmark {
+            position,
+            direction,
+        } => move_bookmark(state, position, direction),
+        Message::RemoveBookmark(position) => remove_bookmark(state, position),
         Message::GraphFilter(filter) => {
             state.graph_filter = filter;
             iced::Task::none()
@@ -2502,7 +2524,7 @@ fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
             navigation::jump_to_heading(state, heading.as_deref().unwrap_or_default())
         }
         Ok(document) => {
-            state.navigation.pending_heading = heading;
+            state.navigation.pending_heading = heading.map(navigation::PendingHeading::Link);
             open_note(state, document)
         }
         Err(message) => {
@@ -2915,6 +2937,133 @@ fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
     };
     reads::apply_search(state, outcome);
     Some(iced::Task::none())
+}
+
+fn add_bookmark(
+    state: &mut State,
+    target: mneme_desktop::notes::pins::Target,
+) -> iced::Task<Message> {
+    if state.bookmarks.contains(&target) {
+        state.message = "That bookmark is already in the sidebar".to_owned();
+        return iced::Task::none();
+    }
+    let label = mneme_desktop::notes::pins::label(&target, state.index.as_deref());
+    let next = mneme_desktop::notes::pins::inserted(&state.bookmarks, target);
+    if replace_bookmarks(state, next) {
+        state.message = format!("Bookmark added: {label}");
+    }
+    iced::Task::none()
+}
+
+fn replace_bookmarks(
+    state: &mut State,
+    bookmarks: Vec<mneme_desktop::notes::pins::Target>,
+) -> bool {
+    if bookmarks == state.bookmarks {
+        return false;
+    }
+    let persisted = match state.prefs.as_mut() {
+        Some(store) => store.put("bookmarks", &bookmarks),
+        None => Ok(()),
+    };
+    match persisted {
+        Ok(()) => {
+            state.bookmarks = bookmarks;
+            state.bookmarks_message = if state.prefs.is_some() {
+                String::new()
+            } else {
+                "Bookmarks last for this session without a settings directory".to_owned()
+            };
+            true
+        }
+        Err(error) => {
+            state.bookmarks_message = format!("Bookmarks were not saved: {error}");
+            false
+        }
+    }
+}
+
+fn open_bookmark(state: &mut State, position: usize) -> iced::Task<Message> {
+    let Some(target) = state.bookmarks.get(position).cloned() else {
+        return iced::Task::none();
+    };
+    match &target {
+        mneme_desktop::notes::pins::Target::Document { .. } => {
+            open_bookmarked_note(state, &target, None)
+        }
+        mneme_desktop::notes::pins::Target::Heading {
+            heading,
+            level,
+            occurrence,
+            ..
+        } => open_bookmarked_note(state, &target, Some((heading, *level, *occurrence))),
+        mneme_desktop::notes::pins::Target::Search { query, mode } => {
+            let scroll = handle_note_filter(state, query.clone());
+            if *mode == mneme_desktop::notes::pins::SearchMode::Content {
+                let search = handle_search_notes(state).unwrap_or_else(iced::Task::none);
+                iced::Task::batch([scroll, search])
+            } else {
+                scroll
+            }
+        }
+    }
+}
+
+fn open_bookmarked_note(
+    state: &mut State,
+    target: &mneme_desktop::notes::pins::Target,
+    heading: Option<(&str, u8, usize)>,
+) -> iced::Task<Message> {
+    let Some(index) = state.index.as_deref() else {
+        state.message = "Bookmark is waiting for the note index".to_owned();
+        return iced::Task::none();
+    };
+    let Some(document) = mneme_desktop::notes::pins::resolve_document(target, Some(index)) else {
+        state.message = "Bookmark note is missing or archived".to_owned();
+        return iced::Task::none();
+    };
+    if let Some((text, level, occurrence)) = heading {
+        if state
+            .controller
+            .as_ref()
+            .is_some_and(|controller| controller.state().document == document)
+        {
+            return navigation::jump_to_bookmarked_heading(state, text, level, occurrence);
+        }
+        state.navigation.pending_heading = Some(navigation::PendingHeading::Bookmark {
+            text: text.to_owned(),
+            level,
+            occurrence,
+        });
+    } else {
+        state.navigation.pending_heading = None;
+    }
+    open_note(state, document)
+}
+
+fn move_bookmark(
+    state: &mut State,
+    position: usize,
+    direction: mneme_desktop::notes::pins::MoveDirection,
+) -> iced::Task<Message> {
+    let Some(bookmarks) = mneme_desktop::notes::pins::moved(&state.bookmarks, position, direction)
+    else {
+        return iced::Task::none();
+    };
+    if replace_bookmarks(state, bookmarks) {
+        state.message = "Bookmarks reordered".to_owned();
+    }
+    iced::Task::none()
+}
+
+fn remove_bookmark(state: &mut State, position: usize) -> iced::Task<Message> {
+    let Some(bookmarks) = mneme_desktop::notes::pins::removed(&state.bookmarks, position) else {
+        return iced::Task::none();
+    };
+    if replace_bookmarks(state, bookmarks) {
+        state.message = "Bookmark removed".to_owned();
+    }
+    iced::Task::none()
 }
 
 fn handle_edit(

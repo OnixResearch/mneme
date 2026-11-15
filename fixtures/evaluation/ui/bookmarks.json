@@ -1,0 +1,30 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/bookmarks",
+  "cases": [
+    {
+      "id": "store-round-trip-uses-config-directory",
+      "expect": "store-round-trip-uses-config-directory",
+      "value": { "expectedCount": 2 }
+    },
+    {
+      "id": "renamed-note-keeps-bookmark-identity",
+      "expect": "renamed-note-keeps-bookmark-identity",
+      "value": { "renamedTitle": "Renamed Alpha" }
+    },
+    {
+      "id": "forgotten-and-archived-notes-show-as-missing",
+      "expect": "forgotten-and-archived-notes-show-as-missing",
+      "value": { "labelPrefix": "Missing note" }
+    },
+    {
+      "id": "bookmark-order-and-removal-are-stable",
+      "expect": "bookmark-order-and-removal-are-stable",
+      "value": {
+        "afterMove": ["beta", "alpha", "gamma"],
+        "afterRemove": ["beta", "gamma"]
+      }
+    }
+  ]
+}

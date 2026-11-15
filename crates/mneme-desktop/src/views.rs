@@ -150,6 +150,7 @@ pub(super) fn sidebar(
             .spacing(mneme_desktop::design::SPACE_XS),
             navigation::tag_chips(state),
             sidebar_search(state),
+            bookmarks_section(state),
             iced::widget::scrollable(match state.navigation.sidebar {
                 navigation::SidebarMode::List => sidebar_note_rows(state),
                 navigation::SidebarMode::Folders => sidebar_folder_rows(state),
@@ -275,6 +276,78 @@ fn sidebar_search(state: &State) -> iced::Element<'_, Message> {
     )
     .max_height(320)
     .into()
+}
+
+pub(super) fn bookmarks_section(state: &State) -> iced::Element<'_, Message> {
+    let mut rows: iced::widget::Column<'_, Message> =
+        iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    for (position, target) in state.bookmarks.iter().enumerate() {
+        let label = mneme_desktop::notes::pins::label(target, state.index.as_deref());
+        rows = rows.push(
+            iced::widget::row![
+                iced::widget::button(
+                    iced::widget::text(label).size(mneme_desktop::design::TEXT_XS)
+                )
+                .width(iced::Length::Fill)
+                .padding([3, 5])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::OpenBookmark(position)),
+                iced::widget::button("↑")
+                    .padding([2, 4])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press_maybe((position > 0).then_some(Message::MoveBookmark {
+                        position,
+                        direction: mneme_desktop::notes::pins::MoveDirection::Up,
+                    })),
+                iced::widget::button("↓")
+                    .padding([2, 4])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press_maybe(
+                        (position.saturating_add(1) < state.bookmarks.len()).then_some(
+                            Message::MoveBookmark {
+                                position,
+                                direction: mneme_desktop::notes::pins::MoveDirection::Down,
+                            },
+                        )
+                    ),
+                iced::widget::button("×")
+                    .padding([2, 4])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press(Message::RemoveBookmark(position)),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    let content: iced::Element<'_, Message> = if state.bookmarks.is_empty() {
+        iced::widget::text("No bookmarks yet")
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text)
+            .into()
+    } else {
+        iced::widget::scrollable(rows)
+            .height(iced::Length::Fixed(136.0))
+            .style(mneme_desktop::design::scrollable_style)
+            .into()
+    };
+    let mut section = iced::widget::column![
+        iced::widget::text("Bookmarks")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(mneme_desktop::typeface::support().bold()),
+        content,
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if !state.bookmarks_message.is_empty() {
+        section = section.push(
+            iced::widget::text(&state.bookmarks_message)
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    iced::widget::container(section)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .style(mneme_desktop::design::card)
+        .into()
 }
 
 /// The rows of the note list that intersect the viewport, between spacers

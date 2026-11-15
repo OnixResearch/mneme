@@ -102,6 +102,18 @@ pub(super) enum Direction {
     Down,
 }
 
+/// A heading jump waiting for a note load to finish.
+#[allow(unknown_lints, usize_in_public_api)] // bookmarked duplicate heading occurrence
+#[derive(Debug, Clone)]
+pub(super) enum PendingHeading {
+    Link(String),
+    Bookmark {
+        text: String,
+        level: u8,
+        occurrence: usize,
+    },
+}
+
 /// How the sidebar lists the notes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SidebarMode {
@@ -137,8 +149,8 @@ pub(super) struct Navigator {
     /// Set while a back or forward step loads its note, so the load does not
     /// record a new visit.
     pub(super) is_stepping: bool,
-    /// The heading a link named, applied when its note has loaded.
-    pub(super) pending_heading: Option<String>,
+    /// The heading a link or bookmark named, applied after its note loads.
+    pub(super) pending_heading: Option<PendingHeading>,
     pub(super) is_delete_armed: bool,
     /// Whether the main pane shows the inbox instead of the note.
     pub(super) is_inbox_open: bool,
@@ -275,7 +287,94 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     if has_note {
         commands.extend(note_commands(state));
     }
+    commands.extend(bookmark_commands(state));
     commands
+}
+
+fn bookmark_commands(state: &State) -> Vec<Command> {
+    let mut commands = Vec::with_capacity(6);
+    if let Some(controller) = state.controller.as_ref() {
+        let document = controller.state().document;
+        let target = mneme_desktop::notes::pins::Target::document(document);
+        commands.push(Command {
+            label: "Bookmark current note",
+            message: Message::AddBookmark(target.clone()),
+        });
+        if let Some(position) = state.bookmarks.iter().position(|item| item == &target) {
+            commands.push(Command {
+                label: "Remove bookmark for current note",
+                message: Message::RemoveBookmark(position),
+            });
+        }
+        if let Some((heading, occurrence)) = heading_at_caret(state) {
+            let target = mneme_desktop::notes::pins::Target::heading(
+                document,
+                &heading.text,
+                heading.level,
+                occurrence,
+            );
+            commands.push(Command {
+                label: "Bookmark heading at caret",
+                message: Message::AddBookmark(target.clone()),
+            });
+            if let Some(position) = state.bookmarks.iter().position(|item| item == &target) {
+                commands.push(Command {
+                    label: "Remove bookmark for heading at caret",
+                    message: Message::RemoveBookmark(position),
+                });
+            }
+        }
+    }
+    if let Some(target) = current_search(state) {
+        commands.push(Command {
+            label: "Bookmark current search",
+            message: Message::AddBookmark(target.clone()),
+        });
+        if let Some(position) = state.bookmarks.iter().position(|item| item == &target) {
+            commands.push(Command {
+                label: "Remove bookmark for current search",
+                message: Message::RemoveBookmark(position),
+            });
+        }
+    }
+    commands
+}
+
+/// Heading whose source section currently holds the editor caret.
+#[allow(unknown_lints, usize_in_public_api)] // outline occurrence distinguishes repeated headings
+pub(super) fn heading_at_caret(
+    state: &State,
+) -> Option<(&mneme_notes::editing::outline::Heading, usize)> {
+    let line = state.editor.cursor().position.line;
+    let position = state
+        .headings
+        .iter()
+        .rposition(|heading| heading.line <= line)?;
+    let heading = state.headings.get(position)?;
+    let occurrence = state.headings[..position]
+        .iter()
+        .filter(|candidate| candidate.level == heading.level && candidate.text == heading.text)
+        .count();
+    Some((heading, occurrence))
+}
+
+fn current_search(state: &State) -> Option<mneme_desktop::notes::pins::Target> {
+    if state.note_filter.trim().is_empty() {
+        return None;
+    }
+    let mode = if state
+        .search
+        .as_ref()
+        .is_some_and(|search| search.query == state.note_filter)
+    {
+        mneme_desktop::notes::pins::SearchMode::Content
+    } else {
+        mneme_desktop::notes::pins::SearchMode::Filter
+    };
+    Some(mneme_desktop::notes::pins::Target::Search {
+        query: state.note_filter.clone(),
+        mode,
+    })
 }
 
 /// Zooming, and keeping a folder vault's workspace out of sync tools.
@@ -852,9 +951,19 @@ pub(super) fn after_note_opened(state: &mut State, document: mneme_core::RecordI
     if state.navigation.link_graph == Some(GraphScope::Around) {
         refresh_link_graph(state);
     }
-    if let Some(heading) = state.navigation.pending_heading.take() {
-        // The load already chose its own focus; only the caret moves.
-        let _ = jump_to_heading(state, &heading);
+    match state.navigation.pending_heading.take() {
+        Some(PendingHeading::Link(heading)) => {
+            // The load already chose its own focus; only the caret moves.
+            let _ = jump_to_heading(state, &heading);
+        }
+        Some(PendingHeading::Bookmark {
+            text,
+            level,
+            occurrence,
+        }) => {
+            let _ = jump_to_bookmarked_heading(state, &text, level, occurrence);
+        }
+        None => {}
     }
 }
 
@@ -865,6 +974,28 @@ pub(super) fn jump_to_heading(state: &mut State, heading: &str) -> iced::Task<Me
         Some(found) => jump_to_line(state, found.line),
         None => {
             state.append_message(&format!("no heading \"{heading}\" in this note"));
+            iced::Task::none()
+        }
+    }
+}
+
+#[allow(unknown_lints, usize_in_public_api)] // outline occurrence distinguishes repeated headings
+pub(super) fn jump_to_bookmarked_heading(
+    state: &mut State,
+    text: &str,
+    level: u8,
+    occurrence: usize,
+) -> iced::Task<Message> {
+    let line = state
+        .headings
+        .iter()
+        .filter(|heading| heading.level == level && heading.text == text)
+        .nth(occurrence)
+        .map(|heading| heading.line);
+    match line {
+        Some(line) => jump_to_line(state, line),
+        None => {
+            state.append_message(&format!("no heading \"{text}\" in this note"));
             iced::Task::none()
         }
     }
