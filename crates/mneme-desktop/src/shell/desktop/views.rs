@@ -82,7 +82,7 @@ pub(super) fn header_bar(
 }
 
 fn bold_font() -> iced::Font {
-    mneme_desktop::typeface::support().bold()
+    mneme_desktop::design::typeface::support().bold()
 }
 
 /// Identify the revision and erasure generation a panel was built from.
@@ -109,11 +109,11 @@ fn metadata_label(metadata: &mneme_desktop::model::ViewMetadata, state: &State) 
 }
 
 fn italic_font() -> iced::Font {
-    mneme_desktop::typeface::support().italic()
+    mneme_desktop::design::typeface::support().italic()
 }
 
 fn monospace_font() -> iced::Font {
-    mneme_desktop::typeface::support().monospace()
+    mneme_desktop::design::typeface::support().monospace()
 }
 
 pub(super) fn sidebar(
@@ -348,7 +348,7 @@ pub(super) fn bookmarks_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![
         iced::widget::text("Bookmarks")
             .size(mneme_desktop::design::TEXT_MD)
-            .font(mneme_desktop::typeface::support().bold()),
+            .font(mneme_desktop::design::typeface::support().bold()),
         content,
     ]
     .spacing(mneme_desktop::design::SPACE_XS);

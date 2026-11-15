@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![allow(unknown_lints, explicit_defaults)] // documented boundary allowance
 
+pub mod typeface;
+
 /// Spacing scale in pixels.
 pub const SPACE_XS: f32 = 4.0;
 pub const SPACE_SM: f32 = 8.0;

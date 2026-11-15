@@ -104,7 +104,6 @@ ADB="${ADB:-$ANDROID_HOME/platform-tools/adb}"
 "$ADB" -s "$DEVICE" shell wm dismiss-keyguard
 "$ADB" -s "$DEVICE" install -r -t "$APK"
 "$ADB" -s "$DEVICE" shell am force-stop "$PACKAGE"
-"$ADB" -s "$DEVICE" logcat -c
 "$ADB" -s "$DEVICE" shell am start -W -n "$ACTIVITY"
 
 if [[ "$VERIFY" -eq 1 ]]; then
@@ -114,7 +113,9 @@ if [[ "$VERIFY" -eq 1 ]]; then
     *"$PACKAGE"*) ;;
     *) die "app is not focused after launch: $FOCUS" ;;
   esac
-  LOGCAT="$("$ADB" -s "$DEVICE" logcat -d -v brief)"
+  PID="$("$ADB" -s "$DEVICE" shell pidof "$PACKAGE" | tr -d '\r' || true)"
+  [[ -n "$PID" ]] || die "app process is not running after launch: $PACKAGE"
+  LOGCAT="$("$ADB" -s "$DEVICE" logcat -d -v brief --pid="$PID")"
   if printf '%s\n' "$LOGCAT" | grep -E 'FATAL EXCEPTION|panicked at|AndroidRuntime.*FATAL'; then
     die 'fatal runtime output found in logcat'
   fi

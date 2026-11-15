@@ -1,17 +1,20 @@
 use std::sync::Arc;
 
 use android_activity::AndroidApp;
-use iced_winit::core::{Color, Font, Pixels, Rectangle, mouse, renderer, time::Instant, window};
+use iced_winit::core::{
+    Color, Event, Font, Pixels, Rectangle, mouse, renderer, time::Instant, touch, window,
+};
 use iced_winit::graphics::Viewport;
 use iced_winit::runtime::user_interface::{self, UserInterface};
 use iced_winit::{Clipboard, conversion};
 use winit::application::ApplicationHandler;
-use winit::event::{StartCause, WindowEvent};
+use winit::event::{ElementState, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::window::{Window, WindowId};
 
-use crate::state::{self, AppState};
+use crate::state::{AppState, Effect, Message};
 
 const SHADER: &str = r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
@@ -110,8 +113,13 @@ impl AppData {
             self.window.scale_factor() as f32,
         );
         configure_surface(&self.surface, &self.device, self.format, width, height);
-        (self.texture, self.bind_group) =
-            create_texture(&self.device, &self.bind_group_layout, &self.sampler, width, height);
+        (self.texture, self.bind_group) = create_texture(
+            &self.device,
+            &self.bind_group_layout,
+            &self.sampler,
+            width,
+            height,
+        );
         self.pixmap = tiny_skia::Pixmap::new(width, height)
             .ok_or_else(|| "resize Android render pixmap".to_owned())?;
         self.mask = tiny_skia::Mask::new(width, height)
@@ -125,15 +133,82 @@ struct Runner {
     data: Option<AppData>,
     state: AppState,
     cursor: mouse::Cursor,
+    modifiers: ModifiersState,
+    android_app: AndroidApp,
 }
 
 impl Runner {
-    fn new(state: AppState) -> Runner {
+    fn new(state: AppState, android_app: AndroidApp) -> Runner {
         Runner {
             data: None,
             state,
             cursor: mouse::Cursor::Unavailable,
+            modifiers: ModifiersState::default(),
+            android_app,
         }
+    }
+
+    fn input_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        if is_system_back(&event) {
+            if self.state.is_root_route() {
+                event_loop.exit();
+            } else {
+                let effect = self.state.update(Message::Back);
+                apply_effect(&mut self.state, &self.android_app, effect);
+                if let Some(data) = &self.data {
+                    data.window.request_redraw();
+                }
+            }
+            return;
+        }
+        let Runner {
+            data,
+            state,
+            cursor,
+            modifiers,
+            android_app,
+        } = self;
+        let Some(data) = data.as_mut() else {
+            return;
+        };
+        let mut events = Vec::new();
+        if let WindowEvent::ModifiersChanged(changed) = &event {
+            *modifiers = changed.state();
+        }
+        if let WindowEvent::Touch(touch_event) = &event {
+            add_touch_cursor_event(touch_event, data, cursor, &mut events);
+        }
+        let scale_factor = data.window.scale_factor() as f32;
+        if let Some(event) = conversion::window_event(event, scale_factor, *modifiers) {
+            events.push(as_mouse_event(event));
+        }
+        if events.is_empty() {
+            return;
+        }
+        let mut interface = UserInterface::build(
+            state.view(),
+            data.viewport.logical_size(),
+            std::mem::take(&mut data.cache),
+            &mut data.renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = interface.update(
+            &events,
+            *cursor,
+            &mut data.renderer,
+            &mut data.clipboard,
+            &mut messages,
+        );
+        data.cache = interface.into_cache();
+        for message in messages {
+            let effect = state.update(message);
+            if effect == Effect::OpenAllFilesSettings {
+                if let Err(error) = crate::platform::open_all_files_access(android_app) {
+                    state.update(Message::StorageSettingsFailed(error));
+                }
+            }
+        }
+        data.window.request_redraw();
     }
 
     fn draw(&mut self) -> Result<(), String> {
@@ -164,7 +239,12 @@ impl Runner {
 
 impl ApplicationHandler for Runner {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let effect = self.state.update(Message::RetryAccess);
+        apply_effect(&mut self.state, &self.android_app, effect);
         if self.data.is_some() {
+            if let Some(data) = &self.data {
+                data.window.request_redraw();
+            }
             return;
         }
         match AppData::create(event_loop) {
@@ -190,7 +270,7 @@ impl ApplicationHandler for Runner {
             WindowEvent::Resized(size) => self.resize(event_loop, size.width, size.height),
             WindowEvent::RedrawRequested => self.redraw(event_loop),
             WindowEvent::CloseRequested => event_loop.exit(),
-            _ => {}
+            event => self.input_event(event_loop, event),
         }
     }
 
@@ -219,17 +299,79 @@ impl Runner {
 pub(crate) fn run(android_app: AndroidApp) -> Result<(), String> {
     let state = AppState::open(&android_app);
     let event_loop = EventLoop::with_user_event()
-        .with_android_app(android_app)
+        .with_android_app(android_app.clone())
         .build()
         .map_err(|error| format!("create Android event loop: {error}"))?;
     event_loop
-        .run_app(&mut Runner::new(state))
+        .run_app(&mut Runner::new(state, android_app))
         .map_err(|error| format!("run Android event loop: {error}"))
+}
+
+fn apply_effect(state: &mut AppState, android_app: &AndroidApp, effect: Effect) {
+    if effect == Effect::OpenAllFilesSettings {
+        if let Err(error) = crate::platform::open_all_files_access(android_app) {
+            state.update(Message::StorageSettingsFailed(error));
+        }
+    }
+}
+
+fn add_touch_cursor_event(
+    touch_event: &winit::event::Touch,
+    data: &AppData,
+    cursor: &mut mouse::Cursor,
+    events: &mut Vec<Event>,
+) {
+    if matches!(
+        touch_event.phase,
+        winit::event::TouchPhase::Started | winit::event::TouchPhase::Moved
+    ) {
+        let position =
+            conversion::cursor_position(touch_event.location, data.viewport.scale_factor());
+        *cursor = mouse::Cursor::Available(position);
+        if touch_event.phase == winit::event::TouchPhase::Started {
+            events.push(Event::Mouse(mouse::Event::CursorMoved { position }));
+        }
+    }
+}
+
+fn as_mouse_event(event: Event) -> Event {
+    match event {
+        Event::Touch(touch::Event::FingerPressed { .. }) => {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        }
+        Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        }
+        Event::Touch(touch::Event::FingerMoved { position, .. }) => {
+            Event::Mouse(mouse::Event::CursorMoved { position })
+        }
+        event => event,
+    }
+}
+
+fn is_system_back(event: &WindowEvent) -> bool {
+    matches!(
+        event,
+        WindowEvent::KeyboardInput { event, .. }
+            if event.state == ElementState::Pressed
+                && matches!(
+                    event.logical_key,
+                    Key::Named(NamedKey::BrowserBack | NamedKey::Escape)
+                )
+    )
 }
 
 fn create_surface(
     window: &Arc<Window>,
-) -> Result<(wgpu::Surface<'static>, wgpu::Device, wgpu::Queue, wgpu::TextureFormat), String> {
+) -> Result<
+    (
+        wgpu::Surface<'static>,
+        wgpu::Device,
+        wgpu::Queue,
+        wgpu::TextureFormat,
+    ),
+    String,
+> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
         ..Default::default()
@@ -426,7 +568,7 @@ fn create_bind_group(
 
 fn draw_iced(state: &AppState, data: &mut AppData, cursor: mouse::Cursor) {
     let mut interface = UserInterface::build(
-        state::view(state),
+        state.view(),
         data.viewport.logical_size(),
         std::mem::take(&mut data.cache),
         &mut data.renderer,
@@ -434,9 +576,9 @@ fn draw_iced(state: &AppState, data: &mut AppData, cursor: mouse::Cursor) {
     let theme = design_theme();
     let mut messages = Vec::new();
     let (update_state, _) = interface.update(
-        &[iced_winit::core::Event::Window(window::Event::RedrawRequested(
-            Instant::now(),
-        ))],
+        &[iced_winit::core::Event::Window(
+            window::Event::RedrawRequested(Instant::now()),
+        )],
         cursor,
         &mut data.renderer,
         &mut data.clipboard,
@@ -529,8 +671,7 @@ fn upload_pixmap(
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(
-                u32::try_from(padded)
-                    .map_err(|_| "Android padded row is too large".to_owned())?,
+                u32::try_from(padded).map_err(|_| "Android padded row is too large".to_owned())?,
             ),
             rows_per_image: Some(height),
         },
@@ -571,4 +712,3 @@ fn blit(data: &AppData, frame_view: &wgpu::TextureView) {
     }
     data.queue.submit([encoder.finish()]);
 }
-

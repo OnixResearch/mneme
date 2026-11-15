@@ -15,10 +15,10 @@ crate-type = ["cdylib"]
 [dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.14"
+jni = "0.22"
 iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "fira-sans", "tiny-skia", "thread-pool", "wayland", "x11"] }
 iced_winit = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false }
 log = "0.4"
-mneme-core = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "b690eda9bdececd17b32741a6496320f78be8deb" }
 mneme-desktop = { path = "../mneme-desktop" }
 pollster = "0.4"
 tiny-skia = "0.11"

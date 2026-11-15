@@ -2057,7 +2057,7 @@ pub(super) fn source_format(
     theme: &iced::Theme,
 ) -> iced::advanced::text::highlighter::Format<iced::Font> {
     let palette = theme.palette();
-    let typeface = mneme_desktop::typeface::support();
+    let typeface = mneme_desktop::design::typeface::support();
     let (color, font) = match category {
         mneme_notes::editing::highlight::Category::Title
         | mneme_notes::editing::highlight::Category::Heading => {

@@ -101,7 +101,7 @@ Iced embeds one regular Fira Sans face. Its text renderer shapes plain Latin
 text with a single face and no fallback. Observed on a host without system
 fonts: bold and monospaced text is not drawn, and italic text stops the
 process in the shaper (`no default font found`), because no registered face
-has the requested slant. `mneme_desktop::typeface` therefore reads the
+has the requested slant. `mneme_desktop::design::typeface` therefore reads the
 registered faces once and requests a bold, italic or monospaced face only when
 one exists; otherwise the text is drawn with the body face, which is the
 embedded face when the generic sans-serif family resolves to nothing. Text
