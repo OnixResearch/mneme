@@ -58,4 +58,5 @@ export const expectedCapabilities = {
   'add-theme-files': 'theme-files',
   'add-note-templates': 'note-templates',
   'add-daily-notes': 'daily-notes',
+  'add-export-publish': 'export-publish',
 };

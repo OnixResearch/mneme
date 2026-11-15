@@ -15,6 +15,7 @@ const FOCUS_EDITOR: &str = "mneme.focus.editor";
 const RENDERED_SCROLL: &str = "mneme.rendered";
 const FOCUS_NOTE_FILTER: &str = "mneme.focus.note-filter";
 const FOCUS_NEW_NOTE: &str = "mneme.focus.new-note";
+const EXPORT_DESTINATION: &str = "mneme.export.destination";
 /// The scrollable that holds the sidebar's note rows.
 const SIDEBAR_LIST: &str = "mneme.sidebar.notes";
 const FOCUS_PROPERTY_NAME: &str = "mneme.focus.property-name";
@@ -401,6 +402,21 @@ struct Attachments {
     queue: Vec<commands::ImageSource>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportKind {
+    NoteHtml,
+    NotePdf,
+    Site,
+}
+
+struct ExportForm {
+    kind: ExportKind,
+    destination: String,
+    selection: String,
+    message: String,
+    is_running: bool,
+}
+
 #[derive(Default)]
 struct State {
     dark: bool,
@@ -482,6 +498,7 @@ struct State {
     preview_parses: usize,
     preview_limited: bool,
     attachments: Attachments,
+    export_form: Option<ExportForm>,
     links: Option<mneme_desktop::notes::NoteLinks>,
     links_message: String,
     backlink_limit: usize,
@@ -827,6 +844,12 @@ enum Message {
     ImagePath(String),
     ImageCaption(String),
     AttachImage,
+    OpenExport(ExportKind),
+    ExportDestination(String),
+    ExportSelection(String),
+    RunExport,
+    CancelExport,
+    ExportFinished(Result<String, String>),
     CreateNote,
     OpenNote(mneme_core::RecordId),
     OpenLink(String),
@@ -2468,35 +2491,99 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) -> iced::T
 }
 
 fn update(state: &mut State, message: Message) -> iced::Task<Message> {
-    match message {
-        Message::Booted { result } => match result.take() {
+    if let Message::ExportFinished(result) = message {
+        commands::finish_export(state, result);
+        return iced::Task::none();
+    }
+    if let Some(task) = update_export_form(state, &message) {
+        return task;
+    }
+    if let Some(task) = update_background(state, &message) {
+        return task;
+    }
+    update_other(state, message)
+}
+
+fn update_export_form(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
+    if let Message::OpenExport(kind) = message {
+        return Some(commands::open_export(state, *kind));
+    }
+    if let Message::ExportDestination(destination) = message {
+        if let Some(form) = state.export_form.as_mut() {
+            form.destination.clone_from(destination);
+        }
+        return Some(iced::Task::none());
+    }
+    if let Message::ExportSelection(selection) = message {
+        if let Some(form) = state.export_form.as_mut() {
+            form.selection.clone_from(selection);
+        }
+        return Some(iced::Task::none());
+    }
+    if let Message::RunExport = message {
+        return Some(commands::start_export(state));
+    }
+    if let Message::CancelExport = message {
+        state.export_form = None;
+        return Some(iced::Task::none());
+    }
+    None
+}
+
+fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<Message>> {
+    if let Message::Booted { result } = message {
+        return Some(match result.take() {
             Some(result) => apply_boot(state, result),
-            // A clone of this message was already processed.
             None => iced::Task::none(),
-        },
-        Message::NoteLoaded {
-            result,
-            announcement,
-        } => match result.take() {
-            Some(result) => apply_note_load(state, result, &announcement),
-            // A clone of this message was already processed.
+        });
+    }
+    if let Message::NoteLoaded {
+        result,
+        announcement,
+    } = message
+    {
+        return Some(match result.take() {
+            Some(result) => apply_note_load(state, result, announcement),
             None => iced::Task::none(),
-        },
-        Message::PanelsLoaded { result } => match result.take() {
+        });
+    }
+    if let Message::PanelsLoaded { result } = message {
+        return Some(match result.take() {
             Some(result) => {
                 apply_panel_load(state, result);
                 iced::Task::none()
             }
             None => iced::Task::none(),
-        },
-        Message::ReadFinished { result } => match result.take() {
+        });
+    }
+    if let Message::ReadFinished { result } = message {
+        return Some(match result.take() {
             Some(result) => reads::apply_read(state, result),
             None => iced::Task::none(),
-        },
-        Message::CommandFinished { result } => match result.take() {
+        });
+    }
+    if let Message::CommandFinished { result } = message {
+        return Some(match result.take() {
             Some(result) => commands::apply_command(state, result),
             None => iced::Task::none(),
-        },
+        });
+    }
+    None
+}
+
+fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
+    match message {
+        Message::Booted { .. }
+        | Message::NoteLoaded { .. }
+        | Message::PanelsLoaded { .. }
+        | Message::ReadFinished { .. }
+        | Message::CommandFinished { .. }
+        | Message::ExportFinished(_)
+        | Message::OpenExport(_)
+        | Message::ExportDestination(_)
+        | Message::ExportSelection(_)
+        | Message::RunExport
+        | Message::CancelExport => iced::Task::none(),
         Message::Keyboard(event) => handle_keyboard(state, event).unwrap_or_else(iced::Task::none),
         Message::Focus(target) => {
             handle_focus_target(state, target).unwrap_or_else(iced::Task::none)
@@ -2956,6 +3043,9 @@ fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Mess
 
 /// Escape cancels a running recall, closes an inspector, or does nothing.
 fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
+    if state.export_form.take().is_some() {
+        return Some(iced::Task::none());
+    }
     if state.navigation.picker.take().is_some() {
         return Some(iced::Task::none());
     }
@@ -3958,10 +4048,13 @@ fn view(state: &State) -> iced::Element<'_, Message> {
         )
     });
     let is_picker_open = state.navigation.picker.is_some();
-    let content: iced::Element<'_, Message> = match navigation::picker_view(state) {
-        Some(picker) => iced::widget::stack![shell, picker].into(),
-        None => shell.into(),
-    };
+    let content: iced::Element<'_, Message> =
+        match (navigation::picker_view(state), views::export_dialog(state)) {
+            (Some(picker), Some(export)) => iced::widget::stack![shell, picker, export].into(),
+            (Some(picker), None) => iced::widget::stack![shell, picker].into(),
+            (None, Some(export)) => iced::widget::stack![shell, export].into(),
+            (None, None) => shell.into(),
+        };
     mneme_desktop::keys::KeyLayer::new(content, move |event| {
         if is_picker_open && let Some(message) = navigation::picker_key(event) {
             return Some(mneme_desktop::keys::Claim::Take(message));

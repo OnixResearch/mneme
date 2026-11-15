@@ -386,6 +386,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     let has_note = state.controller.is_some();
     let mut commands = Vec::with_capacity(32);
     commands.extend(primary_commands(state));
+    commands.push(Command {
+        label: "Export folder as a site…",
+        message: Message::OpenExport(ExportKind::Site),
+    });
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
@@ -590,7 +594,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 10] {
+fn note_commands(state: &State) -> [Command; 12] {
     [
         Command {
             label: "Save note",
@@ -637,6 +641,14 @@ fn note_commands(state: &State) -> [Command; 10] {
         Command {
             label: "Insert template…",
             message: Message::Navigation(Action::InsertTemplate),
+        },
+        Command {
+            label: "Export note as HTML…",
+            message: Message::OpenExport(ExportKind::NoteHtml),
+        },
+        Command {
+            label: "Export note as PDF…",
+            message: Message::OpenExport(ExportKind::NotePdf),
         },
         Command {
             label: "Find draft versions…",

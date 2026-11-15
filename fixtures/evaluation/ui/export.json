@@ -1,0 +1,112 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/export",
+  "cases": [
+    {
+      "id": "offline-folder-pages-link-relatively",
+      "expect": "offline-folder-pages-link-relatively",
+      "value": {
+        "folder": "public",
+        "tag": "publish",
+        "outsideLabel": "outside",
+        "notes": [
+          {
+            "path": "public/Alpha.md",
+            "source": "---\ntags: [publish]\n---\n# Alpha\n\nRead [[Beta|next]] and [[Secret|outside]].\n"
+          },
+          {
+            "path": "public/Beta.md",
+            "source": "---\ntags: [publish]\n---\n# Beta\n\nBack [[Alpha]].\n"
+          },
+          {
+            "path": "private/Secret.md",
+            "source": "# Secret\n\nSecret note body.\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tag-site-contains-only-tagged-notes",
+      "expect": "tag-site-contains-only-tagged-notes",
+      "value": {
+        "folder": "public",
+        "tag": "publish",
+        "outsideLabel": "outside",
+        "notes": [
+          {
+            "path": "public/Alpha.md",
+            "source": "---\ntags: [publish]\n---\n# Alpha\n\nRead [[Beta|next]] and [[Secret|outside]].\n"
+          },
+          {
+            "path": "public/Beta.md",
+            "source": "---\ntags: [publish]\n---\n# Beta\n\nBack [[Alpha]].\n"
+          },
+          {
+            "path": "private/Secret.md",
+            "source": "# Secret\n\nSecret note body.\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "outside-wiki-links-are-plain-text",
+      "expect": "outside-wiki-links-are-plain-text",
+      "value": {
+        "folder": "public",
+        "tag": "publish",
+        "outsideLabel": "outside",
+        "notes": [
+          {
+            "path": "public/Alpha.md",
+            "source": "---\ntags: [publish]\n---\n# Alpha\n\nRead [[Beta|next]] and [[Secret|outside]].\n"
+          },
+          {
+            "path": "public/Beta.md",
+            "source": "---\ntags: [publish]\n---\n# Beta\n\nBack [[Alpha]].\n"
+          },
+          {
+            "path": "private/Secret.md",
+            "source": "# Secret\n\nSecret note body.\n"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pinned-images-are-copied",
+      "expect": "pinned-images-are-copied",
+      "value": {
+        "path": "media/Chart.adoc",
+        "caption": "Four pixels"
+      }
+    },
+    {
+      "id": "pdf-is-valid-and-reports-limits",
+      "expect": "pdf-is-valid-and-reports-limits",
+      "value": {
+        "path": "docs/Manual.md",
+        "hasText": "exported words",
+        "unsupportedCharacter": "🚀"
+      }
+    },
+    {
+      "id": "forgotten-notes-are-absent",
+      "expect": "forgotten-notes-are-absent",
+      "value": {
+        "forgottenPath": "docs/Forget.md",
+        "forgottenText": "Secret marker phrase.",
+        "keptText": "Kept in the site.",
+        "notes": [
+          {
+            "path": "docs/Keep.md",
+            "source": "# Keep\n\nKept in the site.\n"
+          },
+          {
+            "path": "docs/Forget.md",
+            "source": "# Forgotten\n\nSecret marker phrase.\n"
+          }
+        ]
+      }
+    }
+  ]
+}
