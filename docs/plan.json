@@ -559,6 +559,180 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-paste-and-drop"
+    },
+    {
+      "id": "add-hover-preview",
+      "capability": "hover-preview",
+      "phase": 14,
+      "dependencies": [
+        "add-rendered-editing",
+        "add-structured-views"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-hover-preview"
+    },
+    {
+      "id": "add-keyboard-access",
+      "capability": "keyboard-access",
+      "phase": 14,
+      "dependencies": [
+        "add-desktop-reach"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-keyboard-access"
+    },
+    {
+      "id": "add-graph-filters",
+      "capability": "graph-filters",
+      "phase": 14,
+      "dependencies": [
+        "add-structured-views"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-graph-filters"
+    },
+    {
+      "id": "add-theme-files",
+      "capability": "theme-files",
+      "phase": 14,
+      "dependencies": [
+        "add-desktop-visual-system"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-theme-files"
+    },
+    {
+      "id": "add-bookmarks",
+      "capability": "bookmarks",
+      "phase": 14,
+      "dependencies": [
+        "add-note-navigation",
+        "add-note-management"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-bookmarks"
+    },
+    {
+      "id": "add-aliases-and-mentions",
+      "capability": "aliases-and-mentions",
+      "phase": 14,
+      "dependencies": [
+        "add-markdown-notes",
+        "add-vault-index",
+        "add-note-navigation"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-aliases-and-mentions"
+    },
+    {
+      "id": "add-note-templates",
+      "capability": "note-templates",
+      "phase": 14,
+      "dependencies": [
+        "add-note-navigation",
+        "add-rendered-editing"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-note-templates"
+    },
+    {
+      "id": "add-daily-notes",
+      "capability": "daily-notes",
+      "phase": 14,
+      "dependencies": [
+        "add-note-templates"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-daily-notes"
+    },
+    {
+      "id": "add-vault-tasks",
+      "capability": "vault-tasks",
+      "phase": 14,
+      "dependencies": [
+        "add-structured-views",
+        "add-rendered-editing"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-vault-tasks"
+    },
+    {
+      "id": "add-export-publish",
+      "capability": "export-publish",
+      "phase": 14,
+      "dependencies": [
+        "add-image-attachments",
+        "add-folder-vaults",
+        "add-markdown-notes"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-export-publish"
+    },
+    {
+      "id": "add-web-clipper",
+      "capability": "web-clipper",
+      "phase": 14,
+      "dependencies": [],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-web-clipper"
+    },
+    {
+      "id": "add-note-assistant",
+      "capability": "note-assistant",
+      "phase": 14,
+      "dependencies": [
+        "connect-bounded-model-extractor"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-note-assistant"
+    },
+    {
+      "id": "add-version-history",
+      "capability": "version-history",
+      "phase": 14,
+      "dependencies": [
+        "fix-draft-custody",
+        "add-editor-essentials",
+        "add-rendered-editing"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-version-history"
+    },
+    {
+      "id": "add-graph-import",
+      "capability": "graph-import",
+      "phase": 14,
+      "dependencies": [
+        "add-notes-vault",
+        "add-markdown-notes",
+        "add-structured-views"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-graph-import"
+    },
+    {
+      "id": "add-canvas",
+      "capability": "canvas",
+      "phase": 14,
+      "dependencies": [
+        "add-folder-vaults",
+        "add-note-navigation"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-canvas"
+    },
+    {
+      "id": "add-search-operators",
+      "capability": "search-operators",
+      "phase": 14,
+      "dependencies": [
+        "add-vault-index",
+        "add-note-management",
+        "add-folder-vaults",
+        "fix-draft-custody"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-search-operators"
     }
   ]
 }

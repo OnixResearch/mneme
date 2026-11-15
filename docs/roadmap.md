@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty-eight changes (thirty-seven product
+The admitted plan is complete: all sixty-four changes (fifty-three product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -67,6 +67,22 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-desktop-reach](../openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | `desktop-reach` | `add-desktop-visual-system`, `add-desktop-launcher` | 13 |
 | [add-rendered-editing](../openspec/changes/archive/2026-11-14-add-rendered-editing/proposal.md) | `rendered-editing` | `add-editor-essentials`, `add-markdown-notes` | 14 |
 | [add-paste-and-drop](../openspec/changes/archive/2026-11-14-add-paste-and-drop/proposal.md) | `paste-and-drop` | `add-image-attachments`, `add-rendered-editing` | 14 |
+| [add-hover-preview](../openspec/changes/archive/2026-11-15-add-hover-preview/proposal.md) | `hover-preview` | `add-rendered-editing`, `add-structured-views` | 14 |
+| [add-keyboard-access](../openspec/changes/archive/2026-11-15-add-keyboard-access/proposal.md) | `keyboard-access` | `add-desktop-reach` | 14 |
+| [add-graph-filters](../openspec/changes/archive/2026-11-15-add-graph-filters/proposal.md) | `graph-filters` | `add-structured-views` | 14 |
+| [add-theme-files](../openspec/changes/archive/2026-11-15-add-theme-files/proposal.md) | `theme-files` | `add-desktop-visual-system` | 14 |
+| [add-bookmarks](../openspec/changes/archive/2026-11-15-add-bookmarks/proposal.md) | `bookmarks` | `add-note-navigation`, `add-note-management` | 14 |
+| [add-aliases-and-mentions](../openspec/changes/archive/2026-11-15-add-aliases-and-mentions/proposal.md) | `aliases-and-mentions` | `add-markdown-notes`, `add-vault-index`, `add-note-navigation` | 14 |
+| [add-note-templates](../openspec/changes/archive/2026-11-15-add-note-templates/proposal.md) | `note-templates` | `add-note-navigation`, `add-rendered-editing` | 14 |
+| [add-daily-notes](../openspec/changes/archive/2026-11-15-add-daily-notes/proposal.md) | `daily-notes` | `add-note-templates` | 14 |
+| [add-vault-tasks](../openspec/changes/archive/2026-11-15-add-vault-tasks/proposal.md) | `vault-tasks` | `add-structured-views`, `add-rendered-editing` | 14 |
+| [add-export-publish](../openspec/changes/archive/2026-11-15-add-export-publish/proposal.md) | `export-publish` | `add-image-attachments`, `add-folder-vaults`, `add-markdown-notes` | 14 |
+| [add-web-clipper](../openspec/changes/archive/2026-11-15-add-web-clipper/proposal.md) | `web-clipper` |  | 14 |
+| [add-note-assistant](../openspec/changes/archive/2026-11-15-add-note-assistant/proposal.md) | `note-assistant` | `connect-bounded-model-extractor` | 14 |
+| [add-version-history](../openspec/changes/archive/2026-11-15-add-version-history/proposal.md) | `version-history` | `fix-draft-custody`, `add-editor-essentials`, `add-rendered-editing` | 14 |
+| [add-graph-import](../openspec/changes/archive/2026-11-15-add-graph-import/proposal.md) | `graph-import` | `add-notes-vault`, `add-markdown-notes`, `add-structured-views` | 14 |
+| [add-canvas](../openspec/changes/archive/2026-11-15-add-canvas/proposal.md) | `canvas` | `add-folder-vaults`, `add-note-navigation` | 14 |
+| [add-search-operators](../openspec/changes/archive/2026-11-15-add-search-operators/proposal.md) | `search-operators` | `add-vault-index`, `add-note-management`, `add-folder-vaults`, `fix-draft-custody` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -255,6 +271,70 @@ Ctrl+E switches to the whole source.
 `add-paste-and-drop` (#23) attaches images pasted from the clipboard or
 dropped on the window after the part holding the caret, as one undoable edit,
 and opens or imports dropped note files.
+
+`add-hover-preview` (#28): Resting on a wiki link, a Links-tab entry or a graph note opens a card after a short delay.
+The card shows the committed start of the note, or only the linked heading section, with a bounded size.
+Missing, ambiguous and unavailable heading targets say why; moving between links restarts the delay without a storage read.
+
+`add-keyboard-access` (#43): The command palette can move each board card, compare and settle conflicted notes, remove note properties, and open notes drawn in the graph.
+Zoom, theme and sidebar mode are remembered in the user's configuration directory and restored when the window starts again.
+A damaged settings file leaves the defaults in place, remains unchanged and is reported to the reader.
+
+`add-graph-filters` (#34): Both graph scopes can filter by title or path words, `tag:name` and `path:text`, and can include or hide orphaned and archived notes.
+Grouping colors notes by their first tag or folder, with a legend, without changing their layout.
+The local graph reaches one, two or three links; its filter, switches, grouping and depth are kept per vault.
+
+`add-theme-files` (#40): Theme files in the configuration directory can set the six palette roles for dark mode, light mode or both.
+Mneme checks each supplied mode against its palette contrast rules, refuses invalid colors or unreadable combinations with the reason, and leaves the current theme unchanged.
+The palette lists available theme files and Mneme's own theme, and each vault remembers its choice.
+
+`add-bookmarks` (#29) keeps chosen notes, headings and sidebar searches in the Bookmarks section.
+The palette bookmarks the open note, the heading containing the caret, or the current sidebar query and mode.
+Readers can open, reorder and remove rows; saved searches run again against the current index.
+Per-vault settings preserve bookmarks across restarts, and stable document IDs follow renamed notes while missing notes remain removable.
+
+`add-aliases-and-mentions` (#27) resolves Markdown and AsciiDoc aliases in wiki links, switcher search and link completion while keeping duplicate names ambiguous.
+The Links tab scans other committed notes for bounded whole-word mentions outside links and code, with source, line and excerpt.
+A guarded Link action commits one selected occurrence and refuses draft or stale sources; renaming preserves links written through retained aliases.
+
+`add-note-templates` (#26): Notes below `templates/` remain openable from the switcher and folder tree but stay out of ordinary note projections.
+The palette creates notes from templates with filled title/date/time variables and preserved front matter, or inserts the filled body as one undoable edit.
+
+`add-daily-notes` (#25): Open today's note with the local date, create it from `templates/Daily.md` when available, and use previous/next commands to move among existing dates without creating gaps.
+Set a safe journal folder and date-path format per vault; date-only wiki links resolve to matching daily notes.
+The shell reads the host TZif zone and reports a UTC fallback once when no zone can be decoded; `Ctrl+Alt+D` opens today's note.
+
+`add-vault-tasks` (#32): A `layout: tasks` view lists checklist items from selected notes with their note, open or done status, and supported dates.
+`group: agenda` organizes open tasks as overdue, today, upcoming, or undated by the local date; ticking the open note is undoable, while another note is committed only when it has no unsaved changes.
+
+`add-export-publish` (#36): Users can export a committed note as self-contained HTML or bounded PDF from the desktop palette.
+A folder or tag can produce an indexed static site with relative note links and copied pinned images.
+Exports include only selected committed notes in the active vault scope; outside-set wiki targets remain plain text.
+PDF export reports WinAnsi substitutions and notices for raster images and dynamic views it omits.
+
+`add-web-clipper` (#45): A user can submit a page URL from the desktop palette through an operator-configured, bounded fetcher.
+Mneme selects readable article content and saves it as a new Markdown note with the final URL and capture time.
+Images remain links, and the HTML import function can also be called by another producer; no browser extension is included.
+
+`add-note-assistant` (#41) adds an opt-in assistant for note search and writing.
+Ask uses bounded note passages and lists sources, marking those cited by the answer.
+Summaries and selection drafts appear as proposals; Insert creates one undoable unsaved edit, and Discard leaves the note unchanged.
+The operator supplies the bounded worker profile; missing configuration and worker errors are reported.
+
+`add-version-history` (#31) lists a note's retained commits with engine-sourced time, actor and size changes, and pages older versions on demand. Readers can compare an earlier source with the current text and restore it by saving a new revision. Unsaved edits block restore, and forgotten sources stay out of history and comparisons.
+
+`add-graph-import` (#42): Imports Logseq pages and dated journals as Markdown notes, with namespace folders, usable links and page properties.
+Converts Notion Markdown pages and CSV databases into cleaned notes, property-bearing rows and table views.
+Opens a report note listing converted items, retained syntax, omissions and failed commits.
+
+`add-canvas` (#35) reads and writes Obsidian-compatible JSON Canvas 1.0 files.
+Folder-vault canvases stay beside notes; workspace canvases use Mneme's settings directory.
+Users can create and open canvases, move and resize cards, connect cards with edges, and edit text.
+Note cards open their notes; Mneme renames, archives and restores update matching file paths.
+
+`add-search-operators` (#30): Search note titles, paths, tags, checklist tasks, and matching lines with bounded operators.
+Page through vault results and see when a source or search bound prevents completeness.
+Review literal replacements across notes before committing them in one revision.
 
 ## Deferred decisions
 

@@ -981,13 +981,251 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-eight changes are archived.
+`openspec/specs/memory-evaluation/`. All sixty-four changes are archived.
+
+## Hover preview (`add-hover-preview`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-hover-preview`; the baseline is
+[`openspec/specs/hover-preview/spec.md`](../openspec/specs/hover-preview/spec.md).
+The change is app-only, adds no crates, and closes
+[#28](https://github.com/OnixResearch/mneme/issues/28).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Resting on a link shows the linked note | `preview::pointer::Watch`, `transclusion::{glimpse, glimpse_note, CARD_BLOCK_LIMIT}`, `navigation::{Glance, Glancing, glance, glance_tick, GLANCE_DELAY}`, `design::popover` | `a_link_card_opens_after_the_pointer_rests_and_closes_when_it_leaves`; `a_note_card_from_the_links_or_graph_shows_the_start_of_the_note`; `ui/glance` cases `a-link-card-shows-the-linked-section`, `a-card-shows-the-committed-start-of-the-note` | passed |
+| Cards follow the pointer without reads | `navigation::{glance, glance_tick}`, `Glancing` | `moving_across_links_restarts_the_delay_and_a_late_leave_keeps_the_new_card`; `ui/glance` case `only-wiki-links-have-cards` | passed |
+| A card without a note says why | `transclusion::glimpse`, `transclusion::Embedded::Missing`, `navigation::glance_tick` | `moving_across_links_restarts_the_delay_and_a_late_leave_keeps_the_new_card`; `ui/glance` case `a-card-without-a-note-says-why` | passed |
+
+## Keyboard access (`add-keyboard-access`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-keyboard-access`; the baseline is
+[`openspec/specs/keyboard-access/spec.md`](../openspec/specs/keyboard-access/spec.md).
+The change is app-only, adds no crates, and closes
+[#43](https://github.com/OnixResearch/mneme/issues/43).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Pointer-only actions have palette commands | `navigation::pointer_commands`, `board_commands`, `conflict_commands` | `board_moves_and_property_removal_run_from_the_palette` exercises board moves and property removal; conflict comparison/settlement and opening graph notes have no named shell test in this suite | limitation: no named executable evidence for conflict comparison/settlement or graph-note opening |
+| The window remembers its settings | `notes::prefs::Store::window`, `design::Zoom::of_percent`, `recall_window`, `remember_window` | `the_window_remembers_zoom_theme_and_sidebar_between_runs`; `a_damaged_window_settings_file_leaves_the_defaults_and_says_so`; `ui/remember` cases `window-settings-survive-a-restart`, `a-damaged-settings-file-is-refused-and-kept`, `the-zoom-is-remembered-by-percent` | passed |
+
+## Graph filters (`add-graph-filters`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-graph-filters`; the baseline is
+[`openspec/specs/graph-filters/spec.md`](../openspec/specs/graph-filters/spec.md).
+The change is app-only, adds no crates, and closes
+[#34](https://github.com/OnixResearch/mneme/issues/34).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| A filter decides which notes the graph draws | `mneme_notes::listing::graph::Lens`, `Lens::admits`, `whole`, `around`, `DEPTH_LIMIT` | `mneme_eval::suites::lensing::filters`; `ui/lens` cases `a-filter-applies-to-both-scopes`, `orphans-and-archived-notes-are-drawn-on-request` | passed |
+| Groups color notes without moving them | `mneme_notes::listing::graph::{Lens, Grouping}`, `mneme_desktop::notes::graph::group_color`, graph legend | `mneme_eval::suites::lensing::check_drawn`; `ui/lens` case `groups-follow-tags-or-folders-and-keep-the-layout` | passed |
+| The local graph has a depth and settings are kept | `navigation::{Structured::GraphDepth, adjust_graph, GRAPH_SECTION, recall_graph}`, `DEPTH_LIMIT` | `graph_filters_groups_and_depth_apply_and_are_kept_per_vault`; `ui/lens` case `the-local-graph-reaches-one-to-three-links` | passed |
+
+## Theme files (`add-theme-files`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-theme-files`; the baseline is
+[`openspec/specs/theme-files/spec.md`](../openspec/specs/theme-files/spec.md).
+The change is app-only, adds no crates, and closes
+[#40](https://github.com/OnixResearch/mneme/issues/40).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| A theme file restyles the window | `design::Palettes`, `window_theme`, `scan_themes`, `use_theme`, `theme_commands` | `ui/themes` case `a-theme-file-restyles-its-mode-only` | passed |
+| A theme that breaks contrast is refused | `check_theme`, `use_theme`, `window_theme` | `a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused`; `ui/themes` case `a-broken-theme-file-is-refused-with-the-reason` | passed |
+| The theme is chosen per vault | `theme_commands`, `use_theme`, `recall_theme` | `a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused`; `ui/themes` case `a-theme-file-restyles-its-mode-only` | passed |
+
+## Bookmarks (`add-bookmarks`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-bookmarks`; the baseline is
+[`openspec/specs/bookmarks/spec.md`](../openspec/specs/bookmarks/spec.md).
+The change is app-only, adds no crates, and closes
+[#29](https://github.com/OnixResearch/mneme/issues/29).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Vault bookmarks retain navigation targets | `navigation::bookmark_commands`, `navigation::heading_at_caret`, `add_bookmark`; `notes::pins::{Target, SearchMode, inserted, moved, removed}` | `palette_bookmarks_open_the_note_heading_and_both_search_modes`; `reordering_and_removal_keep_the_requested_order`; `ui/bookmarks` case `bookmark-order-and-removal-are-stable` | passed |
+| Sidebar bookmarks follow current note identity | `views::bookmarks_section`; `open_bookmark`, `move_bookmark`, `remove_bookmark`; `notes::pins::{label, resolve_document}`; `navigation::jump_to_bookmarked_heading` | `bookmarks_section_renders_notes_headings_and_searches`; `renamed_note_bookmark_uses_current_title_and_opens_stable_identity`; `archived_bookmark_is_missing_and_can_still_be_removed`; `ui/bookmarks` cases `renamed-note-keeps-bookmark-identity` and `forgotten-and-archived-notes-show-as-missing`; visual check on `:80` showed note, heading and search rows (`/tmp/mneme-bench/bookmarks-final.png`) | passed |
+| Bookmark settings stay outside the workspace | `notes::prefs::Store`; `replace_bookmarks` | `note_bookmarks_persist_per_vault_without_workspace_files`; `bookmarks_without_a_store_last_only_for_the_session`; `ui/bookmarks` case `store-round-trip-uses-config-directory` | passed |
+
+## Aliases and mentions (`add-aliases-and-mentions`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-aliases-and-mentions`; the baseline is
+[`openspec/specs/aliases-and-mentions/spec.md`](../openspec/specs/aliases-and-mentions/spec.md).
+The change is app-only and leaves the engine unchanged; it adds no crates and
+closes
+[#27](https://github.com/OnixResearch/mneme/issues/27).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Aliases identify notes without guessing | `mneme_notes::linking::Resolver::from_names_and_aliases`; `listing::ranking::summaries`; `editing::completion::candidates` | `alias_links_open_the_owner_and_appear_as_backlinks`; `ui/mentions` case `aliases-resolve-and-collisions-are-ambiguous` | passed |
+| Links show bounded unlinked mentions | `NoteIndex::unlinked_occurrences`; `linking::mentions::scan_source`; Links-tab mention rows | `markdown_scans_skip_code_links_and_longer_words`, `asciidoc_scans_skip_link_macros_code_and_cross_references`, `scan_stops_at_the_requested_result_limit`; `ui/mentions` case `mentions-skip-code-links-and-longer-words`; Xvfb Links-tab review | passed |
+| Linking a mention commits one guarded edit | `Vault::link_mention`; `ensure_no_note_draft`; `NoteInstruction::LinkMention` | `shell_linking_a_mention_commits_one_link_and_refreshes_backlinks`, `shell_refuses_to_link_a_mention_when_its_source_has_a_draft`; `ui/mentions` cases `linking-one-mention-commits-only-that-occurrence`, `changed-mentions-are-refused`, `linking-a-mention-refuses-a-note-with-a-draft`; Xvfb Link click and committed source view | passed |
+| Renaming preserves links through aliases | `linking::rewrite::retarget`; `Vault::link_updates` | `retained_alias_links_stay_untouched_and_resolve_after_rename`; `ui/mentions` case `renaming-keeps-alias-links-untouched` | passed |
+
+## Note templates (`add-note-templates`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-note-templates`; the baseline is
+[`openspec/specs/note-templates/spec.md`](../openspec/specs/note-templates/spec.md).
+The change is app-only, adds no crates, and closes
+[#26](https://github.com/OnixResearch/mneme/issues/26).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Templates stay out of ordinary note projections | `templates::is_path`; `NoteIndex::is_template`; `navigation::visible_positions`; `listing::query::run`; `search::run`; `listing::graph::whole`; `notes::folder::compared` | `templates_stay_openable_but_leave_note_views_search_and_graph`; `ui/templates` case `templates-are-excluded-from-views-and-graph` | passed |
+| New notes fill a selected template | `templates::fill`; `Vault::create_note_from_source`; `navigation::create_from_template`; `commands::create_from_template_command` | `palette_creates_a_note_from_a_template_with_front_matter`; `ui/templates` case `new-note-from-template-fills-variables-and-copies-front-matter`; Xvfb `:78` palette showed “New note from template…” | passed |
+| Template insertion is one undoable body edit | `templates::body`; `editing::outline::insert_part`; `commands::insert_template`; `editing::replace_source` | `rendered_and_source_template_insertion_are_one_undoable_body_edit`; `ui/templates` case `insert-template-uses-only-the-body` | passed |
+
+## Daily notes (`add-daily-notes`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-daily-notes`; the baseline is
+[`openspec/specs/daily-notes/spec.md`](../openspec/specs/daily-notes/spec.md).
+The change is app-only, adds no crates, and closes
+[#25](https://github.com/OnixResearch/mneme/issues/25).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Open today's journal note idempotently | `navigation::open_today`; `daily::Settings::date_path`; `Vault::open_or_create_daily`; `commands::daily_command` | `opening_today_twice_creates_one_template_filled_daily_note`; `ui/daily` case `open-today-twice-opens-one-daily-note`; Xvfb `:78` opened `journal/2026-11-15.md` from `templates/Daily.md` | passed |
+| Navigate among existing daily notes | `navigation::move_daily`; `daily::adjacent` | `daily_previous_and_next_skip_missing_dates`; `ui/daily` case `previous-and-next-skip-missing-days` | passed |
+| Configure safe daily paths per vault | `daily::Settings::{is_valid,date_path,date_in_path}`; `notes::prefs::Store` section `daily` | `daily_settings_edit_in_the_palette_persist_per_vault`; `default_settings_resolve_iso_dates_under_journal`; `custom_nested_date_patterns_roundtrip_and_unsafe_settings_refuse`; `ui/daily` case `daily-settings-name-safe-vault-relative-paths` | passed |
+| Decode the host's local civil date and time | `notes::daily::now`; `calendar::DateTime::from_tzif`; `calendar::offset_at` | `gregorian_dates_cover_epoch_leap_days_and_year_edges`; `version_two_table_selects_64_bit_transitions_and_footer_rules`; `malformed_tzif_is_not_treated_as_a_zone`; `utc_fallback_is_reported_only_once_per_window` | passed |
+| Resolve date-only journal links | `NoteIndex::links`; date-only target resolution in the notes index | `date_only_wikilinks_resolve_to_nested_daily_note_paths`; `ui/daily` case `date-only-links-resolve-to-journal-notes` | passed |
+
+## Vault tasks (`add-vault-tasks`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-vault-tasks`; the baseline is
+[`openspec/specs/vault-tasks/spec.md`](../openspec/specs/vault-tasks/spec.md).
+The change is app-only, adds no crates, and closes
+[#32](https://github.com/OnixResearch/mneme/issues/32).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Task views list checklist items | `editing::tasks::items`; `listing::query::run`; `views::task_view`, `views::task_line` | `item_dates_are_parsed_and_verbatim_blocks_are_skipped`, `asciidoc_blocks_hide_checklist_lines`, `a_task_view_lists_items_and_groups_open_rows_by_date`; `ui/tasks` cases `code-blocks-are-ignored`, `view-lists-tasks-from-a-real-vault`; Xvfb `:83` task-view review | passed |
+| Task dates use a documented subset | `editing::tasks::{parse_date, items}` recognizes `📅`, `⏳`, `🛫`, `✅` once each, with valid Gregorian dates | `dates_require_real_iso_calendar_days`, `item_dates_are_parsed_and_verbatim_blocks_are_skipped`; `ui/tasks` case `date-parsing` | passed |
+| Task ticks preserve drafts | `navigation::toggle_task`; `Vault::toggle_task`; `EditorMessage::ToggleTask`; `commands::apply_note_updated` | `a_task_view_ticks_another_note_and_reloads_its_rows`, `a_task_view_tick_in_the_open_note_is_one_undo_step`, `a_task_view_refuses_to_commit_over_another_notes_draft`; `ui/tasks` cases `ticking-another-note-commits`, `a-draft-refuses-a-task-toggle` | passed |
+| Agendas group open tasks by local date | `listing::query::{agenda, AgendaKind}`; `views::task_agenda`; `main.rs::local_today_from_system_clock` uses `notes::daily::now()` | `a_task_view_lists_items_and_groups_open_rows_by_date`; `ui/tasks` case `agenda-groups-against-a-fixed-today`; Xvfb `:83` agenda review | passed |
+
+## Export and publish (`add-export-publish`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-export-publish`; the baseline is
+[`openspec/specs/export-publish/spec.md`](../openspec/specs/export-publish/spec.md).
+The change is app-only, adds no crates, and closes
+[#36](https://github.com/OnixResearch/mneme/issues/36).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| HTML exports contain only selected committed notes | `preview::export::{select, site, image_pins}`; `commands::{write_html, load_export_images}` | `site_rewrites_inside_links_and_leaves_outside_links_as_text`, `site_copies_pinned_images_beside_its_pages`; `ui/export` cases `offline-folder-pages-link-relatively`, `outside-wiki-links-are-plain-text`, `pinned-images-are-copied`; Xvfb `:85` note HTML and static-site export, output read | passed |
+| Static sites select folders or tags | `commands::site_selection`; `preview::export::Selection::{Folder, Tag}`; `preview::export::select` | `ui/export` cases `offline-folder-pages-link-relatively`, `tag-site-contains-only-tagged-notes`; Xvfb `:85` selected-folder site export | passed |
+| PDF exports use a bounded PDF 1.4 subset | `preview::export::pdf`; `commands::write_pdf` | `pdf_is_valid_pdf_14_with_text_fonts_and_reported_substitutions`; `ui/export` case `pdf-is-valid-and-reports-limits`; Xvfb `:85` PDF export and extracted text | passed |
+| Exporting respects scope and forgetting | `preview::export::committed_source`; `commands::write_export`; `preview::export::select` | `ui/export` case `forgotten-notes-are-absent`; `offline-folder-pages-link-relatively` | passed |
+
+## Web clipping (`add-web-clipper`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-web-clipper`; the baseline is
+[`openspec/specs/web-clipper/spec.md`](../openspec/specs/web-clipper/spec.md).
+The change is app-only, reuses the pinned engine's bounded JSON worker seam
+(revision `12386de`), adds no crates, and closes
+[#45](https://github.com/OnixResearch/mneme/issues/45).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| A page fetch is explicit and bounded | `navigation::open_clip_form`; `main::handle_clip_submit`; `notes::workers::clip::{Settings::read, fetch}` | `absent_worker_configuration_has_no_side_effects`; `ui/clip` case `unconfigured-fetcher-does-nothing`; `ui/clip` case `article-keeps-headings-links-and-images` verifies the request bounds | Passed for explicit invocation, configured request bounds and missing-configuration refusal; the clip tests do not exercise the timeout path. |
+| Invalid page responses are refused | `notes::workers::clip::validate_response` | `ui/clip` case `oversized-and-non-html-responses-are-refused`; `refuses_oversized_html_and_non_http_page_urls` | Passed for oversized and non-HTML refusal; non-2xx response and invalid final-URL rejection lack direct test evidence. |
+| Captured HTML becomes readable Markdown | `mneme_notes::linking::web::extract`; `notes::workers::clip::import_html` | `extracts_article_markup_and_drops_chrome`; `handles_markdown_structures_and_entity_forms`; `ui/clip` cases `article-keeps-headings-links-and-images` and `navigation-and-script-are-dropped` | passed |
+| A capture creates one new source note | `main::handle_clip_submit`; `notes::workers::clip::import_html`; `Vault::create_note_from_source` | `ui/clip` case `source-and-capture-time-are-recorded`; Xvfb `:90` fake-fetcher visual check (`/tmp/mneme-bench/clip-result.png`) | passed |
+| HTML import is reusable | `notes::workers::clip::import_html`; `mneme_notes::linking::web::extract` | `import_path_keeps_metadata_and_readable_markup`; `ui/clip` case `article-keeps-headings-links-and-images` | passed |
+
+## Note assistant (`add-note-assistant`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-note-assistant`; the baseline is
+[`openspec/specs/note-assistant/spec.md`](../openspec/specs/note-assistant/spec.md).
+The change is app-only, uses the pinned engine's existing bounded worker seam,
+adds no crates, and closes
+[#41](https://github.com/OnixResearch/mneme/issues/41).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Assistant calls are opt-in and bounded | `notes::workers::assistant::Settings::load`, `notes::workers::assistant::run`, `start_assistant_ask`, `start_assistant` | `opening_without_profile_shows_actionable_configuration_help`, `escape_cancels_the_active_worker`; `ui/assist` cases `unconfigured-assistant-does-not-dispatch`, `worker-timeout-is-reported`, `malformed-worker-output-is-reported` | passed |
+| Answers disclose retrieved sources and citations | `notes::workers::assistant::prepare_ask`, `notes::workers::assistant::passages`, `start_assistant_ask` | `ui/assist` cases `answer-lists-and-cites-retrieved-note`, `answer-without-citation-says-so`, `empty-retrieval-says-so-without-worker`; Xvfb `:89` Ask with a configured fake worker showed the cited answer and source note | passed |
+| Generated writing remains a proposal | `notes::workers::assistant::run`, `start_assistant_summary`, `start_assistant_draft` | `insertion_is_one_undoable_unsaved_proposal_edit`, `discarding_a_proposal_does_not_change_the_note`; `ui/assist` cases `draft-is-a-proposal-without-commit`, `summary-is-a-proposal-without-commit`; Xvfb `:89` showed Summary as a proposal and Insert as an unsaved editor draft | passed |
+
+## Version history (`add-version-history`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-version-history`; the baseline is
+[`openspec/specs/version-history/spec.md`](../openspec/specs/version-history/spec.md).
+The change names engine revision `b690eda9bdececd17b32741a6496320f78be8deb`, adds no crates, and closes
+[#31](https://github.com/OnixResearch/mneme/issues/31).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Committed note history is bounded and attributable | `notes::Vault::history_page`; `reads::begin_history_page`; `views::history_page` | `ui/history` case `versions-list-newest-first-with-engine-metadata-and-size`; Xvfb `:82` History list with actor, time and size | passed |
+| Historical source can be compared | `mneme_notes::listing::revisions::compare`; `views::history_comparison` | `marks_unchanged_removed_and_added_lines_in_order`, `refuses_inputs_over_either_comparison_bound`; `ui/history` case `comparison-shows-removed-and-added-lines`; Xvfb `:82` comparison | passed |
+| Restore creates a new committed version | `handle_history_restore`; `reads::begin_history_restore`; `WorkspaceController::save_draft` | `history_panel_compares_refuses_dirty_restore_and_restores_as_a_new_revision`; `ui/history` case `restoration-creates-a-new-revision-and-keeps-later-versions`; Xvfb `:82` restore with later revision preserved | passed |
+| Forgotten source is absent | `notes::read_history_page`; `notes::read_history_source`; `notes::is_forgotten`; `notes::is_history_revision_forgotten` | `ui/history` case `forgotten-source-is-absent-from-history-and-comparison` | passed |
+
+## Graph import (`add-graph-import`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-graph-import`; the baseline is
+[`openspec/specs/graph-import/spec.md`](../openspec/specs/graph-import/spec.md).
+The change is app-only, adds no crates, and closes
+[#42](https://github.com/OnixResearch/mneme/issues/42).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Logseq page and journal destinations | `mneme_notes::vault::imports::logseq`; `NoteIndex` link resolution | `logseq_journals_use_daily_note_paths_and_invalid_dates_are_ignored`; `ui/import` case `logseq-pages-journal-links-properties-and-report` | passed |
+| Logseq properties and retained syntax | `mneme_notes::vault::imports::logseq`; `Report::to_markdown` | `logseq_converts_page_and_block_properties_and_keeps_constructs`; `ui/import` case `logseq-pages-journal-links-properties-and-report` | passed |
+| Notion page names and links | `mneme_notes::vault::imports::notion`; `NoteIndex` link resolution | `notion_removes_ids_rewrites_local_links_and_builds_csv_rows_and_view`; `ui/import` case `notion-pages-database-csv-view-and-report` | passed |
+| Notion CSV databases | `mneme_notes::vault::imports::notion`; `mneme_notes::listing::query::parse` and `run` | `csv_supports_quotes_commas_embedded_newlines_and_rejects_malformed_input`, `csv_enforces_field_and_row_bounds`; `ui/import` case `notion-pages-database-csv-view-and-report` | passed |
+| Import reports | `Report::to_markdown`; `notes::intake::import::Vault::ingest_graph`; `import_graph_command` | `graph_imports_are_offered_in_the_palette_and_open_the_folder_form`; both `ui/import` cases; visual check on `:84` showed the imported Logseq report note | passed |
+
+## Canvas (`add-canvas`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-canvas`; the baseline is
+[`openspec/specs/canvas/spec.md`](../openspec/specs/canvas/spec.md).
+The change is app-only, adds no crates, and closes
+[#35](https://github.com/OnixResearch/mneme/issues/35).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| JSON Canvas data is retained | `notes::canvas::Document::{parse,to_json}`; `views::spatial::CanvasProgram` | `spatial_view_draws_file_text_group_and_edge`; `ui/canvas` cases `obsidian-round-trip-keeps-unknown-fields` and `mneme-save-is-json-canvas` | passed |
+| Canvas edits are saved | `CanvasAction`; `Document::{move_node,resize_node,connect,set_text}`; `save_canvas_candidate`; `undo_canvas`; `Store::{create,write}` | `palette_exposes_new_and_open_actions`, `edits_are_saved_and_one_undo_restores_previous_bytes`, `workspace_files_stay_outside_workspace`; `ui/canvas` case `mneme-save-is-json-canvas`; Xvfb `:86` visual check of file/text/group cards, an edge, move, resize, connect and undo | passed |
+| Note cards follow note moves | `Vault::rename_note`/`move_note`; `Store::plan_rewrite` | `ui/canvas` case `folder-rename-rewrites-file-card` exercises a folder vault and note rename | passed |
+
+## Search operators (`add-search-operators`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-search-operators`; the baseline is
+[`openspec/specs/search-operators/spec.md`](../openspec/specs/search-operators/spec.md).
+The change is app-only, uses pinned engine revision `12386de`, adds no crates, and closes
+[#30](https://github.com/OnixResearch/mneme/issues/30).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Search queries combine terms and operators | `query::parse`, `query::matches_entry`, `mneme_notes::search::run` | `syntax_errors_are_refusals_not_panics`; `ui/search` cases `and-terms-match-together`, `quoted-phrase-is-contiguous`, `or-joins-clauses`, `negative-term-excludes-note` | passed |
+| Metadata, line, and task operators filter search | `query::field_predicate`, `mneme_notes::search::run` | `ui/search` cases `tag-filters-notes`, `path-filters-notes`, `file-filters-by-file-name`, `line-terms-share-one-source-line`, `task-open-items`, `task-done-items` | passed |
+| Regular-expression search is bounded | `regex::parse`, `regex::is_match`, `mneme_notes::search::run` | `bounded_patterns_match_literals_classes_anchors_and_quantifiers`, `unsupported_or_malformed_patterns_are_refused`, `regex_work_bound_is_reported_incomplete`; `ui/search` case `regex-matches-with-bounded-engine` | passed |
+| Search pages expose all bounded results and lines | `mneme_notes::search::{run,lines_for}`, `open_search_line` | `note_results_and_source_lines_page_past_the_first_page`, `a_cut_result_set_or_skipped_source_is_never_exhaustive`; `ui/search` cases `search-pages-notes-and-lines-exhaustively`, `search-names-incomplete-sources`; visual check `:81` (`search-final-operators.png`) | passed |
+| Vault-wide replacement is reviewed and atomic | `mneme_desktop::notes::Vault::{preview_replace,commit_replace}`, `ReplacementReviewBuilder`, `commit_replacement_batch` | `ui/search` cases `replace-review-commits-one-folder-revision`, `replace-refuses-unsaved-draft`; visual check `:81` (`search-final-replacement-review.png`) | passed |
 
 ## Open items and limits
 
-All thirty-seven product capabilities in
+All fifty-three product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-eight changes are implemented and
+have a registered required suite set. All sixty-four changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1022,6 +1260,35 @@ Open rows in this file, with the reason each is not a pass:
 | memory-retrieval, auxiliary-rank-fusion | fused ranking quality | quarter-weight trigram fusion improves equal RRF but remains below lexical-only on LongMemEval_S and held-out SciFact; every product default uses lexical mode; the six LMEB tasks were not rerun for this change ([Retrieval benchmarks](benchmarks.md#weighted-auxiliary-fusion)) |
 | lexical-relevance | parameter selection and language | b was chosen on the reported conversational benchmarks rather than a held-out set; SciFact is a later transfer check; the stemmer is English only ([Retrieval benchmarks](benchmarks.md#measurement-limits)) |
 | image-attachments | visual interpretation and ancestry | PNG/JPEG retention and display do not implement OCR, generated captions, learned image retrieval or a vision reader; a prose image pin is not a typed evidence-ancestry edge |
+| hover-preview | Preview shows at most 12 content blocks | Cards are intentionally bounded by `CARD_BLOCK_LIMIT = 12`. |
+| hover-preview | Screen-reader hover-card announcement | The pinned Iced accessibility tree does not provide screen-reader support. |
+| keyboard-access | Screen-reader access to controls | The pinned Iced fork does not expose an accessibility tree; screen-reader support remains outside this change. |
+| graph-filters | Local graph depth is limited to three links | `DEPTH_LIMIT` is 3; requests are clamped to the supported range of one to three. |
+| theme-files | Fonts and spacing cannot be changed by theme files | Fonts are selected at window startup and layout spacing remains fixed tokens scaled by zoom. |
+| theme-files | Plugin host is not part of this change | `add-plugin-host` is a separate optional design proposal. |
+| bookmarks | Heading selection | The palette bookmarks only the heading containing the caret; to bookmark another heading, move the caret there first. |
+| bookmarks | Cross-vault listing | Settings and the sidebar list are per vault; there is no combined bookmark list across vaults. |
+| aliases-and-mentions | Scan and front-matter bounds | At most 100 occurrences are returned per target; sources over the 512 KiB index bound are reported as skipped; aliases use the existing property parser, not general YAML. |
+| note-templates | Template syntax limits | Date formats support `YYYY`, `MM`, `DD`, `HH` and `mm`; there is no inheritance, per-variable prompt, date localization, or AsciiDoc front-matter parsing. |
+| daily-notes | Host time-zone scope | There is no time-zone editing UI or network lookup; the desktop reads the configured `TZ` zone file or `/etc/localtime` and uses UTC if neither can be decoded. |
+| daily-notes | TZif footer coverage | An unsupported or missing POSIX footer rule retains the last transition-table offset after the table ends. |
+| vault-tasks | Full Obsidian Tasks feature parity | The parser supports checklist state and one each of four date markers; recurrence, priorities, task properties, task-specific search, and task-specific sorting are unsupported. |
+| vault-tasks | Local-zone fallback | Agenda uses the shared daily clock's TZif local offset, but falls back to UTC when no readable zone can provide an offset. |
+| Capability | Short open item | Reason: concrete limits |
+| export-publish | PDF omits raster images and dynamic views | These blocks produce notices; output is bounded to 50,000 text lines and 8 MiB. |
+| export-publish | No CLI note-export command | The CLI does not depend on the desktop preview/export renderer; export is exposed through the desktop palette. |
+| web-clipper | Browser extension and image downloading | Neither is included; images remain links and another producer must call `import_html`. |
+| web-clipper | Pages requiring browser rendering | The importer tokenizes bounded UTF-8 HTML/XHTML; it does not execute JavaScript or apply CSS/layout, so client-rendered article content is not captured. |
+| note-assistant | Evidence-memory retrieval and memory extraction | Ask searches note passages only (at most eight passages of 4 KiB each); it does not retrieve evidence records or create Inbox proposals from extracted claims. |
+| note-assistant | Citation verification | Citation status is a literal source-marker check; semantic support of answer claims is not verified. |
+| Capability | Open item | Reason |
+| version-history | History and comparison bounds | A page returns at most 10 versions and the UI caches at most five pages; comparisons refuse combined sources over 1 MiB or over 512 lines per source. |
+| graph-import | Logseq block semantics | Block identity, embeds, queries and arbitrary macros are not interpreted; block references and macros remain written as text and are reported. |
+| graph-import | Notion syntax and import bounds | Rich-text blocks, images and attachments are not imported; nested or escaped Markdown link delimiters are unsupported and reported. CSV files are limited to 8 MiB, 5,000 data rows, 64 columns and 64 KiB per field; views show at most 500 rows. |
+| canvas | canvas file and rewrite bounds | Each file is limited to 2 MiB and 10,000 nodes/edges; rename scans are bounded to 1,000 canvas files, depth 32, 10,000 directories and 100,000 entries |
+| canvas | undrawn JSON Canvas node kinds and broader editing | Unknown node kinds and `link` nodes are preserved but not drawn; only file, text and group nodes are drawn, with no redo or simultaneous multi-window editing |
+| search-operators | Full regular-expression compatibility | Only the ASCII-case-insensitive subset is supported; patterns are limited to 64 characters and 8,000,000 matcher checks, and unsupported syntax is refused. |
+| search-operators | Undoing a replacement | A replacement commits one revision; the History tab restores each changed note on its own, and there is no single-step undo of a multi-note replacement. |
 
 ## Verification log (2026-11-11)
 

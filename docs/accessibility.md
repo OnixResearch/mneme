@@ -17,7 +17,7 @@ revision. Each row says what holds, how it is checked, and what is missing.
 ## Order of work
 
 1. Palette commands for the actions that only a pointer reached: done in
-   [add-keyboard-access](../openspec/changes/archive/2026-11-14-add-keyboard-access/proposal.md).
+   [add-keyboard-access](../openspec/changes/archive/2026-11-15-add-keyboard-access/proposal.md).
 2. Remembering the zoom and the theme between runs: done in the same change.
 3. Screen reader support, once the toolkit provides an accessibility tree
    ([#43](https://github.com/OnixResearch/mneme/issues/43) tracks it).

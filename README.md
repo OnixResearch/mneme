@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists forty-eight implemented and archived changes: thirty-seven product
+lists sixty-four implemented and archived changes: fifty-three product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -114,7 +114,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The forty-eight archived baselines are under
+and an implementation task list. The sixty-four archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -168,6 +168,22 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-desktop-reach](openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | macOS application bundle, interface zoom, readable contrast, accessibility and mobile assessments |
 | [add-rendered-editing](openspec/changes/archive/2026-11-14-add-rendered-editing/proposal.md) | Reading and writing a note in one rendered view, one part open as source at a time |
 | [add-paste-and-drop](openspec/changes/archive/2026-11-14-add-paste-and-drop/proposal.md) | Attaching images and taking in note files by pasting and dropping them |
+| [add-hover-preview](openspec/changes/archive/2026-11-15-add-hover-preview/proposal.md) | Previewing linked notes and heading sections in bounded cards after the pointer rests |
+| [add-keyboard-access](openspec/changes/archive/2026-11-15-add-keyboard-access/proposal.md) | Reaching pointer-only note actions from the palette and remembering window settings between runs |
+| [add-graph-filters](openspec/changes/archive/2026-11-15-add-graph-filters/proposal.md) | Filtering note graphs, coloring groups by tag or folder, and setting a local graph depth |
+| [add-theme-files](openspec/changes/archive/2026-11-15-add-theme-files/proposal.md) | Restyling the window with contrast-checked theme files remembered per vault |
+| [add-bookmarks](openspec/changes/archive/2026-11-15-add-bookmarks/proposal.md) | Keeping notes, headings and searches at hand with per-vault bookmarks |
+| [add-aliases-and-mentions](openspec/changes/archive/2026-11-15-add-aliases-and-mentions/proposal.md) | Resolving note aliases and listing and linking unlinked mentions |
+| [add-note-templates](openspec/changes/archive/2026-11-15-add-note-templates/proposal.md) | Creating and inserting reusable note templates with filled titles, dates and times |
+| [add-daily-notes](openspec/changes/archive/2026-11-15-add-daily-notes/proposal.md) | Opening and navigating dated journal notes with per-vault paths and date links |
+| [add-vault-tasks](openspec/changes/archive/2026-11-15-add-vault-tasks/proposal.md) | Listing tasks across selected notes and grouping open work into a local-date agenda |
+| [add-export-publish](openspec/changes/archive/2026-11-15-add-export-publish/proposal.md) | Exporting committed notes as HTML or PDF and publishing folder- or tag-selected static sites |
+| [add-web-clipper](openspec/changes/archive/2026-11-15-add-web-clipper/proposal.md) | Clipping bounded web pages into new Markdown notes with source and capture metadata |
+| [add-note-assistant](openspec/changes/archive/2026-11-15-add-note-assistant/proposal.md) | Asking questions over a vault and inserting reviewed assistant drafts |
+| [add-version-history](openspec/changes/archive/2026-11-15-add-version-history/proposal.md) | Browsing, comparing and restoring a note's committed version history |
+| [add-graph-import](openspec/changes/archive/2026-11-15-add-graph-import/proposal.md) | Importing Logseq graphs and Notion exports with links, properties, database views and reports |
+| [add-canvas](openspec/changes/archive/2026-11-15-add-canvas/proposal.md) | Creating Obsidian-compatible canvases with note, text, group and connected cards |
+| [add-search-operators](openspec/changes/archive/2026-11-15-add-search-operators/proposal.md) | Searching vaults with bounded operators and reviewing one-revision replacements across notes |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -217,6 +233,22 @@ and
 [`openspec/specs/desktop-reach/spec.md`](openspec/specs/desktop-reach/spec.md),
 [`openspec/specs/rendered-editing/spec.md`](openspec/specs/rendered-editing/spec.md),
 [`openspec/specs/paste-and-drop/spec.md`](openspec/specs/paste-and-drop/spec.md),
+[`openspec/specs/hover-preview/spec.md`](openspec/specs/hover-preview/spec.md),
+[`openspec/specs/keyboard-access/spec.md`](openspec/specs/keyboard-access/spec.md),
+[`openspec/specs/graph-filters/spec.md`](openspec/specs/graph-filters/spec.md),
+[`openspec/specs/theme-files/spec.md`](openspec/specs/theme-files/spec.md),
+[`openspec/specs/bookmarks/spec.md`](openspec/specs/bookmarks/spec.md),
+[`openspec/specs/aliases-and-mentions/spec.md`](openspec/specs/aliases-and-mentions/spec.md),
+[`openspec/specs/note-templates/spec.md`](openspec/specs/note-templates/spec.md),
+[`openspec/specs/daily-notes/spec.md`](openspec/specs/daily-notes/spec.md),
+[`openspec/specs/vault-tasks/spec.md`](openspec/specs/vault-tasks/spec.md),
+[`openspec/specs/export-publish/spec.md`](openspec/specs/export-publish/spec.md),
+[`openspec/specs/web-clipper/spec.md`](openspec/specs/web-clipper/spec.md),
+[`openspec/specs/note-assistant/spec.md`](openspec/specs/note-assistant/spec.md),
+[`openspec/specs/version-history/spec.md`](openspec/specs/version-history/spec.md),
+[`openspec/specs/graph-import/spec.md`](openspec/specs/graph-import/spec.md),
+[`openspec/specs/canvas/spec.md`](openspec/specs/canvas/spec.md),
+[`openspec/specs/search-operators/spec.md`](openspec/specs/search-operators/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
