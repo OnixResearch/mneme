@@ -594,6 +594,19 @@
       }
     },
     {
+      "capability": "bookmarks",
+      "change": "add-bookmarks",
+      "suites": ["ui/bookmarks"],
+      "cases": {
+        "ui/bookmarks": [
+          "store-round-trip-uses-config-directory",
+          "renamed-note-keeps-bookmark-identity",
+          "forgotten-and-archived-notes-show-as-missing",
+          "bookmark-order-and-removal-are-stable"
+        ]
+      }
+    },
+    {
       "capability": "notes-first-surface",
       "change": "add-notes-first-surface",
       "suites": [

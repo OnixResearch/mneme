@@ -14,6 +14,7 @@
 
 pub mod folder;
 pub mod graph;
+pub mod pins;
 pub mod prefs;
 pub mod transfer;
 
