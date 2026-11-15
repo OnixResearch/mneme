@@ -3437,6 +3437,19 @@ and the desktop app opened on that folder listed it among three notes. The
 `ui/companion` suite adds four cases; the run on the branch passed 595 Rust
 tests and strict acceptance with 426 cases.
 
+The controller run
+`.mneme-loop/verification/2026-11-15T17-20-19-923Z-25119616/` passed all ten
+gates and recorded `complete` at `2026-11-15T17:38:43.901Z`, bound to source
+fingerprint
+`1c3026a62abc2b2d609a9bea7b32505eed9f72f6b752e745ba2fe7f14156a166`: 595 Rust
+tests, the pinned engine's checks at `b6d5cc4` and 128 kernel-proof theorems,
+strict acceptance with 426 cases passed and every required capability
+satisfied, the Nix package, and the application flake checks including both
+Octet profiles; the full-catalog baseline holds 3,223 identities, all in the
+ten accepted families, most of them the moved shell modules' findings under
+new paths. Only x86_64-linux was checked; the APK was built and installed
+outside the gates, by `tools/build-mneme-android.sh`.
+
 Next slice: #38, the macOS bundle on Mac hardware.
 
 ## Evidence and handoff
