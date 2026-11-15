@@ -1,10 +1,10 @@
 ## Implementation
 
-- [x] Add per-vault property kinds, value validation with specific refusal reasons, and strict relation-link parsing; covered by `declared_kinds_refuse_values_with_specific_reasons` and property parser unit cases.
-- [x] Add a bounded iterative formula parser/evaluator and bounded list, gallery and calendar layouts, plus relation count/sum/min/max rollups and incomplete-result messages; covered by `mneme-notes` formula/query unit tests and `all-layouts-and-formulas-run-over-a-real-vault` / `relation-rollups-and-incomplete-views-report-coverage`.
-- [x] Make table cells editable through the existing open-note undo path or the guarded other-note vault command; persist declared kinds in the vault `property-types` section; covered by `table_edit_updates_the_open_source_as_one_undo_step`, `another_note_cell_commit_refuses_a_persisted_draft` and `declared_number_type_is_kept_per_vault_and_rejects_bad_cell_text`.
-- [x] Render list, gallery pinned-image covers with missing-name fallback, calendar month grids and formula cells; covered by `gallery_calendar_and_formula_blocks_render_in_the_note` and visual captures on display `:91`.
-- [x] Add and register the `ui/views` acceptance suite, real-vault fixture, required-capability mapping and `add-richer-views` OpenSpec change; strict OpenSpec validation passes.
+- [x] 1.1 Add per-vault property kinds, value validation with specific refusal reasons, and strict relation-link parsing; covered by `declared_kinds_refuse_values_with_specific_reasons` and property parser unit cases.
+- [x] 1.2 Add a bounded iterative formula parser/evaluator and bounded list, gallery and calendar layouts, plus relation count/sum/min/max rollups and incomplete-result messages; covered by `mneme-notes` formula/query unit tests and `all-layouts-and-formulas-run-over-a-real-vault` / `relation-rollups-and-incomplete-views-report-coverage`.
+- [x] 1.3 Make table cells editable through the existing open-note undo path or the guarded other-note vault command; persist declared kinds in the vault `property-types` section; covered by `table_edit_updates_the_open_source_as_one_undo_step`, `another_note_cell_commit_refuses_a_persisted_draft` and `declared_number_type_is_kept_per_vault_and_rejects_bad_cell_text`.
+- [x] 1.4 Render list, gallery pinned-image covers with missing-name fallback, calendar month grids and formula cells; covered by `gallery_calendar_and_formula_blocks_render_in_the_note` and visual captures on display `:91`.
+- [x] 1.5 Add and register the `ui/views` acceptance suite, real-vault fixture, required-capability mapping and `add-richer-views` OpenSpec change; strict OpenSpec validation passes.
 
 ## Verification
 

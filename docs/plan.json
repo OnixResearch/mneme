@@ -733,6 +733,51 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-search-operators"
+    },
+    {
+      "id": "add-rich-rendering",
+      "capability": "rich-rendering",
+      "phase": 14,
+      "dependencies": [
+        "add-rendered-editing",
+        "add-asciidoc-documents"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-rich-rendering"
+    },
+    {
+      "id": "add-keys-and-spelling",
+      "capability": "keys-and-spelling",
+      "phase": 14,
+      "dependencies": [
+        "add-editor-essentials",
+        "add-keyboard-access"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-keys-and-spelling"
+    },
+    {
+      "id": "add-richer-views",
+      "capability": "richer-views",
+      "phase": 14,
+      "dependencies": [
+        "add-structured-views",
+        "add-image-attachments",
+        "add-rendered-editing"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-richer-views"
+    },
+    {
+      "id": "add-record-exchange",
+      "capability": "record-exchange",
+      "phase": 14,
+      "dependencies": [
+        "add-vault-sync",
+        "add-authenticated-import"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-record-exchange"
     }
   ]
 }

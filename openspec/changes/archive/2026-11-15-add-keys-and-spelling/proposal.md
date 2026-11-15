@@ -41,7 +41,7 @@ crate or production dictionary is added.
 
 ## Dependencies
 
-- [add-editor-essentials](../archive/2026-11-14-add-editor-essentials/proposal.md)
+- [add-editor-essentials](../2026-11-14-add-editor-essentials/proposal.md)
   provides the source and rendered-part editor actions and undo history.
-- [add-keyboard-access](../add-keyboard-access/proposal.md) provides the
+- [add-keyboard-access](../2026-11-15-add-keyboard-access/proposal.md) provides the
   application-level key layer that sees shortcuts before text widgets.

@@ -28,6 +28,6 @@ The pure parser and evaluator live in `mneme-notes`; view rendering, cell writes
 
 ## Dependencies
 
-- [add-structured-views](../archive/2026-11-14-add-structured-views/proposal.md) supplies the note index, view definitions and board/property shell routes.
-- [add-image-attachments](../archive/2026-11-13-add-image-attachments/proposal.md) supplies retained pinned images for gallery covers.
-- [add-rendered-editing](../archive/2026-11-14-add-rendered-editing/proposal.md) supplies the source editor and undo path for an open cell edit.
+- [add-structured-views](../2026-11-14-add-structured-views/proposal.md) supplies the note index, view definitions and board/property shell routes.
+- [add-image-attachments](../2026-11-13-add-image-attachments/proposal.md) supplies retained pinned images for gallery covers.
+- [add-rendered-editing](../2026-11-14-add-rendered-editing/proposal.md) supplies the source editor and undo path for an open cell edit.

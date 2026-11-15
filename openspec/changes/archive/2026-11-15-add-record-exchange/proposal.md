@@ -42,7 +42,7 @@ state.
 
 ## Dependencies
 
-- [add-vault-sync](../archive/2026-11-14-add-vault-sync/proposal.md) defines
+- [add-vault-sync](../2026-11-14-add-vault-sync/proposal.md) defines
   shared-folder workspace boundaries.
-- [add-authenticated-import](../archive/2026-11-14-add-authenticated-import/proposal.md)
+- [add-authenticated-import](../2026-11-14-add-authenticated-import/proposal.md)
   supplies the engine's strict authenticated-import profile.

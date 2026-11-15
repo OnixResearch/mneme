@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All sixty-four changes are archived.
+`openspec/specs/memory-evaluation/`. All sixty-eight changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1221,11 +1221,75 @@ The change is app-only, uses pinned engine revision `12386de`, adds no crates, a
 | Search pages expose all bounded results and lines | `mneme_notes::search::{run,lines_for}`, `open_search_line` | `note_results_and_source_lines_page_past_the_first_page`, `a_cut_result_set_or_skipped_source_is_never_exhaustive`; `ui/search` cases `search-pages-notes-and-lines-exhaustively`, `search-names-incomplete-sources`; visual check `:81` (`search-final-operators.png`) | passed |
 | Vault-wide replacement is reviewed and atomic | `mneme_desktop::notes::Vault::{preview_replace,commit_replace}`, `ReplacementReviewBuilder`, `commit_replacement_batch` | `ui/search` cases `replace-review-commits-one-folder-revision`, `replace-refuses-unsaved-draft`; visual check `:81` (`search-final-replacement-review.png`) | passed |
 
+## Rich rendering (`add-rich-rendering`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-rich-rendering`; the baseline is
+[`openspec/specs/rich-rendering/spec.md`](../openspec/specs/rich-rendering/spec.md).
+The change is app-only, adds no crates, and closes
+[#24](https://github.com/OnixResearch/mneme/issues/24).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Code blocks receive bounded lexical highlighting | `preview::code::highlight`; `views::rich::code_color` | `highlights_common_lexical_families_and_leaves_unknown_plain`, `multiline_comments_keep_their_state_and_limits_refuse`; `ui/rich` cases `markdown-code-highlighting`, `asciidoc-code-highlighting`, `unknown-code-remains-plain`; Xvfb `:87` highlighted Rust block | passed with documented limits |
+| Footnotes are numbered and linked | `preview::finalize_footnotes`; `views::rich::footnotes_block`; `jump_footnote` | `markdown_footnote_definitions_are_hidden_from_rendered_source_parts`, `unclosed_asciidoc_math_and_footnotes_keep_source_and_reason`; `ui/rich` cases `markdown-footnotes`, `asciidoc-footnotes`; Xvfb `:87` reference-to-note and note-to-reference navigation | passed |
+| TeX formulas are laid out natively | `preview::math::layout`; `views::rich::math_block`, `render_spans` | `lays_out_fraction_root_scripts_and_limit_operators`, `malformed_and_unsupported_formulas_keep_a_reason`; `ui/rich` cases `markdown-inline-math`, `asciidoc-inline-math`, `markdown-display-math`, `asciidoc-display-math`, `markdown-malformed-math`, `asciidoc-malformed-math`; Xvfb `:87` inline and display math | passed with documented limits |
+| Supported Mermaid diagrams are drawn | `preview::diagram::{parse, layout}`; `views::rich::diagram_block` | `parses_and_lays_out_flowchart_shapes_and_edge_labels`, `parses_sequence_messages_notes_and_rejects_unknown_kinds`; `ui/rich` cases `markdown-flowchart`, `asciidoc-flowchart`, `markdown-sequence-diagram`, `asciidoc-sequence-diagram`; Xvfb `:87` flowchart and sequence diagram | passed with documented limits |
+| Rendering failures retain visible source | `preview::Block::Fallback`; `views::rich::{fallback_block, math_fallback}` | `malformed_and_unsupported_formulas_keep_a_reason`, `unclosed_asciidoc_math_and_footnotes_keep_source_and_reason`, `parses_sequence_messages_notes_and_rejects_unknown_kinds`; `ui/rich` cases `markdown-malformed-math`, `asciidoc-malformed-math`, `markdown-malformed-diagram`, `asciidoc-malformed-diagram`, `unsupported-diagram-kind-falls-back` | passed |
+| Formula cost is measured | `preview::parse_reporting_in`; `ParseOutcome::steps`; `formula_cost` | `ui/rich` case `many-formulas-bounded-cost`: 9,600 measured steps for 96 formulas, below the 200,000-step ceiling | passed |
+
+## Keys and spelling (`add-keys-and-spelling`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-keys-and-spelling`; the baseline is
+[`openspec/specs/keys-and-spelling/spec.md`](../openspec/specs/keys-and-spelling/spec.md).
+The change is app-only, adds no crates, and closes
+[#44](https://github.com/OnixResearch/mneme/issues/44).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Dictionary-backed spelling | `mneme_notes::editing::Dictionary::parse_hunspell`, `Dictionary::suggestions`, `spellcheck_line`, `misspelled_word_at`; `editing::spelling_target_at_caret`, `navigation::spelling_commands`, `editing::add_dictionary_word` | `affixes_expand_and_suggestions_rank_deterministically`, `source_spellcheck_skips_code_links_and_urls`, `misspelling_palette_correction_edits_only_the_captured_word`, `unavailable_dictionary_keeps_spellchecking_disabled_after_reopening`; `ui/keys` cases `affixes-expand-and-suggestions-rank`, `protected-source-regions-are-skipped`; visual `keys-5-misspelling.png` marks `wurld`, `keys-6-correction-choice.png` offers `world`, and `keys-7-corrected.png` shows the applied correction | passed with documented limits |
+| Optional Vim editor mode | `mneme_notes::editing::VimState::process`, `editing::vim_key`, `editing::apply_vim_action` | `vim_sequences_count_moves_and_leave_modes_on_escape`, `counted_motion_line_delete_and_insert_escape_update_the_source`; `ui/keys` case `vim-sequences-produce-editor-actions`; visual `keys-9-vim-normal.png`, `keys-10-vim-insert.png`, `keys-12-vim-edit-click.png` (inserted `notes`), and `keys-13-vim-normal-motion.png` show the modes and motion | passed with documented limits |
+| Remappable application shortcuts | `mneme_desktop::keys::Keymap::resolve`, `main::claim_key`, `main::shortcut_hint`, `mneme_desktop::notes::prefs::Store::window` | `spelling_and_window_choices_reload_from_separate_settings_sections`; `ui/keys` cases `remaps-refuse-conflicts-and-retain-defaults`, `settings-survive-reopening`; visual `keys-1-initial.png` shows conflicting `Alt+P` refused and `keys-2-remapped.png` shows the accepted `Alt+Q commands` legend | passed |
+
+## Richer views (`add-richer-views`, pending archive)
+
+Archive handoff is pending integration; intended destination is
+`openspec/changes/archive/2026-11-15-add-richer-views`; the baseline is
+[`openspec/specs/richer-views/spec.md`](../openspec/specs/richer-views/spec.md).
+The change is app-only, adds no crates, and closes
+[#33](https://github.com/OnixResearch/mneme/issues/33).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Property cells are editable with type checks | `navigation::commit_view_cell`, `navigation::write_property`, `Vault::set_property`; per-vault `property-types` settings | `table_edit_updates_the_open_source_as_one_undo_step`, `another_note_cell_commit_refuses_a_persisted_draft`, `declared_number_type_is_kept_per_vault_and_rejects_bad_cell_text`; `ui/views` case `declared-kind-refusal-includes-the-reason` | passed |
+| Views provide list, gallery and calendar layouts | `listing::query::Layout`, `listing::query::run`; `views::rich::{list,gallery,calendar}` and the pinned-image cache | `gallery_calendar_and_formula_blocks_render_in_the_note`; `ui/views` case `all-layouts-and-formulas-run-over-a-real-vault`; Xvfb display `:91`, `/tmp/mneme-bench/views-final-gallery.png` and `views-final-calendar.png` | passed |
+| Formulas and relation rollups are bounded | `listing::formula::{compile,evaluate}`, `listing::query::rollup_cell`; `vault::properties::links` | `arithmetic_comparison_branching_and_property_functions_are_bounded`; `ui/views` case `all-layouts-and-formulas-run-over-a-real-vault` (arithmetic, conditional, string and date formulas; count/sum/min/max rollups); Xvfb display `:91`, `/tmp/mneme-bench/views-final-formula.png` shows a cell edit changing `Project.hours` from 9 to 12 and `total` from 19 to 25 | passed |
+| View limits report incomplete coverage | `listing::query::{VIEW_SCAN_LIMIT,VIEW_ROW_LIMIT,run}`, `listing::formula::STEP_LIMIT`, `vault::properties::RELATION_LIMIT` | `ui/views` case `relation-rollups-and-incomplete-views-report-coverage`; Xvfb display `:91`, `/tmp/mneme-bench/views-final-calendar.png` shows the incomplete calendar statement | passed |
+
+## Record exchange (`add-record-exchange`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-record-exchange`; the baseline is
+[`openspec/specs/record-exchange/spec.md`](../openspec/specs/record-exchange/spec.md).
+The app requires the `mneme-core` `record-exchange` revision (worktree commit
+`67039884d32c816ff85f00109d20bd75a04ea5e5`, to be rebased onto `b690eda` before
+landing), adds no crates, and closes
+[#39](https://github.com/OnixResearch/mneme/issues/39).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Devices export signed authored records | `mneme_memory::exchange::export_workspace`, `mneme_cli::exchangecmd::export`, `read_or_create_secret` | `signed_import_is_trusted_reviewable_and_idempotent`; `ui/exchange` case `workspaces-converge-in-either-import-order` | passed |
+| Imports require host-owned peer trust | `ExchangePolicy::new`, `authenticate_exchange_json`, `exchangecmd::trust`, `exchangecmd::import` | `exchange_authentication_rejects_untrusted_and_tampered_signers`; `ui/exchange` case `untrusted-device-bundle-is-refused` | passed |
+| Exchange converges without bouncing imported records | `import_records`, `commit_scope`, `import_payload` | `signed_import_is_trusted_reviewable_and_idempotent`; `ui/exchange` cases `workspaces-converge-in-either-import-order` and `retraction-decision-travels-without-auto-applying` | passed |
+| Forget barriers prevent replay | `ExchangeBarrier`, `Engine::apply_exchange_barrier`, `blocked_records` | `forgotten_barrier_blocks_a_delayed_bundle_when_target_is_absent`; `ui/exchange` case `forgotten-source-stays-removed-after-replay` | passed |
+| Note references use shared content identity | `NoteReference`, `note_identity_map`, `rewrite_payload` | `ui/exchange` case `note-evidence-resolves-by-path-and-content` | passed |
+
 ## Open items and limits
 
-All fifty-three product capabilities in
+All fifty-seven product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All sixty-four changes are implemented and
+have a registered required suite set. All sixty-eight changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1290,6 +1354,14 @@ Open rows in this file, with the reason each is not a pass:
 | canvas | undrawn JSON Canvas node kinds and broader editing | Unknown node kinds and `link` nodes are preserved but not drawn; only file, text and group nodes are drawn, with no redo or simultaneous multi-window editing |
 | search-operators | Full regular-expression compatibility | Only the ASCII-case-insensitive subset is supported; patterns are limited to 64 characters and 8,000,000 matcher checks, and unsupported syntax is refused. |
 | search-operators | Undoing a replacement | A replacement commits one revision; the History tab restores each changed note on its own, and there is no single-step undo of a multi-note replacement. |
+| rich-rendering | Full TeX grammar | Only the documented symbol, operator, grouping, script, fraction, root, sum, integral, text and operator-name subset is laid out; unsupported formulas show source and a reason. |
+| rich-rendering | General Mermaid and semantic code highlighting | Diagrams are limited to bounded flowchart and sequence subsets; code coloring is lexical, and unknown languages remain plain. |
+| keys-and-spelling | Hunspell syntax and file bounds | Supports UTF-8 words and at most 128 short-flag PFX/SFX rules with simple literal, wildcard, character-class and cross-product behavior; files are limited to 4 MiB, words to 50,000, and expansions to 100,000. Aliases, continuation classes, complex flags, compounds and legacy encodings are refused. |
+| keys-and-spelling | Source scan and suggestion bounds | Spellchecking runs in source editors, scans at most 2,048 words and 2,048 URL ranges per line, stores at most 2,048 user words, and offers at most five distance-two-or-less suggestions; rendered prose is not spellchecked. |
+| richer-views | Formula language | Supports bounded arithmetic, comparisons, conditionals, booleans, concatenation and listed functions only; no arbitrary code, I/O or cross-note formula evaluation. |
+| richer-views | Layout and image scope | Calendar shows one configured month; gallery accepts exact pinned-image targets only and does not fetch remote images or arbitrary paths. |
+| record-exchange | Desktop command surface | No desktop palette command is wired; record exchange is exposed through the CLI. |
+| record-exchange | Transport and bundle bounds | Transport uses a user-managed shared folder only; import is capped at 4,096 files and 64 MiB total, with 2 MiB per bundle and 1 MiB per source blob. |
 
 ## Verification log (2026-11-11)
 
