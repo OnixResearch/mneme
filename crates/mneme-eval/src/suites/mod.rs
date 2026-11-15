@@ -20,6 +20,7 @@ pub mod folders;
 pub mod glancing;
 pub mod images;
 pub mod inbox;
+pub mod keys;
 pub mod lensing;
 pub mod markdown;
 pub mod modelconsolidation;
@@ -125,6 +126,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/rendered", rendering::parts),
     ("ui/attach", attaching::files),
     ("ui/glance", glancing::cards),
+    ("ui/keys", keys::run),
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),
     ("ui/themes", theming::files),

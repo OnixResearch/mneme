@@ -183,7 +183,7 @@ fn a_preview_checkbox_toggles_its_source_line_as_an_undoable_draft_edit() {
 }
 
 #[test]
-fn autosave_commits_a_draft_only_after_typing_pauses() {
+fn autosave_commits_a_draft_after_a_pause() {
     let (_temp, mut state) = demo_state();
     let revision = state
         .controller
@@ -244,13 +244,17 @@ fn autosave_holds_a_draft_based_on_an_older_revision() {
 #[test]
 fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
     use iced::advanced::text::Highlighter as _;
+    let (_temp, state) = demo_state();
     let categories = |highlighter: &mut editing::SourceHighlighter, line: &str| {
         highlighter
             .highlight_line(line)
             .map(|(_, category)| category)
             .collect::<Vec<_>>()
     };
-    let mut highlighter = editing::SourceHighlighter::new(&mneme_notes::Format::AsciiDoc);
+    let mut highlighter = editing::SourceHighlighter::new(&editing::source_settings(
+        &state,
+        mneme_notes::Format::AsciiDoc,
+    ));
     let verbatim = vec![mneme_notes::editing::highlight::Category::Verbatim];
     assert_eq!(
         categories(&mut highlighter, "----"),
@@ -271,7 +275,10 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
     assert_eq!(highlighter.current_line(), 2);
     // Opening a Markdown note restarts from its first line in Markdown, where
     // `----` is a rule and a backtick fence opens verbatim text.
-    highlighter.update(&mneme_notes::Format::Markdown);
+    highlighter.update(&editing::source_settings(
+        &state,
+        mneme_notes::Format::Markdown,
+    ));
     assert_eq!(highlighter.current_line(), 0);
     assert_eq!(
         categories(&mut highlighter, "```"),

@@ -7,6 +7,321 @@
 //! shell and is asked first, so a chord the application claims is a shortcut in
 //! every focus state and is never typed into a note.
 
+/// Built-in application chords, named by the commands the shell dispatches.
+/// User overrides live in the `shortcuts` section of `window.json`.
+pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
+    ("back", "Ctrl+Alt+ArrowLeft"),
+    ("forward", "Ctrl+Alt+ArrowRight"),
+    ("return_to_result", "Alt+ArrowLeft"),
+    ("next_note", "Alt+ArrowDown"),
+    ("previous_note", "Alt+ArrowUp"),
+    ("inspect_selected_result", "Alt+Enter"),
+    ("context_links", "Alt+1"),
+    ("context_properties", "Alt+2"),
+    ("context_engine", "Alt+3"),
+    ("context_outline", "Alt+4"),
+    ("accept_proposal", "Alt+A"),
+    ("reject_proposal", "Alt+R"),
+    ("graph_next", "Alt+J"),
+    ("graph_previous", "Alt+K"),
+    ("table_next", "Alt+N"),
+    ("table_previous", "Alt+P"),
+    ("table_next_cell", "Alt+C"),
+    ("table_previous_cell", "Alt+V"),
+    ("escape", "Escape"),
+    ("commit_form", "Ctrl+Shift+Enter"),
+    ("run_recall", "Ctrl+Enter"),
+    ("focus_next", "Ctrl+Tab"),
+    ("focus_previous", "Ctrl+Shift+Tab"),
+    ("zoom_in", "Ctrl+Equal"),
+    ("zoom_in", "Ctrl+Shift+Equal"),
+    ("zoom_out", "Ctrl+Minus"),
+    ("zoom_out", "Ctrl+Shift+Minus"),
+    ("zoom_reset", "Ctrl+0"),
+    ("save", "Ctrl+S"),
+    ("refresh", "Ctrl+Shift+R"),
+    ("redo", "Ctrl+Shift+Z"),
+    ("redo", "Ctrl+Y"),
+    ("undo", "Ctrl+Z"),
+    ("find", "Ctrl+F"),
+    ("filter_notes", "Ctrl+P"),
+    ("open_palette", "Ctrl+K"),
+    ("open_palette", "Ctrl+Shift+P"),
+    ("open_switcher", "Ctrl+O"),
+    ("close_tab", "Ctrl+W"),
+    ("new_note", "Ctrl+N"),
+    ("toggle_source", "Ctrl+E"),
+    ("focus_editor", "Ctrl+1"),
+    ("focus_property_name", "Ctrl+2"),
+    ("focus_property_value", "Ctrl+3"),
+    ("focus_table_filter", "Ctrl+4"),
+    ("focus_graph_filter", "Ctrl+5"),
+    ("focus_recall_query", "Ctrl+6"),
+];
+
+/// Chords reserved for editing text in the Iced text widgets.
+const TEXT_WIDGET_SHORTCUTS: &[&str] = &[
+    "Ctrl+A",
+    "Ctrl+C",
+    "Ctrl+V",
+    "Ctrl+X",
+    "Ctrl+Z",
+    "Ctrl+Y",
+    "Ctrl+Shift+Z",
+    "Ctrl+R",
+    "Ctrl+ArrowLeft",
+    "Ctrl+ArrowRight",
+    "Ctrl+Shift+ArrowLeft",
+    "Ctrl+Shift+ArrowRight",
+    "Ctrl+Backspace",
+    "Ctrl+Delete",
+    "Alt+Backspace",
+    "Shift+Insert",
+    "Escape",
+    "Tab",
+    "Shift+Tab",
+    "Enter",
+    "Shift+Enter",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Chord {
+    is_control: bool,
+    is_alt: bool,
+    is_shift: bool,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShortcutBinding {
+    chord: Chord,
+    command: String,
+}
+
+/// A validated set of application shortcuts and the default chords they replace.
+#[derive(Clone, Debug, Default)]
+pub struct Keymap {
+    bindings: Vec<ShortcutBinding>,
+    suppressed: Vec<Chord>,
+}
+
+impl Keymap {
+    /// Build the effective keymap, retaining defaults when a remap is refused.
+    pub fn resolve(
+        defaults: &[(&str, &str)],
+        overrides: Option<&std::collections::BTreeMap<String, String>>,
+    ) -> (Keymap, Vec<String>) {
+        let mut bindings = Vec::with_capacity(defaults.len());
+        let override_count = overrides.map_or(0, |values| values.len());
+        let mut diagnostics = Vec::with_capacity(defaults.len().saturating_add(override_count));
+        for (command, value) in defaults {
+            let Some(chord) = parse_chord(value) else {
+                diagnostics.push(format!("built-in shortcut {value:?} is invalid"));
+                continue;
+            };
+            bindings.push(ShortcutBinding {
+                chord,
+                command: (*command).to_owned(),
+            });
+        }
+        let original = bindings.clone();
+        let mut changed = Vec::with_capacity(override_count);
+        if let Some(overrides) = overrides {
+            for (command, value) in overrides {
+                if !original.iter().any(|binding| binding.command == *command) {
+                    diagnostics.push(format!("shortcut remap names unknown command {command:?}"));
+                    continue;
+                }
+                let Some(chord) = parse_chord(value) else {
+                    diagnostics.push(format!(
+                        "shortcut remap for {command} has invalid chord {value:?}"
+                    ));
+                    continue;
+                };
+                let is_default = original
+                    .iter()
+                    .any(|binding| binding.command == *command && binding.chord == chord);
+                if !is_default && is_reserved_chord(&chord) {
+                    diagnostics.push(format!(
+                        "shortcut remap for {command} uses a text-widget chord; keeping its default"
+                    ));
+                    continue;
+                }
+                if let Some(other) = bindings
+                    .iter()
+                    .find(|binding| binding.chord == chord && binding.command != *command)
+                {
+                    diagnostics.push(format!(
+                        "shortcut remap for {command} conflicts with {}; keeping both defaults",
+                        other.command
+                    ));
+                    continue;
+                }
+                if is_default {
+                    continue;
+                }
+                bindings.retain(|binding| binding.command != *command);
+                bindings.push(ShortcutBinding {
+                    chord,
+                    command: command.clone(),
+                });
+                changed.push(command.clone());
+            }
+        }
+        let suppressed = original
+            .iter()
+            .filter(|binding| changed.contains(&binding.command))
+            .filter(|binding| !bindings.iter().any(|active| active.chord == binding.chord))
+            .map(|binding| binding.chord.clone())
+            .collect();
+        (
+            Keymap {
+                bindings,
+                suppressed,
+            },
+            diagnostics,
+        )
+    }
+
+    /// The application command on `event`, when its chord is active.
+    pub fn command_for(&self, event: &iced::keyboard::Event) -> Option<&str> {
+        let chord = event_chord(event)?;
+        self.bindings
+            .iter()
+            .find(|binding| binding.chord == chord)
+            .map(|binding| binding.command.as_str())
+    }
+
+    /// Whether a remapped default chord must not fall through to legacy handling.
+    pub fn is_suppressed(&self, event: &iced::keyboard::Event) -> bool {
+        let Some(chord) = event_chord(event) else {
+            return false;
+        };
+        self.suppressed.contains(&chord)
+    }
+
+    /// Chords assigned to one named command, in display order.
+    pub fn chords_for(&self, command: &str) -> Vec<String> {
+        let mut chords: Vec<String> = self
+            .bindings
+            .iter()
+            .filter(|binding| binding.command == command)
+            .map(|binding| chord_label(&binding.chord))
+            .collect();
+        chords.sort();
+        chords
+    }
+}
+
+fn parse_chord(value: &str) -> Option<Chord> {
+    let mut is_control = false;
+    let mut is_alt = false;
+    let mut is_shift = false;
+    let mut key = None;
+    for part in value.split('+') {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" if !is_control => is_control = true,
+            "alt" if !is_alt => is_alt = true,
+            "shift" if !is_shift => is_shift = true,
+            "ctrl" | "control" | "alt" | "shift" => return None,
+            "" => return None,
+            _ if key.is_none() => key = parse_key(part),
+            _ => return None,
+        }
+    }
+    Some(Chord {
+        is_control,
+        is_alt,
+        is_shift,
+        key: key?,
+    })
+}
+
+fn parse_key(value: &str) -> Option<String> {
+    let named = match value.to_ascii_lowercase().as_str() {
+        "escape" | "esc" => "Escape",
+        "enter" | "return" => "Enter",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "arrowleft" | "left" => "ArrowLeft",
+        "arrowright" | "right" => "ArrowRight",
+        "arrowup" | "up" => "ArrowUp",
+        "arrowdown" | "down" => "ArrowDown",
+        "equal" => "=",
+        "minus" => "-",
+        "plus" => "+",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return Some(named.to_owned());
+    }
+    let mut characters = value.chars();
+    let character = characters.next()?;
+    (characters.next().is_none() && character.is_ascii() && character != '+')
+        .then(|| character.to_ascii_lowercase().to_string())
+}
+
+fn event_chord(event: &iced::keyboard::Event) -> Option<Chord> {
+    let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return None;
+    };
+    let key = match key.as_ref() {
+        iced::keyboard::Key::Character(value) => parse_key(value)?,
+        iced::keyboard::Key::Named(name) => match name {
+            iced::keyboard::key::Named::Escape => "Escape".to_owned(),
+            iced::keyboard::key::Named::Enter => "Enter".to_owned(),
+            iced::keyboard::key::Named::Tab => "Tab".to_owned(),
+            iced::keyboard::key::Named::Backspace => "Backspace".to_owned(),
+            iced::keyboard::key::Named::Delete => "Delete".to_owned(),
+            iced::keyboard::key::Named::ArrowLeft => "ArrowLeft".to_owned(),
+            iced::keyboard::key::Named::ArrowRight => "ArrowRight".to_owned(),
+            iced::keyboard::key::Named::ArrowUp => "ArrowUp".to_owned(),
+            iced::keyboard::key::Named::ArrowDown => "ArrowDown".to_owned(),
+            _ => return None,
+        },
+        iced::keyboard::Key::Unidentified => return None,
+    };
+    Some(Chord {
+        is_control: modifiers.control(),
+        is_alt: modifiers.alt(),
+        is_shift: modifiers.shift(),
+        key,
+    })
+}
+
+fn is_reserved_chord(chord: &Chord) -> bool {
+    TEXT_WIDGET_SHORTCUTS
+        .iter()
+        .filter_map(|value| parse_chord(value))
+        .any(|reserved| reserved == *chord)
+}
+
+fn chord_label(chord: &Chord) -> String {
+    let mut parts = Vec::with_capacity(4);
+    if chord.is_control {
+        parts.push("Ctrl".to_owned());
+    }
+    if chord.is_alt {
+        parts.push("Alt".to_owned());
+    }
+    if chord.is_shift {
+        parts.push("Shift".to_owned());
+    }
+    parts.push(match chord.key.as_str() {
+        "Escape" => "Esc".to_owned(),
+        "ArrowLeft" => "←".to_owned(),
+        "ArrowRight" => "→".to_owned(),
+        "ArrowUp" => "↑".to_owned(),
+        "ArrowDown" => "↓".to_owned(),
+        "=" => "=".to_owned(),
+        "-" => "-".to_owned(),
+        "+" => "+".to_owned(),
+        key => key.to_ascii_uppercase(),
+    });
+    parts.join("+")
+}
+
 /// What the application does with one key press.
 pub enum Claim<Message> {
     /// Publish the message and keep the key press from every widget.

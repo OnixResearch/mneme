@@ -11,6 +11,21 @@
 /// The file's format name, checked on reading.
 const FORMAT: &str = "mneme.vault-settings";
 
+/// Per-vault spelling preference and the words the user has allowed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Spelling {
+    pub is_enabled: bool,
+    pub words: Vec<String>,
+}
+
+/// Window-wide Vim mode preference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Vim {
+    pub is_enabled: bool,
+}
+
 /// One settings file: named JSON sections, written whole on every change.
 #[derive(Debug, Clone)]
 pub struct Store {

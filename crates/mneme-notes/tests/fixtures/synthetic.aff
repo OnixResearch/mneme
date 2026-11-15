@@ -1,0 +1,8 @@
+SET UTF-8
+FLAG short
+PFX U Y 1
+PFX U 0 un .
+SFX S Y 1
+SFX S 0 s .
+SFX Y Y 1
+SFX Y y ies [bcdfghjklmnpqrstvwxyz]y

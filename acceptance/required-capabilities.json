@@ -837,6 +837,20 @@
           "latency-and-quality-rendering"
         ]
       }
+    },
+    {
+      "capability": "keys-and-spelling",
+      "change": "add-keys-and-spelling",
+      "suites": ["ui/keys"],
+      "cases": {
+        "ui/keys": [
+          "affixes-expand-and-suggestions-rank",
+          "protected-source-regions-are-skipped",
+          "vim-sequences-produce-editor-actions",
+          "remaps-refuse-conflicts-and-retain-defaults",
+          "settings-survive-reopening"
+        ]
+      }
     }
   ]
 }

@@ -5,6 +5,7 @@
 use super::*;
 
 mod hover;
+mod preferences;
 mod reach;
 mod typing;
 

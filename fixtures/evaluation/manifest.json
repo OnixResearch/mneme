@@ -463,6 +463,12 @@
       "suite": "api/errors",
       "path": "api/errors.json",
       "description": "Denied scope, idempotency conflicts, and unsupported versions."
+    },
+    {
+      "id": "keys-spelling",
+      "suite": "ui/keys",
+      "path": "ui/keys.json",
+      "description": "Hunspell spelling, Vim command sequences, remap conflicts, and settings retention."
     }
   ]
 }

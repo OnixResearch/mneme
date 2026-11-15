@@ -1,0 +1,64 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/keys",
+  "cases": [
+    {
+      "id": "affixes-expand-and-suggestions-rank",
+      "expect": "affixes-expand-and-suggestions-rank",
+      "value": {
+        "expanded": ["walk", "walks", "unwalk", "unwalks", "cities"],
+        "misspelling": "wurld",
+        "suggestions": ["world"]
+      }
+    },
+    {
+      "id": "protected-source-regions-are-skipped",
+      "expect": "protected-source-regions-are-skipped",
+      "value": {
+        "source": "hello bork [[bork]] https://bork.example `bork`\n```text\nbork\n```\n",
+        "misspellings": ["bork"]
+      }
+    },
+    {
+      "id": "vim-sequences-produce-editor-actions",
+      "expect": "vim-sequences-produce-editor-actions",
+      "value": {
+        "keys": ["3", "j", "d", "d", "V", "y", "i", "Escape"],
+        "actions": [
+          "Ignore",
+          "Motion(Down, 3)",
+          "Ignore",
+          "DeleteLines(1)",
+          "EnterVisualLine",
+          "YankSelection",
+          "EnterInsert",
+          "LeaveInsert"
+        ],
+        "finalMode": "normal"
+      }
+    },
+    {
+      "id": "remaps-refuse-conflicts-and-retain-defaults",
+      "expect": "remaps-refuse-conflicts-and-retain-defaults",
+      "value": {
+        "conflicts": ["conflicts with table_previous", "text-widget chord", "unknown command"],
+        "retained": [
+          ["open_palette", ["Ctrl+K", "Ctrl+Shift+P"]],
+          ["undo", ["Ctrl+Z"]],
+          ["save", ["Alt+Q"]]
+        ]
+      }
+    },
+    {
+      "id": "settings-survive-reopening",
+      "expect": "settings-survive-reopening",
+      "value": {
+        "spellingEnabled": true,
+        "words": ["MnemeWord"],
+        "vimEnabled": true,
+        "shortcut": ["open_palette", "Alt+Q"]
+      }
+    }
+  ]
+}

@@ -415,6 +415,17 @@ struct State {
     window_problem: Option<String>,
     /// Mneme's configuration directory, when there is one.
     settings_dir: Option<std::path::PathBuf>,
+    /// Spellcheck dictionary found in the system Hunspell paths, if any.
+    dictionary: Option<std::sync::Arc<mneme_notes::editing::Dictionary>>,
+    dictionary_location: Option<std::path::PathBuf>,
+    dictionary_problem: Option<String>,
+    /// Validated application shortcuts and any refused remap report.
+    keymap: mneme_desktop::keys::Keymap,
+    keymap_problem: String,
+    /// Spellcheck setting and user words for the open vault.
+    spelling: mneme_desktop::notes::prefs::Spelling,
+    /// Shared snapshot for the editor highlighter, cloned only by pointer.
+    spelling_words: std::sync::Arc<Vec<String>>,
     /// The theme file this vault uses, when it uses one.
     custom_theme: Option<mneme_desktop::design::Palettes>,
     /// The theme files found the last time the palette opened.
@@ -558,12 +569,19 @@ struct State {
 
 impl State {
     fn initial() -> Self {
+        let (dictionary, dictionary_location, dictionary_problem) = find_hunspell_dictionary();
+        let (keymap, _) =
+            mneme_desktop::keys::Keymap::resolve(mneme_desktop::keys::DEFAULT_SHORTCUTS, None);
         State {
             dark: true,
             backlink_limit: BACKLINK_PAGE,
             table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
             graph_detail_limit: GRAPH_DETAIL_PAGE,
             checkpoint_limit: CHECKPOINT_PAGE,
+            dictionary,
+            dictionary_location,
+            dictionary_problem,
+            keymap,
             ..State::default()
         }
     }
@@ -1056,6 +1074,92 @@ fn control_shortcut(character: &str, modifiers: iced::keyboard::Modifiers) -> Op
     }
 }
 
+fn shortcut_for_keymap(
+    event: &iced::keyboard::Event,
+    keymap: &mneme_desktop::keys::Keymap,
+    is_vim_normal: bool,
+) -> Option<Message> {
+    if is_vim_normal && is_control_r(event) {
+        return Some(Message::Editor(editing::EditorMessage::Redo));
+    }
+    if let Some(command) = keymap.command_for(event) {
+        return shortcut_message(command);
+    }
+    if keymap.is_suppressed(event) {
+        return None;
+    }
+    shortcut_for(event)
+}
+
+fn is_control_r(event: &iced::keyboard::Event) -> bool {
+    let iced::keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return false;
+    };
+    modifiers.control()
+        && !modifiers.alt()
+        && !modifiers.shift()
+        && key.as_ref() == iced::keyboard::Key::Character("r")
+}
+
+fn is_escape_key(event: &iced::keyboard::Event) -> bool {
+    matches!(
+        event,
+        iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            ..
+        }
+    )
+}
+
+fn shortcut_message(command: &str) -> Option<Message> {
+    match command {
+        "back" => Some(Message::Navigation(navigation::Action::Back)),
+        "forward" => Some(Message::Navigation(navigation::Action::Forward)),
+        "return_to_result" => Some(Message::ReturnToResult),
+        "next_note" => Some(Message::NextNote(true)),
+        "previous_note" => Some(Message::NextNote(false)),
+        "inspect_selected_result" => Some(Message::InspectSelectedResult),
+        "context_links" => Some(Message::SetContextTab(ContextTab::Links)),
+        "context_properties" => Some(Message::SetContextTab(ContextTab::Properties)),
+        "context_engine" => Some(Message::SetContextTab(ContextTab::Engine)),
+        "context_outline" => Some(Message::SetContextTab(ContextTab::Outline)),
+        "accept_proposal" => Some(Message::AcceptProposal),
+        "reject_proposal" => Some(Message::RejectProposal),
+        "graph_next" => Some(Message::GraphNextNode),
+        "graph_previous" => Some(Message::GraphPrevNode),
+        "table_next" => Some(Message::TableNext),
+        "table_previous" => Some(Message::TablePrev),
+        "table_next_cell" => Some(Message::TableNextCell),
+        "table_previous_cell" => Some(Message::TablePrevCell),
+        "escape" => Some(Message::Escape),
+        "commit_form" => Some(Message::CommitForm),
+        "run_recall" => Some(Message::RunRecall),
+        "focus_next" => Some(Message::FocusNext(true)),
+        "focus_previous" => Some(Message::FocusNext(false)),
+        "zoom_in" => Some(Message::Zoom(ZoomChange::In)),
+        "zoom_out" => Some(Message::Zoom(ZoomChange::Out)),
+        "zoom_reset" => Some(Message::Zoom(ZoomChange::Reset)),
+        "save" => Some(Message::Save),
+        "refresh" => Some(Message::Refresh),
+        "redo" => Some(Message::Editor(editing::EditorMessage::Redo)),
+        "undo" => Some(Message::Editor(editing::EditorMessage::Undo)),
+        "find" => Some(Message::Editor(editing::EditorMessage::OpenFind)),
+        "filter_notes" => Some(Message::Focus(FocusTarget::NoteFilter)),
+        "open_palette" => Some(Message::Navigation(navigation::Action::OpenPalette)),
+        "open_switcher" => Some(Message::Navigation(navigation::Action::OpenSwitcher)),
+        "close_tab" => Some(Message::Navigation(navigation::Action::CloseActiveTab)),
+        "new_note" => Some(Message::Focus(FocusTarget::NewNote)),
+        "toggle_source" => Some(Message::ToggleSource),
+        "focus_editor" => Some(Message::Focus(FocusTarget::Editor)),
+        "focus_property_name" => Some(Message::Focus(FocusTarget::PropertyName)),
+        "focus_property_value" => Some(Message::Focus(FocusTarget::PropertyValue)),
+        "focus_table_filter" => Some(Message::Focus(FocusTarget::TableFilter)),
+        "focus_graph_filter" => Some(Message::Focus(FocusTarget::GraphFilter)),
+        "focus_recall_query" => Some(Message::Focus(FocusTarget::RecallQuery)),
+        _ => None,
+    }
+}
+
 /// Owned inputs for one note load that runs off the UI thread.
 struct NoteLoad {
     generation: u64,
@@ -1331,6 +1435,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         state.folder_status = summary.clone();
     }
     let settings_problem = adopt_prefs(state, result.prefs);
+    let spell_problem = recall_spelling(state);
     state.bookmarks = state
         .prefs
         .as_ref()
@@ -1340,22 +1445,16 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     let inbox = reads::apply_notes(state, index);
     let first = state.notes.first().map(|note| note.document);
     let Some(document) = result.requested.or(first) else {
-        state.message = if result.was_missing {
-            format!("workspace created at {}", root.display())
-        } else if state.notes.is_empty() {
-            "no notes yet".to_owned()
-        } else {
-            state.notes_message.clone()
-        };
-        if let Some(recovery) = state.recovery.clone() {
-            state.append_message(&format!("recovery: {recovery}"));
-        }
-        if let Some(synced) = synced.flatten() {
-            state.append_message(&synced);
-        }
-        if let Some(problem) = settings_problem {
-            state.append_message(&problem);
-        }
+        apply_empty_boot(
+            state,
+            &root,
+            result.was_missing,
+            StartupMessages {
+                synced: synced.flatten(),
+                settings_problem,
+                spell_problem,
+            },
+        );
         return inbox;
     };
     // The startup recovery failure and the first folder sync survive the load
@@ -1367,6 +1466,8 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
             .map(|recovery| format!("recovery: {recovery}")),
         synced.flatten(),
         settings_problem,
+        spell_problem,
+        (!state.keymap_problem.is_empty()).then(|| state.keymap_problem.clone()),
     ]
     .into_iter()
     .flatten()
@@ -1381,8 +1482,153 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     iced::Task::batch([begin_note_load(state, document, announcement), inbox])
 }
 
+struct StartupMessages {
+    synced: Option<String>,
+    settings_problem: Option<String>,
+    spell_problem: Option<String>,
+}
+
+fn apply_empty_boot(
+    state: &mut State,
+    root: &std::path::Path,
+    was_missing: bool,
+    messages: StartupMessages,
+) {
+    state.message = if was_missing {
+        format!("workspace created at {}", root.display())
+    } else if state.notes.is_empty() {
+        "no notes yet".to_owned()
+    } else {
+        state.notes_message.clone()
+    };
+    if let Some(recovery) = state.recovery.as_ref() {
+        state.append_message(&format!("recovery: {recovery}"));
+    }
+    if let Some(synced) = messages.synced {
+        state.append_message(&synced);
+    }
+    if let Some(problem) = messages.settings_problem {
+        state.append_message(&problem);
+    }
+    if let Some(problem) = messages.spell_problem {
+        state.append_message(&problem);
+    }
+    if !state.keymap_problem.is_empty() {
+        let problem = std::mem::take(&mut state.keymap_problem);
+        state.append_message(&problem);
+        state.keymap_problem = problem;
+    }
+}
+
 /// The settings section that remembers the window between runs.
 const WINDOW_SECTION: &str = "window";
+
+/// Maximum directories and dictionary pairs inspected at startup.
+const HUNSPELL_DIRECTORY_LIMIT: usize = 16;
+const HUNSPELL_CANDIDATE_LIMIT: usize = 64;
+
+/// Search the configured Hunspell directories and read the first usable pair.
+#[allow(unknown_lints, ambient_env)] // the OS dictionary search boundary
+fn find_hunspell_dictionary() -> (
+    Option<std::sync::Arc<mneme_notes::editing::Dictionary>>,
+    Option<std::path::PathBuf>,
+    Option<String>,
+) {
+    let mut directories = std::env::var_os("DICPATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default();
+    directories.push(std::path::PathBuf::from("/usr/share/hunspell"));
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        directories.push(std::path::PathBuf::from(home).join(".nix-profile/share/hunspell"));
+    }
+    directories.push(std::path::PathBuf::from(
+        "/run/current-system/sw/share/hunspell",
+    ));
+    if let Some(user) = std::env::var_os("USER").filter(|user| !user.is_empty()) {
+        directories.push(
+            std::path::PathBuf::from("/etc/profiles/per-user")
+                .join(user)
+                .join("share/hunspell"),
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut candidates = 0usize;
+    let mut failure = None;
+    for directory in directories
+        .into_iter()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .filter(|directory| seen.insert(directory.clone()))
+        .take(HUNSPELL_DIRECTORY_LIMIT)
+    {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        let mut dictionaries: Vec<std::path::PathBuf> = entries
+            .take(4_096)
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("dic"))
+            })
+            .collect();
+        dictionaries.sort();
+        for path in dictionaries {
+            if candidates >= HUNSPELL_CANDIDATE_LIMIT {
+                break;
+            }
+            candidates = candidates.saturating_add(1);
+            match read_hunspell_pair(&path) {
+                Ok(dictionary) => {
+                    return (Some(std::sync::Arc::new(dictionary)), Some(path), None);
+                }
+                Err(error) => failure.get_or_insert(error),
+            };
+        }
+    }
+    let message = failure.map_or_else(
+        || "no Hunspell .dic/.aff dictionary was found".to_owned(),
+        |error| format!("no usable Hunspell dictionary was found: {error}"),
+    );
+    (None, None, Some(message))
+}
+
+fn read_hunspell_pair(
+    dictionary_path: &std::path::Path,
+) -> Result<mneme_notes::editing::Dictionary, String> {
+    let affix_path = dictionary_path.with_extension("aff");
+    let affix = read_hunspell_file(&affix_path)?;
+    let dictionary = read_hunspell_file(dictionary_path)?;
+    mneme_notes::editing::Dictionary::parse_hunspell(&affix, &dictionary)
+}
+
+fn read_hunspell_file(path: &std::path::Path) -> Result<String, String> {
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if metadata.len() > mneme_notes::editing::SPELLING_FILE_LIMIT as u64 {
+        return Err(format!(
+            "{} exceeds the 4 MiB dictionary file limit",
+            path.display()
+        ));
+    }
+    let mut reader =
+        std::io::Read::take(file, mneme_notes::editing::SPELLING_FILE_LIMIT as u64 + 1);
+    let capacity =
+        usize::try_from(metadata.len()).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut bytes = Vec::with_capacity(capacity);
+    std::io::Read::read_to_end(&mut reader, &mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() > mneme_notes::editing::SPELLING_FILE_LIMIT {
+        return Err(format!(
+            "{} exceeds the 4 MiB dictionary file limit",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
 
 /// What the window remembers between runs.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1410,6 +1656,22 @@ fn recall_window(state: &mut State, directory: &std::path::Path) {
                     navigation::SidebarMode::List
                 };
             }
+            let shortcuts =
+                store.section::<std::collections::BTreeMap<String, String>>("shortcuts");
+            let (keymap, diagnostics) = mneme_desktop::keys::Keymap::resolve(
+                mneme_desktop::keys::DEFAULT_SHORTCUTS,
+                shortcuts.as_ref(),
+            );
+            state.keymap = keymap;
+            state.keymap_problem = diagnostics.join("; ");
+            let vim = store
+                .section::<mneme_desktop::notes::prefs::Vim>("vim")
+                .unwrap_or_default();
+            state.editing.vim = if vim.is_enabled {
+                state.editing.vim.enable()
+            } else {
+                state.editing.vim.disable()
+            };
             state.window_prefs = Some(store);
         }
         Err(error) => {
@@ -1433,9 +1695,32 @@ fn remember_window(state: &mut State) {
     let Some(store) = state.window_prefs.as_mut() else {
         return;
     };
-    if let Err(error) = store.put(WINDOW_SECTION, &remembered) {
+    let result = store.put(WINDOW_SECTION, &remembered).and_then(|()| {
+        store.put(
+            "vim",
+            &mneme_desktop::notes::prefs::Vim {
+                is_enabled: state.editing.vim.is_enabled(),
+            },
+        )
+    });
+    if let Err(error) = result {
         state.message = format!("window settings not saved: {error}");
     }
+}
+
+fn remember_vim(state: &mut State) -> Option<String> {
+    let Some(store) = state.window_prefs.as_mut() else {
+        return Some("no window settings store; this change lasts for the session".to_owned());
+    };
+    store
+        .put(
+            "vim",
+            &mneme_desktop::notes::prefs::Vim {
+                is_enabled: state.editing.vim.is_enabled(),
+            },
+        )
+        .err()
+        .map(|error| format!("Vim setting not saved: {error}"))
 }
 
 /// The settings section that names the theme file a vault uses.
@@ -1571,6 +1856,44 @@ fn adopt_prefs(
         .into_iter()
         .flatten()
         .reduce(|first, second| format!("{first} · {second}"))
+}
+
+/// Load the vault's spell setting and keep its user list bounded.
+fn recall_spelling(state: &mut State) -> Option<String> {
+    state.spelling = state
+        .prefs
+        .as_ref()
+        .and_then(|store| store.section::<mneme_desktop::notes::prefs::Spelling>("spelling"))
+        .unwrap_or_default();
+    let mut seen = std::collections::BTreeSet::new();
+    state.spelling.words = state
+        .spelling
+        .words
+        .iter()
+        .take(mneme_notes::editing::SPELLING_USER_WORD_LIMIT)
+        .filter(|word| {
+            !word.is_empty()
+                && word.len() <= mneme_notes::editing::SPELLING_WORD_BYTES
+                && word.chars().all(|character| {
+                    character.is_alphanumeric() || matches!(character, '\'' | '’' | '-')
+                })
+                && seen.insert(word.to_lowercase())
+        })
+        .cloned()
+        .collect();
+    state.spelling_words = std::sync::Arc::new(state.spelling.words.clone());
+    if state.spelling.is_enabled && state.dictionary.is_none() {
+        state.spelling.is_enabled = false;
+        let save_error = state
+            .prefs
+            .as_mut()
+            .and_then(|store| store.put("spelling", &state.spelling).err());
+        return Some(save_error.map_or_else(
+            || "spellcheck unavailable: no Hunspell dictionary found; it remains off".to_owned(),
+            |error| format!("spellcheck unavailable: {error}; it remains off for this session"),
+        ));
+    }
+    state.dictionary_problem.clone()
 }
 
 /// Keep a folder sync's walk for the next sync and return its status line,
@@ -2760,7 +3083,10 @@ fn resolve_link(state: &State, target: &str) -> Result<mneme_core::RecordId, Str
 }
 
 fn handle_keyboard(state: &mut State, event: iced::keyboard::Event) -> Option<iced::Task<Message>> {
-    if let Some(shortcut) = shortcut_for(&event) {
+    let is_vim_normal = state.editing.vim.is_enabled()
+        && state.editing.vim.mode() != mneme_notes::editing::VimMode::Insert
+        && state.editing.is_editor_focused;
+    if let Some(shortcut) = shortcut_for_keymap(&event, &state.keymap, is_vim_normal) {
         // A proposal decision is only legal while the inspector is visible.
         if matches!(shortcut, Message::AcceptProposal | Message::RejectProposal)
             && state.claim_inspector.is_none()
@@ -3845,6 +4171,16 @@ fn view(state: &State) -> iced::Element<'_, Message> {
         )
     });
     let is_picker_open = state.navigation.picker.is_some();
+    let keymap = state.keymap.clone();
+    let vim_routing = VimKeyRouting {
+        is_insert: state.editing.vim.is_enabled()
+            && state.editing.vim.mode() == mneme_notes::editing::VimMode::Insert
+            && state.editing.is_editor_focused
+            && !is_picker_open,
+        is_normal: state.editing.vim.is_enabled()
+            && state.editing.vim.mode() != mneme_notes::editing::VimMode::Insert
+            && state.editing.is_editor_focused,
+    };
     let content: iced::Element<'_, Message> = match navigation::picker_view(state) {
         Some(picker) => iced::widget::stack![shell, picker].into(),
         None => shell.into(),
@@ -3853,9 +4189,15 @@ fn view(state: &State) -> iced::Element<'_, Message> {
         if is_picker_open && let Some(message) = navigation::picker_key(event) {
             return Some(mneme_desktop::keys::Claim::Take(message));
         }
-        claim_key(event)
+        claim_key(event, &keymap, vim_routing)
     })
     .into()
+}
+
+#[derive(Clone, Copy)]
+struct VimKeyRouting {
+    is_insert: bool,
+    is_normal: bool,
 }
 
 /// Claim the key chords the shell uses as shortcuts before any widget sees
@@ -3863,20 +4205,82 @@ fn view(state: &State) -> iced::Element<'_, Message> {
 ///
 /// Escape is shared: the shell cancels or returns, and a focused widget still
 /// releases its focus.
-fn claim_key(event: &iced::keyboard::Event) -> Option<mneme_desktop::keys::Claim<Message>> {
-    let shortcut = shortcut_for(event)?;
+fn claim_key(
+    event: &iced::keyboard::Event,
+    keymap: &mneme_desktop::keys::Keymap,
+    vim: VimKeyRouting,
+) -> Option<mneme_desktop::keys::Claim<Message>> {
+    if vim.is_insert && is_escape_key(event) {
+        return None;
+    }
+    let shortcut = shortcut_for_keymap(event, keymap, vim.is_normal)?;
     let message = Message::Keyboard(event.clone());
-    Some(if matches!(shortcut, Message::Escape) {
-        mneme_desktop::keys::Claim::Share(message)
-    } else {
-        mneme_desktop::keys::Claim::Take(message)
-    })
+    Some(
+        if matches!(shortcut, Message::Escape) && is_escape_key(event) {
+            mneme_desktop::keys::Claim::Share(message)
+        } else {
+            mneme_desktop::keys::Claim::Take(message)
+        },
+    )
 }
 
-/// The shortcuts the header names; the palette shows every shortcut.
-const SHORTCUT_HINT: &str = "Ctrl+O open · Ctrl+K commands · Ctrl+P filter · Ctrl+S save";
-/// Every keyboard shortcut the shell listens for.
-const SHORTCUT_LEGEND: &str = "Ctrl+O open · Ctrl+K or Ctrl+Shift+P commands · Ctrl+Alt+←/→ back/forward · Ctrl+W close tab · Ctrl+P filter · Ctrl+N new note · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Ctrl+E preview · Ctrl+=/-/0 zoom in/out/reset · Alt+1/2/3/4 links/properties/engine/outline · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
+fn shortcut_hint(state: &State) -> String {
+    [
+        ("open_switcher", "open"),
+        ("open_palette", "commands"),
+        ("filter_notes", "filter"),
+        ("save", "save"),
+    ]
+    .into_iter()
+    .filter_map(|(command, label)| {
+        let chords = state.keymap.chords_for(command);
+        (!chords.is_empty()).then(|| format!("{} {label}", chords.join(" / ")))
+    })
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn shortcut_legend(state: &State) -> String {
+    const ENTRIES: &[(&str, &str)] = &[
+        ("open_switcher", "open note"),
+        ("open_palette", "commands"),
+        ("back", "back"),
+        ("forward", "forward"),
+        ("close_tab", "close tab"),
+        ("filter_notes", "filter notes"),
+        ("new_note", "new note"),
+        ("save", "save"),
+        ("undo", "undo"),
+        ("redo", "redo"),
+        ("find", "find"),
+        ("toggle_source", "source or preview"),
+        ("zoom_in", "zoom in"),
+        ("zoom_out", "zoom out"),
+        ("zoom_reset", "reset zoom"),
+        ("context_links", "links"),
+        ("context_properties", "properties"),
+        ("context_engine", "engine"),
+        ("context_outline", "outline"),
+        ("previous_note", "previous note"),
+        ("next_note", "next note"),
+        ("accept_proposal", "accept proposal"),
+        ("reject_proposal", "reject proposal"),
+        ("commit_form", "commit form"),
+        ("escape", "cancel or return"),
+        ("focus_next", "next field"),
+    ];
+    let mut entries = Vec::with_capacity(ENTRIES.len().saturating_add(1));
+    for (command, label) in ENTRIES {
+        let chords = state.keymap.chords_for(command);
+        if !chords.is_empty() {
+            entries.push(format!("{} {label}", chords.join(" / ")));
+        }
+    }
+    if !state.keymap_problem.is_empty() {
+        entries.push(state.keymap_problem.clone());
+    }
+    entries.join(" · ")
+}
 
 /// Width of the shell render evidence surface.
 const SHELL_RENDER_WIDTH: u32 = 1200;
