@@ -146,6 +146,7 @@ pub(super) enum SidebarMode {
     #[default]
     List,
     Folders,
+    Search,
 }
 
 /// Which picker is open.
@@ -2050,7 +2051,7 @@ pub(super) fn folder_rows(state: &State) -> std::sync::Arc<Vec<mneme_notes::list
     rows
 }
 
-/// The List and Folders switch of the sidebar.
+/// The List, Folders, and Search switch of the sidebar.
 pub(super) fn sidebar_modes(state: &State) -> iced::Element<'static, Message> {
     let button = |label: &'static str, mode: SidebarMode| {
         iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
@@ -2066,7 +2067,8 @@ pub(super) fn sidebar_modes(state: &State) -> iced::Element<'static, Message> {
     };
     iced::widget::row![
         button("List", SidebarMode::List),
-        button("Folders", SidebarMode::Folders)
+        button("Folders", SidebarMode::Folders),
+        button("Search", SidebarMode::Search)
     ]
     .spacing(2)
     .into()

@@ -551,6 +551,32 @@
       }
     },
     {
+      "capability": "search-operators",
+      "change": "add-search-operators",
+      "suites": [
+        "ui/search"
+      ],
+      "cases": {
+        "ui/search": [
+          "and-terms-match-together",
+          "quoted-phrase-is-contiguous",
+          "or-joins-clauses",
+          "negative-term-excludes-note",
+          "tag-filters-notes",
+          "path-filters-notes",
+          "file-filters-by-file-name",
+          "line-terms-share-one-source-line",
+          "task-open-items",
+          "task-done-items",
+          "regex-matches-with-bounded-engine",
+          "search-pages-notes-and-lines-exhaustively",
+          "search-names-incomplete-sources",
+          "replace-review-commits-one-folder-revision",
+          "replace-refuses-unsaved-draft"
+        ]
+      }
+    },
+    {
       "capability": "note-editing",
       "change": "add-editor-essentials",
       "suites": [

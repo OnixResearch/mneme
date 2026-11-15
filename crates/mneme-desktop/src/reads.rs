@@ -1304,14 +1304,23 @@ pub(super) fn apply_search(
     match outcome {
         Ok(search) => {
             let bounded = if search.exhaustive {
-                String::new()
+                "complete".to_owned()
+            } else if search.index_truncated {
+                format!(
+                    "index bound reached: at most {} of {} notes were indexed",
+                    mneme_notes::vault::INDEX_NOTE_LIMIT,
+                    search.total
+                )
+            } else if !search.skipped.is_empty() {
+                format!("incomplete: {} source(s) skipped", search.skipped.len())
             } else {
-                " · bounded, may be incomplete".to_owned()
+                "result bound reached; more matches may exist".to_owned()
             };
             state.search_message = format!(
-                "{} matches · scanned {} notes · {} skipped{bounded}",
+                "{} matching notes shown · scanned {} of {} · {} skipped · {bounded}",
                 search.hits.len(),
                 search.scanned,
+                search.total,
                 search.skipped.len()
             );
             state.search = Some(search);

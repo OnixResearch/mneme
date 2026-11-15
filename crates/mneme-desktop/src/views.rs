@@ -156,11 +156,16 @@ pub(super) fn sidebar(
             ]
             .spacing(mneme_desktop::design::SPACE_XS),
             navigation::tag_chips(state),
-            sidebar_search(state),
+            if state.navigation.sidebar == navigation::SidebarMode::Search {
+                iced::widget::space().height(0).into()
+            } else {
+                sidebar_search(state)
+            },
             bookmarks_section(state),
             iced::widget::scrollable(match state.navigation.sidebar {
                 navigation::SidebarMode::List => sidebar_note_rows(state),
                 navigation::SidebarMode::Folders => sidebar_folder_rows(state),
+                navigation::SidebarMode::Search => sidebar_search_mode(state),
             })
             .id(SIDEBAR_LIST)
             .on_scroll(Message::SidebarScrolled)
@@ -356,6 +361,38 @@ pub(super) fn bookmarks_section(state: &State) -> iced::Element<'_, Message> {
         .padding(mneme_desktop::design::SPACE_SM)
         .style(mneme_desktop::design::card)
         .into()
+}
+
+/// Full-height search results shown when the sidebar's Search mode is selected.
+fn sidebar_search_mode(state: &State) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![
+        iced::widget::text("Search results")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+        iced::widget::text(&state.search_message)
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if let Some(search) = state.search.as_ref() {
+        if state.panel_is_current(&search.metadata) {
+            content = content.push(search_results(search, state));
+        } else {
+            content = content.push(
+                iced::widget::text("Search results belong to an older vault revision.")
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            );
+        }
+    }
+    if !state.replacement_message.is_empty() {
+        content = content.push(
+            iced::widget::text(&state.replacement_message)
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    content.into()
 }
 
 /// The rows of the note list that intersect the viewport, between spacers
@@ -620,7 +657,7 @@ fn sidebar_clip_form(state: &State) -> iced::Element<'_, Message> {
 
 fn search_results<'a>(
     search: &'a mneme_desktop::notes::NoteSearch,
-    state: &State,
+    state: &'a State,
 ) -> iced::Element<'a, Message> {
     let mut results = iced::widget::column![
         iced::widget::text("Content search")
@@ -631,60 +668,250 @@ fn search_results<'a>(
             .style(mneme_desktop::design::faint_text),
     ]
     .spacing(mneme_desktop::design::SPACE_XS);
+    let total = search.hits.len();
+    let last_start = total.saturating_sub(1) / SEARCH_NOTE_PAGE_SIZE * SEARCH_NOTE_PAGE_SIZE;
+    let offset = state.search_offset.min(last_start);
+    let end = offset.saturating_add(SEARCH_NOTE_PAGE_SIZE).min(total);
+    if total > SEARCH_NOTE_PAGE_SIZE {
+        results = results.push(search_result_pager(total, offset, end));
+    }
     if search.hits.is_empty() {
         results = results.push(
-            iced::widget::text("No matches under the search bounds.")
+            iced::widget::text("No matching notes.")
                 .size(mneme_desktop::design::TEXT_SM)
                 .style(mneme_desktop::design::faint_text),
         );
     }
-    for hit in &search.hits {
-        let mut entry = iced::widget::column![
-            iced::widget::text(hit.note.title.clone()).size(mneme_desktop::design::TEXT_BODY),
-            iced::widget::text(format!("{} · {} match(es)", hit.kind.label(), hit.matches))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
-        ]
-        .spacing(1);
-        if let Some(snippet) = &hit.snippet {
-            entry = entry.push(
-                iced::widget::text(snippet.clone())
-                    .size(mneme_desktop::design::TEXT_XS)
-                    .style(mneme_desktop::design::muted_text),
-            );
-        }
-        if mneme_notes::linking::is_archived_path(&hit.note.path) {
-            entry = entry.push(
-                iced::widget::text(hit.note.path.clone())
-                    .size(mneme_desktop::design::TEXT_XS)
-                    .style(mneme_desktop::design::faint_text),
-            );
-        }
-        results = results.push(
-            iced::widget::button(entry)
-                .width(iced::Length::Fill)
-                .padding([5, 7])
-                .style(mneme_desktop::design::selectable(
-                    mneme_desktop::design::Selected::No,
-                ))
-                .on_press(Message::OpenNote(hit.note.document)),
-        );
+    results = results.push(search_hit_lines(search, offset));
+    results = results.push(search_completeness(search));
+    if state.navigation.sidebar == navigation::SidebarMode::Search {
+        results = results.push(replacement_controls(state));
     }
+    results.into()
+}
+
+fn search_result_pager(total: usize, offset: usize, end: usize) -> iced::Element<'static, Message> {
+    iced::widget::row![
+        iced::widget::button("Previous")
+            .padding([3, 7])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::SearchResultsPage(false)),
+        iced::widget::text(format!(
+            "Results {}–{} of {total}",
+            offset.saturating_add(1),
+            end
+        ))
+        .size(mneme_desktop::design::TEXT_XS),
+        iced::widget::button("Next")
+            .padding([3, 7])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::SearchResultsPage(true)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+fn search_completeness(
+    search: &mneme_desktop::notes::NoteSearch,
+) -> iced::Element<'static, Message> {
+    let mut status = iced::widget::column![];
     if !search.exhaustive {
-        results = results.push(
-            iced::widget::text("Bounded search: results may be incomplete.")
+        let reason = if search.index_truncated {
+            format!(
+                "index bound reached: at most {} of {} notes are indexed",
+                mneme_notes::vault::INDEX_NOTE_LIMIT,
+                search.total
+            )
+        } else if !search.skipped.is_empty() {
+            format!("{} source(s) were skipped", search.skipped.len())
+        } else {
+            "search result bound reached; more matches may exist".to_owned()
+        };
+        status = status.push(
+            iced::widget::text(format!("Search incomplete: {reason}."))
                 .size(mneme_desktop::design::TEXT_XS)
                 .style(mneme_desktop::design::faint_text),
         );
     }
     for skipped in &search.skipped {
-        results = results.push(
+        status = status.push(
             iced::widget::text(skipped.clone())
                 .size(mneme_desktop::design::TEXT_XS)
                 .style(mneme_desktop::design::faint_text),
         );
     }
-    results.into()
+    status.into()
+}
+
+fn search_hit_lines<'a>(
+    search: &'a mneme_desktop::notes::NoteSearch,
+    offset: usize,
+) -> iced::Element<'a, Message> {
+    let mut hits = iced::widget::column![];
+    for hit in search.hits.iter().skip(offset).take(SEARCH_NOTE_PAGE_SIZE) {
+        hits = hits.push(
+            iced::widget::button(iced::widget::column![
+                iced::widget::text(hit.note.title.clone()).size(mneme_desktop::design::TEXT_BODY),
+                iced::widget::text(format!(
+                    "{} · {} match(es) · {}",
+                    hit.kind.label(),
+                    hit.matches,
+                    hit.note.path
+                ))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+            ])
+            .width(iced::Length::Fill)
+            .padding([5, 7])
+            .style(mneme_desktop::design::selectable(
+                mneme_desktop::design::Selected::No,
+            ))
+            .on_press(Message::OpenNote(hit.note.document)),
+        );
+        for line in &hit.lines {
+            hits = hits.push(
+                iced::widget::button(
+                    iced::widget::text(format!("L{}  {}", line.line, line.text))
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .style(mneme_desktop::design::muted_text),
+                )
+                .width(iced::Length::Fill)
+                .padding([3, 7])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::OpenSearchLine {
+                    document: hit.note.document,
+                    line: line.line,
+                }),
+            );
+        }
+        if hit.lines.len() < hit.lines_total {
+            hits = hits.push(
+                iced::widget::button(iced::widget::text(format!(
+                    "Show more lines ({} remaining)",
+                    hit.lines_total.saturating_sub(hit.lines.len())
+                )))
+                .padding([3, 7])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::MoreSearchLines(hit.note.document)),
+            );
+        }
+    }
+    hits.into()
+}
+
+/// Literal replace input or the paged, line-by-line review of every change.
+fn replacement_controls(state: &State) -> iced::Element<'_, Message> {
+    let heading = iced::widget::text("Replace in notes")
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text);
+    let body = if let Some(preview) = state.replacement_preview.as_ref() {
+        replacement_review(state, preview)
+    } else {
+        replacement_inputs(state)
+    };
+    iced::widget::column![heading, body]
+        .spacing(mneme_desktop::design::SPACE_XS)
+        .into()
+}
+
+fn replacement_review<'a>(
+    state: &'a State,
+    preview: &'a mneme_desktop::notes::ReplacementPreview,
+) -> iced::Element<'a, Message> {
+    let total = preview.changes.len();
+    let last_start =
+        total.saturating_sub(1) / REPLACEMENT_REVIEW_PAGE_SIZE * REPLACEMENT_REVIEW_PAGE_SIZE;
+    let offset = state.replacement_offset.min(last_start);
+    let end = offset
+        .saturating_add(REPLACEMENT_REVIEW_PAGE_SIZE)
+        .min(total);
+    let mut review = iced::widget::column![iced::widget::text(format!(
+        "Reviewing {} line change(s) across {} note(s) · changes {}–{} of {}",
+        total,
+        preview.sources.len(),
+        offset.saturating_add(1),
+        end,
+        total
+    ))]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if total > REPLACEMENT_REVIEW_PAGE_SIZE {
+        review = review.push(
+            iced::widget::row![
+                iced::widget::button("Previous changes")
+                    .padding([3, 7])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press(Message::ReplacementReviewPage(false)),
+                iced::widget::button("Next changes")
+                    .padding([3, 7])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press(Message::ReplacementReviewPage(true)),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS),
+        );
+    }
+    for change in preview
+        .changes
+        .iter()
+        .skip(offset)
+        .take(REPLACEMENT_REVIEW_PAGE_SIZE)
+    {
+        review = review.push(replacement_change_card(change));
+    }
+    review = review.push(replacement_review_actions());
+    review.into()
+}
+
+fn replacement_change_card(
+    change: &mneme_desktop::notes::ReplacementChange,
+) -> iced::Element<'_, Message> {
+    iced::widget::container(
+        iced::widget::column![
+            iced::widget::text(format!(
+                "{} · {} · line {}",
+                change.title, change.path, change.line
+            )),
+            iced::widget::text(format!("Before: {}", change.before)),
+            iced::widget::text(format!("After: {}", change.after)),
+        ]
+        .spacing(2),
+    )
+    .padding(6)
+    .style(mneme_desktop::design::card)
+    .into()
+}
+
+fn replacement_review_actions() -> iced::Element<'static, Message> {
+    iced::widget::column![
+        iced::widget::button("Commit all as one revision")
+            .width(iced::Length::Fill)
+            .padding([5, 8])
+            .style(mneme_desktop::design::primary_button)
+            .on_press(Message::CommitReplace),
+        iced::widget::button("Cancel")
+            .width(iced::Length::Fill)
+            .padding([5, 8])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::CancelReplacePreview),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .into()
+}
+
+fn replacement_inputs(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text_input("Find literal text", &state.replacement_find)
+            .on_input(Message::ReplacementFind)
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::text_input("Replace with", &state.replacement_text)
+            .on_input(Message::ReplacementText)
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::button("Replace in notes…")
+            .padding([5, 8])
+            .style(mneme_desktop::design::primary_button)
+            .on_press(Message::PreviewReplace),
+    ]
+    .into()
 }
 
 pub(super) fn main_pane(

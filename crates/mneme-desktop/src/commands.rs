@@ -348,6 +348,8 @@ enum Panel {
     Proposal,
     /// The image attachment controls beside the note editor.
     Image,
+    /// The vault-wide search and replacement review.
+    Search,
 }
 
 /// Report an image outcome beside the attach form while it is open, and in
@@ -368,6 +370,7 @@ fn report(state: &mut State, panel: Panel, message: String) {
         Panel::Table => state.table_message = message,
         Panel::Proposal => state.proposal_message = message,
         Panel::Image => report_image(state, message),
+        Panel::Search => state.replacement_message = message,
     }
 }
 
@@ -509,6 +512,14 @@ pub(super) enum NoteInstruction {
     },
     /// Add the workspace to the folder's ignore files.
     IgnoreWorkspace,
+    /// Build a reviewable literal replacement over matching notes.
+    PreviewReplace {
+        query: String,
+        find: String,
+        replacement: String,
+    },
+    /// Commit a reviewed replacement as one batch revision.
+    CommitReplace(std::sync::Arc<mneme_desktop::notes::ReplacementPreview>),
 }
 
 impl NoteInstruction {
@@ -529,6 +540,8 @@ impl NoteInstruction {
             NoteInstruction::ImportGraph { .. } => "importing the graph",
             NoteInstruction::Settle { .. } => "settling the conflict",
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
+            NoteInstruction::PreviewReplace { .. } => "preparing replacement review",
+            NoteInstruction::CommitReplace(_) => "replacing notes",
         }
     }
 
@@ -548,6 +561,9 @@ impl NoteInstruction {
             | NoteInstruction::ImportGraph { .. }
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace => Panel::Header,
+            NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_) => {
+                Panel::Search
+            }
             NoteInstruction::Rename { .. }
             | NoteInstruction::Archive
             | NoteInstruction::Restore => Panel::Settings,
@@ -610,6 +626,13 @@ pub(super) enum CommandOutcome {
         message: String,
     },
     DraftInventory(mneme_desktop::model::DraftInventory),
+    /// A reviewable set of proposed search replacements.
+    ReplacementPreview(Box<mneme_desktop::notes::ReplacementPreview>),
+    /// The one revision that committed the reviewed replacement.
+    Replaced {
+        documents: usize,
+        revision: mneme_core::WorkspaceRevisionId,
+    },
 }
 
 /// The controller and report a completed document command returns.
@@ -1222,6 +1245,32 @@ fn import_graph_command(
         .map_err(|error| failure(error.to_string(), false))
 }
 
+fn preview_replace_command(
+    vault: &mneme_desktop::notes::Vault,
+    query: String,
+    find: String,
+    replacement: String,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .preview_replace(&query, &find, &replacement)
+        .map(|preview| CommandOutcome::ReplacementPreview(Box::new(preview)))
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+fn commit_replace_command(
+    vault: &mneme_desktop::notes::Vault,
+    preview: std::sync::Arc<mneme_desktop::notes::ReplacementPreview>,
+) -> Result<CommandOutcome, CommandFailure> {
+    let documents = preview.sources.len();
+    vault
+        .commit_replace(&preview)
+        .map(|revision| CommandOutcome::Replaced {
+            documents,
+            revision,
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
 fn run_note_command(
     vault: &mneme_desktop::notes::Vault,
     document: Option<mneme_core::RecordId>,
@@ -1288,6 +1337,12 @@ fn run_note_command(
             resolution,
         } => settle_command(vault, conflict, resolution),
         NoteInstruction::IgnoreWorkspace => ignore_workspace_command(vault),
+        NoteInstruction::PreviewReplace {
+            query,
+            find,
+            replacement,
+        } => preview_replace_command(vault, query, find, replacement),
+        NoteInstruction::CommitReplace(preview) => commit_replace_command(vault, preview),
     }
 }
 
@@ -2059,6 +2114,44 @@ fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> ice
     }
 }
 
+fn apply_replacement_preview(
+    state: &mut State,
+    preview: Box<mneme_desktop::notes::ReplacementPreview>,
+) -> iced::Task<Message> {
+    state.replacement_message = format!(
+        "{} line changes across {} notes · review before committing",
+        preview.changes.len(),
+        preview.sources.len()
+    );
+    state.replacement_preview = Some(std::sync::Arc::new(*preview));
+    iced::Task::none()
+}
+
+fn apply_replacement_commit(
+    state: &mut State,
+    documents: usize,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> iced::Task<Message> {
+    state.replacement_preview = None;
+    state.replacement_message =
+        format!("replaced text in {documents} notes · one revision {revision}");
+    state.search = None;
+    state.search_message =
+        "search results cleared after replacement; search again to refresh".to_owned();
+    refresh_after_mutation(state)
+}
+
+/// Whether a command is the vault-wide replacement, whose outcome belongs to
+/// the search pane rather than to the note open when it started.
+fn is_replacement_command(instruction: Option<&CommandInstruction>) -> bool {
+    matches!(
+        instruction,
+        Some(CommandInstruction::Note(
+            NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_)
+        ))
+    )
+}
+
 /// Apply a failed command to the note that still belongs to the window.
 fn apply_command_failure(
     state: &mut State,
@@ -2067,7 +2160,7 @@ fn apply_command_failure(
     label: &str,
     subject: Option<mneme_core::RecordId>,
 ) -> iced::Task<Message> {
-    let has_moved_note = has_moved_note(state, subject);
+    let has_moved_note = has_moved_note(state, subject) && !is_replacement_command(finished);
     if should_report_moved_note(
         state,
         has_moved_note,
@@ -2144,6 +2237,13 @@ fn apply_command_result(
         Ok(CommandOutcome::DraftInventory(inventory)) => {
             apply_draft_inventory_result(state, has_moved_note, label, subject, inventory)
         }
+        Ok(CommandOutcome::ReplacementPreview(preview)) => {
+            apply_replacement_preview(state, preview)
+        }
+        Ok(CommandOutcome::Replaced {
+            documents,
+            revision,
+        }) => apply_replacement_commit(state, documents, revision),
         Err(error) => apply_command_failure(state, error, finished.as_ref(), label, subject),
     }
 }

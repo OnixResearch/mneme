@@ -451,9 +451,15 @@ fn passages(vault: &crate::notes::Vault, query: &str) -> Result<(Vec<Passage>, S
         let Some(source) = index.source(hit.note.document) else {
             continue;
         };
-        let text = hit
-            .snippet
-            .unwrap_or_else(|| excerpt(source, PASSAGE_BYTES).to_owned());
+        let text = if hit.lines.is_empty() {
+            excerpt(source, PASSAGE_BYTES).to_owned()
+        } else {
+            hit.lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         if text.trim().is_empty() {
             continue;
         }

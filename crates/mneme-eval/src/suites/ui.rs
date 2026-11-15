@@ -1052,6 +1052,37 @@ struct NoteScopeExpectation {
     out_of_scope_title: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchOperatorExpectation {
+    query: String,
+    expected_titles: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchPageExpectation {
+    notes: usize,
+    matching_lines: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchReplaceExpectation {
+    first_title: String,
+    second_title: String,
+    find: String,
+    replacement: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchDraftRefusalExpectation {
+    title: String,
+    find: String,
+    replacement: String,
+}
+
 pub(super) fn fresh_vault() -> Result<
     (
         tempfile::TempDir,
@@ -1615,11 +1646,11 @@ fn search_fields(case: &crate::cases::Case) -> Result<(), String> {
         .ok_or_else(|| "the source search returned no hit".to_owned())?;
     if hit.kind != mneme_notes::search::MatchKind::Source
         || !hit
-            .snippet
-            .as_deref()
-            .is_some_and(|snippet| snippet.contains(&expectation.snippet))
+            .lines
+            .first()
+            .is_some_and(|line| line.text.contains(&expectation.snippet))
     {
-        return Err("the source search did not return a matching snippet".to_owned());
+        return Err("the source search did not return a matching line".to_owned());
     }
     Ok(())
 }
@@ -2065,6 +2096,378 @@ pub fn vault_index(
     fixtures: &[crate::cases::ResolvedFixture],
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     load_and_run(fixtures, "ui/vault-index", "vault-index", vault_index_case)
+}
+
+fn search_operator_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchOperatorExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    search_operator_notes(&vault)?;
+    let search = vault
+        .search_notes(&expectation.query, mneme_notes::search::SEARCH_RESULT_LIMIT)
+        .map_err(|error| format!("query {:?} was refused: {error}", expectation.query))?;
+    if !search.exhaustive || !search.skipped.is_empty() {
+        return Err(format!(
+            "query {:?} was not exhaustive: {:?}",
+            expectation.query, search.skipped
+        ));
+    }
+    let mut actual: Vec<String> = search
+        .hits
+        .iter()
+        .map(|hit| hit.note.title.clone())
+        .collect();
+    actual.sort();
+    let mut expected = expectation.expected_titles;
+    expected.sort();
+    if actual != expected {
+        return Err(format!(
+            "query {:?} returned {actual:?} instead of {expected:?}",
+            expectation.query
+        ));
+    }
+    if case.id == "line-terms-share-one-source-line" {
+        let hit = search
+            .hits
+            .first()
+            .ok_or("line: returned no matching note")?;
+        if hit
+            .lines
+            .first()
+            .is_none_or(|line| line.line != 3 || !line.text.contains("cedar sprout"))
+        {
+            return Err(format!(
+                "line: did not return the matching source line: {:?}",
+                hit.lines
+            ));
+        }
+    }
+    if case.id == "regex-matches-with-bounded-engine"
+        && search.hits.iter().any(|hit| hit.lines_total == 0)
+    {
+        return Err("regex matched a note but returned no matching source line".to_owned());
+    }
+    Ok(())
+}
+
+fn search_operator_notes(
+    vault: &mneme_desktop::notes::Vault,
+) -> Result<Vec<mneme_core::RecordId>, String> {
+    let alpha = vault
+        .create_note("Alpha Garden", mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    save_note(
+        vault,
+        alpha,
+        "# Alpha Garden\n\nTopic #garden\n\ncedar\nsprout\nred fox\nquick brown fox\n\n- [ ] open item\n- [x] done item\n",
+    )?;
+    vault
+        .rename_note(alpha, "Alpha Garden", "projects/alpha-garden.md")
+        .map_err(|error| error.to_string())?;
+
+    let beta = vault
+        .create_note("Beta Tasks", mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    save_note(
+        vault,
+        beta,
+        "# Beta Tasks\n\nTopic #kitchen\nbirch sprout\nred quick fox\nquick\nfox\n- [x] done item\n",
+    )?;
+    vault
+        .rename_note(beta, "Beta Tasks", "misc/beta-tasks.md")
+        .map_err(|error| error.to_string())?;
+
+    let gamma = vault
+        .create_note("Private Sprout", mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    save_note(vault, gamma, "# Private Sprout\n\ncedar sprout private\n")?;
+    Ok(vec![alpha, beta, gamma])
+}
+
+fn search_results_page_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchPageExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let notes: Vec<(String, String)> = (0..expectation.notes)
+        .map(|position| {
+            (
+                format!("Page Note {position:02}"),
+                format!(
+                    "= Page Note {position:02}\n\n{}",
+                    "needle\n".repeat(expectation.matching_lines)
+                ),
+            )
+        })
+        .collect();
+    import_batch(&root, &notes)?;
+    let search = vault
+        .search_notes("needle", mneme_notes::search::SEARCH_RESULT_LIMIT)
+        .map_err(|error| error.to_string())?;
+    if search.hits.len() != expectation.notes || !search.exhaustive {
+        return Err(format!(
+            "search returned {} of {} notes and reported exhaustive={}",
+            search.hits.len(),
+            expectation.notes,
+            search.exhaustive
+        ));
+    }
+    let index = vault.index().map_err(|error| error.to_string())?;
+    let mut matching_lines = 0_usize;
+    for hit in &search.hits {
+        if hit.lines_total != expectation.matching_lines {
+            return Err(format!(
+                "{} has {} matching lines, expected {}",
+                hit.note.title, hit.lines_total, expectation.matching_lines
+            ));
+        }
+        let mut lines = hit.lines.clone();
+        while lines.len() < hit.lines_total {
+            let next = mneme_notes::search::lines_for(
+                &index,
+                hit.note.document,
+                "needle",
+                lines.len(),
+                mneme_notes::search::SEARCH_LINE_PAGE_SIZE,
+            )
+            .map_err(|refusal| refusal.reason())?;
+            if next.is_empty() {
+                return Err(format!("line paging stopped early for {}", hit.note.title));
+            }
+            lines.extend(next);
+        }
+        if lines.len() != hit.lines_total || lines.iter().any(|line| !line.text.contains("needle"))
+        {
+            return Err(format!(
+                "matching lines were omitted or misreported for {}",
+                hit.note.title
+            ));
+        }
+        matching_lines = matching_lines.saturating_add(lines.len());
+    }
+    let expected_lines = expectation.notes.saturating_mul(expectation.matching_lines);
+    if matching_lines != expected_lines {
+        return Err(format!(
+            "paged {matching_lines} lines instead of {expected_lines}"
+        ));
+    }
+    Ok(())
+}
+
+fn search_reports_incomplete_sources(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchOperatorExpectation = decode(case)?;
+    let (_temp, root, vault) = fresh_vault()?;
+    let large = format!(
+        "# Large Note\n\n{}",
+        "x".repeat(mneme_notes::vault::INDEX_SOURCE_LIMIT.saturating_add(1))
+    );
+    import_batch(&root, &[("Large Note".to_owned(), large)])?;
+    let search = vault
+        .search_notes(&expectation.query, mneme_notes::search::SEARCH_RESULT_LIMIT)
+        .map_err(|error| error.to_string())?;
+    if search.exhaustive
+        || !search.hits.is_empty()
+        || search.skipped.is_empty()
+        || !search
+            .skipped
+            .iter()
+            .any(|reason| reason.contains("Large Note"))
+    {
+        return Err(format!(
+            "search did not explain why it was incomplete: {:?}",
+            search.skipped
+        ));
+    }
+    Ok(())
+}
+
+fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchReplaceExpectation = decode(case)?;
+    let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let vault = mneme_desktop::notes::Vault::ensure_folder(folder.path(), "ui-eval", scope()?)
+        .map_err(|error| error.to_string())?;
+    let first = vault
+        .create_note(&expectation.first_title, mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    let second = vault
+        .create_note(&expectation.second_title, mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    save_note(
+        &vault,
+        first,
+        &format!("# {}\n\nneedle in first note\n", expectation.first_title),
+    )?;
+    save_note(
+        &vault,
+        second,
+        &format!("# {}\n\nneedle in second note\n", expectation.second_title),
+    )?;
+    let base = open_workspace(vault.root())?
+        .current_revision()
+        .map_err(|error| error.to_string())?;
+    let preview = vault
+        .preview_replace(
+            &expectation.find,
+            &expectation.find,
+            &expectation.replacement,
+        )
+        .map_err(|error| error.to_string())?;
+    verify_replace_review(&preview, &expectation)?;
+    let revision = vault
+        .commit_replace(&preview)
+        .map_err(|error| error.to_string())?;
+    if revision == base {
+        return Err("replace did not advance the workspace revision".to_owned());
+    }
+    verify_replaced_folder_notes(
+        &vault,
+        folder.path(),
+        &[first, second],
+        revision,
+        &expectation,
+    )
+}
+
+fn verify_replace_review(
+    preview: &mneme_desktop::notes::ReplacementPreview,
+    expectation: &SearchReplaceExpectation,
+) -> Result<(), String> {
+    if preview.sources.len() != 2 || preview.changes.len() != 2 {
+        return Err(format!(
+            "replace review covers {} notes and {} lines",
+            preview.sources.len(),
+            preview.changes.len()
+        ));
+    }
+    for change in &preview.changes {
+        if !change.before.contains(expectation.find.as_str())
+            || !change.after.contains(expectation.replacement.as_str())
+            || change.line != 3
+        {
+            return Err(format!("review omitted a before/after change: {change:?}"));
+        }
+    }
+    let mut changed_titles: Vec<String> = preview
+        .changes
+        .iter()
+        .map(|change| change.title.clone())
+        .collect();
+    changed_titles.sort();
+    let mut expected_titles = vec![
+        expectation.first_title.clone(),
+        expectation.second_title.clone(),
+    ];
+    expected_titles.sort();
+    if changed_titles != expected_titles {
+        return Err(format!(
+            "replace review names {changed_titles:?} instead of {expected_titles:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_replaced_folder_notes(
+    vault: &mneme_desktop::notes::Vault,
+    folder: &std::path::Path,
+    documents: &[mneme_core::RecordId],
+    revision: mneme_core::WorkspaceRevisionId,
+    expectation: &SearchReplaceExpectation,
+) -> Result<(), String> {
+    let index = vault.index().map_err(|error| error.to_string())?;
+    if index.key().revision != revision {
+        return Err("the indexed vault is not at the replacement revision".to_owned());
+    }
+    for document in documents {
+        let controller = vault
+            .open_note(*document)
+            .map_err(|error| error.to_string())?;
+        if controller.state().revision != revision
+            || controller
+                .state()
+                .source
+                .contains(expectation.find.as_str())
+            || !controller
+                .state()
+                .source
+                .contains(expectation.replacement.as_str())
+        {
+            return Err(format!(
+                "{} was not updated in the same committed revision",
+                controller.state().title
+            ));
+        }
+        let note = index
+            .note(*document)
+            .ok_or("replaced note missing from index")?;
+        let working =
+            std::fs::read_to_string(folder.join(&note.path)).map_err(|error| error.to_string())?;
+        if working != controller.state().source {
+            return Err(format!("folder file {} was not rewritten", note.path));
+        }
+    }
+    Ok(())
+}
+
+fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: SearchDraftRefusalExpectation = decode(case)?;
+    let (_temp, _root, vault) = fresh_vault()?;
+    let document = vault
+        .create_note(&expectation.title, mneme_notes::Format::Markdown)
+        .map_err(|error| error.to_string())?;
+    save_note(
+        &vault,
+        document,
+        &format!("# {}\n\nneedle in source\n", expectation.title),
+    )?;
+    let mut controller = vault
+        .open_note(document)
+        .map_err(|error| error.to_string())?;
+    controller
+        .set_draft(format!(
+            "# {}\n\nneedle in unsaved draft\n",
+            expectation.title
+        ))
+        .map_err(|error| error.to_string())?;
+    let error = match vault.preview_replace(
+        &expectation.find,
+        &expectation.find,
+        &expectation.replacement,
+    ) {
+        Ok(_) => return Err("replace preview accepted a note with an unsaved draft".to_owned()),
+        Err(error) => error.to_string(),
+    };
+    if !error.contains(&expectation.title) || !error.contains("draft") {
+        return Err(format!("draft refusal did not name the note: {error}"));
+    }
+    Ok(())
+}
+
+fn search_case(case: &crate::cases::Case) -> Result<(), String> {
+    match case.id.as_str() {
+        "and-terms-match-together"
+        | "quoted-phrase-is-contiguous"
+        | "or-joins-clauses"
+        | "negative-term-excludes-note"
+        | "tag-filters-notes"
+        | "path-filters-notes"
+        | "file-filters-by-file-name"
+        | "line-terms-share-one-source-line"
+        | "task-open-items"
+        | "task-done-items"
+        | "regex-matches-with-bounded-engine" => search_operator_case(case),
+        "search-pages-notes-and-lines-exhaustively" => search_results_page_case(case),
+        "search-names-incomplete-sources" => search_reports_incomplete_sources(case),
+        "replace-review-commits-one-folder-revision" => {
+            search_replace_commits_one_folder_revision(case)
+        }
+        "replace-refuses-unsaved-draft" => search_replace_refuses_draft(case),
+        other => Err(format!("unknown search acceptance case {other}")),
+    }
+}
+
+/// Search operators, line paging, explicit incompleteness and one-revision replace.
+pub fn search(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    load_and_run(fixtures, "ui/search", "search-operators", search_case)
 }
 
 /// Commit one working file per `(title, source)` pair as one revision of the

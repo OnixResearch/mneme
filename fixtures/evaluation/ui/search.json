@@ -1,0 +1,130 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/search",
+  "cases": [
+    {
+      "id": "and-terms-match-together",
+      "expect": "and-terms-match-together",
+      "value": {
+        "query": "cedar garden",
+        "expectedTitles": ["Alpha Garden"]
+      }
+    },
+    {
+      "id": "quoted-phrase-is-contiguous",
+      "expect": "quoted-phrase-is-contiguous",
+      "value": {
+        "query": "\"red fox\"",
+        "expectedTitles": ["Alpha Garden"]
+      }
+    },
+    {
+      "id": "or-joins-clauses",
+      "expect": "or-joins-clauses",
+      "value": {
+        "query": "cedar OR birch",
+        "expectedTitles": ["Alpha Garden", "Beta Tasks", "Private Sprout"]
+      }
+    },
+    {
+      "id": "negative-term-excludes-note",
+      "expect": "negative-term-excludes-note",
+      "value": {
+        "query": "sprout -private",
+        "expectedTitles": ["Alpha Garden", "Beta Tasks"]
+      }
+    },
+    {
+      "id": "tag-filters-notes",
+      "expect": "tag-filters-notes",
+      "value": {
+        "query": "tag:garden",
+        "expectedTitles": ["Alpha Garden"]
+      }
+    },
+    {
+      "id": "path-filters-notes",
+      "expect": "path-filters-notes",
+      "value": {
+        "query": "path:projects",
+        "expectedTitles": ["Alpha Garden"]
+      }
+    },
+    {
+      "id": "file-filters-by-file-name",
+      "expect": "file-filters-by-file-name",
+      "value": {
+        "query": "file:tasks",
+        "expectedTitles": ["Beta Tasks"]
+      }
+    },
+    {
+      "id": "line-terms-share-one-source-line",
+      "expect": "line-terms-share-one-source-line",
+      "value": {
+        "query": "line:cedar sprout",
+        "expectedTitles": ["Private Sprout"]
+      }
+    },
+    {
+      "id": "task-open-items",
+      "expect": "task-open-items",
+      "value": {
+        "query": "task:open",
+        "expectedTitles": ["Alpha Garden"]
+      }
+    },
+    {
+      "id": "task-done-items",
+      "expect": "task-done-items",
+      "value": {
+        "query": "task:done",
+        "expectedTitles": ["Alpha Garden", "Beta Tasks"]
+      }
+    },
+    {
+      "id": "regex-matches-with-bounded-engine",
+      "expect": "regex-matches-with-bounded-engine",
+      "value": {
+        "query": "/quick.*fox/",
+        "expectedTitles": ["Alpha Garden", "Beta Tasks"]
+      }
+    },
+    {
+      "id": "search-pages-notes-and-lines-exhaustively",
+      "expect": "search-pages-notes-and-lines-exhaustively",
+      "value": {
+        "notes": 45,
+        "matchingLines": 24
+      }
+    },
+    {
+      "id": "search-names-incomplete-sources",
+      "expect": "search-names-incomplete-sources",
+      "value": {
+        "query": "not-present",
+        "expectedTitles": []
+      }
+    },
+    {
+      "id": "replace-review-commits-one-folder-revision",
+      "expect": "replace-review-commits-one-folder-revision",
+      "value": {
+        "firstTitle": "First Note",
+        "secondTitle": "Second Note",
+        "find": "needle",
+        "replacement": "seed"
+      }
+    },
+    {
+      "id": "replace-refuses-unsaved-draft",
+      "expect": "replace-refuses-unsaved-draft",
+      "value": {
+        "title": "Draft Note",
+        "find": "needle",
+        "replacement": "seed"
+      }
+    }
+  ]
+}
