@@ -419,6 +419,10 @@ struct State {
     custom_theme: Option<mneme_desktop::design::Palettes>,
     /// The theme files found the last time the palette opened.
     themes_found: Vec<String>,
+    /// Per-vault daily-note location and date pattern.
+    daily_settings: mneme_desktop::notes::daily::Settings,
+    /// Whether missing-zone UTC fallback has been reported this session.
+    is_utc_fallback_reported: bool,
     /// The note index of the newest catalog read; listing, links, backlinks,
     /// search and link resolution are derived from it without another read.
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
@@ -941,6 +945,10 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
     };
     let key = key.as_ref();
     if modifiers.control() && modifiers.alt() {
+        if matches!(key, iced::keyboard::Key::Character(character) if character.eq_ignore_ascii_case("d"))
+        {
+            return Some(Message::Navigation(navigation::Action::OpenToday));
+        }
         if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) {
             return Some(Message::Navigation(navigation::Action::Back));
         }
@@ -1342,11 +1350,16 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         .unwrap_or_default();
     state.vault = Some(vault);
     let inbox = reads::apply_notes(state, index);
-    let first = state.notes.first().map(|note| note.document);
+    let first = state
+        .notes
+        .iter()
+        .find(|note| !mneme_notes::vault::templates::is_path(&note.path))
+        .map(|note| note.document);
+    let has_note = first.is_some();
     let Some(document) = result.requested.or(first) else {
         state.message = if result.was_missing {
             format!("workspace created at {}", root.display())
-        } else if state.notes.is_empty() {
+        } else if !has_note {
             "no notes yet".to_owned()
         } else {
             state.notes_message.clone()
@@ -1556,17 +1569,25 @@ fn recall_theme(state: &mut State) -> Option<String> {
     }
 }
 
-/// Keep the vault's settings store, and return why it or the window's
-/// settings could not be read.
+/// Keep the vault's settings store, and return why it, one of its sections
+/// or the window's settings could not be read.
 fn adopt_prefs(
     state: &mut State,
     prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
 ) -> Option<String> {
+    state.daily_settings = mneme_desktop::notes::daily::Settings {
+        folder: "journal".to_owned(),
+        date_format: "YYYY-MM-DD".to_owned(),
+    };
     let vault_problem = match prefs {
         Some(Ok(store)) => {
+            let daily_problem = recall_daily(state, &store);
             state.prefs = Some(store);
             navigation::recall_graph(state);
-            recall_theme(state)
+            [daily_problem, recall_theme(state)]
+                .into_iter()
+                .flatten()
+                .reduce(|first, second| format!("{first} · {second}"))
         }
         Some(Err(error)) => Some(format!("{error}; settings are kept for this session only")),
         None => None,
@@ -1575,6 +1596,16 @@ fn adopt_prefs(
         .into_iter()
         .flatten()
         .reduce(|first, second| format!("{first} · {second}"))
+}
+
+/// Use the daily-note settings `store` keeps, or say why they are not used.
+fn recall_daily(state: &mut State, store: &mneme_desktop::notes::prefs::Store) -> Option<String> {
+    let saved = store.section::<mneme_desktop::notes::daily::Settings>("daily");
+    let has_invalid = saved.as_ref().is_some_and(|settings| !settings.is_valid());
+    if let Some(settings) = saved.filter(mneme_desktop::notes::daily::Settings::is_valid) {
+        state.daily_settings = settings;
+    }
+    has_invalid.then(|| "saved daily-note settings were invalid; defaults are in use".to_owned())
 }
 
 /// Keep a folder sync's walk for the next sync and return its status line,
@@ -2745,6 +2776,21 @@ fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Me
     begin_note_load(state, document, open_announcement())
 }
 
+pub(crate) fn open_daily_note(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    path: &str,
+    is_utc_fallback: bool,
+) -> iced::Task<Message> {
+    let announcement = NoteAnnouncement {
+        message: Some(format!("opened daily note · {path}")),
+        settings: None,
+        suffix: is_utc_fallback.then(|| "local time zone unavailable; using UTC".to_owned()),
+        is_focus_requested: false,
+    };
+    begin_note_load(state, document, announcement)
+}
+
 /// Open the note a link names. A `#Heading` part moves the caret to that
 /// heading once the note is open; a link of only `#Heading` stays in this note.
 fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
@@ -2972,6 +3018,10 @@ fn open_next_note(state: &mut State, forward: bool) -> iced::Task<Message> {
         .notes
         .iter()
         .filter(|note| state.show_archived || !mneme_notes::linking::is_archived_path(&note.path))
+        .filter(|note| {
+            state.navigation.sidebar != navigation::SidebarMode::List
+                || !mneme_notes::vault::templates::is_path(&note.path)
+        })
         .map(|note| note.document)
         .collect();
     let Some(index) = notes.iter().position(|document| *document == current) else {
@@ -3913,7 +3963,7 @@ fn claim_key(event: &iced::keyboard::Event) -> Option<mneme_desktop::keys::Claim
 /// The shortcuts the header names; the palette shows every shortcut.
 const SHORTCUT_HINT: &str = "Ctrl+O open · Ctrl+K commands · Ctrl+P filter · Ctrl+S save";
 /// Every keyboard shortcut the shell listens for.
-const SHORTCUT_LEGEND: &str = "Ctrl+O open · Ctrl+K or Ctrl+Shift+P commands · Ctrl+Alt+←/→ back/forward · Ctrl+W close tab · Ctrl+P filter · Ctrl+N new note · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Ctrl+E preview · Ctrl+=/-/0 zoom in/out/reset · Alt+1/2/3/4 links/properties/engine/outline · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
+const SHORTCUT_LEGEND: &str = "Ctrl+O open · Ctrl+K or Ctrl+Shift+P commands · Ctrl+Alt+D today's note · Ctrl+Alt+←/→ back/forward · Ctrl+W close tab · Ctrl+P filter · Ctrl+N new note · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Ctrl+E preview · Ctrl+=/-/0 zoom in/out/reset · Alt+1/2/3/4 links/properties/engine/outline · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
 
 /// Width of the shell render evidence surface.
 const SHELL_RENDER_WIDTH: u32 = 1200;

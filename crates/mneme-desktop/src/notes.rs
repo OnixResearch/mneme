@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod daily;
 pub mod folder;
 pub mod graph;
 pub mod pins;
@@ -591,12 +592,73 @@ impl Vault {
         let slug = mneme_notes::linking::slug(&title);
         let path = format!("{slug}.{}", format.extension());
         let initial = format.initial_source(&title);
+        self.create_source(&title, &path, &initial)
+    }
+
+    /// Create a new note with authored source instead of a generated title line.
+    pub fn create_note_from_source(
+        &self,
+        title: &str,
+        format: mneme_notes::Format,
+        source: &str,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let title = validate_title(title)?;
+        let path = format!(
+            "{}.{}",
+            mneme_notes::linking::slug(&title),
+            format.extension()
+        );
+        self.create_source(&title, &path, source)
+    }
+
+    /// Create a new note at one validated relative path with authored source.
+    pub fn create_note_at_path(
+        &self,
+        title: &str,
+        path: &str,
+        format: mneme_notes::Format,
+        source: &str,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
+        let title = validate_title(title)?;
+        let path = validate_note_path(path)?;
+        if mneme_notes::Format::of_path(&path) != format {
+            return Err(crate::model::UiError::State(format!(
+                "a {} note needs a .{} path",
+                format.label(),
+                format.extension()
+            )));
+        }
+        self.create_source(&title, &path, source)
+    }
+
+    /// Open the daily note at `path`, creating it once with `source` when it
+    /// does not exist.
+    pub fn open_or_create_daily(
+        &self,
+        title: &str,
+        path: &str,
+        source: &str,
+    ) -> Result<(mneme_core::RecordId, bool), crate::model::UiError> {
+        if let Some(note) = self.index()?.at_path(path) {
+            return Ok((note.document, false));
+        }
+        self.create_note_at_path(title, path, mneme_notes::Format::Markdown, source)
+            .map(|document| (document, true))
+    }
+
+    /// Import exact initial bytes as one new note at `path`.
+    fn create_source(
+        &self,
+        title: &str,
+        path: &str,
+        initial: &str,
+    ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        ensure_available(&path, &mut workspace)?;
+        ensure_available(path, &mut workspace)?;
         let base = workspace.current_revision()?;
         let digest = mneme_core::ContentDigest::of_source_bytes(initial.as_bytes());
         let idempotency_key = format!("ui-create-{}-{}-{}", path, base.to_hex(), digest.to_hex());
-        let working = mneme_store::payload::working_directory(&self.root)?.join(&path);
+        let working = mneme_store::payload::working_directory(&self.root)?.join(path);
         let mut needs_working_file_cleanup = false;
         match std::fs::read(&working) {
             Ok(bytes) if bytes == initial.as_bytes() => {}
@@ -606,7 +668,7 @@ impl Vault {
                 )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                mneme_store::payload::publish_working_file(&self.root, &path, initial.as_bytes())
+                mneme_store::payload::publish_working_file(&self.root, path, initial.as_bytes())
                     .map_err(|error| crate::model::UiError::Io(error.to_string()))?;
                 needs_working_file_cleanup = true;
             }
@@ -618,8 +680,8 @@ impl Vault {
             base_revision: base,
             idempotency_key,
             document_id: None,
-            path: path.clone(),
-            title: Some(title),
+            path: path.to_owned(),
+            title: Some(title.to_owned()),
             policy: import_policy(),
             render_config: import_render_config(),
         };

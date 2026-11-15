@@ -11,6 +11,7 @@ pub mod bookmarks;
 pub mod branching;
 pub mod consolidation;
 pub mod continuation;
+pub mod daily;
 pub mod datalog;
 pub mod documents;
 pub mod editor;
@@ -36,6 +37,7 @@ pub mod retention;
 pub mod semanticrecall;
 pub mod structured;
 pub mod syncing;
+pub mod templates;
 pub mod theming;
 pub mod typedrecords;
 pub mod ui;
@@ -130,6 +132,8 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),
     ("ui/themes", theming::files),
+    ("ui/templates", templates::notes),
+    ("ui/daily", daily::notes),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

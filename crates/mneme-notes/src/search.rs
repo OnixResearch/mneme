@@ -114,7 +114,12 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
     let needle = query.to_lowercase();
     let mut candidates = Vec::with_capacity(index.entries().len());
     let mut skipped = Vec::with_capacity(index.entries().len());
+    let mut scanned = 0_usize;
     for entry in index.entries() {
+        if crate::vault::templates::is_path(&entry.summary.path) {
+            continue;
+        }
+        scanned = scanned.saturating_add(1);
         match candidate(entry, &needle) {
             Ok(Some(found)) => candidates.push(found),
             Ok(None) => {}
@@ -154,7 +159,7 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
     Ok(Report {
         query,
         hits,
-        scanned: index.entries().len(),
+        scanned,
         exhaustive: !is_truncated && skipped.is_empty(),
         skipped,
         truncated: is_truncated,

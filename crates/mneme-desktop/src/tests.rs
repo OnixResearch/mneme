@@ -374,6 +374,13 @@ fn keyboard_shortcuts_cover_focus_save_recall_and_return() {
     ));
     assert!(matches!(
         shortcut_for(&key_event(
+            iced::keyboard::Key::Character("d".into()),
+            iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::ALT
+        )),
+        Some(Message::Navigation(navigation::Action::OpenToday))
+    ));
+    assert!(matches!(
+        shortcut_for(&key_event(
             iced::keyboard::Key::Character("2".into()),
             iced::keyboard::Modifiers::CTRL
         )),
@@ -499,6 +506,239 @@ fn demo_state() -> (tempfile::TempDir, State) {
         settings: None,
     });
     (temp, state)
+}
+
+fn template_daily_state() -> (tempfile::TempDir, State) {
+    let temp = tempfile::tempdir().expect("temp");
+    mneme_store::Workspace::create(
+        temp.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let scope = parse_scope("project:cedar").expect("scope");
+    let vault = mneme_desktop::notes::Vault::open(temp.path(), "ui-test", scope.clone());
+    vault
+        .create_note_at_path(
+            "Daily",
+            "templates/Daily.md",
+            mneme_notes::Format::Markdown,
+            "---\ntags: [daily]\n---\n# {{date}}\n\n{{title}} at {{time}} {{unknown}}\n",
+        )
+        .expect("daily template");
+    let document = vault
+        .create_note_at_path(
+            "Source",
+            "source.md",
+            mneme_notes::Format::Markdown,
+            "# Source\n\nEnd.\n",
+        )
+        .expect("source note");
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope,
+        document: Some(document),
+        is_folder: false,
+        settings: None,
+    });
+    (temp, state)
+}
+
+#[test]
+fn opening_today_twice_creates_one_template_filled_daily_note() {
+    let (_temp, mut state) = template_daily_state();
+    let local = mneme_desktop::notes::daily::now().expect("system local time");
+    let path = state
+        .daily_settings
+        .date_path(local.date_time.date)
+        .expect("daily path");
+    navigate(&mut state, navigation::Action::OpenToday);
+    let first = opened(&state).expect("daily note");
+    let index = state.vault.as_ref().expect("vault").index().expect("index");
+    let source = index.source(first).expect("daily source");
+    assert_eq!(index.at_path(&path).map(|note| note.document), Some(first));
+    assert!(source.starts_with("---\ntags: [daily]\n---\n"));
+    assert!(source.contains(&local.date_time.date_text()));
+    assert!(source.contains("at "));
+    assert!(source.contains("{{unknown}}"));
+    assert!(
+        state
+            .message
+            .contains("unknown template variables left as written")
+    );
+    navigate(&mut state, navigation::Action::OpenToday);
+    assert_eq!(opened(&state), Some(first));
+    let again = state.vault.as_ref().expect("vault").index().expect("index");
+    assert_eq!(again.at_path(&path).map(|note| note.document), Some(first));
+}
+
+#[test]
+fn daily_previous_and_next_skip_missing_dates() {
+    let (_temp, mut state) = template_daily_state();
+    let today = mneme_desktop::notes::daily::now()
+        .expect("system local time")
+        .date_time
+        .date;
+    let settings = state.daily_settings.clone();
+    let vault = state.vault.as_ref().expect("vault");
+    let earlier_date = today.add_days(-3).expect("earlier date");
+    let later_date = today.add_days(4).expect("later date");
+    let earlier_path = settings.date_path(earlier_date).expect("earlier path");
+    let later_path = settings.date_path(later_date).expect("later path");
+    let earlier = vault
+        .create_note_at_path(
+            &earlier_date.iso(),
+            &earlier_path,
+            mneme_notes::Format::Markdown,
+            "earlier\n",
+        )
+        .expect("earlier daily note");
+    let later = vault
+        .create_note_at_path(
+            &later_date.iso(),
+            &later_path,
+            mneme_notes::Format::Markdown,
+            "later\n",
+        )
+        .expect("later daily note");
+    navigate(&mut state, navigation::Action::OpenToday);
+    let current = opened(&state).expect("today");
+    navigate(&mut state, navigation::Action::PreviousDay);
+    assert_eq!(opened(&state), Some(earlier));
+    navigate(&mut state, navigation::Action::NextDay);
+    assert_eq!(opened(&state), Some(current));
+    navigate(&mut state, navigation::Action::NextDay);
+    assert_eq!(opened(&state), Some(later));
+}
+
+#[test]
+fn utc_fallback_is_reported_only_once_per_window() {
+    let (_temp, mut state) = demo_state();
+    assert!(navigation::should_report_utc_fallback(&mut state, true));
+    assert!(!navigation::should_report_utc_fallback(&mut state, true));
+    assert!(!navigation::should_report_utc_fallback(&mut state, false));
+}
+
+#[test]
+fn palette_creates_a_note_from_a_template_with_front_matter() {
+    let (_temp, mut state) = template_daily_state();
+    navigate(&mut state, navigation::Action::OpenPalette);
+    navigate(
+        &mut state,
+        navigation::Action::Query("New note from template".to_owned()),
+    );
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert_eq!(
+        state.navigation.picker.as_ref().map(|picker| picker.kind),
+        Some(navigation::PickerKind::TemplateForNew)
+    );
+    navigate(&mut state, navigation::Action::Query("Daily".to_owned()));
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert_eq!(
+        state.navigation.picker.as_ref().map(|picker| picker.kind),
+        Some(navigation::PickerKind::TemplateTitle)
+    );
+    navigate(
+        &mut state,
+        navigation::Action::Query("Friday note".to_owned()),
+    );
+    navigate(&mut state, navigation::Action::Choose(None));
+    let document = opened(&state).expect("new note");
+    let index = state.vault.as_ref().expect("vault").index().expect("index");
+    let note = index.note(document).expect("note summary");
+    let source = index.source(document).expect("note source");
+    assert_eq!(note.path, "friday-note.md");
+    assert!(source.starts_with("---\ntags: [daily]\n---\n"));
+    assert!(source.contains("Friday note at "));
+    assert!(source.contains("{{unknown}}"));
+    assert!(
+        state
+            .message
+            .contains("unknown template variables left as written")
+    );
+}
+
+#[test]
+fn rendered_and_source_template_insertion_are_one_undoable_body_edit() {
+    let (_temp, mut state) = template_daily_state();
+    let original = state.editor.text();
+    edit_part(&mut state, 0);
+    navigate(&mut state, navigation::Action::InsertTemplate);
+    navigate(&mut state, navigation::Action::Query("Daily".to_owned()));
+    navigate(&mut state, navigation::Action::Choose(None));
+    let rendered = state.editor.text();
+    assert!(rendered.find("# Source").expect("source") < rendered.find("# 20").expect("inserted"));
+    assert!(rendered.find("# 20").expect("inserted") < rendered.find("End.").expect("end"));
+    assert!(!rendered.contains("tags: [daily]"));
+    assert!(
+        state
+            .message
+            .contains("unknown template variables left as written")
+    );
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
+    assert_eq!(state.editor.text(), original);
+
+    let _ = update(&mut state, Message::ToggleSource);
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line: 2, column: 0 },
+        selection: None,
+    });
+    navigate(&mut state, navigation::Action::InsertTemplate);
+    navigate(&mut state, navigation::Action::Query("Daily".to_owned()));
+    navigate(&mut state, navigation::Action::Choose(None));
+    let source = state.editor.text();
+    assert!(source.find("# 20").expect("inserted") < source.find("End.").expect("end"));
+    assert!(!source.contains("tags: [daily]"));
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
+    assert_eq!(state.editor.text(), original);
+}
+
+#[test]
+fn daily_settings_edit_in_the_palette_persist_per_vault() {
+    let workspace = tempfile::tempdir().expect("workspace directory");
+    let config = tempfile::tempdir().expect("configuration directory");
+    mneme_store::Workspace::create(
+        workspace.path(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let scope = parse_scope("project:cedar").expect("scope");
+    let config = Config {
+        workspace: workspace.path().to_path_buf(),
+        scope: scope.clone(),
+        document: None,
+        is_folder: false,
+        settings: Some(config.path().to_path_buf()),
+    };
+    let mut state = State::new(config.clone());
+    navigate(
+        &mut state,
+        navigation::Action::SetDailyFolder(String::new()),
+    );
+    navigate(
+        &mut state,
+        navigation::Action::Query("journal/notes/".to_owned()),
+    );
+    navigate(&mut state, navigation::Action::Choose(None));
+    navigate(
+        &mut state,
+        navigation::Action::SetDailyDateFormat(String::new()),
+    );
+    navigate(
+        &mut state,
+        navigation::Action::Query("YYYY/MM/DD".to_owned()),
+    );
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert_eq!(state.daily_settings.folder, "journal/notes");
+    assert_eq!(state.daily_settings.date_format, "YYYY/MM/DD");
+    let reopened = State::new(config);
+    assert_eq!(reopened.daily_settings, state.daily_settings);
+    assert_eq!(scope, parse_scope("project:cedar").expect("scope"));
 }
 
 #[test]

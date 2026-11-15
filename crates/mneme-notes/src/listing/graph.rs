@@ -67,12 +67,16 @@ impl Lens {
     }
 
     /// Whether `note` is drawn; `is_orphan` says it has no links at all.
+    /// Templates are never drawn.
     fn admits(
         &self,
         index: &crate::vault::NoteIndex,
         note: &crate::vault::NoteSummary,
         is_orphan: bool,
     ) -> bool {
+        if crate::vault::templates::is_path(&note.path) {
+            return false;
+        }
         if !self.should_show_archived && crate::linking::is_archived_path(&note.path) {
             return false;
         }
@@ -144,6 +148,7 @@ fn neighbours(
     let mut pairs: Vec<(mneme_core::RecordId, mneme_core::RecordId)> = index
         .link_pairs()
         .into_iter()
+        .filter(|(source, target)| !index.is_template(*source) && !index.is_template(*target))
         .flat_map(|(source, target)| [(source, target), (target, source)])
         .collect();
     pairs.sort_unstable();
@@ -166,6 +171,13 @@ pub fn around(
     depth: u32,
     lens: &Lens,
 ) -> Drawing {
+    if index.is_template(center) {
+        return Drawing {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            total: 0,
+        };
+    }
     let adjacent = neighbours(index);
     let is_admitted = |document: &mneme_core::RecordId| {
         index.note(*document).is_some_and(|note| {

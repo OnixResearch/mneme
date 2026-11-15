@@ -732,6 +732,19 @@
       }
     },
     {
+      "capability": "note-templates",
+      "change": "add-note-templates",
+      "suites": ["ui/templates"],
+      "cases": {
+        "ui/templates": [
+          "new-note-from-template-fills-variables-and-copies-front-matter",
+          "insert-template-uses-only-the-body",
+          "unknown-template-variables-remain-and-are-reported",
+          "templates-are-excluded-from-views-and-graph"
+        ]
+      }
+    },
+    {
       "capability": "keyboard-access",
       "change": "add-keyboard-access",
       "suites": [
@@ -770,6 +783,20 @@
         "ui/themes": [
           "a-theme-file-restyles-its-mode-only",
           "a-broken-theme-file-is-refused-with-the-reason"
+        ]
+      }
+    },
+    {
+      "capability": "daily-notes",
+      "change": "add-daily-notes",
+      "suites": ["ui/daily"],
+      "cases": {
+        "ui/daily": [
+          "open-today-twice-opens-one-daily-note",
+          "daily-notes-fill-the-daily-template",
+          "previous-and-next-skip-missing-days",
+          "date-only-links-resolve-to-journal-notes",
+          "daily-settings-name-safe-vault-relative-paths"
         ]
       }
     },

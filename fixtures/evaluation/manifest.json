@@ -177,6 +177,18 @@
       "description": "Theme files: a file restyles the mode it gives and leaves the other, and files that break a contrast rule, write a color wrongly or are not theme files are refused with the reason."
     },
     {
+      "id": "ui-templates",
+      "suite": "ui/templates",
+      "path": "ui/templates.json",
+      "description": "Templates: filled new notes, front-matter-free insertion bodies, retained unknown variables, and exclusion from ordinary projections."
+    },
+    {
+      "id": "ui-daily",
+      "suite": "ui/daily",
+      "path": "ui/daily.json",
+      "description": "Daily notes: idempotent creation, filled templates, nearest earlier and later notes, date-only links, and safe per-vault paths."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

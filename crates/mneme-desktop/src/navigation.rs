@@ -19,6 +19,20 @@ pub(super) const PICKER_INPUT: &str = "mneme.navigation.picker";
 pub(super) enum Action {
     OpenSwitcher,
     OpenPalette,
+    OpenToday,
+    PreviousDay,
+    NextDay,
+    NewFromTemplate,
+    InsertTemplate,
+    UseTemplate {
+        document: mneme_core::RecordId,
+        intent: TemplateIntent,
+    },
+    CreateFromTemplate {
+        title: String,
+    },
+    SetDailyFolder(String),
+    SetDailyDateFormat(String),
     Query(String),
     /// Move the picker selection down (`true`) or up.
     Move(Direction),
@@ -134,6 +148,18 @@ pub(super) enum SidebarMode {
 pub(super) enum PickerKind {
     Switcher,
     Palette,
+    TemplateForNew,
+    TemplateForInsert,
+    TemplateTitle,
+    DailyFolder,
+    DailyDateFormat,
+}
+
+/// What the template picker should do with the selected note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TemplateIntent {
+    Create,
+    Insert,
 }
 
 /// An open quick switcher or command palette.
@@ -156,6 +182,8 @@ pub(super) struct Navigator {
     pub(super) graph_lens: mneme_notes::listing::graph::Lens,
     /// How many links the local graph reaches.
     pub(super) graph_depth: u32,
+    /// Template awaiting a title in the second step of note creation.
+    pub(super) pending_template: Option<mneme_core::RecordId>,
     pub(super) sidebar: SidebarMode,
     pub(super) collapsed: std::collections::BTreeSet<String>,
     pub(super) tag: Option<String>,
@@ -199,6 +227,7 @@ pub(super) struct TreeMemo {
 struct TreeKey {
     generation: u64,
     filter: String,
+    sidebar: SidebarMode,
     is_archived_shown: bool,
     tag: Option<String>,
     open: Option<mneme_core::RecordId>,
@@ -214,6 +243,7 @@ impl Default for Navigator {
             glancing: Glancing::default(),
             graph_lens: mneme_notes::listing::graph::Lens::unfiltered(),
             graph_depth: 2,
+            pending_template: None,
             sidebar: SidebarMode::List,
             collapsed: std::collections::BTreeSet::new(),
             tag: None,
@@ -350,8 +380,30 @@ pub(super) struct Command {
 /// The commands the palette offers in the window's current state.
 pub(super) fn commands(state: &State) -> Vec<Command> {
     let has_note = state.controller.is_some();
-    let mut commands = Vec::with_capacity(16);
-    commands.extend([
+    let mut commands = Vec::with_capacity(32);
+    commands.extend(primary_commands(state));
+    commands.extend(window_commands(state));
+    if state.navigation.trail.can_go_back() {
+        commands.push(Command {
+            label: "Go back",
+            message: Message::Navigation(Action::Back),
+        });
+    }
+    if state.navigation.trail.can_go_forward() {
+        commands.push(Command {
+            label: "Go forward",
+            message: Message::Navigation(Action::Forward),
+        });
+    }
+    if has_note {
+        commands.extend(note_commands(state));
+    }
+    commands.extend(bookmark_commands(state));
+    commands
+}
+
+fn primary_commands(state: &State) -> [Command; 14] {
+    [
         Command {
             label: "New note",
             message: Message::Focus(FocusTarget::NewNote),
@@ -359,6 +411,30 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         Command {
             label: "Open note…",
             message: Message::Navigation(Action::OpenSwitcher),
+        },
+        Command {
+            label: "New note from template…",
+            message: Message::Navigation(Action::NewFromTemplate),
+        },
+        Command {
+            label: "Open today's note",
+            message: Message::Navigation(Action::OpenToday),
+        },
+        Command {
+            label: "Previous day",
+            message: Message::Navigation(Action::PreviousDay),
+        },
+        Command {
+            label: "Next day",
+            message: Message::Navigation(Action::NextDay),
+        },
+        Command {
+            label: "Set daily note folder…",
+            message: Message::Navigation(Action::SetDailyFolder(String::new())),
+        },
+        Command {
+            label: "Set daily note date format…",
+            message: Message::Navigation(Action::SetDailyDateFormat(String::new())),
         },
         Command {
             label: "Filter notes",
@@ -394,25 +470,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             label: "Open graph",
             message: Message::Structured(Structured::OpenGraph),
         },
-    ]);
-    commands.extend(window_commands(state));
-    if state.navigation.trail.can_go_back() {
-        commands.push(Command {
-            label: "Go back",
-            message: Message::Navigation(Action::Back),
-        });
-    }
-    if state.navigation.trail.can_go_forward() {
-        commands.push(Command {
-            label: "Go forward",
-            message: Message::Navigation(Action::Forward),
-        });
-    }
-    if has_note {
-        commands.extend(note_commands(state));
-    }
-    commands.extend(bookmark_commands(state));
-    commands
+    ]
 }
 
 fn bookmark_commands(state: &State) -> Vec<Command> {
@@ -527,7 +585,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 11] {
+fn note_commands(state: &State) -> [Command; 12] {
     [
         Command {
             label: "Save note",
@@ -570,6 +628,10 @@ fn note_commands(state: &State) -> [Command; 11] {
         Command {
             label: "Attach image…",
             message: Message::Navigation(Action::ToggleAttachForm),
+        },
+        Command {
+            label: "Insert template…",
+            message: Message::Navigation(Action::InsertTemplate),
         },
         Command {
             label: "Find draft versions…",
@@ -758,7 +820,87 @@ fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)>
                 .map(|(label, message)| (label, String::new(), message))
                 .collect()
         }
+        PickerKind::TemplateForNew => template_rows(state, &picker.query, TemplateIntent::Create),
+        PickerKind::TemplateForInsert => {
+            template_rows(state, &picker.query, TemplateIntent::Insert)
+        }
+        PickerKind::TemplateTitle => {
+            let title = picker.query.trim();
+            if title.is_empty() {
+                Vec::new()
+            } else {
+                vec![(
+                    format!("Create note \"{title}\""),
+                    "from the selected template".to_owned(),
+                    Message::Navigation(Action::CreateFromTemplate {
+                        title: title.to_owned(),
+                    }),
+                )]
+            }
+        }
+        PickerKind::DailyFolder => daily_setting_row(
+            picker,
+            "Use daily folder",
+            &state.daily_settings.folder,
+            true,
+        ),
+        PickerKind::DailyDateFormat => daily_setting_row(
+            picker,
+            "Use daily date format",
+            &state.daily_settings.date_format,
+            false,
+        ),
     }
+}
+
+fn template_rows(
+    state: &State,
+    query: &str,
+    intent: TemplateIntent,
+) -> Vec<(String, String, Message)> {
+    state
+        .index
+        .as_ref()
+        .map(|index| {
+            mneme_notes::listing::ranking::summaries(index, query)
+                .into_iter()
+                .filter(|note| mneme_notes::vault::templates::is_path(&note.path))
+                .take(PICKER_ROWS)
+                .map(|note| {
+                    (
+                        note.title.clone(),
+                        note.path.clone(),
+                        Message::Navigation(Action::UseTemplate {
+                            document: note.document,
+                            intent,
+                        }),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn daily_setting_row(
+    picker: &Picker,
+    label: &str,
+    current: &str,
+    is_folder: bool,
+) -> Vec<(String, String, Message)> {
+    let value = picker.query.trim();
+    if value.is_empty() {
+        return Vec::new();
+    }
+    let action = if is_folder {
+        Action::SetDailyFolder(value.to_owned())
+    } else {
+        Action::SetDailyDateFormat(value.to_owned())
+    };
+    vec![(
+        format!("{label}: {value}"),
+        format!("current: {current}"),
+        Message::Navigation(action),
+    )]
 }
 
 /// Apply one navigation message.
@@ -769,6 +911,15 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             super::scan_themes(state);
             open_picker(state, PickerKind::Palette)
         }
+        Action::OpenToday => open_today(state),
+        Action::PreviousDay => move_daily(state, false),
+        Action::NextDay => move_daily(state, true),
+        Action::NewFromTemplate => open_picker(state, PickerKind::TemplateForNew),
+        Action::InsertTemplate => begin_template_insertion(state),
+        Action::UseTemplate { document, intent } => use_template(state, document, intent),
+        Action::CreateFromTemplate { title } => create_from_template(state, title),
+        Action::SetDailyFolder(folder) => edit_daily_folder(state, folder),
+        Action::SetDailyDateFormat(format) => edit_daily_date_format(state, format),
         Action::Query(query) => change(state, |navigator| {
             if let Some(picker) = navigator.picker.as_mut() {
                 picker.query = query;
@@ -777,7 +928,10 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         }),
         Action::Move(direction) => select(state, direction),
         Action::Choose(position) => choose(state, position),
-        Action::ClosePicker => change(state, |navigator| navigator.picker = None),
+        Action::ClosePicker => {
+            state.navigation.pending_template = None;
+            change(state, |navigator| navigator.picker = None)
+        }
         Action::Back => step(state, Direction::Up),
         Action::Forward => step(state, Direction::Down),
         Action::SelectTab(document) => open_note(state, document),
@@ -825,6 +979,282 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             navigator.is_inspector_expanded = !navigator.is_inspector_expanded;
         }),
     }
+}
+
+fn begin_template_insertion(state: &mut State) -> iced::Task<Message> {
+    if state.controller.is_some() {
+        open_picker(state, PickerKind::TemplateForInsert)
+    } else {
+        state.message = "open a note to insert a template".to_owned();
+        iced::Task::none()
+    }
+}
+
+fn use_template(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    intent: TemplateIntent,
+) -> iced::Task<Message> {
+    match intent {
+        TemplateIntent::Create => {
+            state.navigation.pending_template = Some(document);
+            open_picker(state, PickerKind::TemplateTitle)
+        }
+        TemplateIntent::Insert => insert_template(state, document),
+    }
+}
+
+fn create_from_template(state: &mut State, title: String) -> iced::Task<Message> {
+    let Some(document) = state.navigation.pending_template.take() else {
+        state.message = "choose a template before entering a title".to_owned();
+        return iced::Task::none();
+    };
+    let title = title.trim().to_owned();
+    if title.is_empty() {
+        state.message = "enter a title for the new note".to_owned();
+        return iced::Task::none();
+    }
+    let Some((format, source)) = selected_template(state, document) else {
+        state.message = "the selected template is no longer available".to_owned();
+        return iced::Task::none();
+    };
+    let Some((date_time, is_utc_fallback)) = local_time(state) else {
+        return iced::Task::none();
+    };
+    let filled = mneme_notes::vault::templates::fill(&source, &title, date_time);
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::CreateFromTemplate {
+            title,
+            format,
+            source: filled.text,
+            unknown_variables: filled.unknown,
+            is_utc_fallback,
+        }),
+    )
+}
+
+fn selected_template(
+    state: &State,
+    document: mneme_core::RecordId,
+) -> Option<(mneme_notes::Format, String)> {
+    let index = state.index.as_ref()?;
+    let note = index.notes().find(|note| {
+        note.document == document && mneme_notes::vault::templates::is_path(&note.path)
+    })?;
+    let source = if state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == document)
+    {
+        state.editor.text()
+    } else {
+        index.source(document)?.to_owned()
+    };
+    Some((mneme_notes::Format::of_path(&note.path), source))
+}
+
+fn open_today(state: &mut State) -> iced::Task<Message> {
+    if !state.daily_settings.is_valid() {
+        state.message =
+            "daily-note settings are invalid; edit them in the command palette".to_owned();
+        return iced::Task::none();
+    }
+    let Some((date_time, is_utc_fallback)) = local_time(state) else {
+        return iced::Task::none();
+    };
+    let Some(path) = state.daily_settings.date_path(date_time.date) else {
+        state.message = "daily-note settings cannot name a safe path".to_owned();
+        return iced::Task::none();
+    };
+    let title = date_time.date_text();
+    let (source, unknown_variables) = daily_source(state, &title, date_time);
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::OpenDaily {
+            title,
+            path,
+            source,
+            unknown_variables,
+            is_utc_fallback,
+        }),
+    )
+}
+
+fn daily_source(
+    state: &State,
+    title: &str,
+    date_time: mneme_notes::vault::calendar::DateTime,
+) -> (String, Vec<String>) {
+    if let Some(index) = state.index.as_ref()
+        && let Some(template) = index.at_path("templates/Daily.md")
+    {
+        let source = if state
+            .controller
+            .as_ref()
+            .is_some_and(|controller| controller.state().document == template.document)
+        {
+            Some(state.editor.text())
+        } else {
+            index.source(template.document).map(str::to_owned)
+        };
+        if let Some(source) = source {
+            let filled = mneme_notes::vault::templates::fill(&source, title, date_time);
+            return (filled.text, filled.unknown);
+        }
+    }
+    (format!("# {title}\n"), Vec::new())
+}
+
+fn move_daily(state: &mut State, is_next: bool) -> iced::Task<Message> {
+    if !state.daily_settings.is_valid() {
+        state.message =
+            "daily-note settings are invalid; edit them in the command palette".to_owned();
+        return iced::Task::none();
+    }
+    let current = state
+        .controller
+        .as_ref()
+        .and_then(|controller| state.daily_settings.date_in_path(&controller.state().path));
+    let (anchor, is_utc_fallback) = match current {
+        Some(date) => (date, false),
+        None => {
+            let Some((date_time, is_utc_fallback)) = local_time(state) else {
+                return iced::Task::none();
+            };
+            (date_time.date, is_utc_fallback)
+        }
+    };
+    let target = state.index.as_ref().and_then(|index| {
+        mneme_desktop::notes::daily::adjacent(
+            index,
+            &state.daily_settings,
+            anchor,
+            if is_next {
+                mneme_desktop::notes::daily::Direction::Next
+            } else {
+                mneme_desktop::notes::daily::Direction::Previous
+            },
+        )
+    });
+    match target {
+        Some(document) => {
+            let path = state
+                .index
+                .as_ref()
+                .and_then(|index| index.note(document))
+                .map_or_else(String::new, |note| note.path.clone());
+            super::open_daily_note(state, document, &path, is_utc_fallback)
+        }
+        None => {
+            state.message = if is_next {
+                "no later daily note exists".to_owned()
+            } else {
+                "no earlier daily note exists".to_owned()
+            };
+            if is_utc_fallback {
+                state.append_message("local time zone unavailable; using UTC");
+            }
+            iced::Task::none()
+        }
+    }
+}
+
+fn local_time(state: &mut State) -> Option<(mneme_notes::vault::calendar::DateTime, bool)> {
+    let Some(local) = mneme_desktop::notes::daily::now() else {
+        state.message = "the system clock is outside the supported calendar range".to_owned();
+        return None;
+    };
+    let is_utc_fallback = should_report_utc_fallback(state, local.is_utc_fallback);
+    Some((local.date_time, is_utc_fallback))
+}
+
+pub(super) fn should_report_utc_fallback(state: &mut State, is_fallback: bool) -> bool {
+    if !is_fallback || state.is_utc_fallback_reported {
+        return false;
+    }
+    state.is_utc_fallback_reported = true;
+    true
+}
+
+fn insert_template(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    if state.controller.is_none() {
+        state.message = "open a note to insert a template".to_owned();
+        return iced::Task::none();
+    }
+    let Some((format, source)) = selected_template(state, document) else {
+        state.message = "the selected template is no longer available".to_owned();
+        return iced::Task::none();
+    };
+    let title = state.controller.as_ref().map_or_else(
+        || "note".to_owned(),
+        |controller| controller.state().title.clone(),
+    );
+    let Some((date_time, is_utc_fallback)) = local_time(state) else {
+        return iced::Task::none();
+    };
+    let filled = mneme_notes::vault::templates::fill(&source, &title, date_time);
+    let body = mneme_notes::vault::templates::body(&filled.text, format).to_owned();
+    commands::insert_template(state, &body, &filled.unknown, is_utc_fallback)
+}
+
+fn edit_daily_folder(state: &mut State, folder: String) -> iced::Task<Message> {
+    if folder.is_empty() {
+        open_picker(state, PickerKind::DailyFolder)
+    } else {
+        set_daily_folder(state, folder)
+    }
+}
+
+fn edit_daily_date_format(state: &mut State, format: String) -> iced::Task<Message> {
+    if format.is_empty() {
+        open_picker(state, PickerKind::DailyDateFormat)
+    } else {
+        set_daily_date_format(state, format)
+    }
+}
+
+fn set_daily_folder(state: &mut State, folder: String) -> iced::Task<Message> {
+    let mut settings = state.daily_settings.clone();
+    settings.folder = folder.trim().trim_end_matches('/').to_owned();
+    save_daily_settings(state, settings)
+}
+
+fn set_daily_date_format(state: &mut State, format: String) -> iced::Task<Message> {
+    let mut settings = state.daily_settings.clone();
+    settings.date_format = format.trim().to_owned();
+    save_daily_settings(state, settings)
+}
+
+fn save_daily_settings(
+    state: &mut State,
+    settings: mneme_desktop::notes::daily::Settings,
+) -> iced::Task<Message> {
+    if !settings.is_valid() {
+        state.message =
+            "daily folder must be a safe relative path; date format must include YYYY, MM and DD"
+                .to_owned();
+        return iced::Task::none();
+    }
+    let is_persisted = match state.prefs.as_mut() {
+        Some(store) => match store.put("daily", &settings) {
+            Ok(()) => true,
+            Err(error) => {
+                state.message = format!("daily-note settings were not saved: {error}");
+                return iced::Task::none();
+            }
+        },
+        None => false,
+    };
+    let folder = settings.folder.clone();
+    let format = settings.date_format.clone();
+    state.daily_settings = settings;
+    state.message = if is_persisted {
+        format!("daily-note settings saved · {folder} · {format}")
+    } else {
+        format!("daily-note settings apply for this session only · {folder} · {format}")
+    };
+    iced::Task::none()
 }
 
 /// Apply one property, view or graph action.
@@ -1209,6 +1639,9 @@ fn select(state: &mut State, direction: Direction) -> iced::Task<Message> {
 }
 
 fn open_picker(state: &mut State, kind: PickerKind) -> iced::Task<Message> {
+    if kind != PickerKind::TemplateTitle {
+        state.navigation.pending_template = None;
+    }
     state.navigation.picker = Some(Picker {
         kind,
         query: String::new(),
@@ -1363,8 +1796,10 @@ pub(super) fn after_note_deleted(
         state
             .notes
             .iter()
+            .find(|note| {
+                note.document != document && !mneme_notes::vault::templates::is_path(&note.path)
+            })
             .map(|note| note.document)
-            .find(|candidate| *candidate != document)
     })
 }
 
@@ -1386,7 +1821,16 @@ pub(super) fn visible_positions(state: &State, open: Option<mneme_core::RecordId
     } else {
         mneme_notes::listing::Archived::Hidden
     };
-    let rows = mneme_notes::listing::visible_rows(&state.notes, &state.note_filter, archived, open);
+    let mut rows =
+        mneme_notes::listing::visible_rows(&state.notes, &state.note_filter, archived, open);
+    if state.navigation.sidebar == SidebarMode::List {
+        rows.retain(|position| {
+            state
+                .notes
+                .get(*position)
+                .is_some_and(|note| !mneme_notes::vault::templates::is_path(&note.path))
+        });
+    }
     let (Some(tag), Some(index)) = (state.navigation.tag.as_deref(), state.index.as_ref()) else {
         return rows;
     };
@@ -1412,6 +1856,7 @@ pub(super) fn folder_rows(state: &State) -> std::sync::Arc<Vec<mneme_notes::list
     let key = TreeKey {
         generation: state.navigation.listing_generation,
         filter: state.note_filter.clone(),
+        sidebar: state.navigation.sidebar,
         is_archived_shown: state.show_archived,
         tag: state.navigation.tag.clone(),
         open,
@@ -1656,42 +2101,8 @@ pub(super) fn picker_key(event: &iced::keyboard::Event) -> Option<Message> {
 /// The open picker drawn over the shell, if any.
 pub(super) fn picker_view(state: &State) -> Option<iced::Element<'_, Message>> {
     let picker = state.navigation.picker.as_ref()?;
-    let placeholder = match picker.kind {
-        PickerKind::Switcher => "Open a note by title or path",
-        PickerKind::Palette => "Run a command",
-    };
-    let mut list = iced::widget::column![].spacing(2).width(iced::Length::Fill);
-    let rows = picker_rows(state, picker);
-    if rows.is_empty() {
-        list = list.push(
-            iced::widget::text("Nothing matches.")
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::faint_text),
-        );
-    }
-    for (position, (label, detail, _)) in rows.into_iter().enumerate() {
-        let is_selected = position == picker.selected;
-        let mut row =
-            iced::widget::column![iced::widget::text(label).size(mneme_desktop::design::TEXT_BODY)];
-        if !detail.is_empty() {
-            row = row.push(
-                iced::widget::text(detail)
-                    .size(mneme_desktop::design::TEXT_XS)
-                    .style(mneme_desktop::design::faint_text),
-            );
-        }
-        list = list.push(
-            iced::widget::button(row)
-                .width(iced::Length::Fill)
-                .padding([5, 10])
-                .style(mneme_desktop::design::selectable(if is_selected {
-                    mneme_desktop::design::Selected::Yes
-                } else {
-                    mneme_desktop::design::Selected::No
-                }))
-                .on_press(Message::Navigation(Action::Choose(Some(position)))),
-        );
-    }
+    let placeholder = picker_placeholder(picker.kind);
+    let list = picker_list(state, picker);
     let card = iced::widget::container(
         iced::widget::column![
             iced::widget::text_input(placeholder, &picker.query)
@@ -1723,4 +2134,53 @@ pub(super) fn picker_view(state: &State) -> Option<iced::Element<'_, Message>> {
             ..iced::Padding::ZERO
         });
     Some(iced::widget::stack![backdrop, placed].into())
+}
+
+fn picker_placeholder(kind: PickerKind) -> &'static str {
+    match kind {
+        PickerKind::Switcher => "Open a note by title or path",
+        PickerKind::Palette => "Run a command",
+        PickerKind::TemplateForNew => "Choose a template",
+        PickerKind::TemplateForInsert => "Choose a template to insert",
+        PickerKind::TemplateTitle => "Title for the new note",
+        PickerKind::DailyFolder => "Vault-relative daily folder (default: journal)",
+        PickerKind::DailyDateFormat => "Date path format (default: YYYY-MM-DD)",
+    }
+}
+
+fn picker_list<'a>(state: &'a State, picker: &'a Picker) -> iced::Element<'a, Message> {
+    let mut list = iced::widget::column![].spacing(2).width(iced::Length::Fill);
+    let rows = picker_rows(state, picker);
+    if rows.is_empty() {
+        list = list.push(
+            iced::widget::text("Nothing matches.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    for (position, (label, detail, _)) in rows.into_iter().enumerate() {
+        let mut row =
+            iced::widget::column![iced::widget::text(label).size(mneme_desktop::design::TEXT_BODY)];
+        if !detail.is_empty() {
+            row = row.push(
+                iced::widget::text(detail)
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            );
+        }
+        list = list.push(
+            iced::widget::button(row)
+                .width(iced::Length::Fill)
+                .padding([5, 10])
+                .style(mneme_desktop::design::selectable(
+                    if position == picker.selected {
+                        mneme_desktop::design::Selected::Yes
+                    } else {
+                        mneme_desktop::design::Selected::No
+                    },
+                ))
+                .on_press(Message::Navigation(Action::Choose(Some(position)))),
+        );
+    }
+    list.into()
 }

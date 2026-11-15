@@ -1,0 +1,59 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/templates",
+  "cases": [
+    {
+      "id": "new-note-from-template-fills-variables-and-copies-front-matter",
+      "expect": "new-note-from-template-fills-variables-and-copies-front-matter",
+      "value": {
+        "title": "Project page",
+        "format": "markdown",
+        "template": "---\ntags: [daily]\nstatus: open\n---\n# {{date}}\n\n{{title}} at {{time}}\n",
+        "moment": {"year": 2026, "month": 11, "day": 15, "hour": 9, "minute": 7},
+        "expectedSource": "---\ntags: [daily]\nstatus: open\n---\n# 2026-11-15\n\nProject page at 09:07\n",
+        "expectedPath": "project-page.md"
+      }
+    },
+    {
+      "id": "insert-template-uses-only-the-body",
+      "expect": "insert-template-uses-only-the-body",
+      "value": {
+        "template": "---\ntags: [daily]\nstatus: open\n---\n# {{date}}\n\n{{title}} at {{time}}\n",
+        "format": "markdown",
+        "expectedBody": "# {{date}}\n\n{{title}} at {{time}}\n"
+      }
+    },
+    {
+      "id": "unknown-template-variables-remain-and-are-reported",
+      "expect": "unknown-template-variables-remain-and-are-reported",
+      "value": {
+        "title": "Project page",
+        "template": "{{owner}} {{date:YY-MM-DD}} {{owner}}",
+        "moment": {"year": 2026, "month": 11, "day": 15, "hour": 9, "minute": 7},
+        "expected": "{{owner}} {{date:YY-MM-DD}} {{owner}}",
+        "unknown": ["owner", "date:YY-MM-DD"]
+      }
+    },
+    {
+      "id": "templates-are-excluded-from-views-and-graph",
+      "expect": "templates-are-excluded-from-views-and-graph",
+      "value": {
+        "template": {
+          "title": "Daily",
+          "path": "templates/Daily.md",
+          "source": "---\ntags: [daily]\n---\n<<<<<<< HEAD\nneedle template\n=======\nold body\n>>>>>>> topic\n"
+        },
+        "ordinary": {
+          "title": "Project",
+          "path": "project.md",
+          "source": "---\ntags: [daily]\n---\nneedle regular\n"
+        },
+        "search": "needle",
+        "expectedSearch": ["Project"],
+        "expectedView": ["Project"],
+        "expectedGraph": ["Project"]
+      }
+    }
+  ]
+}

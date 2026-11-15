@@ -311,6 +311,7 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
     let mut matched: Vec<&crate::vault::NoteSummary> = index
         .notes()
         .filter(|note| !crate::linking::is_archived_path(&note.path))
+        .filter(|note| !crate::vault::templates::is_path(&note.path))
         .filter(|note| starts_here(index, note, &view.origin))
         .filter(|note| {
             view.filters
