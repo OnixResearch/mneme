@@ -488,6 +488,9 @@ struct State {
     embeds: std::collections::BTreeMap<String, mneme_desktop::preview::transclusion::Embedded>,
     /// The open note's headings, parsed with its preview.
     headings: Vec<mneme_notes::editing::outline::Heading>,
+    /// The last inbox read: proposals waiting and other actors' activity.
+    inbox: Option<mneme_desktop::model::review::Inbox>,
+    inbox_message: String,
     message: String,
 }
 
@@ -1178,7 +1181,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         state.folder_status = summary.clone();
     }
     state.vault = Some(vault);
-    reads::apply_notes(state, index);
+    let inbox = reads::apply_notes(state, index);
     let first = state.notes.first().map(|note| note.document);
     let Some(document) = result.requested.or(first) else {
         state.message = if result.was_missing {
@@ -1194,7 +1197,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         if let Some(synced) = synced.flatten() {
             state.append_message(&synced);
         }
-        return iced::Task::none();
+        return inbox;
     };
     // The startup recovery failure and the first folder sync survive the load
     // result, which owns the header message from here on.
@@ -1215,7 +1218,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         suffix: (!suffix.is_empty()).then_some(suffix),
         is_focus_requested: false,
     };
-    begin_note_load(state, document, announcement)
+    iced::Task::batch([begin_note_load(state, document, announcement), inbox])
 }
 
 /// Keep a folder sync's walk for the next sync and return its status line,
@@ -1685,8 +1688,11 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     // panel load and every background read.
     cancel_load(state);
     reads::supersede_all(state);
-    // The index holds committed source text of the superseded view.
+    // The index holds committed source text of the superseded view, and the
+    // inbox holds its claims.
     state.index = None;
+    reads::supersede_inbox(state, reason);
+    state.navigation.is_inbox_stale = true;
     state.search = None;
     state.search_message = format!("search results cleared: {reason}");
     state.links = None;
@@ -1982,6 +1988,7 @@ fn decide_proposal(state: &mut State, accept: bool) -> iced::Task<Message> {
         state.proposal_message = "no workspace is open".to_owned();
         return iced::Task::none();
     }
+    navigation::before_decision(state, accept);
     commands::begin_command(
         state,
         commands::CommandInstruction::Document(commands::DocumentInstruction::DecideProposal {
@@ -2471,6 +2478,10 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     }
     if state.recall.is_running() {
         handle_cancel_recall(state);
+        return Some(iced::Task::none());
+    }
+    if state.claim_inspector.is_none() && state.navigation.is_inbox_open {
+        state.navigation.is_inbox_open = false;
         return Some(iced::Task::none());
     }
     if state.claim_inspector.is_none() {

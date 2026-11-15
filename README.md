@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists forty-two implemented and archived changes: thirty-one product
+lists forty-three implemented and archived changes: thirty-two product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -111,7 +111,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The forty-two archived baselines are under
+and an implementation task list. The forty-three archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -159,6 +159,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-markdown-notes](openspec/changes/archive/2026-11-14-add-markdown-notes/proposal.md) | Markdown notes in the engine and the desktop: front matter, links, highlighting, reading view |
 | [add-folder-vaults](openspec/changes/archive/2026-11-14-add-folder-vaults/proposal.md) | Folders of note files opened in place, external edits imported, Obsidian links by file name |
 | [add-note-navigation](openspec/changes/archive/2026-11-14-add-note-navigation/proposal.md) | Quick switcher, command palette, back/forward, tabs, folders, tags, outline, heading links, embeds, relinking renames, deletion |
+| [add-notes-first-surface](openspec/changes/archive/2026-11-14-add-notes-first-surface/proposal.md) | Plain-language note chrome with engine details on demand, a proposals inbox and agent activity |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -202,6 +203,7 @@ and
 [`openspec/specs/markdown-notes/spec.md`](openspec/specs/markdown-notes/spec.md),
 [`openspec/specs/folder-vaults/spec.md`](openspec/specs/folder-vaults/spec.md),
 [`openspec/specs/note-navigation/spec.md`](openspec/specs/note-navigation/spec.md),
+[`openspec/specs/notes-first-surface/spec.md`](openspec/specs/notes-first-surface/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -402,8 +404,10 @@ embeds, a quick switcher (Ctrl+O), a command palette (Ctrl+K), back and
 forward (Ctrl+Alt+Left/Right), up to eight tabs (Ctrl+W closes one), a folder
 view and tag filter in the sidebar, an Outline tab, `[[Note#Heading]]` links
 that open at the heading, renames that rewrite every inbound link in the same
-revision, deletion that forgets a note after a confirmation, and a context
-panel with properties plus bounded tables, graphs, claim/evidence inspection,
+revision, deletion that forgets a note after a confirmation, an Inbox of the
+claims agents proposed (accept or reject each with an optional reason) and of
+what other actors recorded, and a context panel with properties plus, under
+the Memory tab, bounded tables, graphs, claim/evidence inspection,
 proposal decisions, checkpoint/resume context, and cancellable recall. Without
 `--document`, the first note in the scope opens. `--folder DIR` opens a folder
 of Markdown or AsciiDoc files (an Obsidian vault, for example) in place: the

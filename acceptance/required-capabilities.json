@@ -594,6 +594,22 @@
       }
     },
     {
+      "capability": "notes-first-surface",
+      "change": "add-notes-first-surface",
+      "suites": [
+        "ui/inbox"
+      ],
+      "cases": {
+        "ui/inbox": [
+          "proposals-wait-in-the-inbox",
+          "activity-leaves-out-the-reader",
+          "a-decision-takes-a-proposal-out",
+          "long-lists-are-bounded",
+          "elapsed-time-reads-in-words"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

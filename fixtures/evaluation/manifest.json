@@ -105,6 +105,12 @@
       "description": "Note navigation: renames that relink in one revision, deletion by forgetting, switcher ranking, back/forward and tabs, folders, tags, outline, heading links and embeds."
     },
     {
+      "id": "ui-inbox",
+      "suite": "ui/inbox",
+      "path": "ui/inbox.json",
+      "description": "The inbox: proposals waiting in the scope, other actors' activity, a decision taking a proposal out, list bounds and elapsed time in words."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

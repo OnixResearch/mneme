@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty-two changes (thirty-one product
+The admitted plan is complete: all forty-three changes (thirty-two product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -61,6 +61,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-markdown-notes](../openspec/changes/archive/2026-11-14-add-markdown-notes/proposal.md) | `markdown-notes` | `add-editor-essentials`, `add-vault-index`, `add-asciidoc-documents` | 13 |
 | [add-folder-vaults](../openspec/changes/archive/2026-11-14-add-folder-vaults/proposal.md) | `folder-vaults` | `add-markdown-notes`, `add-vault-index`, `fix-draft-custody` | 13 |
 | [add-note-navigation](../openspec/changes/archive/2026-11-14-add-note-navigation/proposal.md) | `note-navigation` | `add-vault-index`, `add-markdown-notes`, `add-folder-vaults` | 13 |
+| [add-notes-first-surface](../openspec/changes/archive/2026-11-14-add-notes-first-surface/proposal.md) | `notes-first-surface` | `add-note-navigation`, `add-memory-consolidation`, `add-agent-memory-api` | 13 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -218,6 +219,10 @@ and resolves Obsidian links by file name, so an Obsidian vault opens as it is.
 forward, tabs, a folder view, tags, an outline, heading links and Markdown
 embeds, rewrites every inbound link when a note is renamed in the same
 revision as the move, and deletes a note by forgetting it after a confirmation.
+
+`add-notes-first-surface` shows the note in plain words with engine details
+one action away, and adds an inbox where a person reviews the claims agents
+proposed and sees what other actors recorded.
 
 ## Deferred decisions
 

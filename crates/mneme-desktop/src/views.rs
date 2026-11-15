@@ -9,10 +9,21 @@ pub(super) fn header_bar(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    // The vault is named by its folder, then by its scope.
+    let place = state.folder_name.clone().or_else(|| {
+        state
+            .vault
+            .as_ref()
+            .and_then(|vault| vault.root().file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+    });
     let scope = state
         .vault
         .as_ref()
-        .map(|vault| vault.scope().to_string())
+        .map(|vault| match place.as_deref() {
+            Some(place) => format!("{place} · {}", vault.scope()),
+            None => vault.scope().to_string(),
+        })
         .unwrap_or_default();
     let theme_label = if state.dark {
         "Light mode"
@@ -120,9 +131,14 @@ pub(super) fn sidebar(
     };
     iced::widget::container(
         iced::widget::column![
-            iced::widget::text("Notes")
-                .size(mneme_desktop::design::TEXT_MD)
-                .font(bold_font()),
+            iced::widget::row![
+                iced::widget::text("Notes")
+                    .size(mneme_desktop::design::TEXT_MD)
+                    .font(bold_font())
+                    .width(iced::Length::Fill),
+                sidebar_inbox_button(state),
+            ]
+            .align_y(iced::Alignment::Center),
             iced::widget::text_input("Filter notes (Ctrl+P)", &state.note_filter)
                 .id(FOCUS_NOTE_FILTER)
                 .on_input(Message::NoteFilter)
@@ -162,6 +178,29 @@ pub(super) fn sidebar(
     .height(iced::Length::Fill)
     .style(mneme_desktop::design::card)
     .into()
+}
+
+/// The Inbox button, with the number of proposals waiting.
+fn sidebar_inbox_button(state: &State) -> iced::Element<'static, Message> {
+    let label = match state.inbox.as_ref().map(|inbox| inbox.proposals.total) {
+        Some(waiting) if waiting > 0 => format!("Inbox {waiting}"),
+        Some(_) | None => "Inbox".to_owned(),
+    };
+    iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+        .padding([4, 9])
+        .style(mneme_desktop::design::selectable(
+            if state.navigation.is_inbox_open {
+                mneme_desktop::design::Selected::Yes
+            } else {
+                mneme_desktop::design::Selected::No
+            },
+        ))
+        .on_press(Message::Navigation(if state.navigation.is_inbox_open {
+            navigation::Action::CloseInbox
+        } else {
+            navigation::Action::OpenInbox
+        }))
+        .into()
 }
 
 fn sidebar_archive_button(state: &State, label: String) -> iced::Element<'static, Message> {
@@ -484,10 +523,338 @@ pub(super) fn main_pane(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    if state.navigation.is_inbox_open {
+        return inbox_pane(state);
+    }
     if state.context_tab == ContextTab::Engine {
         return memory_pane(state);
     }
     note_pane(state, layout)
+}
+
+/// The inbox: proposals waiting for a decision, the inspector of the one
+/// being reviewed, and what other actors recorded.
+fn inbox_pane(state: &State) -> iced::Element<'_, Message> {
+    let now =
+        <mneme_store::SystemClock as mneme_store::Clock>::now(&mneme_store::SystemClock).nanos();
+    let mut content =
+        iced::widget::column![inbox_heading(state)].spacing(mneme_desktop::design::SPACE_MD);
+    match state.inbox.as_ref() {
+        Some(inbox) => {
+            content = content.push(inbox_proposals(&inbox.proposals, now));
+            match inbox_review_card(state, inbox) {
+                Some(card) => content = content.push(card),
+                None if !state.claim_message.is_empty() => {
+                    content = content.push(
+                        iced::widget::text(state.claim_message.as_str())
+                            .size(mneme_desktop::design::TEXT_SM)
+                            .style(mneme_desktop::design::muted_text),
+                    );
+                }
+                None => {}
+            }
+            if state.navigation.is_inspector_expanded && state.claim_inspector.is_some() {
+                content = content.push(inspector_section(state));
+            }
+            content = content.push(inbox_activity(&inbox.activity, now));
+        }
+        None => {
+            content = content.push(
+                iced::widget::text(if state.inbox_message.is_empty() {
+                    "Reading the inbox …"
+                } else {
+                    state.inbox_message.as_str()
+                })
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+            );
+        }
+    }
+    iced::widget::container(
+        iced::widget::scrollable(content.padding(mneme_desktop::design::SPACE_LG))
+            .style(mneme_desktop::design::scrollable_style)
+            .height(iced::Length::Fill),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .style(mneme_desktop::design::card)
+    .into()
+}
+
+/// The proposal under review: its claim, who proposed it, its quoted evidence
+/// and the decision; the full inspector is one click away.
+fn inbox_review_card<'a>(
+    state: &'a State,
+    inbox: &'a mneme_desktop::model::review::Inbox,
+) -> Option<iced::Element<'a, Message>> {
+    let mneme_desktop::model::ClaimInspector::Available {
+        explanation,
+        evidence,
+        ..
+    } = state.claim_inspector.as_ref()?
+    else {
+        return None;
+    };
+    let assertion = &explanation.assertion;
+    let is_proposed = assertion.lifecycle == mneme_core::Lifecycle::Proposed;
+    let mut card = review_card_claim(assertion, inbox, evidence);
+    if is_proposed {
+        card = card.push(
+            iced::widget::text_input("Why (optional)", &state.proposal_rationale)
+                .on_input(Message::ProposalRationale)
+                .style(mneme_desktop::design::text_input_style),
+        );
+    }
+    card = card.push(review_card_actions(state, is_proposed));
+    if !state.proposal_message.is_empty() {
+        card = card.push(
+            iced::widget::text(state.proposal_message.as_str())
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    Some(
+        iced::widget::container(card)
+            .padding(mneme_desktop::design::SPACE_MD)
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::raised_surface)
+            .into(),
+    )
+}
+
+/// The claim under review, who proposed it, and up to three quoted excerpts
+/// of its evidence.
+fn review_card_claim<'a>(
+    assertion: &mneme_memory::AssertionView,
+    inbox: &mneme_desktop::model::review::Inbox,
+    evidence: &[mneme_desktop::model::ClaimEvidence],
+) -> iced::widget::Column<'a, Message> {
+    let claim = inbox
+        .proposals
+        .items
+        .iter()
+        .find(|proposal| proposal.claim == assertion.record.record_id)
+        .map_or_else(
+            || {
+                format!(
+                    "{}: {}",
+                    assertion.predicate,
+                    mneme_core::text::render(&assertion.value)
+                )
+            },
+            mneme_notes::listing::inbox::claim_text,
+        );
+    let mut card = iced::widget::column![
+        iced::widget::text("Reviewing")
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        iced::widget::text(claim)
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text(format!(
+            "proposed by {} · {}",
+            assertion.asserted_by,
+            assertion.lifecycle.symbol()
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if evidence.is_empty() {
+        card = card.push(
+            iced::widget::text("No evidence was attached to this proposal.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    for excerpt in evidence
+        .iter()
+        .filter_map(|item| item.explanation.excerpt.as_ref())
+        .take(3)
+    {
+        card = card.push(
+            iced::widget::container(
+                iced::widget::text(String::from_utf8_lossy(&excerpt.bytes).into_owned())
+                    .size(mneme_desktop::design::TEXT_SM),
+            )
+            .padding([4, 8])
+            .width(iced::Length::Fill)
+            .style(mneme_desktop::design::quote),
+        );
+    }
+    card
+}
+
+/// Accept and Reject while the claim is proposed, and the details toggle.
+fn review_card_actions(state: &State, is_proposed: bool) -> iced::Element<'static, Message> {
+    let mut actions = iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+    if is_proposed {
+        actions = actions
+            .push(
+                iced::widget::button("Accept")
+                    .padding([5, 14])
+                    .style(mneme_desktop::design::primary_button)
+                    .on_press(Message::AcceptProposal),
+            )
+            .push(
+                iced::widget::button("Reject")
+                    .padding([5, 14])
+                    .style(mneme_desktop::design::secondary_button)
+                    .on_press(Message::RejectProposal),
+            );
+    }
+    actions
+        .push(
+            iced::widget::button(if state.navigation.is_inspector_expanded {
+                "Hide details"
+            } else {
+                "Details"
+            })
+            .padding([5, 12])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::Navigation(
+                navigation::Action::ToggleInspectorDetails,
+            )),
+        )
+        .into()
+}
+
+fn inbox_heading(state: &State) -> iced::Element<'_, Message> {
+    let waiting = state
+        .inbox
+        .as_ref()
+        .map_or(0, |inbox| inbox.proposals.total);
+    let summary = match waiting {
+        0 => "Nothing waits for your review.".to_owned(),
+        1 => "One proposal waits for your review.".to_owned(),
+        count => format!("{count} proposals wait for your review."),
+    };
+    iced::widget::row![
+        iced::widget::column![
+            iced::widget::text("Inbox")
+                .size(mneme_desktop::design::TEXT_XL)
+                .font(bold_font()),
+            iced::widget::text(summary)
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text),
+        ]
+        .spacing(2)
+        .width(iced::Length::Fill),
+        iced::widget::button("Back to notes")
+            .padding([5, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Navigation(navigation::Action::CloseInbox)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_MD)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+/// The proposals waiting for review, newest first.
+fn inbox_proposals(
+    proposals: &mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Proposal>,
+    now: i64,
+) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![
+        iced::widget::text("Waiting for review")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    for proposal in &proposals.items {
+        let evidence = match proposal.evidence {
+            0 => "no evidence".to_owned(),
+            1 => "1 piece of evidence".to_owned(),
+            count => format!("{count} pieces of evidence"),
+        };
+        section = section.push(
+            iced::widget::row![
+                iced::widget::column![
+                    iced::widget::text(mneme_notes::listing::inbox::claim_text(proposal))
+                        .size(mneme_desktop::design::TEXT_BODY),
+                    iced::widget::text(format!(
+                        "proposed by {} · {} · {evidence}",
+                        proposal.proposed_by,
+                        mneme_notes::listing::inbox::ago(now, proposal.at_nanos)
+                    ))
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+                ]
+                .spacing(1)
+                .width(iced::Length::Fill),
+                iced::widget::button("Review")
+                    .padding([4, 10])
+                    .style(mneme_desktop::design::secondary_button)
+                    .on_press(Message::Navigation(navigation::Action::ReviewClaim(
+                        proposal.claim,
+                    ))),
+            ]
+            .spacing(mneme_desktop::design::SPACE_SM)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    if proposals.is_truncated() {
+        section = section.push(
+            iced::widget::text(format!(
+                "Showing the newest {} of {} proposals.",
+                proposals.items.len(),
+                proposals.total
+            ))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        );
+    }
+    section.into()
+}
+
+/// What other actors recorded, newest first.
+fn inbox_activity(
+    activity: &mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Event>,
+    now: i64,
+) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![
+        iced::widget::text("Recent activity")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if activity.items.is_empty() {
+        section = section.push(
+            iced::widget::text("No other actor has recorded anything in this vault.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    for event in &activity.items {
+        let line = iced::widget::column![
+            iced::widget::text(mneme_notes::listing::inbox::sentence(event))
+                .size(mneme_desktop::design::TEXT_BODY),
+            iced::widget::text(mneme_notes::listing::inbox::ago(now, event.at_nanos))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        ]
+        .spacing(1);
+        let mut row = iced::widget::button(line)
+            .width(iced::Length::Fill)
+            .padding([4, 7])
+            .style(mneme_desktop::design::ghost_button);
+        if let Some(claim) = event.claim {
+            row = row.on_press(Message::Navigation(navigation::Action::ReviewClaim(claim)));
+        }
+        section = section.push(row);
+    }
+    if activity.is_truncated() {
+        section = section.push(
+            iced::widget::text(format!(
+                "Showing the newest {} of {} events.",
+                activity.items.len(),
+                activity.total
+            ))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        );
+    }
+    section.into()
 }
 
 fn memory_pane(state: &State) -> iced::Element<'_, Message> {
@@ -593,7 +960,10 @@ fn note_heading<'a>(
     );
     heading = heading.push(active_note_actions(state));
     heading = heading.extend(navigation::delete_confirmation(state));
-    if document.unavailable.is_none() {
+    let is_attaching = state.navigation.is_attach_form_shown
+        || !state.attachments.path.is_empty()
+        || !state.attachments.message.is_empty();
+    if document.unavailable.is_none() && is_attaching {
         heading = heading.push(image_attachment_controls(state, layout));
     }
     if let Some(recovery) = state.recovery.as_ref() {
@@ -750,8 +1120,12 @@ fn active_note_actions(state: &State) -> iced::Element<'static, Message> {
             .padding([6, 12])
             .style(mneme_desktop::design::secondary_button)
             .on_press(Message::Refresh),
+        iced::widget::button("Attach image…")
+            .padding([6, 12])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Navigation(navigation::Action::ToggleAttachForm)),
         mneme_desktop::design::badge(
-            if is_draft { "DRAFT" } else { "COMMITTED" },
+            if is_draft { "Unsaved" } else { "Saved" },
             if is_draft {
                 mneme_desktop::design::Role::Warning
             } else {
@@ -830,7 +1204,14 @@ fn note_editor_body(
 }
 
 /// Render only the cached candidate inventory; storage work is message-driven.
+/// The box appears once asked for or once there is something to report.
 fn draft_recovery_section(state: &State) -> iced::Element<'_, Message> {
+    let is_relevant = state.navigation.is_draft_versions_shown
+        || state.draft_inventory.is_some()
+        || !state.draft_inventory_message.is_empty();
+    if !is_relevant {
+        return iced::widget::space().height(0).into();
+    }
     let mut content = iced::widget::column![
         iced::widget::row![
             iced::widget::text("Recoverable draft versions")
@@ -1032,7 +1413,7 @@ pub(super) fn context_pane(
                 tab_button("Links", ContextTab::Links, state.context_tab),
                 tab_button("Outline", ContextTab::Outline, state.context_tab),
                 tab_button("Properties", ContextTab::Properties, state.context_tab),
-                tab_button("Engine", ContextTab::Engine, state.context_tab),
+                tab_button("Memory", ContextTab::Engine, state.context_tab),
             ]
             .spacing(4),
             iced::widget::scrollable(content)
@@ -1124,11 +1505,6 @@ fn outgoing_links<'a>(
 ) -> iced::Element<'a, Message> {
     let mut content = iced::widget::column![].spacing(8);
     content = content.push(iced::widget::text("Outgoing links").size(14));
-    content = content.push(
-        iced::widget::text(metadata_label(&links.metadata, state))
-            .size(11)
-            .style(mneme_desktop::design::faint_text),
-    );
     if links.outgoing_unavailable.is_some() {
         // A source that could not be read is a failure, never evidence
         // that the note has no links.
@@ -1145,7 +1521,7 @@ fn outgoing_links<'a>(
         );
     }
     for link in &links.outgoing {
-        content = content.push(link_row(link));
+        content = content.push(link_row(state, link));
     }
     content.into()
 }
@@ -1197,13 +1573,19 @@ fn backlinks<'a>(
                 .on_press(Message::ShowMoreBacklinks),
         );
     }
+    // A partial scan never reads as "no other note links here".
+    let coverage = if links.exhaustive {
+        format!("All {} notes were checked.", links.total_in_scope)
+    } else {
+        format!(
+            "Checked {} of {} notes; more may link here.",
+            links.scanned, links.total_in_scope
+        )
+    };
     content = content.push(
-        iced::widget::text(format!(
-            "Scanned {} of {} in-scope notes · exhaustive {}",
-            links.scanned, links.total_in_scope, links.exhaustive
-        ))
-        .size(11)
-        .style(mneme_desktop::design::faint_text),
+        iced::widget::text(coverage)
+            .size(11)
+            .style(mneme_desktop::design::faint_text),
     );
     if links.truncated {
         content = content.push(
@@ -1216,11 +1598,23 @@ fn backlinks<'a>(
     content.into()
 }
 
-fn link_row(link: &mneme_notes::linking::NoteLink) -> iced::Element<'_, Message> {
+fn link_row<'a>(
+    state: &State,
+    link: &'a mneme_notes::linking::NoteLink,
+) -> iced::Element<'a, Message> {
     let status = match (&link.resolved, &link.problem) {
-        (Some(document), _) => format!("resolved · {document}"),
-        (None, Some(mneme_notes::linking::LinkProblem::Ambiguous)) => "ambiguous target".to_owned(),
-        _ => "unresolved".to_owned(),
+        (Some(document), _) => state
+            .index
+            .as_ref()
+            .and_then(|index| index.note(*document))
+            .map_or_else(
+                || "opens a note".to_owned(),
+                |note| format!("→ {}", note.title),
+            ),
+        (None, Some(mneme_notes::linking::LinkProblem::Ambiguous)) => {
+            "more than one note has this name".to_owned()
+        }
+        _ => "no note has this name".to_owned(),
     };
     let mut entry = iced::widget::button(
         iced::widget::column![

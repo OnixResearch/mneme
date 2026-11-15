@@ -774,6 +774,22 @@ The engine half is `Documents::move_with_updates` at `OnixResearch/mneme-core`
 | A rename relinks in one revision | `linking::rewrite::retarget`; `Vault::link_updates` into `Documents::move_with_updates` | engine `a_move_and_the_link_updates_it_needs_commit_in_one_revision`; `renaming_a_note_points_every_link_at_its_new_title_in_one_revision`; `ui/navigation` case `a-rename-points-every-link-at-the-new-title`; Xvfb rename rewriting the files | passed |
 | Deletion forgets a note after confirmation | `Vault::delete_note` (retention `Forget`); draft discarded first; list reloaded after the next note's load | `deleting_a_note_forgets_it_and_its_working_file`, `deleting_the_open_note_asks_first_then_opens_another`, `a_background_deletion_reloads_the_list_after_opening_the_next_note`; `ui/navigation` case `deleting-a-note-forgets-it-and-its-file`; Xvfb deletion | passed |
 
+## Notes-first surface (`add-notes-first-surface`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-notes-first-surface`; the baseline is
+[`openspec/specs/notes-first-surface/spec.md`](../openspec/specs/notes-first-surface/spec.md).
+The change is app-only.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| The note shows itself first | "Saved"/"Unsaved" badge; image form behind "Attach image…"; draft versions behind "Find draft versions…" or once they report; revision and generation in the note footer | `shell_renders_each_panel_content_the_acceptance_suite_credits` (each on-demand panel changes the render), `shell_views_identify_the_erasure_generation`; Xvfb review | passed |
+| Links read as notes | link rows name the resolved note; coverage worded by exhaustiveness | `shell_renders_each_panel_content_the_acceptance_suite_credits` (the links panel); Xvfb review | passed |
+| Proposals wait in an inbox | `ViewReader::inbox`, `Vault::inbox`; `listing::inbox::pending`; the Inbox button and pane | `the_inbox_lists_proposals_and_what_other_actors_recorded`, `proposals_come_newest_first_and_are_bounded`; `ui/inbox` cases `proposals-wait-in-the-inbox`, `long-lists-are-bounded`, `elapsed-time-reads-in-words`; Xvfb review | passed |
+| A proposal is decided from the inbox | the review card over the claim inspector; `navigation::{before_decision, after_decision}` | `the_inbox_reviews_a_proposal_and_drops_it_once_decided`; `ui/inbox` case `a-decision-takes-a-proposal-out`; Xvfb accept and reject with a reason | passed |
+| Other actors' activity is listed | `listing::inbox::{feed, sentence}`; decided claims reported by their decision | `the_feed_leaves_out_the_reader_and_words_each_event`, `the_inbox_lists_proposals_and_what_other_actors_recorded`; `ui/inbox` case `activity-leaves-out-the-reader`; Xvfb review | passed |
+| The inbox follows the vault | `ReadKind::Inbox` kept across note switches, superseded on erasure; read at boot, when shown and after an outside change | `the_inbox_reviews_a_proposal_and_drops_it_once_decided` (startup read); Xvfb: agent commits while the window ran raised the count to 3 | passed |
+
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
 Archived 2026-11-11 as
@@ -892,13 +908,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-two changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-three changes are archived.
 
 ## Open items and limits
 
-All thirty-one product capabilities in
+All thirty-two product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-two changes are implemented and
+have a registered required suite set. All forty-three changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -919,6 +935,7 @@ Open rows in this file, with the reason each is not a pass:
 | vault-index | index bounds and refresh cost | one index holds at most 100,000 notes and parses at most 512 KiB of each; each commit rereads the whole catalog in the background (about 0.67 s at 10,000 notes), and a note switch at 10,000 notes still takes 0.4–0.64 s because a snapshot read is linear in retained records |
 | folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
 | note-navigation | navigation limits | a note's links to itself keep the old name after its rename; `xref:` macros and Markdown path links are not rewritten; embeds are Markdown-only, one level deep and show committed text; tabs, history and collapsed folders are not kept across restarts; the folder view and tag list read at most the listed notes |
+| notes-first-surface | inbox scope | notes created or edited through the agent API are not activity, since documents carry no actor in the memory view; the inbox shows the newest 200 proposals and 50 events; it follows the window's revision checks rather than a push |
 | markdown-notes | Markdown subset | setext headings, reference links, HTML blocks, footnotes and lazy quote continuation are read as text; front matter is `key: value` lines, not YAML; a Markdown image's pinned target is not an include dependency |
 | note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |

@@ -38,6 +38,14 @@ pub(super) enum Action {
     ConfirmDelete,
     CancelDelete,
     ShowShortcuts,
+    OpenInbox,
+    CloseInbox,
+    /// Load the inspector for one claim the inbox lists.
+    ReviewClaim(mneme_core::RecordId),
+    ToggleAttachForm,
+    ShowDraftVersions,
+    /// Show or hide the full inspector under the inbox's review card.
+    ToggleInspectorDetails,
 }
 
 /// A step through the picker rows.
@@ -85,6 +93,19 @@ pub(super) struct Navigator {
     /// The heading a link named, applied when its note has loaded.
     pub(super) pending_heading: Option<String>,
     pub(super) is_delete_armed: bool,
+    /// Whether the main pane shows the inbox instead of the note.
+    pub(super) is_inbox_open: bool,
+    /// Set when another actor changed the vault, so the next note list also
+    /// reads the inbox.
+    pub(super) is_inbox_stale: bool,
+    /// Whether the image attachment form is shown under the note's actions.
+    pub(super) is_attach_form_shown: bool,
+    /// Whether the draft versions box is shown although it holds nothing yet.
+    pub(super) is_draft_versions_shown: bool,
+    /// Whether the inbox shows the full inspector under its review card.
+    pub(super) is_inspector_expanded: bool,
+    /// What the inbox reports once the decision in flight is committed.
+    pub(super) decided: Option<String>,
     /// Changes whenever a new note index is installed.
     pub(super) listing_generation: u64,
     /// The folder rows last laid out and what they were laid out from, so
@@ -122,6 +143,12 @@ impl Default for Navigator {
             is_stepping: false,
             pending_heading: None,
             is_delete_armed: false,
+            is_inbox_open: false,
+            is_inbox_stale: false,
+            is_attach_form_shown: false,
+            is_draft_versions_shown: false,
+            is_inspector_expanded: false,
+            decided: None,
             listing_generation: 0,
             tree: std::cell::RefCell::new(None),
         }
@@ -173,6 +200,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             label: "Show keyboard shortcuts",
             message: Message::Navigation(Action::ShowShortcuts),
         },
+        Command {
+            label: "Open inbox",
+            message: Message::Navigation(Action::OpenInbox),
+        },
     ]);
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
@@ -193,7 +224,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 7] {
+fn note_commands(state: &State) -> [Command; 9] {
     [
         Command {
             label: "Save note",
@@ -229,6 +260,14 @@ fn note_commands(state: &State) -> [Command; 7] {
         Command {
             label: "Delete note…",
             message: Message::Navigation(Action::ArmDelete),
+        },
+        Command {
+            label: "Attach image…",
+            message: Message::Navigation(Action::ToggleAttachForm),
+        },
+        Command {
+            label: "Find draft versions…",
+            message: Message::Navigation(Action::ShowDraftVersions),
         },
     ]
 }
@@ -284,19 +323,15 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
     match message {
         Action::OpenSwitcher => open_picker(state, PickerKind::Switcher),
         Action::OpenPalette => open_picker(state, PickerKind::Palette),
-        Action::Query(query) => {
-            if let Some(picker) = state.navigation.picker.as_mut() {
+        Action::Query(query) => change(state, |navigator| {
+            if let Some(picker) = navigator.picker.as_mut() {
                 picker.query = query;
                 picker.selected = 0;
             }
-            iced::Task::none()
-        }
+        }),
         Action::Move(direction) => select(state, direction),
         Action::Choose(position) => choose(state, position),
-        Action::ClosePicker => {
-            state.navigation.picker = None;
-            iced::Task::none()
-        }
+        Action::ClosePicker => change(state, |navigator| navigator.picker = None),
         Action::Back => step(state, Direction::Up),
         Action::Forward => step(state, Direction::Down),
         Action::SelectTab(document) => open_note(state, document),
@@ -305,36 +340,98 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
             Some(document) => close_tab(state, document),
             None => iced::Task::none(),
         },
-        Action::SetSidebar(mode) => {
-            state.navigation.sidebar = mode;
-            iced::Task::none()
-        }
-        Action::ToggleFolder(path) => {
-            if !state.navigation.collapsed.remove(&path) {
-                state.navigation.collapsed.insert(path);
+        Action::SetSidebar(mode) => change(state, |navigator| navigator.sidebar = mode),
+        Action::ToggleFolder(path) => change(state, |navigator| {
+            if !navigator.collapsed.remove(&path) {
+                navigator.collapsed.insert(path);
             }
-            iced::Task::none()
-        }
-        Action::FilterTag(tag) => {
-            state.navigation.tag = tag;
-            iced::Task::none()
-        }
+        }),
+        Action::FilterTag(tag) => change(state, |navigator| navigator.tag = tag),
         Action::JumpToLine(line) => jump_to_line(state, line),
         Action::ArmDelete => {
-            state.navigation.is_delete_armed = state.controller.is_some();
-            state.navigation.picker = None;
-            iced::Task::none()
+            let has_note = state.controller.is_some();
+            change(state, |navigator| {
+                navigator.is_delete_armed = has_note;
+                navigator.picker = None;
+            })
         }
-        Action::CancelDelete => {
-            state.navigation.is_delete_armed = false;
-            iced::Task::none()
-        }
+        Action::CancelDelete => change(state, |navigator| navigator.is_delete_armed = false),
         Action::ShowShortcuts => {
             state.message = SHORTCUT_LEGEND.to_owned();
             iced::Task::none()
         }
         Action::ConfirmDelete => delete_open_note(state),
+        Action::OpenInbox => open_inbox(state),
+        Action::CloseInbox => change(state, |navigator| navigator.is_inbox_open = false),
+        Action::ReviewClaim(claim) => reads::begin_read(state, reads::ReadKind::Claim, Some(claim)),
+        Action::ToggleAttachForm => change(state, |navigator| {
+            navigator.is_attach_form_shown = !navigator.is_attach_form_shown;
+        }),
+        Action::ShowDraftVersions => {
+            state.navigation.is_draft_versions_shown = true;
+            super::update(state, Message::FindDrafts)
+        }
+        Action::ToggleInspectorDetails => change(state, |navigator| {
+            navigator.is_inspector_expanded = !navigator.is_inspector_expanded;
+        }),
     }
+}
+
+/// Apply one change to the navigation state.
+fn change(state: &mut State, edit: impl FnOnce(&mut Navigator)) -> iced::Task<Message> {
+    edit(&mut state.navigation);
+    iced::Task::none()
+}
+
+/// Remember what the inbox reports when the decision about the inspected
+/// claim is committed.
+pub(super) fn before_decision(state: &mut State, is_accepted: bool) {
+    let claim = state.claim_inspector.as_ref().and_then(|inspector| {
+        let mneme_desktop::model::ClaimInspector::Available { explanation, .. } = inspector else {
+            return None;
+        };
+        let assertion = &explanation.assertion;
+        let listed = state.inbox.as_ref().and_then(|inbox| {
+            inbox
+                .proposals
+                .items
+                .iter()
+                .find(|proposal| proposal.claim == assertion.record.record_id)
+        });
+        Some(listed.map_or_else(
+            || {
+                format!(
+                    "{}: {}",
+                    assertion.predicate,
+                    mneme_core::text::render(&assertion.value)
+                )
+            },
+            mneme_notes::listing::inbox::claim_text,
+        ))
+    });
+    let verb = if is_accepted { "Accepted" } else { "Rejected" };
+    state.navigation.decided = claim.map(|claim| format!("{verb}: {claim}"));
+}
+
+/// Close the inbox's review card once its decision is committed, and say
+/// what was decided.
+pub(super) fn after_decision(state: &mut State) {
+    let Some(decided) = state.navigation.decided.take() else {
+        return;
+    };
+    if !state.navigation.is_inbox_open {
+        return;
+    }
+    state.claim_inspector = None;
+    state.proposal_message.clear();
+    state.claim_message = decided;
+}
+
+/// Show the inbox and read it again.
+fn open_inbox(state: &mut State) -> iced::Task<Message> {
+    state.navigation.is_inbox_open = true;
+    state.navigation.picker = None;
+    reads::begin_read(state, reads::ReadKind::Inbox, None)
 }
 
 /// Delete the open note once the user confirmed it.

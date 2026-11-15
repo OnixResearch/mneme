@@ -492,6 +492,13 @@ impl Vault {
         mneme_notes::ports::read_index(&VaultCatalog { vault: self })
     }
 
+    /// Read the inbox of this vault's scope: the proposals waiting for a
+    /// decision and what actors other than this vault's own recorded.
+    pub fn inbox(&self) -> Result<crate::model::review::Inbox, crate::model::UiError> {
+        crate::model::ViewReader::open(&self.root, self.scope.clone(), self.cache.clone())
+            .inbox(&self.actor)
+    }
+
     /// List committed notes in the authorized scope.
     ///
     /// A note whose retained source is forgotten is absent from the committed

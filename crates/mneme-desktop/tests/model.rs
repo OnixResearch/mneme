@@ -1681,6 +1681,85 @@ fn claim_inspector_shows_retraction_separately_from_missing_source() {
     assert!(evidence[0].explanation.excerpt.is_some());
 }
 
+/// Commit one observation by `actor`.
+fn add_observation(root: &std::path::Path, byte: u8, actor: &str, summary: &str) {
+    let mut workspace = test_workspace(root);
+    let episode = mneme_memory::build_episode(
+        mneme_core::RecordId::from_bytes([byte; 16]),
+        rev(byte),
+        &scope(),
+        mneme_memory::EpisodeOptions {
+            actor,
+            episode_type: "observation",
+            occurred: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(5)),
+            summary,
+            source: None,
+            related: &[],
+        },
+    );
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
+        .commit(mneme_memory::Batch {
+            actor: actor.to_owned(),
+            scope: scope(),
+            idempotency_key: format!("observation-{byte}"),
+            records: vec![episode],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("observation");
+}
+
+#[test]
+fn the_inbox_lists_proposals_and_what_other_actors_recorded() {
+    let harness = Harness::new();
+    add_observation(&harness.root, 0x61, "ui-test", "the reader's own note");
+    let claim = add_claim(&harness.root, harness.document);
+    add_observation(&harness.root, 0x62, "agent-a", "the cache is cold");
+    let vault = mneme_desktop::notes::Vault::open(&harness.root, "ui-test", scope());
+    let inbox = vault.inbox().expect("inbox");
+    assert_eq!(inbox.proposals.total, 1);
+    let proposal = inbox.proposals.items.first().expect("proposal");
+    assert_eq!(proposal.claim, claim.assertion);
+    assert_eq!(
+        mneme_notes::listing::inbox::claim_text(proposal),
+        "Cedar Notes — storage-engine: \"SQLite\""
+    );
+    assert_eq!(
+        (proposal.proposed_by.as_str(), proposal.evidence),
+        ("synthetic author", 2)
+    );
+    let activity: Vec<String> = inbox
+        .activity
+        .items
+        .iter()
+        .map(mneme_notes::listing::inbox::sentence)
+        .collect();
+    assert_eq!(
+        activity,
+        vec![
+            "agent-a recorded observation: the cache is cold".to_owned(),
+            "synthetic author proposed Cedar Notes — storage-engine: \"SQLite\"".to_owned(),
+        ],
+        "newest first, and the reader's own records are left out"
+    );
+    let mut controller = harness.open();
+    let inspector = controller
+        .claim_inspector(claim.assertion)
+        .expect("proposal inspector");
+    controller
+        .accept_proposal(&inspector, "checked")
+        .expect("accept");
+    let decided = vault.inbox().expect("inbox after the decision");
+    assert_eq!(
+        decided.proposals.total, 0,
+        "an accepted proposal leaves the inbox"
+    );
+    assert_eq!(
+        decided.activity.total, 1,
+        "the reader's own decision is not activity, and a decided claim is reported by its decision"
+    );
+}
+
 #[test]
 fn proposal_inspection_does_not_mutate_and_accept_is_explicit() {
     let harness = Harness::new();

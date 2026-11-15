@@ -1,0 +1,118 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/inbox",
+  "cases": [
+    {
+      "id": "proposals-wait-in-the-inbox",
+      "expect": "proposals-wait-in-the-inbox",
+      "value": {
+        "subject": "Cedar",
+        "proposals": [
+          [
+            "storage-engine",
+            "SQLite",
+            "agent-a"
+          ],
+          [
+            "owner",
+            "Ops",
+            "agent-b"
+          ]
+        ],
+        "claims": [
+          "Cedar — owner: \"Ops\"",
+          "Cedar — storage-engine: \"SQLite\""
+        ]
+      }
+    },
+    {
+      "id": "activity-leaves-out-the-reader",
+      "expect": "activity-leaves-out-the-reader",
+      "value": {
+        "observations": [
+          [
+            "agent-a",
+            "the cache is cold"
+          ],
+          [
+            "ui-eval",
+            "my own note"
+          ],
+          [
+            "agent-b",
+            "the build passed"
+          ]
+        ],
+        "lines": [
+          "agent-b recorded observation: the build passed",
+          "agent-a recorded observation: the cache is cold"
+        ]
+      }
+    },
+    {
+      "id": "a-decision-takes-a-proposal-out",
+      "expect": "a-decision-takes-a-proposal-out",
+      "value": {
+        "subject": "Cedar",
+        "proposals": [
+          [
+            "storage-engine",
+            "SQLite",
+            "agent-a"
+          ],
+          [
+            "owner",
+            "Ops",
+            "agent-b"
+          ]
+        ],
+        "accepted": "storage-engine",
+        "remaining": [
+          "Cedar — owner: \"Ops\""
+        ],
+        "activity": 1
+      }
+    },
+    {
+      "id": "long-lists-are-bounded",
+      "expect": "long-lists-are-bounded",
+      "value": {
+        "proposals": 205,
+        "listed": 200
+      }
+    },
+    {
+      "id": "elapsed-time-reads-in-words",
+      "expect": "elapsed-time-reads-in-words",
+      "value": {
+        "cases": [
+          [
+            0,
+            "just now"
+          ],
+          [
+            59,
+            "just now"
+          ],
+          [
+            300,
+            "5 min ago"
+          ],
+          [
+            7200,
+            "2 h ago"
+          ],
+          [
+            259200,
+            "3 d ago"
+          ],
+          [
+            -30,
+            "just now"
+          ]
+        ]
+      }
+    }
+  ]
+}

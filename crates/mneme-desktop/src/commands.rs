@@ -385,8 +385,8 @@ impl RefreshCause {
     /// The outcome message a completed refresh reports.
     fn report(self) -> &'static str {
         match self {
-            RefreshCause::Requested => "refreshed canonical state",
-            RefreshCause::Changed => "refreshed after revision/erasure policy change",
+            RefreshCause::Requested => "reloaded the note",
+            RefreshCause::Changed => "updated after a change made outside this window",
         }
     }
 }
@@ -937,6 +937,9 @@ fn apply_document_command(
     adopt_controller(state, controller);
     apply_effect(state, effect, &selection);
     report(state, panel, message);
+    if panel == Panel::Proposal {
+        navigation::after_decision(state);
+    }
     keep_typed_edit(state, edit_mark);
     refresh_after_mutation(state)
 }

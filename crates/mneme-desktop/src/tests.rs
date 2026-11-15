@@ -2379,7 +2379,7 @@ fn folders_and_tags_narrow_the_sidebar() {
         .set_draft("# Plan\n\n#garden work\n")
         .expect("draft");
     controller.save_draft().expect("save");
-    reads::apply_notes(&mut state, vault.index().map_err(|error| error.to_string()));
+    let _ = reads::apply_notes(&mut state, vault.index().map_err(|error| error.to_string()));
     assert_eq!(
         names(&state),
         vec!["dir:garden", "Seeds", "Alpha", "Beta", "Plan"]
@@ -2399,6 +2399,104 @@ fn folders_and_tags_narrow_the_sidebar() {
         .map(|note| note.title.clone())
         .collect();
     assert_eq!(listed, vec!["Plan"]);
+}
+
+/// Commit an entity labelled "Cedar" and an agent's proposal about it.
+fn propose_from_an_agent(root: &std::path::Path) -> mneme_core::RecordId {
+    let mut workspace = mneme_store::Workspace::open(
+        root,
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    let scope = parse_scope("project:cedar").expect("scope");
+    let mut entity = mneme_core::fixtures::entity().payload;
+    entity.insert(
+        mneme_core::Symbol::from("label"),
+        mneme_core::Value::string("Cedar"),
+    );
+    let claim = mneme_core::RecordId::from_bytes([0x71; 16]);
+    let records = vec![
+        mneme_store::RecordDraft {
+            schema_version: 1,
+            kind: mneme_core::RecordKind::Entity,
+            record_id: mneme_core::fixtures::entity_id(),
+            revision_id: mneme_core::RevisionId::from_bytes([0x70; 16]),
+            predecessor: None,
+            scope: scope.clone(),
+            payload: entity,
+        },
+        mneme_memory::build_proposed_assertion(
+            claim,
+            mneme_core::RevisionId::from_bytes([0x71; 16]),
+            &scope,
+            mneme_memory::ProposedAssertionOptions {
+                subject: mneme_core::fixtures::entity_id(),
+                predicate: "storage-engine",
+                value: mneme_core::Value::string("SQLite"),
+                stance: mneme_memory::Stance::Affirm,
+                origin: mneme_memory::Origin::AuthoredStatement,
+                asserted_by: "agent-a",
+                valid_time: mneme_core::ValidTime::since(mneme_core::Timestamp::from_nanos(10)),
+                evidence: &[],
+                extraction: None,
+                superseded_by: None,
+            },
+        ),
+    ];
+    mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
+        .commit(mneme_memory::Batch {
+            actor: "agent-a".to_owned(),
+            scope,
+            idempotency_key: "agent-proposal".to_owned(),
+            records,
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+        })
+        .expect("proposal");
+    claim
+}
+
+#[test]
+fn the_inbox_reviews_a_proposal_and_drops_it_once_decided() {
+    let (temp, mut state) = demo_state();
+    assert_eq!(
+        state.inbox.as_ref().map(|inbox| inbox.proposals.total),
+        Some(0),
+        "the inbox is read at startup"
+    );
+    let claim = propose_from_an_agent(temp.path());
+    navigate(&mut state, navigation::Action::OpenInbox);
+    assert!(state.navigation.is_inbox_open);
+    let inbox = state.inbox.as_ref().expect("inbox");
+    assert_eq!(inbox.proposals.total, 1);
+    assert_eq!(
+        inbox.proposals.items.first().map(|proposal| proposal.claim),
+        Some(claim)
+    );
+    navigate(&mut state, navigation::Action::ReviewClaim(claim));
+    assert_eq!(
+        state
+            .claim_inspector
+            .as_ref()
+            .and_then(|inspector| inspector.claim()),
+        Some(claim)
+    );
+    let _ = update(&mut state, Message::AcceptProposal);
+    assert_eq!(
+        state.inbox.as_ref().map(|inbox| inbox.proposals.total),
+        Some(0),
+        "the inbox is read again after the decision"
+    );
+    assert!(state.claim_inspector.is_none(), "the review card closes");
+    assert_eq!(
+        state.claim_message,
+        "Accepted: Cedar — storage-engine: \"SQLite\""
+    );
+    let _ = update(&mut state, Message::Escape);
+    assert!(!state.navigation.is_inbox_open, "Escape leaves the inbox");
 }
 
 #[test]
@@ -2520,6 +2618,16 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
     changes("the properties tab", |state| {
         state.context_tab = ContextTab::Properties;
         state.settings_message = "note settings are available".to_owned();
+    });
+    // Engine details stay out of the note until asked for.
+    changes("the image attachment form, once asked for", |state| {
+        state.navigation.is_attach_form_shown = true;
+    });
+    changes("the draft versions box, once asked for", |state| {
+        state.navigation.is_draft_versions_shown = true;
+    });
+    changes("the inbox", |state| {
+        state.navigation.is_inbox_open = true;
     });
 }
 
@@ -3322,7 +3430,7 @@ fn a_plain_character_is_still_typed_and_is_not_a_shortcut() {
 fn refresh_reports_why_it_ran() {
     let (_temp, mut state) = demo_state();
     let _ = update(&mut state, Message::Refresh);
-    assert_eq!(state.message, "refreshed canonical state");
+    assert_eq!(state.message, "reloaded the note");
     let vault = state.vault.clone().expect("vault");
     vault
         .create_note("Gamma", mneme_notes::Format::AsciiDoc)
@@ -3330,7 +3438,7 @@ fn refresh_reports_why_it_ran() {
     let _ = update(&mut state, Message::Revalidate);
     assert_eq!(
         state.message,
-        "refreshed after revision/erasure policy change"
+        "updated after a change made outside this window"
     );
 }
 

@@ -491,6 +491,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-note-navigation"
+    },
+    {
+      "id": "add-notes-first-surface",
+      "capability": "notes-first-surface",
+      "phase": 13,
+      "dependencies": [
+        "add-note-navigation",
+        "add-memory-consolidation",
+        "add-agent-memory-api"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-notes-first-surface"
     }
   ]
 }

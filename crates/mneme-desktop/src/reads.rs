@@ -20,6 +20,7 @@ pub(super) enum ReadKind {
     Evidence,
     Checkpoint,
     Images,
+    Inbox,
 }
 
 impl ReadKind {
@@ -32,6 +33,7 @@ impl ReadKind {
             ReadKind::Evidence => "loading the evidence inspector …",
             ReadKind::Checkpoint => "loading the checkpoint inspector …",
             ReadKind::Images => "loading pinned images …",
+            ReadKind::Inbox => "reading the inbox …",
         }
     }
 
@@ -45,13 +47,14 @@ impl ReadKind {
             }
             ReadKind::Checkpoint => format!("checkpoint list unavailable: {reason}"),
             ReadKind::Images => format!("image preview unavailable: {reason}"),
+            ReadKind::Inbox => format!("inbox unavailable: {reason}"),
         }
     }
 
     /// Whether this read needs an open note.
     fn needs_document(self) -> bool {
         match self {
-            ReadKind::Notes => false,
+            ReadKind::Notes | ReadKind::Inbox => false,
             ReadKind::Metadata
             | ReadKind::Claim
             | ReadKind::Evidence
@@ -71,6 +74,7 @@ pub(super) struct ReadGens {
     inspector: u64,
     checkpoint: u64,
     images: u64,
+    inbox: u64,
 }
 
 impl ReadGens {
@@ -81,6 +85,7 @@ impl ReadGens {
             ReadKind::Claim | ReadKind::Evidence => &mut self.inspector,
             ReadKind::Checkpoint => &mut self.checkpoint,
             ReadKind::Images => &mut self.images,
+            ReadKind::Inbox => &mut self.inbox,
         }
     }
 
@@ -104,6 +109,7 @@ impl ReadGens {
             ReadKind::Claim | ReadKind::Evidence => self.inspector,
             ReadKind::Checkpoint => self.checkpoint,
             ReadKind::Images => self.images,
+            ReadKind::Inbox => self.inbox,
         }
     }
 
@@ -114,6 +120,12 @@ impl ReadGens {
         self.inspector = self.inspector.saturating_add(1);
         self.checkpoint = self.checkpoint.saturating_add(1);
         self.images = self.images.saturating_add(1);
+    }
+
+    /// Supersede a running inbox read. Opening another note does not: the
+    /// inbox belongs to the vault, not to the open note.
+    fn cancel_inbox(&mut self) {
+        self.inbox = self.inbox.saturating_add(1);
     }
 
     fn cancel_images(&mut self) {
@@ -157,6 +169,7 @@ pub(super) enum ReadOutcome {
     Claim(Result<mneme_desktop::model::ClaimInspector, String>),
     Checkpoint(Result<Box<mneme_desktop::model::CheckpointInspection>, String>),
     Images(ImageReadOutcome),
+    Inbox(Result<mneme_desktop::model::review::Inbox, String>),
 }
 
 /// One completed read and the generation it belongs to.
@@ -287,6 +300,9 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
             None => Err("no checkpoint is selected".to_owned()),
         }),
         ReadKind::Images => ReadOutcome::Images(load_images(&request)),
+        ReadKind::Inbox => {
+            ReadOutcome::Inbox(request.vault.inbox().map_err(|error| error.to_string()))
+        }
     };
     ReadResult {
         kind: request.kind,
@@ -304,7 +320,8 @@ fn show_pending(state: &mut State, kind: ReadKind) {
         ReadKind::Metadata => {}
         ReadKind::Claim | ReadKind::Evidence => state.claim_message = pending,
         ReadKind::Checkpoint => state.checkpoint_message = pending,
-        ReadKind::Images => {}
+        // The inbox keeps showing its last read while the next one runs.
+        ReadKind::Images | ReadKind::Inbox => {}
     }
 }
 
@@ -322,6 +339,7 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
             state.checkpoint_message = message;
         }
         ReadKind::Images => state.attachments.message = message,
+        ReadKind::Inbox => state.inbox_message = message,
     }
 }
 
@@ -374,6 +392,14 @@ pub(super) fn begin_read(
 ///
 /// The caller decides what each panel says afterwards; a result that arrives
 /// later is dropped.
+/// Supersede a running inbox read and drop the inbox read before, which
+/// belongs to a view that is no longer current.
+pub(super) fn supersede_inbox(state: &mut State, reason: &str) {
+    state.work.reads.cancel_inbox();
+    state.inbox = None;
+    state.inbox_message = format!("inbox cleared: {reason}");
+}
+
 pub(super) fn supersede_all(state: &mut State) {
     state.work.reads.cancel_all();
     state.attachments.pending.clear();
@@ -401,8 +427,15 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
         return iced::Task::none();
     }
     match result.outcome {
-        ReadOutcome::Notes(outcome) => {
-            apply_notes(state, outcome);
+        ReadOutcome::Notes(outcome) => apply_notes(state, outcome),
+        ReadOutcome::Inbox(outcome) => {
+            match outcome {
+                Ok(inbox) => {
+                    state.inbox = Some(inbox);
+                    state.inbox_message.clear();
+                }
+                Err(error) => state.inbox_message = error,
+            }
             iced::Task::none()
         }
         ReadOutcome::Metadata(outcome) => apply_metadata(state, outcome),
@@ -625,7 +658,23 @@ fn apply_images(state: &mut State, generation: u64, outcome: ImageReadOutcome) {
 pub(super) fn apply_notes(
     state: &mut State,
     outcome: Result<mneme_notes::vault::NoteIndex, String>,
-) {
+) -> iced::Task<Message> {
+    let is_inbox_due = outcome.is_ok()
+        && ((state.inbox.is_none() && state.inbox_message.is_empty())
+            || state.navigation.is_inbox_open
+            || state.navigation.is_inbox_stale);
+    install_notes(state, outcome);
+    if !is_inbox_due {
+        return iced::Task::none();
+    }
+    // A new note list reads the inbox once at startup, after a change made
+    // outside this window, and on every change while the inbox is shown.
+    state.navigation.is_inbox_stale = false;
+    begin_read(state, ReadKind::Inbox, None)
+}
+
+/// Install one note index result.
+fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteIndex, String>) {
     match outcome {
         Ok(index) => {
             let listing = mneme_desktop::notes::NoteListing::of(&index);
@@ -713,6 +762,8 @@ fn apply_metadata(
         // (DesktopAudit-1, SnapshotCompleteness-12).
         invalidate_content_caches(state, "erasure generation changed");
     }
+    // Another actor committed: the next note list reads the inbox again.
+    state.navigation.is_inbox_stale = true;
     commands::begin_command(
         state,
         commands::CommandInstruction::Document(commands::DocumentInstruction::Refresh(
