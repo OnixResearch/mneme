@@ -58,6 +58,20 @@
       }
     },
     {
+      "capability": "web-clipper",
+      "change": "add-web-clipper",
+      "suites": ["ui/clip"],
+      "cases": {
+        "ui/clip": [
+          "article-keeps-headings-links-and-images",
+          "navigation-and-script-are-dropped",
+          "source-and-capture-time-are-recorded",
+          "oversized-and-non-html-responses-are-refused",
+          "unconfigured-fetcher-does-nothing"
+        ]
+      }
+    },
+    {
       "capability": "auxiliary-rank-fusion",
       "change": "add-weighted-rank-fusion",
       "suites": ["recall/auxiliary"],

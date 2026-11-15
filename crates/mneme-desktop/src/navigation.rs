@@ -33,6 +33,7 @@ pub(super) enum Action {
     },
     SetDailyFolder(String),
     SetDailyDateFormat(String),
+    ClipUrl,
     Query(String),
     /// Move the picker selection down (`true`) or up.
     Move(Direction),
@@ -389,6 +390,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     commands.push(Command {
         label: "Export folder as a site…",
         message: Message::OpenExport(ExportKind::Site),
+    });
+    commands.push(Command {
+        label: "Clip URL…",
+        message: Message::Navigation(Action::ClipUrl),
     });
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
@@ -954,6 +959,7 @@ pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> 
         Action::SetDailyFolder(folder) => edit_daily_folder(state, folder),
         Action::SetDailyDateFormat(format) => edit_daily_date_format(state, format),
         Action::Query(query) => set_query(state, query),
+        Action::ClipUrl => open_clip_form(state),
         Action::Move(direction) => select(state, direction),
         Action::Choose(position) => choose(state, position),
         Action::ClosePicker => close_picker(state),
@@ -1209,6 +1215,32 @@ fn move_daily(state: &mut State, is_next: bool) -> iced::Task<Message> {
     }
 }
 
+fn open_clip_form(state: &mut State) -> iced::Task<Message> {
+    let Some(directory) = state.settings_dir.as_deref() else {
+        state.message = "web clipping is not configured; create web-clipper.json in Mneme's configuration directory".to_owned();
+        return iced::Task::none();
+    };
+    match mneme_desktop::notes::clip::Settings::read(directory) {
+        Ok(Some(_)) => {
+            state.is_clip_form_open = true;
+            state.clip_url.clear();
+            state.clip_message.clear();
+            iced::widget::operation::focus(super::FOCUS_CLIP_URL)
+        }
+        Ok(None) => {
+            state.message = format!(
+                "web clipping is not configured; create {} with an absolute fetcher executable and fixed arguments",
+                directory.join("web-clipper.json").display()
+            );
+            iced::Task::none()
+        }
+        Err(error) => {
+            state.message = format!("web clipper configuration is invalid: {error}");
+            iced::Task::none()
+        }
+    }
+}
+
 fn local_time(state: &mut State) -> Option<(mneme_notes::vault::calendar::DateTime, bool)> {
     let Some(local) = mneme_desktop::notes::daily::now() else {
         state.message = "the system clock is outside the supported calendar range".to_owned();
@@ -1305,7 +1337,6 @@ fn save_daily_settings(
     };
     iced::Task::none()
 }
-
 /// Apply one property, view or graph action.
 pub(super) fn structured(state: &mut State, action: Structured) -> iced::Task<Message> {
     match action {

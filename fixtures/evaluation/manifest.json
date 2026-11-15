@@ -165,6 +165,12 @@
       "description": "Committed-scope HTML folder and tag sites, relative offline links, outside-link text, pinned image copies, valid WinAnsi PDF output, and forgotten-note exclusion."
     },
     {
+      "id": "ui-clip",
+      "suite": "ui/clip",
+      "path": "ui/clip.json",
+      "description": "Synthetic web-page captures: semantic Markdown, bounded fetcher limits, source and capture metadata, refusal reasons, and absent configuration."
+    },
+    {
       "id": "ui-glance",
       "suite": "ui/glance",
       "path": "ui/glance.json",

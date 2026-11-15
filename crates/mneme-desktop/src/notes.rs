@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod clip;
 pub mod daily;
 pub mod folder;
 pub mod graph;
@@ -589,13 +590,14 @@ impl Vault {
         format: mneme_notes::Format,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
+        let initial = format.initial_source(&title);
         let slug = mneme_notes::linking::slug(&title);
         let path = format!("{slug}.{}", format.extension());
-        let initial = format.initial_source(&title);
         self.create_source(&title, &path, &initial)
     }
 
-    /// Create a new note with authored source instead of a generated title line.
+    /// Create a new note whose first committed bytes are `source`, refusing a
+    /// source larger than a note may be.
     pub fn create_note_from_source(
         &self,
         title: &str,
@@ -603,6 +605,14 @@ impl Vault {
         source: &str,
     ) -> Result<mneme_core::RecordId, crate::model::UiError> {
         let title = validate_title(title)?;
+        let source_length = u64::try_from(source.len()).map_err(|_| {
+            crate::model::UiError::State("source is larger than a note may be".to_owned())
+        })?;
+        if source_length > mneme_store::payload::MAX_WORKING_FILE_BYTES {
+            return Err(crate::model::UiError::State(
+                "source is larger than a note may be".to_owned(),
+            ));
+        }
         let path = format!(
             "{}.{}",
             mneme_notes::linking::slug(&title),

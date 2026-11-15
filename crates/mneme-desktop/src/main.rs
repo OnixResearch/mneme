@@ -16,6 +16,7 @@ const RENDERED_SCROLL: &str = "mneme.rendered";
 const FOCUS_NOTE_FILTER: &str = "mneme.focus.note-filter";
 const FOCUS_NEW_NOTE: &str = "mneme.focus.new-note";
 const EXPORT_DESTINATION: &str = "mneme.export.destination";
+const FOCUS_CLIP_URL: &str = "mneme.focus.clip-url";
 /// The scrollable that holds the sidebar's note rows.
 const SIDEBAR_LIST: &str = "mneme.sidebar.notes";
 const FOCUS_PROPERTY_NAME: &str = "mneme.focus.property-name";
@@ -473,6 +474,9 @@ struct State {
     /// The format the user picked for new notes; `None` follows the vault's
     /// preferred format.
     new_note_format: Option<mneme_notes::Format>,
+    clip_url: String,
+    is_clip_form_open: bool,
+    clip_message: String,
     show_archived: bool,
     archived_count: usize,
     rename_title: String,
@@ -841,6 +845,9 @@ enum Message {
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
     NewNoteFormat(mneme_notes::Format),
+    ClipUrl(String),
+    SubmitClip,
+    CancelClip,
     ImagePath(String),
     ImageCaption(String),
     AttachImage,
@@ -2600,15 +2607,12 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         }
         Message::NoteFilter(text) => handle_note_filter(state, text),
         Message::SidebarScrolled(viewport) => handle_sidebar_scroll(state, viewport),
-        Message::NewNoteTitle(title) => {
-            state.new_note_title = title;
-            iced::Task::none()
-        }
-        Message::NewNoteFormat(format) => {
-            state.new_note_format = Some(format);
-            iced::Task::none()
-        }
+        Message::NewNoteTitle(title) => update_title_input(state, title),
+        Message::NewNoteFormat(format) => update_format_input(state, format),
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
+        Message::ClipUrl(url) => update_page_url(state, url),
+        Message::SubmitClip => handle_clip_submit(state),
+        Message::CancelClip => cancel_page_form(state),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
         Message::ToggleSource => toggle_source(state),
@@ -2634,6 +2638,28 @@ fn handle_link_mention(
             occurrence,
         }),
     )
+}
+
+fn update_title_input(state: &mut State, title: String) -> iced::Task<Message> {
+    state.new_note_title = title;
+    iced::Task::none()
+}
+
+fn update_format_input(state: &mut State, format: mneme_notes::Format) -> iced::Task<Message> {
+    state.new_note_format = Some(format);
+    iced::Task::none()
+}
+
+fn update_page_url(state: &mut State, url: String) -> iced::Task<Message> {
+    state.clip_url = url;
+    iced::Task::none()
+}
+
+fn cancel_page_form(state: &mut State) -> iced::Task<Message> {
+    state.is_clip_form_open = false;
+    state.clip_url.clear();
+    state.clip_message.clear();
+    iced::Task::none()
 }
 
 /// Record the sidebar viewport so the list renders the rows in view.
@@ -3049,6 +3075,12 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     if state.navigation.picker.take().is_some() {
         return Some(iced::Task::none());
     }
+    if state.is_clip_form_open {
+        state.is_clip_form_open = false;
+        state.clip_url.clear();
+        state.clip_message.clear();
+        return Some(iced::Task::none());
+    }
     if state.editing.active_part.is_some() {
         editing::leave_part(state);
         return Some(iced::Task::none());
@@ -3265,6 +3297,38 @@ fn handle_create_note(state: &mut State) -> Option<iced::Task<Message>> {
         state,
         commands::CommandInstruction::Note(commands::NoteInstruction::Create { title, format }),
     ))
+}
+
+fn handle_clip_submit(state: &mut State) -> iced::Task<Message> {
+    let url = state.clip_url.trim().to_owned();
+    if url.is_empty() {
+        state.clip_message = "enter a page URL".to_owned();
+        return iced::Task::none();
+    }
+    let Some(directory) = state.settings_dir.as_deref() else {
+        state.clip_message = "web clipping needs Mneme's configuration directory".to_owned();
+        return iced::Task::none();
+    };
+    let settings = match mneme_desktop::notes::clip::Settings::read(directory) {
+        Ok(Some(settings)) => settings,
+        Ok(None) => {
+            state.clip_message = format!(
+                "create {} before clipping",
+                directory.join("web-clipper.json").display()
+            );
+            return iced::Task::none();
+        }
+        Err(error) => {
+            state.clip_message = format!("web clipper configuration is invalid: {error}");
+            return iced::Task::none();
+        }
+    };
+    state.is_clip_form_open = false;
+    state.clip_message.clear();
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::WebClip { url, settings },
+    )
 }
 
 /// The format a new note is created in: the user's pick, otherwise the
