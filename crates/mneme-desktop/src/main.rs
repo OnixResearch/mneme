@@ -430,6 +430,8 @@ struct State {
     /// The sidebar list's scrolled viewport, once the list reported one.
     sidebar_viewport: Option<mneme_notes::listing::Viewport>,
     new_note_title: String,
+    import_path: String,
+    import_kind: Option<mneme_notes::vault::imports::SourceKind>,
     /// The last walk of a folder vault's files, so the next sync reads only
     /// changed files; `None` when the vault does not keep its notes in a folder.
     folder_scan: Option<mneme_desktop::notes::folder::Scan>,
@@ -810,6 +812,10 @@ enum Message {
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
+    ImportPath(String),
+    StartImport(mneme_notes::vault::imports::SourceKind),
+    ImportGraph,
+    CancelImport,
     NewNoteFormat(mneme_notes::Format),
     ImagePath(String),
     ImageCaption(String),
@@ -2291,13 +2297,7 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
             // A clone of this message was already processed.
             None => iced::Task::none(),
         },
-        Message::PanelsLoaded { result } => match result.take() {
-            Some(result) => {
-                apply_panel_load(state, result);
-                iced::Task::none()
-            }
-            None => iced::Task::none(),
-        },
+        Message::PanelsLoaded { result } => handle_panels_loaded(state, result),
         Message::ReadFinished { result } => match result.take() {
             Some(result) => reads::apply_read(state, result),
             None => iced::Task::none(),
@@ -2322,14 +2322,12 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         }
         Message::NoteFilter(text) => handle_note_filter(state, text),
         Message::SidebarScrolled(viewport) => handle_sidebar_scroll(state, viewport),
-        Message::NewNoteTitle(title) => {
-            state.new_note_title = title;
-            iced::Task::none()
-        }
-        Message::NewNoteFormat(format) => {
-            state.new_note_format = Some(format);
-            iced::Task::none()
-        }
+        Message::NewNoteTitle(title) => handle_new_note_title(state, title),
+        Message::ImportPath(path) => handle_import_path(state, path),
+        Message::StartImport(kind) => start_import(state, kind),
+        Message::ImportGraph => handle_import_graph(state),
+        Message::CancelImport => cancel_import(state),
+        Message::NewNoteFormat(format) => handle_new_note_format(state, format),
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
@@ -2349,6 +2347,47 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         _ => update_attachments(state, message),
     }
+}
+
+fn handle_panels_loaded(
+    state: &mut State,
+    result: Delivery<PanelLoadResult>,
+) -> iced::Task<Message> {
+    if let Some(result) = result.take() {
+        apply_panel_load(state, result);
+    }
+    iced::Task::none()
+}
+
+fn handle_new_note_title(state: &mut State, title: String) -> iced::Task<Message> {
+    state.new_note_title = title;
+    iced::Task::none()
+}
+
+fn handle_import_path(state: &mut State, path: String) -> iced::Task<Message> {
+    state.import_path = path;
+    iced::Task::none()
+}
+
+fn start_import(
+    state: &mut State,
+    kind: mneme_notes::vault::imports::SourceKind,
+) -> iced::Task<Message> {
+    state.import_kind = Some(kind);
+    state.import_path.clear();
+    state.message.clear();
+    iced::Task::none()
+}
+
+fn cancel_import(state: &mut State) -> iced::Task<Message> {
+    state.import_kind = None;
+    state.import_path.clear();
+    iced::Task::none()
+}
+
+fn handle_new_note_format(state: &mut State, format: mneme_notes::Format) -> iced::Task<Message> {
+    state.new_note_format = Some(format);
+    iced::Task::none()
 }
 
 /// Record the sidebar viewport so the list renders the rows in view.
@@ -2940,6 +2979,26 @@ fn handle_create_note(state: &mut State) -> Option<iced::Task<Message>> {
         state,
         commands::CommandInstruction::Note(commands::NoteInstruction::Create { title, format }),
     ))
+}
+
+fn handle_import_graph(state: &mut State) -> iced::Task<Message> {
+    let Some(kind) = state.import_kind else {
+        state.message = "choose a graph or export format first".to_owned();
+        return iced::Task::none();
+    };
+    let directory = state.import_path.trim();
+    if directory.is_empty() {
+        state.message = "enter the folder path to import".to_owned();
+        return iced::Task::none();
+    }
+    state.import_kind = None;
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::ImportGraph {
+            kind,
+            directory: std::path::PathBuf::from(directory),
+        }),
+    )
 }
 
 /// The format a new note is created in: the user's pick, otherwise the

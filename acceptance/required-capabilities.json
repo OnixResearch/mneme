@@ -689,6 +689,17 @@
       }
     },
     {
+      "capability": "graph-import",
+      "change": "add-graph-import",
+      "suites": ["ui/import"],
+      "cases": {
+        "ui/import": [
+          "logseq-pages-journal-links-properties-and-report",
+          "notion-pages-database-csv-view-and-report"
+        ]
+      }
+    },
+    {
       "capability": "hover-preview",
       "change": "add-hover-preview",
       "suites": [

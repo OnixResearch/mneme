@@ -335,10 +335,23 @@ pub(super) struct Command {
     pub(super) message: Message,
 }
 
+fn graph_import_commands() -> [Command; 2] {
+    [
+        Command {
+            label: "Import Logseq graph…",
+            message: Message::StartImport(mneme_notes::vault::imports::SourceKind::Logseq),
+        },
+        Command {
+            label: "Import Notion export…",
+            message: Message::StartImport(mneme_notes::vault::imports::SourceKind::Notion),
+        },
+    ]
+}
+
 /// The commands the palette offers in the window's current state.
 pub(super) fn commands(state: &State) -> Vec<Command> {
     let has_note = state.controller.is_some();
-    let mut commands = Vec::with_capacity(16);
+    let mut commands = Vec::with_capacity(24);
     commands.extend([
         Command {
             label: "New note",
@@ -383,6 +396,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             message: Message::Structured(Structured::OpenGraph),
         },
     ]);
+    commands.extend(graph_import_commands());
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {

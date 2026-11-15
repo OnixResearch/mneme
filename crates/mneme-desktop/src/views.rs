@@ -458,7 +458,7 @@ fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
             .on_press(Message::NewNoteFormat(format)),
         );
     }
-    iced::widget::column![
+    let mut content = iced::widget::column![
         iced::widget::text_input("New note title (Ctrl+N)", &state.new_note_title)
             .id(FOCUS_NEW_NOTE)
             .on_input(Message::NewNoteTitle)
@@ -476,8 +476,33 @@ fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::faint_text),
     ]
-    .spacing(mneme_desktop::design::SPACE_SM)
-    .into()
+    .spacing(mneme_desktop::design::SPACE_SM);
+    if let Some(kind) = state.import_kind {
+        content = content.push(
+            iced::widget::column![
+                iced::widget::text(format!("Import {} from a folder", kind.label()))
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+                iced::widget::text_input("Folder path", &state.import_path)
+                    .on_input(Message::ImportPath)
+                    .on_submit(Message::ImportGraph)
+                    .style(mneme_desktop::design::text_input_style),
+                iced::widget::row![
+                    iced::widget::button("Import and open report")
+                        .padding([6, 10])
+                        .style(mneme_desktop::design::primary_button)
+                        .on_press(Message::ImportGraph),
+                    iced::widget::button("Cancel")
+                        .padding([6, 10])
+                        .style(mneme_desktop::design::ghost_button)
+                        .on_press(Message::CancelImport),
+                ]
+                .spacing(mneme_desktop::design::SPACE_XS),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS),
+        );
+    }
+    content.into()
 }
 
 fn search_results<'a>(

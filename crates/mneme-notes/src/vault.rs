@@ -9,6 +9,7 @@
 //! leave in such a folder, and [`properties`] reads and writes the properties
 //! it records for each note.
 
+pub mod imports;
 pub mod properties;
 pub mod scan;
 pub mod sync;
