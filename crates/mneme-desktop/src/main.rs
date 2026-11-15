@@ -108,7 +108,10 @@ enum Startup {
 
 fn main() -> iced::Result {
     let config = match parse_args() {
-        Ok(Startup::Run(config)) => config,
+        Ok(Startup::Run(config)) => Config {
+            settings: mneme_desktop::notes::prefs::Store::directory(),
+            ..config
+        },
         Ok(Startup::RenderShell(config)) => {
             match render_shell_report(&config) {
                 Ok(report) => println!("{report}"),
@@ -250,6 +253,7 @@ fn parse_arguments(arguments: impl Iterator<Item = String>) -> Result<Startup, S
         scope,
         document,
         is_folder,
+        settings: None,
     };
     Ok(if is_render_shell {
         Startup::RenderShell(config)
@@ -309,6 +313,9 @@ struct Config {
     document: Option<mneme_core::RecordId>,
     /// Whether `workspace` is a folder of notes opened in place.
     is_folder: bool,
+    /// Mneme's configuration directory, which keeps each vault's settings;
+    /// without one, settings last only while the window is open.
+    settings: Option<std::path::PathBuf>,
 }
 
 /// How the shell dispatches workspace reads.
@@ -396,6 +403,9 @@ struct State {
     dark: bool,
     vault_created: bool,
     vault: Option<mneme_desktop::notes::Vault>,
+    /// The open vault's settings in the configuration directory, when there
+    /// is one and it could be read.
+    prefs: Option<mneme_desktop::notes::prefs::Store>,
     /// The note index of the newest catalog read; listing, links, backlinks,
     /// search and link resolution are derived from it without another read.
     index: Option<std::sync::Arc<mneme_notes::vault::NoteIndex>>,
@@ -1214,6 +1224,8 @@ struct BootResult {
     /// The first sync of a folder vault, when the vault keeps its notes in a
     /// folder.
     synced: Option<Result<mneme_desktop::notes::folder::Report, String>>,
+    /// The vault's settings, when there is a configuration directory.
+    prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
 }
 
 /// Open or create the workspace and index its notes.
@@ -1234,7 +1246,12 @@ fn boot(config: Config) -> BootResult {
         mneme_desktop::notes::Vault::ensure(&root, DESKTOP_ACTOR, config.scope)
     };
     let mut synced = None;
+    let mut prefs = None;
     let opened = vault.map_err(|error| error.to_string()).map(|vault| {
+        prefs = config
+            .settings
+            .as_deref()
+            .map(|directory| mneme_desktop::notes::prefs::Store::open(directory, vault.root()));
         if config.is_folder {
             let scan = mneme_desktop::notes::folder::Scan::empty();
             synced = Some(vault.sync_folder(&scan).map_err(|error| error.to_string()));
@@ -1248,6 +1265,7 @@ fn boot(config: Config) -> BootResult {
         was_missing,
         opened,
         synced,
+        prefs,
     }
 }
 
@@ -1276,6 +1294,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     if let Some(Some(summary)) = synced.as_ref() {
         state.folder_status = summary.clone();
     }
+    let settings_problem = adopt_prefs(state, result.prefs);
     state.vault = Some(vault);
     let inbox = reads::apply_notes(state, index);
     let first = state.notes.first().map(|note| note.document);
@@ -1293,6 +1312,9 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         if let Some(synced) = synced.flatten() {
             state.append_message(&synced);
         }
+        if let Some(problem) = settings_problem {
+            state.append_message(&problem);
+        }
         return inbox;
     };
     // The startup recovery failure and the first folder sync survive the load
@@ -1303,6 +1325,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
             .as_ref()
             .map(|recovery| format!("recovery: {recovery}")),
         synced.flatten(),
+        settings_problem,
     ]
     .into_iter()
     .flatten()
@@ -1315,6 +1338,21 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         is_focus_requested: false,
     };
     iced::Task::batch([begin_note_load(state, document, announcement), inbox])
+}
+
+/// Keep the vault's settings store, or return why it could not be read.
+fn adopt_prefs(
+    state: &mut State,
+    prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
+) -> Option<String> {
+    match prefs {
+        Some(Ok(store)) => {
+            state.prefs = Some(store);
+            None
+        }
+        Some(Err(error)) => Some(format!("{error}; settings are kept for this session only")),
+        None => None,
+    }
 }
 
 /// Keep a folder sync's walk for the next sync and return its status line,

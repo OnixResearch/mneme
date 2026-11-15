@@ -14,6 +14,7 @@
 
 pub mod folder;
 pub mod graph;
+pub mod prefs;
 pub mod transfer;
 
 /// Maximum title length accepted by note creation.

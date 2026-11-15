@@ -492,6 +492,7 @@ fn demo_state() -> (tempfile::TempDir, State) {
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
         is_folder: false,
+        settings: None,
     });
     (temp, state)
 }
@@ -1851,6 +1852,7 @@ fn model_state() -> (tempfile::TempDir, State) {
         scope,
         document: None,
         is_folder: false,
+        settings: None,
     });
     (temp, state)
 }
@@ -2293,6 +2295,7 @@ fn heading_state() -> (
         scope: parse_scope("project:cedar").expect("scope"),
         document: Some(plan),
         is_folder: false,
+        settings: None,
     });
     (temp, state, plan, seeds)
 }
@@ -2568,6 +2571,7 @@ fn board_state() -> (
         scope: parse_scope("project:cedar").expect("scope"),
         document: Some(board),
         is_folder: false,
+        settings: None,
     });
     (temp, state, board, beds)
 }
@@ -3436,6 +3440,7 @@ fn empty_workspace_config() -> (tempfile::TempDir, Config) {
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
         is_folder: false,
+        settings: None,
     };
     (temp, config)
 }
@@ -3468,6 +3473,7 @@ fn the_window_starts_before_the_workspace_is_opened() {
             scope: parse_scope("project:cedar").expect("scope"),
             document: None,
             is_folder: false,
+            settings: None,
         };
         drop(state);
         (temp, config)
@@ -3505,6 +3511,7 @@ fn a_workspace_that_cannot_be_opened_is_reported_after_a_background_start() {
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
         is_folder: false,
+        settings: None,
     };
     let (mut state, _task) = State::with_dispatch(config.clone(), LoadDispatch::Background);
     deliver_boot(&mut state, config);
@@ -4354,6 +4361,7 @@ fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
         scope: parse_scope("project:cedar").expect("scope"),
         document: None,
         is_folder: true,
+        settings: None,
     });
     let copies: Vec<&str> = state
         .conflicts
@@ -4430,6 +4438,7 @@ fn parts_state() -> (tempfile::TempDir, State) {
         scope: parse_scope("project:cedar").expect("scope"),
         document: Some(document),
         is_folder: false,
+        settings: None,
     });
     assert_eq!(state.editing.writing, editing::Writing::Rendered);
     (temp, state)
