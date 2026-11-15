@@ -22,11 +22,13 @@ pub mod modelconsolidation;
 pub mod navigation;
 pub mod prolog;
 pub mod ranking;
+pub mod reach;
 pub mod recall;
 pub mod reporting;
 pub mod retention;
 pub mod semanticrecall;
 pub mod structured;
+pub mod syncing;
 pub mod typedrecords;
 pub mod ui;
 pub mod workspace;
@@ -110,6 +112,8 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/navigation", navigation::wayfinding),
     ("ui/inbox", inbox::review),
     ("ui/structured", structured::views),
+    ("ui/sync", syncing::conflicts),
+    ("ui/reach", reach::desktop),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

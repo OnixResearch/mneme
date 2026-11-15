@@ -173,11 +173,19 @@ pub(super) fn sidebar(
     .into()
 }
 
-/// The Inbox button, with the number of proposals waiting.
+/// The Inbox button, with the number of proposals, sync conflicts and
+/// unfinished merges waiting.
 fn sidebar_inbox_button(state: &State) -> iced::Element<'static, Message> {
-    let label = match state.inbox.as_ref().map(|inbox| inbox.proposals.total) {
-        Some(waiting) if waiting > 0 => format!("Inbox {waiting}"),
-        Some(_) | None => "Inbox".to_owned(),
+    let waiting = state
+        .inbox
+        .as_ref()
+        .map_or(0, |inbox| inbox.proposals.total)
+        .saturating_add(state.conflicts.len())
+        .saturating_add(state.unmerged.len());
+    let label = if waiting > 0 {
+        format!("Inbox {waiting}")
+    } else {
+        "Inbox".to_owned()
     };
     iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
         .padding([4, 9])
@@ -646,6 +654,9 @@ fn inbox_pane(state: &State) -> iced::Element<'_, Message> {
         <mneme_store::SystemClock as mneme_store::Clock>::now(&mneme_store::SystemClock).nanos();
     let mut content =
         iced::widget::column![inbox_heading(state)].spacing(mneme_desktop::design::SPACE_MD);
+    content = content
+        .extend(inbox_conflicts(state))
+        .extend(inbox_unmerged(state));
     match state.inbox.as_ref() {
         Some(inbox) => {
             content = content.push(inbox_proposals(&inbox.proposals, now));
@@ -831,10 +842,37 @@ fn inbox_heading(state: &State) -> iced::Element<'_, Message> {
         .inbox
         .as_ref()
         .map_or(0, |inbox| inbox.proposals.total);
-    let summary = match waiting {
-        0 => "Nothing waits for your review.".to_owned(),
-        1 => "One proposal waits for your review.".to_owned(),
-        count => format!("{count} proposals wait for your review."),
+    let parts: Vec<String> = [
+        match waiting {
+            0 => None,
+            1 => Some("one proposal waits for your review".to_owned()),
+            count => Some(format!("{count} proposals wait for your review")),
+        },
+        match state.conflicts.len() {
+            0 => None,
+            1 => Some("one note changed on two devices".to_owned()),
+            count => Some(format!("{count} notes changed on two devices")),
+        },
+        match state.unmerged.len() {
+            0 => None,
+            1 => Some("one merge is unfinished".to_owned()),
+            count => Some(format!("{count} merges are unfinished")),
+        },
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let summary = match parts.split_first() {
+        None => "Nothing waits for your review.".to_owned(),
+        Some((first, rest)) => {
+            let mut sentence = first.clone();
+            if let Some(initial) = sentence.get(..1).map(str::to_uppercase) {
+                sentence.replace_range(..1, &initial);
+            }
+            rest.iter()
+                .fold(sentence, |sentence, part| format!("{sentence}; {part}"))
+                + "."
+        }
     };
     iced::widget::row![
         iced::widget::column![
@@ -857,6 +895,212 @@ fn inbox_heading(state: &State) -> iced::Element<'_, Message> {
     .into()
 }
 
+/// Lines of differences one conflict card shows at most.
+const DIFFERENCE_LINE_LIMIT: usize = 200;
+
+/// Notes changed on two devices: each copy a file-sync tool kept, how it
+/// differs, and what to keep.
+fn inbox_conflicts(state: &State) -> Option<iced::Element<'_, Message>> {
+    if state.conflicts.is_empty() {
+        return None;
+    }
+    let mut section = iced::widget::column![
+        iced::widget::text("Changed on two devices")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text(
+            "A sync tool kept the other device's version beside these notes. \
+             Keep one version, or both as separate notes."
+        )
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    for item in &state.conflicts {
+        section = section.push(conflict_card(state, item));
+    }
+    Some(section.into())
+}
+
+/// One conflict: the note, the copy, the differences when shown, and the
+/// three ways to settle it.
+fn conflict_card<'a>(
+    state: &'a State,
+    item: &'a mneme_desktop::notes::folder::Conflicted,
+) -> iced::Element<'a, Message> {
+    let copy = &item.conflict.copy;
+    let is_compared = state.compared_copy.as_ref() == Some(copy);
+    let settle = |label: &'static str, resolution| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+            .padding([4, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Syncing(navigation::Syncing::Settle(
+                copy.clone(),
+                resolution,
+            )))
+    };
+    let mut card = iced::widget::column![
+        iced::widget::text(item.conflict.original.as_str())
+            .size(mneme_desktop::design::TEXT_BODY)
+            .font(bold_font()),
+        iced::widget::text(format!("other version: {copy}"))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        iced::widget::row![
+            iced::widget::button(
+                iced::widget::text(if is_compared {
+                    "Hide differences"
+                } else {
+                    "Show differences"
+                })
+                .size(mneme_desktop::design::TEXT_SM)
+            )
+            .padding([4, 10])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::Syncing(navigation::Syncing::Compare(copy.clone()))),
+            settle(
+                "Keep this version",
+                mneme_desktop::notes::folder::Resolution::KeepCurrent
+            ),
+            settle(
+                "Use the other version",
+                mneme_desktop::notes::folder::Resolution::UseOther
+            ),
+            settle(
+                "Keep both",
+                mneme_desktop::notes::folder::Resolution::KeepBoth
+            ),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .wrap(),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if is_compared {
+        card = card.push(differences(&item.comparison));
+    }
+    iced::widget::container(card)
+        .padding(mneme_desktop::design::SPACE_MD)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
+}
+
+/// The lines that differ between a note and its copy, removed lines marked
+/// `-` and added ones `+`, with the unchanged lines between them counted.
+fn differences(
+    comparison: &Result<Vec<mneme_notes::vault::sync::Line>, String>,
+) -> iced::Element<'_, Message> {
+    let lines = match comparison {
+        Ok(lines) => lines,
+        Err(reason) => {
+            return iced::widget::text(format!("Not compared: {reason}."))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text)
+                .into();
+        }
+    };
+    let changed = lines
+        .iter()
+        .filter(|line| line.change != mneme_notes::vault::sync::Change::Kept)
+        .count();
+    if changed == 0 {
+        return iced::widget::text("The two versions hold the same lines.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+            .into();
+    }
+    let mut column = iced::widget::column![].spacing(1);
+    let mut unchanged: usize = 0;
+    let mut shown: usize = 0;
+    for line in lines {
+        let (marker, style): (&str, fn(&iced::Theme) -> iced::widget::text::Style) = match line
+            .change
+        {
+            mneme_notes::vault::sync::Change::Kept => {
+                unchanged = unchanged.saturating_add(1);
+                continue;
+            }
+            mneme_notes::vault::sync::Change::Removed => ("-", mneme_desktop::design::danger_text),
+            mneme_notes::vault::sync::Change::Added => ("+", mneme_desktop::design::accent_text),
+        };
+        if unchanged > 0 {
+            column = column.push(
+                iced::widget::text(match unchanged {
+                    1 => "··· 1 unchanged line".to_owned(),
+                    count => format!("··· {count} unchanged lines"),
+                })
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+            );
+            unchanged = 0;
+        }
+        if shown == DIFFERENCE_LINE_LIMIT {
+            column = column.push(
+                iced::widget::text(format!(
+                    "Showing the first {DIFFERENCE_LINE_LIMIT} of {changed} changed lines."
+                ))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+            );
+            break;
+        }
+        column = column.push(
+            iced::widget::text(format!("{marker} {}", line.text))
+                .size(mneme_desktop::design::TEXT_SM)
+                .font(monospace_font())
+                .style(style),
+        );
+        shown = shown.saturating_add(1);
+    }
+    iced::widget::container(column)
+        .padding([6, 10])
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::quote)
+        .into()
+}
+
+/// Notes whose committed source holds an unfinished git merge.
+fn inbox_unmerged(state: &State) -> Option<iced::Element<'_, Message>> {
+    if state.unmerged.is_empty() {
+        return None;
+    }
+    let mut section = iced::widget::column![
+        iced::widget::text("Unfinished merges")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text(
+            "These notes still hold git's <<<<<<<, ======= and >>>>>>> lines. \
+             Open one, keep the lines you want and delete the markers."
+        )
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    for note in &state.unmerged {
+        section = section.push(
+            iced::widget::row![
+                iced::widget::column![
+                    iced::widget::text(note.title.as_str()).size(mneme_desktop::design::TEXT_BODY),
+                    iced::widget::text(note.path.as_str())
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .style(mneme_desktop::design::faint_text),
+                ]
+                .spacing(1)
+                .width(iced::Length::Fill),
+                iced::widget::button("Open")
+                    .padding([4, 10])
+                    .style(mneme_desktop::design::secondary_button)
+                    .on_press(Message::Syncing(navigation::Syncing::OpenUnmerged(
+                        note.document
+                    ))),
+            ]
+            .spacing(mneme_desktop::design::SPACE_SM)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    Some(section.into())
+}
+
 /// The proposals waiting for review, newest first.
 fn inbox_proposals(
     proposals: &mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Proposal>,
@@ -868,6 +1112,13 @@ fn inbox_proposals(
             .font(bold_font()),
     ]
     .spacing(mneme_desktop::design::SPACE_XS);
+    if proposals.items.is_empty() {
+        section = section.push(
+            iced::widget::text("No proposals wait.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
     for proposal in &proposals.items {
         let evidence = match proposal.evidence {
             0 => "no evidence".to_owned(),

@@ -5,11 +5,13 @@
 //! that committed revision without another storage read. It is a rebuildable
 //! projection labelled with its [`CatalogKey`](crate::ports::CatalogKey);
 //! nothing in it is a second source of truth. Its [`scan`] module compares a
-//! folder of note files with it, and [`properties`] reads and writes the
-//! properties it records for each note.
+//! folder of note files with it, [`sync`] recognises what file-sync tools
+//! leave in such a folder, and [`properties`] reads and writes the properties
+//! it records for each note.
 
 pub mod properties;
 pub mod scan;
+pub mod sync;
 
 /// Notes one index holds at most. A larger scope is indexed up to the bound
 /// and every report built from it says that it is incomplete.
@@ -61,6 +63,8 @@ pub(crate) struct Entry {
     pub(crate) tags: Vec<String>,
     /// The note's properties, when its source was parsed.
     pub(crate) properties: Vec<properties::Property>,
+    /// Whether the parsed source holds an unfinished git merge.
+    pub(crate) is_unmerged: bool,
 }
 
 /// The outgoing links and backlinks of one note.
@@ -176,6 +180,24 @@ impl NoteIndex {
                     .map(move |source| (source.summary.document, *target))
             })
             .filter(|(source, target)| source != target)
+            .collect()
+    }
+
+    /// The indexed note at a logical path.
+    pub fn at_path(&self, path: &str) -> Option<&NoteSummary> {
+        self.entries
+            .iter()
+            .find(|entry| entry.path.as_deref() == Some(path))
+            .map(|entry| &entry.summary)
+    }
+
+    /// Notes whose committed source holds an unfinished git merge, in listing
+    /// order.
+    pub fn unmerged(&self) -> Vec<&NoteSummary> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_unmerged)
+            .map(|entry| &entry.summary)
             .collect()
     }
 
@@ -325,13 +347,14 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         }
         crate::ports::NoteText::Unavailable(_) => None,
     };
-    let (tags, properties) = match &text {
+    let (tags, properties, is_unmerged) = match &text {
         crate::ports::NoteText::Text(text) if text.len() <= INDEX_SOURCE_LIMIT => (
             crate::linking::tags::of_source(text, format),
             properties::of_source(text, format),
+            sync::has_merge_markers(text),
         ),
         crate::ports::NoteText::Text(_) | crate::ports::NoteText::Unavailable(_) => {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), false)
         }
     };
     let body = match text {
@@ -360,6 +383,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         digest,
         tags,
         properties,
+        is_unmerged,
     }
 }
 

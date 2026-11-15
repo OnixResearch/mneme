@@ -143,6 +143,7 @@ fn main() -> iced::Result {
         // The generic sans-serif family may resolve to no registered face; the
         // embedded face then keeps every label readable.
         .default_font(mneme_desktop::typeface::support().body())
+        .scale_factor(|state: &State| state.zoom.factor())
         .subscription(subscription)
         .run()
 }
@@ -270,7 +271,7 @@ fn accept_value(flag: &str, value: String) -> Result<String, String> {
     Ok(value)
 }
 
-/// The periodic revalidation poll.
+/// The periodic revalidation poll and the window's size.
 ///
 /// Key chords do not come through a subscription: a keyboard subscription only
 /// sees presses no widget captured, and the text widgets capture every press
@@ -282,13 +283,14 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
         .controller
         .as_ref()
         .is_some_and(|controller| controller.state().draft.is_some());
+    let resized = iced::window::resize_events().map(|(_, size)| Message::WindowResized(size));
     if !has_draft {
-        return revalidate;
+        return iced::Subscription::batch([revalidate, resized]);
     }
     // Autosave asks on a short timer only while there is a draft to save.
     let autosave = iced::time::every(editing::AUTOSAVE_TICK)
         .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick));
-    iced::Subscription::batch([revalidate, autosave])
+    iced::Subscription::batch([revalidate, resized, autosave])
 }
 
 #[derive(Clone, Debug)]
@@ -402,6 +404,17 @@ struct State {
     folder_name: Option<String>,
     /// What the last folder sync that changed or found something reported.
     folder_status: String,
+    /// Copies a file-sync tool left beside notes, as the last folder sync
+    /// found them.
+    conflicts: Vec<mneme_desktop::notes::folder::Conflicted>,
+    /// The copy whose differences the inbox shows.
+    compared_copy: Option<String>,
+    /// How large the interface is drawn.
+    zoom: mneme_desktop::design::Zoom,
+    /// The window's logical size at 100% zoom, once the window reported it.
+    unzoomed_window: Option<iced::Size>,
+    /// Notes whose committed source holds an unfinished git merge.
+    unmerged: Vec<mneme_notes::vault::NoteSummary>,
     /// The format the user picked for new notes; `None` follows the vault's
     /// preferred format.
     new_note_format: Option<mneme_notes::Format>,
@@ -524,7 +537,13 @@ impl State {
 
     /// Start the running window: storage reads run in background tasks.
     fn start(config: Config) -> (Self, iced::Task<Message>) {
-        Self::with_dispatch(config, LoadDispatch::Background)
+        let (state, task) = Self::with_dispatch(config, LoadDispatch::Background);
+        // The window reports its size only when it changes, so the zoom bound
+        // reads the size it opened with.
+        let size = iced::window::latest()
+            .and_then(iced::window::size)
+            .map(Message::WindowResized);
+        (state, iced::Task::batch([task, size]))
     }
 
     /// Build the window state and open the workspace as `dispatch` says.
@@ -776,6 +795,10 @@ enum Message {
     Editor(editing::EditorMessage),
     Navigation(navigation::Action),
     Structured(navigation::Structured),
+    Syncing(navigation::Syncing),
+    Zoom(ZoomChange),
+    /// The window's logical size at the current zoom changed.
+    WindowResized(iced::Size),
     Save,
     Refresh,
     Revalidate,
@@ -910,9 +933,43 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
     None
 }
 
+/// A change of the interface zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZoomChange {
+    In,
+    Out,
+    Reset,
+}
+
+/// Zoom the interface in, out or back to 100%. Zooming in stops where the
+/// window would no longer hold the narrowest supported layout.
+fn change_zoom(state: &mut State, change: ZoomChange) {
+    let zoom = match change {
+        ZoomChange::In => state.zoom.larger(),
+        ZoomChange::Out => state.zoom.smaller(),
+        ZoomChange::Reset => mneme_desktop::design::Zoom::unscaled(),
+    };
+    let is_too_large = change == ZoomChange::In
+        && state
+            .unzoomed_window
+            .is_some_and(|window| !zoom.fits(window.width, window.height));
+    if is_too_large {
+        state.message = format!(
+            "zoom {}%: enlarge the window to zoom further",
+            state.zoom.percent()
+        );
+        return;
+    }
+    state.zoom = zoom;
+    state.message = format!("zoom {}%", state.zoom.percent());
+}
+
 /// The shortcut Ctrl and one character mean, with or without Shift.
 fn control_shortcut(character: &str, modifiers: iced::keyboard::Modifiers) -> Option<Message> {
     match (character, modifiers.shift()) {
+        ("=" | "+", _) => Some(Message::Zoom(ZoomChange::In)),
+        ("-" | "_", _) => Some(Message::Zoom(ZoomChange::Out)),
+        ("0", _) => Some(Message::Zoom(ZoomChange::Reset)),
         ("s", false) => Some(Message::Save),
         ("r", true) => Some(Message::Refresh),
         ("z", true) | ("y", _) => Some(Message::Editor(editing::EditorMessage::Redo)),
@@ -1250,6 +1307,15 @@ fn apply_folder_report(
     match synced {
         Ok(report) => {
             let summary = report.summary();
+            if state.compared_copy.as_ref().is_some_and(|copy| {
+                !report
+                    .conflicts
+                    .iter()
+                    .any(|item| item.conflict.copy == *copy)
+            }) {
+                state.compared_copy = None;
+            }
+            state.conflicts = report.conflicts;
             state.folder_scan = Some(report.scan);
             summary
         }
@@ -1708,9 +1774,12 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     // panel load and every background read.
     cancel_load(state);
     reads::supersede_all(state);
-    // The index holds committed source text of the superseded view, and the
-    // inbox holds its claims.
+    // The index holds committed source text of the superseded view, as do
+    // the conflict comparisons, and the inbox holds its claims.
     state.index = None;
+    state.unmerged.clear();
+    state.conflicts.clear();
+    state.compared_copy = None;
     reads::supersede_inbox(state, reason);
     state.navigation.is_inbox_stale = true;
     state.search = None;
@@ -2229,6 +2298,17 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Editor(message) => editing::update(state, message),
         Message::Navigation(message) => navigation::update(state, message),
         Message::Structured(message) => navigation::structured(state, message),
+        Message::Syncing(message) => navigation::syncing(state, message),
+        Message::Zoom(change) => {
+            change_zoom(state, change);
+            iced::Task::none()
+        }
+        Message::WindowResized(size) => {
+            let factor = state.zoom.factor();
+            state.unzoomed_window =
+                Some(iced::Size::new(size.width * factor, size.height * factor));
+            iced::Task::none()
+        }
         Message::Save => handle_save(state),
         Message::Refresh => handle_refresh(state),
         Message::Revalidate => handle_revalidate(state),
@@ -3219,7 +3299,7 @@ fn claim_key(event: &iced::keyboard::Event) -> Option<mneme_desktop::keys::Claim
 /// The shortcuts the header names; the palette shows every shortcut.
 const SHORTCUT_HINT: &str = "Ctrl+O open · Ctrl+K commands · Ctrl+P filter · Ctrl+S save";
 /// Every keyboard shortcut the shell listens for.
-const SHORTCUT_LEGEND: &str = "Ctrl+O open · Ctrl+K or Ctrl+Shift+P commands · Ctrl+Alt+←/→ back/forward · Ctrl+W close tab · Ctrl+P filter · Ctrl+N new note · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Ctrl+E preview · Alt+1/2/3/4 links/properties/engine/outline · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
+const SHORTCUT_LEGEND: &str = "Ctrl+O open · Ctrl+K or Ctrl+Shift+P commands · Ctrl+Alt+←/→ back/forward · Ctrl+W close tab · Ctrl+P filter · Ctrl+N new note · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Ctrl+E preview · Ctrl+=/-/0 zoom in/out/reset · Alt+1/2/3/4 links/properties/engine/outline · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
 
 /// Width of the shell render evidence surface.
 const SHELL_RENDER_WIDTH: u32 = 1200;

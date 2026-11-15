@@ -10,10 +10,10 @@ hybrid recall with weighted lexical ranking and auxiliary fusion, consolidation,
 agent API and stdio MCP, the evaluation harness, and the native Rats/Iced
 desktop workspace (notes vault, note management, vault index, note editing,
 Markdown notes, folder vaults, note navigation, the notes-first surface,
-structured views, visual system and launcher).
+structured views, vault sync, desktop reach, visual system and launcher).
 All eleven tooling capabilities, including versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the thirty-three product capabilities. The
+measurement, are archived alongside the thirty-five product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17

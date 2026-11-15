@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists forty-four implemented and archived changes: thirty-three product
+lists forty-six implemented and archived changes: thirty-five product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -105,13 +105,16 @@ for the update protocol and reasoning boundary.
 - [Primary references and source review](docs/references.md)
 - [Evaluation fixture, adapter, run, and report schemas](docs/evaluation-schema.md)
 - [Retrieval benchmarks: protocol, reproduction and results](docs/benchmarks.md)
+- [Sharing a vault between devices](docs/sync.md)
+- [Packaging for Linux and macOS](docs/packaging.md)
+- [Accessibility assessment](docs/accessibility.md) and [mobile assessment](docs/mobile.md)
 - [Synthetic document and memory example](examples/README.md)
 - [Contributor and agent guidance](AGENTS.md)
 
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The forty-four archived baselines are under
+and an implementation task list. The forty-six archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -161,6 +164,8 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-note-navigation](openspec/changes/archive/2026-11-14-add-note-navigation/proposal.md) | Quick switcher, command palette, back/forward, tabs, folders, tags, outline, heading links, embeds, relinking renames, deletion |
 | [add-notes-first-surface](openspec/changes/archive/2026-11-14-add-notes-first-surface/proposal.md) | Plain-language note chrome with engine details on demand, a proposals inbox and agent activity |
 | [add-structured-views](openspec/changes/archive/2026-11-14-add-structured-views/proposal.md) | Note properties from front matter and headers, table and board views, and the link graph |
+| [add-vault-sync](openspec/changes/archive/2026-11-14-add-vault-sync/proposal.md) | Sharing a folder vault through a sync tool: conflict copies, unfinished merges, the workspace kept per device |
+| [add-desktop-reach](openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | macOS application bundle, interface zoom, readable contrast, accessibility and mobile assessments |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -206,6 +211,8 @@ and
 [`openspec/specs/note-navigation/spec.md`](openspec/specs/note-navigation/spec.md),
 [`openspec/specs/notes-first-surface/spec.md`](openspec/specs/notes-first-surface/spec.md),
 [`openspec/specs/structured-views/spec.md`](openspec/specs/structured-views/spec.md),
+[`openspec/specs/vault-sync/spec.md`](openspec/specs/vault-sync/spec.md),
+[`openspec/specs/desktop-reach/spec.md`](openspec/specs/desktop-reach/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -238,14 +245,17 @@ nix profile upgrade mneme
 The package puts `mneme` and `mneme-desktop` on the profile's `PATH` and
 installs `share/applications/mneme.desktop`, so the desktop shell appears in
 application launchers. The window's application id is `mneme`, which matches
-the entry. Evaluating the flake needs SSH access to the private engine and Rats
-sources.
+the entry. On macOS the package also installs `Applications/Mneme.app`; see
+[packaging](docs/packaging.md) for what has and has not been verified there.
+Windows is not supported. Evaluating the flake needs SSH access to the private
+engine and Rats sources.
 
 The shell lays itself out for the width it is given: three panes side by side
 from 1,112 logical pixels, and below that a narrower notes list beside the
 main pane with the context pane under it. Half of a laptop screen under a
 tiling compositor is in the second range. The window asks for at least
-676 × 560.
+676 × 560. Ctrl+=, Ctrl+- and Ctrl+0 zoom the interface from 80% to 200%, as
+far as the window still holds that layout.
 
 ## Measure retrieval
 
@@ -408,14 +418,18 @@ view and tag filter in the sidebar, an Outline tab, `[[Note#Heading]]` links
 that open at the heading, renames that rewrite every inbound link in the same
 revision, deletion that forgets a note after a confirmation, an Inbox of the
 claims agents proposed (accept or reject each with an optional reason) and of
-what other actors recorded, note properties edited in the Properties tab,
+what other actors recorded, the copies a sync tool kept when two devices
+changed one note (compare them, keep one version or both) and notes left with
+git merge markers, note properties edited in the Properties tab,
 `mneme-view` table and board views whose cards move between lanes, a link
 graph (Graph), and a context panel with, under the Memory tab, bounded tables, graphs, claim/evidence inspection,
 proposal decisions, checkpoint/resume context, and cancellable recall. Without
 `--document`, the first note in the scope opens. `--folder DIR` opens a folder
 of Markdown or AsciiDoc files (an Obsidian vault, for example) in place: the
 workspace lives in `DIR/.mneme`, notes stay plain files in the folder, and
-files added or changed by other editors are imported about every six seconds. `--render-shell DIR` renders
+files added or changed by other editors are imported about every six seconds;
+[sharing such a folder between devices](docs/sync.md) works through a file-sync
+tool, with each device keeping its own workspace. `--render-shell DIR` renders
 the shell headlessly, prints the region evidence and exits, which is how the
 shell is checked without a display server.
 

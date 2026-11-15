@@ -72,6 +72,20 @@ pub(super) enum Structured {
     SetGraphScope(GraphScope),
 }
 
+/// Copies a file-sync tool left beside notes, and the workspace's ignore
+/// lines.
+#[derive(Debug, Clone)]
+pub(super) enum Syncing {
+    /// Show or hide how one copy differs from its note.
+    Compare(String),
+    /// Settle the conflict of one copy.
+    Settle(String, mneme_desktop::notes::folder::Resolution),
+    /// Keep the workspace out of git and Syncthing.
+    IgnoreWorkspace,
+    /// Leave the inbox for a note with an unfinished merge.
+    OpenUnmerged(mneme_core::RecordId),
+}
+
 /// Which notes the link graph shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GraphScope {
@@ -245,6 +259,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             message: Message::Structured(Structured::OpenGraph),
         },
     ]);
+    commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
         commands.push(Command {
             label: "Go back",
@@ -259,6 +274,31 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     }
     if has_note {
         commands.extend(note_commands(state));
+    }
+    commands
+}
+
+/// Zooming, and keeping a folder vault's workspace out of sync tools.
+fn window_commands(state: &State) -> Vec<Command> {
+    let mut commands = vec![
+        Command {
+            label: "Zoom in",
+            message: Message::Zoom(super::ZoomChange::In),
+        },
+        Command {
+            label: "Zoom out",
+            message: Message::Zoom(super::ZoomChange::Out),
+        },
+        Command {
+            label: "Reset zoom",
+            message: Message::Zoom(super::ZoomChange::Reset),
+        },
+    ];
+    if state.folder_scan.is_some() {
+        commands.push(Command {
+            label: "Keep the workspace out of git and Syncthing",
+            message: Message::Syncing(Syncing::IgnoreWorkspace),
+        });
     }
     commands
 }
@@ -562,6 +602,46 @@ fn move_card(
             value,
         }),
     )
+}
+
+/// Apply one conflict or ignore-file action.
+pub(super) fn syncing(state: &mut State, action: Syncing) -> iced::Task<Message> {
+    match action {
+        Syncing::Compare(copy) => {
+            state.compared_copy = if state.compared_copy.as_ref() == Some(&copy) {
+                None
+            } else {
+                Some(copy)
+            };
+            iced::Task::none()
+        }
+        Syncing::Settle(copy, resolution) => {
+            let Some(conflict) = state
+                .conflicts
+                .iter()
+                .find(|item| item.conflict.copy == copy)
+                .map(|item| item.conflict.clone())
+            else {
+                state.message = format!("{copy} is no longer in conflict");
+                return iced::Task::none();
+            };
+            commands::begin_command(
+                state,
+                commands::CommandInstruction::Note(commands::NoteInstruction::Settle {
+                    conflict,
+                    resolution,
+                }),
+            )
+        }
+        Syncing::IgnoreWorkspace => commands::begin_command(
+            state,
+            commands::CommandInstruction::Note(commands::NoteInstruction::IgnoreWorkspace),
+        ),
+        Syncing::OpenUnmerged(document) => {
+            state.navigation.is_inbox_open = false;
+            super::update(state, Message::OpenNote(document))
+        }
+    }
 }
 
 /// Show the link graph of `scope`, or close it.

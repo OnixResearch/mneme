@@ -515,6 +515,28 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-structured-views"
+    },
+    {
+      "id": "add-vault-sync",
+      "capability": "vault-sync",
+      "phase": 13,
+      "dependencies": [
+        "add-folder-vaults",
+        "add-notes-first-surface"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-vault-sync"
+    },
+    {
+      "id": "add-desktop-reach",
+      "capability": "desktop-reach",
+      "phase": 13,
+      "dependencies": [
+        "add-desktop-visual-system",
+        "add-desktop-launcher"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-desktop-reach"
     }
   ]
 }

@@ -1,0 +1,57 @@
+# vault-sync Specification
+
+## Purpose
+A folder vault shared between devices through a file-sync tool: each device keeps
+its own workspace, copies the tool keeps when two devices change one note are
+compared and settled instead of imported, and unfinished git merges are listed.
+
+## Requirements
+
+### Requirement: Copies a sync tool keeps are conflicts
+
+A folder sync SHALL recognise Syncthing, Dropbox and Nextcloud conflict copies
+by name and, when the note a copy belongs to exists, SHALL report the copy with
+the lines that differ from the note's committed source instead of importing it.
+
+#### Scenario: A Syncthing copy beside a note
+
+- **WHEN** a folder holds `Beds.md` and `Beds.sync-conflict-20260501-101010-ABCDEFG.md`
+- **THEN** only `Beds.md` becomes a note and the copy is reported with its removed and added lines
+
+### Requirement: A conflict is settled by one choice
+
+Settling a conflict SHALL keep the note and delete the copy, commit the copy's
+text as the note's next revision and delete the copy, or rename the copy so it
+becomes a note of its own; it SHALL refuse a note with unsaved changes and a
+file that is not a copy of the note.
+
+#### Scenario: Using the other version
+
+- **WHEN** the reader uses the other version of `Beds.md`
+- **THEN** the note's committed source and its file hold the copy's text and the copy is gone
+
+#### Scenario: A draft is protected
+
+- **WHEN** the note has unsaved changes
+- **THEN** using the other version is refused and the copy stays
+
+### Requirement: Unfinished merges are listed
+
+The shell SHALL list notes whose committed source holds git conflict markers
+outside fenced code.
+
+#### Scenario: A merge left in a note
+
+- **WHEN** a note holds `<<<<<<<`, `=======` and `>>>>>>>` lines
+- **THEN** the Inbox lists it until the markers are removed and saved
+
+### Requirement: The workspace stays on its device
+
+A palette command SHALL add the workspace directory to the folder's git and
+Syncthing ignore files, keeping their other lines and writing nothing when the
+directory is already listed.
+
+#### Scenario: Ignoring the workspace
+
+- **WHEN** the reader runs the command in a folder whose `.gitignore` lists other files
+- **THEN** both files list `/.mneme` and a second run changes nothing

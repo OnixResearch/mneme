@@ -177,6 +177,13 @@ pub(super) enum NoteInstruction {
         name: String,
         value: String,
     },
+    /// Keep one version of a note, or both, after a file-sync conflict.
+    Settle {
+        conflict: mneme_notes::vault::sync::Conflict,
+        resolution: mneme_desktop::notes::folder::Resolution,
+    },
+    /// Add the workspace to the folder's ignore files.
+    IgnoreWorkspace,
 }
 
 impl NoteInstruction {
@@ -189,6 +196,8 @@ impl NoteInstruction {
             NoteInstruction::Restore => "restoring the note",
             NoteInstruction::Delete => "deleting the note",
             NoteInstruction::SetProperty { .. } => "moving the card",
+            NoteInstruction::Settle { .. } => "settling the conflict",
+            NoteInstruction::IgnoreWorkspace => "writing the ignore files",
         }
     }
 
@@ -199,7 +208,9 @@ impl NoteInstruction {
         match self {
             NoteInstruction::Create { .. }
             | NoteInstruction::Delete
-            | NoteInstruction::SetProperty { .. } => Panel::Header,
+            | NoteInstruction::SetProperty { .. }
+            | NoteInstruction::Settle { .. }
+            | NoteInstruction::IgnoreWorkspace => Panel::Header,
             NoteInstruction::Rename { .. }
             | NoteInstruction::Archive
             | NoteInstruction::Restore => Panel::Settings,
@@ -247,6 +258,12 @@ pub(super) enum CommandOutcome {
     Deleted(mneme_core::RecordId),
     /// Another note's property changed; the message says how.
     PropertySet(String),
+    /// The folder's files changed: a conflict was settled, when `settled`
+    /// names its copy, or ignore files were written.
+    FolderChanged {
+        settled: Option<String>,
+        message: String,
+    },
     DraftInventory(mneme_desktop::model::DraftInventory),
 }
 
@@ -709,6 +726,27 @@ fn run_note_command(
                 })
             })
             .map_err(|error| failure(error.to_string(), false)),
+        NoteInstruction::Settle {
+            conflict,
+            resolution,
+        } => vault
+            .settle_conflict(&conflict, resolution)
+            .map(|message| CommandOutcome::FolderChanged {
+                settled: Some(conflict.copy),
+                message,
+            })
+            .map_err(|error| failure(error.to_string(), false)),
+        NoteInstruction::IgnoreWorkspace => vault
+            .ignore_workspace()
+            .map(|written| CommandOutcome::FolderChanged {
+                settled: None,
+                message: if written.is_empty() {
+                    "git and Syncthing already leave the workspace alone".to_owned()
+                } else {
+                    format!("the workspace is now ignored in {}", written.join(" and "))
+                },
+            })
+            .map_err(|error| failure(error.to_string(), false)),
     }
 }
 
@@ -1135,6 +1173,26 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
     apply_command_result(state, result, finished)
 }
 
+/// Report a change to the folder's files. A settled conflict leaves the
+/// list, the note list is read again, and the folder is synced at the next
+/// revalidation.
+fn apply_folder_change(
+    state: &mut State,
+    settled: Option<String>,
+    message: String,
+) -> iced::Task<Message> {
+    state.message = message;
+    let Some(copy) = settled else {
+        return iced::Task::none();
+    };
+    state.conflicts.retain(|item| item.conflict.copy != copy);
+    if state.compared_copy.as_ref() == Some(&copy) {
+        state.compared_copy = None;
+    }
+    state.folder_ticks = super::FOLDER_SYNC_TICKS.saturating_sub(1);
+    reads::begin_read(state, reads::ReadKind::Notes, None)
+}
+
 /// Report another note's changed property and reload the list, so views
 /// show it.
 fn apply_property_set(state: &mut State, message: String) -> iced::Task<Message> {
@@ -1246,6 +1304,9 @@ fn apply_command_result(
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
         Ok(CommandOutcome::PropertySet(message)) => apply_property_set(state, message),
+        Ok(CommandOutcome::FolderChanged { settled, message }) => {
+            apply_folder_change(state, settled, message)
+        }
         Ok(CommandOutcome::DraftInventory(inventory)) => {
             if has_moved_note {
                 report_other_note(state, label, subject, None);

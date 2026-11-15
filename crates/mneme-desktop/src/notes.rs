@@ -332,7 +332,8 @@ impl Vault {
     /// it with the committed notes, and import every added or changed note
     /// file, in commits of at most 500 files. A file whose import fails is
     /// reported and skipped until its bytes change; a committed note whose file
-    /// is gone is reported and stays committed.
+    /// is gone is reported and stays committed; a copy a file-sync tool left
+    /// beside a note is reported with how it differs from the note.
     pub fn sync_folder(
         &self,
         previous: &folder::Scan,
@@ -379,6 +380,11 @@ impl Vault {
             .filter(|member| !failed.iter().any(|(path, _)| *path == member.path));
         let (added, changed): (Vec<_>, Vec<_>) =
             imported.partition(|member| member.document_id.is_none());
+        let conflicts = if plan.conflicts.is_empty() {
+            Vec::new()
+        } else {
+            folder::compared(&self.root, &self.index()?, plan.conflicts)
+        };
         Ok(folder::Report {
             added: added.len(),
             changed: changed.len(),
@@ -388,6 +394,7 @@ impl Vault {
                 .map(|located| located.path)
                 .collect(),
             failed,
+            conflicts,
             scan,
         })
     }

@@ -1093,3 +1093,159 @@ fn a_folder_vault_imports_files_in_place_and_follows_external_edits() {
         "# Harvest\n\n"
     );
 }
+
+#[test]
+fn copies_a_sync_tool_left_are_compared_and_settled() {
+    let temp = tempfile::tempdir().expect("temp");
+    let folder = temp.path().join("garden");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let syncthing = "Beds.sync-conflict-20260501-101010-ABCDEFG.md";
+    let nextcloud = "Fence (conflicted copy 2026-05-01 101010).md";
+    let dropbox = "Paths (Ann's conflicted copy 2026-05-01).md";
+    for (path, text) in [
+        ("Beds.md", "# Beds\n\nPeas.\nKale.\n"),
+        (syncthing, "# Beds\n\nBeans.\nKale.\n"),
+        ("Fence.md", "# Fence\n"),
+        (nextcloud, "# Fence\n\nOak.\n"),
+        ("Paths.md", "# Paths\n"),
+        (dropbox, "# Paths\n\nGravel.\n"),
+        (
+            "Plan.md",
+            "# Plan\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n",
+        ),
+    ] {
+        std::fs::write(folder.join(path), text).expect("file");
+    }
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(&folder, "ui-test", scope()).expect("open");
+    let first = vault
+        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .expect("first sync");
+    assert_eq!(first.added, 4, "the copies are not imported as notes");
+    let copies: Vec<(&str, &str)> = first
+        .conflicts
+        .iter()
+        .map(|item| (item.conflict.copy.as_str(), item.conflict.original.as_str()))
+        .collect();
+    assert_eq!(
+        copies,
+        vec![
+            (syncthing, "Beds.md"),
+            (nextcloud, "Fence.md"),
+            (dropbox, "Paths.md")
+        ]
+    );
+    let changed: Vec<(mneme_notes::vault::sync::Change, &str)> = first.conflicts[0]
+        .comparison
+        .as_ref()
+        .expect("compared")
+        .iter()
+        .filter(|line| line.change != mneme_notes::vault::sync::Change::Kept)
+        .map(|line| (line.change, line.text.as_str()))
+        .collect();
+    assert_eq!(
+        changed,
+        vec![
+            (mneme_notes::vault::sync::Change::Removed, "Peas."),
+            (mneme_notes::vault::sync::Change::Added, "Beans."),
+        ]
+    );
+    let index = vault.index().expect("index");
+    let unmerged: Vec<&str> = index
+        .unmerged()
+        .into_iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(unmerged, vec!["Plan"]);
+
+    let forged = mneme_notes::vault::sync::Conflict {
+        copy: "Beds.md".to_owned(),
+        original: "Paths.md".to_owned(),
+    };
+    assert!(
+        vault
+            .settle_conflict(
+                &forged,
+                mneme_desktop::notes::folder::Resolution::KeepCurrent
+            )
+            .is_err()
+    );
+    assert!(
+        folder.join("Beds.md").exists(),
+        "a note is never taken for a copy"
+    );
+
+    let beds = index.at_path("Beds.md").expect("beds").document;
+    let mut drafted = vault.open_note(beds).expect("open beds");
+    drafted.set_draft("# Beds\n\nUnsaved.\n").expect("draft");
+    assert!(
+        vault
+            .settle_conflict(
+                &first.conflicts[0].conflict,
+                mneme_desktop::notes::folder::Resolution::UseOther
+            )
+            .is_err(),
+        "a note with unsaved changes is not replaced"
+    );
+    assert!(folder.join(syncthing).exists());
+    // The refused attempt took the draft over, as every open of a note with
+    // a recoverable draft does; the newest holder discards it.
+    let mut holder = vault.open_note(beds).expect("reopen beds");
+    holder.discard_draft().expect("discard");
+    drop(drafted);
+
+    vault
+        .settle_conflict(
+            &first.conflicts[0].conflict,
+            mneme_desktop::notes::folder::Resolution::UseOther,
+        )
+        .expect("use the other version");
+    assert_eq!(
+        vault.open_note(beds).expect("beds").state().source,
+        "# Beds\n\nBeans.\nKale.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Beds.md")).expect("published"),
+        "# Beds\n\nBeans.\nKale.\n"
+    );
+    assert!(!folder.join(syncthing).exists());
+    vault
+        .settle_conflict(
+            &first.conflicts[1].conflict,
+            mneme_desktop::notes::folder::Resolution::KeepCurrent,
+        )
+        .expect("keep this version");
+    assert!(!folder.join(nextcloud).exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Fence.md")).expect("kept"),
+        "# Fence\n"
+    );
+    vault
+        .settle_conflict(
+            &first.conflicts[2].conflict,
+            mneme_desktop::notes::folder::Resolution::KeepBoth,
+        )
+        .expect("keep both");
+    assert!(!folder.join(dropbox).exists());
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Paths (other version).md")).expect("renamed"),
+        "# Paths\n\nGravel.\n"
+    );
+    let next = vault.sync_folder(&first.scan).expect("next sync");
+    assert!(next.conflicts.is_empty());
+    assert_eq!(
+        (next.added, next.changed),
+        (1, 0),
+        "the kept copy becomes a note of its own"
+    );
+
+    assert_eq!(
+        vault.ignore_workspace().expect("ignore"),
+        vec![".gitignore".to_owned(), ".stignore".to_owned()]
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join(".gitignore")).expect("gitignore"),
+        "/.mneme\n"
+    );
+    assert!(vault.ignore_workspace().expect("again").is_empty());
+}

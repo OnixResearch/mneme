@@ -628,6 +628,37 @@
       }
     },
     {
+      "capability": "vault-sync",
+      "change": "add-vault-sync",
+      "suites": [
+        "ui/sync"
+      ],
+      "cases": {
+        "ui/sync": [
+          "copies-are-recognised-by-name",
+          "a-sync-reports-copies-instead-of-importing-them",
+          "a-conflict-is-settled-three-ways",
+          "unsaved-changes-and-other-files-are-not-settled",
+          "unfinished-merges-are-listed",
+          "the-workspace-is-kept-out-of-git-and-syncthing"
+        ]
+      }
+    },
+    {
+      "capability": "desktop-reach",
+      "change": "add-desktop-reach",
+      "suites": [
+        "ui/reach"
+      ],
+      "cases": {
+        "ui/reach": [
+          "zoom-steps-within-the-window",
+          "every-text-color-is-readable-in-both-themes",
+          "the-macos-bundle-runs-the-installed-binary"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

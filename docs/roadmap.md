@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty-four changes (thirty-three product
+The admitted plan is complete: all forty-six changes (thirty-five product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -63,6 +63,8 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-note-navigation](../openspec/changes/archive/2026-11-14-add-note-navigation/proposal.md) | `note-navigation` | `add-vault-index`, `add-markdown-notes`, `add-folder-vaults` | 13 |
 | [add-notes-first-surface](../openspec/changes/archive/2026-11-14-add-notes-first-surface/proposal.md) | `notes-first-surface` | `add-note-navigation`, `add-memory-consolidation`, `add-agent-memory-api` | 13 |
 | [add-structured-views](../openspec/changes/archive/2026-11-14-add-structured-views/proposal.md) | `structured-views` | `add-note-navigation`, `add-markdown-notes`, `add-vault-index` | 13 |
+| [add-vault-sync](../openspec/changes/archive/2026-11-14-add-vault-sync/proposal.md) | `vault-sync` | `add-folder-vaults`, `add-notes-first-surface` | 13 |
+| [add-desktop-reach](../openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | `desktop-reach` | `add-desktop-visual-system`, `add-desktop-launcher` | 13 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -229,11 +231,23 @@ proposed and sees what other actors recorded.
 headers, shows notes as tables and boards from `mneme-view` blocks, moves a
 board card by committing its property, and draws the link graph.
 
+`add-vault-sync` shares a folder vault between devices through a file-sync
+tool: copies the tool keeps are compared and settled in the inbox, unfinished
+git merges are listed, and the workspace stays on each device. The later
+slices — memory exchange, three-way merge, direct transport — are designed in
+[sync](sync.md).
+
+`add-desktop-reach` packages the shell as a macOS application bundle, zooms
+the interface, holds every text color to 4.5:1, and records the
+[accessibility](accessibility.md) and [mobile](mobile.md) assessments.
+
 ## Deferred decisions
 
 The desktop foundation is fixed to [Rats Ratcore and Iced](rats-integration.md).
 Exact storage layout, hashing/domain framing, schema language tooling, logic
 engine, tokenizer, embedding model and packaging are implementation
 decisions to resolve with small compatibility experiments. The public behavior
-requirements should survive swapping those adapters. Network sync, CRDT editing,
-multi-user service hosting and a lossless rich block editor need new proposals.
+requirements should survive swapping those adapters. Memory exchange between
+devices (designed in [sync](sync.md)), CRDT editing, multi-user service hosting,
+a phone build ([mobile](mobile.md)) and a lossless rich block editor need new
+proposals.

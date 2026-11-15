@@ -790,6 +790,34 @@ The change is app-only.
 | Other actors' activity is listed | `listing::inbox::{feed, sentence}`; decided claims reported by their decision | `the_feed_leaves_out_the_reader_and_words_each_event`, `the_inbox_lists_proposals_and_what_other_actors_recorded`; `ui/inbox` case `activity-leaves-out-the-reader`; Xvfb review | passed |
 | The inbox follows the vault | `ReadKind::Inbox` kept across note switches, superseded on erasure; read at boot, when shown and after an outside change | `the_inbox_reviews_a_proposal_and_drops_it_once_decided` (startup read); Xvfb: agent commits while the window ran raised the count to 3 | passed |
 
+## Vault sync (`add-vault-sync`, archived)
+
+Archived 2026-11-14 as `openspec/changes/archive/2026-11-14-add-vault-sync`;
+the baseline is
+[`openspec/specs/vault-sync/spec.md`](../openspec/specs/vault-sync/spec.md).
+The change is app-only; [sync](sync.md) holds the design and the later slices.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Copies a sync tool keeps are conflicts | `vault::sync::copy_of` and `compare`; the scan plan's `conflicts`; `folder::compared` | `copies_from_three_tools_name_their_note`, `a_comparison_keeps_common_lines_and_orders_changes`, `a_comparison_over_the_table_bound_replaces_the_middle`, `a_walk_sorts_files_into_added_changed_missing_and_unreadable`, `copies_a_sync_tool_left_are_compared_and_settled`; `ui/sync` cases `copies-are-recognised-by-name`, `a-sync-reports-copies-instead-of-importing-them`; Xvfb review | passed |
+| A conflict is settled by one choice | `Vault::settle_conflict`; `NoteInstruction::Settle`; the Inbox's conflict cards | `copies_a_sync_tool_left_are_compared_and_settled`, `the_inbox_lists_and_settles_what_a_sync_tool_left`; `ui/sync` cases `a-conflict-is-settled-three-ways`, `unsaved-changes-and-other-files-are-not-settled`; Xvfb use-the-other and keep-both | passed |
+| Unfinished merges are listed | `vault::sync::has_merge_markers`; `NoteIndex::unmerged`; the Inbox section | `merge_markers_need_all_three_lines_outside_code`, `the_inbox_lists_and_settles_what_a_sync_tool_left`; `ui/sync` case `unfinished-merges-are-listed`; Xvfb open and resolve | passed |
+| The workspace stays on its device | `vault::sync::ignored`; `Vault::ignore_workspace`; the palette command | `the_workspace_line_is_added_once`; `ui/sync` case `the-workspace-is-kept-out-of-git-and-syncthing`; Xvfb palette run | passed |
+
+## Desktop reach (`add-desktop-reach`, archived)
+
+Archived 2026-11-14 as `openspec/changes/archive/2026-11-14-add-desktop-reach`;
+the baseline is
+[`openspec/specs/desktop-reach/spec.md`](../openspec/specs/desktop-reach/spec.md).
+The change is app-only; [packaging](packaging.md), [accessibility](accessibility.md)
+and [mobile](mobile.md) hold the guide and the assessments.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| macOS has an application bundle | the Darwin `postInstall`; `packaging/macos/Info.plist`; the `macos-bundle` check | the `macos-bundle` flake check, which fails when the executable is renamed; the Darwin derivation evaluates; `ui/reach` case `the-macos-bundle-runs-the-installed-binary`. Not built or run on a Mac | passed on Linux |
+| The interface zooms | `design::Zoom`; `change_zoom`; the window-size subscription and startup read; shortcuts and palette commands | `keyboard_shortcuts_cover_tabs_notes_commit_and_cancel`; `ui/reach` case `zoom-steps-within-the-window`; Xvfb zoom to 150% and the refusal beyond | passed |
+| Text is readable | the light palette; `badge_colors`; `check_palette` | `ui/visual` case `theme-tokens`; `ui/reach` case `every-text-color-is-readable-in-both-themes`; Xvfb light theme | passed |
+
 ## Structured views (`add-structured-views`, archived)
 
 Archived 2026-11-14 as
@@ -923,13 +951,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-four changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-six changes are archived.
 
 ## Open items and limits
 
-All thirty-three product capabilities in
+All thirty-five product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-four changes are implemented and
+have a registered required suite set. All forty-six changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -951,6 +979,8 @@ Open rows in this file, with the reason each is not a pass:
 | folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
 | note-navigation | navigation limits | a note's links to itself keep the old name after its rename; `xref:` macros and Markdown path links are not rewritten; embeds are Markdown-only, one level deep and show committed text; tabs, history and collapsed folders are not kept across restarts; the folder view and tag list read at most the listed notes |
 | notes-first-surface | inbox scope | notes created or edited through the agent API are not activity, since documents carry no actor in the memory view; the inbox shows the newest 200 proposals and 50 events; it follows the window's revision checks rather than a push |
+| vault-sync | sync slice | memory records, history, drafts and attached images stay per device; copies are recognised by the Syncthing, Dropbox and Nextcloud name forms only; the first 20 copies are compared, none over 512 KiB; settling replaces whole text |
+| desktop-reach | platform and assistive scope | the macOS bundle is not built, run, signed or notarized here; no screen reader support in the pinned toolkit; buttons are not keyboard-focusable; the zoom is not remembered; no phone build |
 | structured-views | view and graph scope | front matter is `name: value` lines, not YAML; views live in Markdown notes; cards move by buttons, not by dragging; a view shows 500 rows and a note runs 8 views; the graph shows 400 notes, its layout costs time quadratic in them, and its pan and zoom are not kept |
 | markdown-notes | Markdown subset | setext headings, reference links, HTML blocks, footnotes and lazy quote continuation are read as text; front matter is `key: value` lines, not YAML; a Markdown image's pinned target is not an include dependency |
 | note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |

@@ -39,6 +39,60 @@ pub enum Role {
     Danger,
 }
 
+/// Interface zoom levels in percent, smallest first.
+pub const ZOOM_PERCENTS: [u16; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+
+/// The position of 100% in [`ZOOM_PERCENTS`].
+const ZOOM_DEFAULT: usize = 2;
+
+/// One interface zoom level: every size in the window scales by it, and the
+/// layout responds to the smaller logical width a larger zoom leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Zoom(usize);
+
+impl Default for Zoom {
+    fn default() -> Zoom {
+        Zoom::unscaled()
+    }
+}
+
+impl Zoom {
+    /// 100%: the interface at its designed size.
+    pub fn unscaled() -> Zoom {
+        Zoom(ZOOM_DEFAULT)
+    }
+
+    /// The level in percent.
+    pub fn percent(self) -> u16 {
+        ZOOM_PERCENTS.get(self.0).copied().unwrap_or(100)
+    }
+
+    /// The scale factor the window applies.
+    pub fn factor(self) -> f32 {
+        f32::from(self.percent()) / 100.0
+    }
+
+    /// The next larger level, or this one at the largest.
+    pub fn larger(self) -> Zoom {
+        Zoom(
+            self.0
+                .saturating_add(1)
+                .min(ZOOM_PERCENTS.len().saturating_sub(1)),
+        )
+    }
+
+    /// The next smaller level, or this one at the smallest.
+    pub fn smaller(self) -> Zoom {
+        Zoom(self.0.saturating_sub(1))
+    }
+
+    /// Whether a window `width` by `height` logical pixels at 100% still
+    /// holds the narrowest supported layout at this level.
+    pub fn fits(self, width: f32, height: f32) -> bool {
+        width / self.factor() >= MIN_WINDOW_WIDTH && height / self.factor() >= MIN_WINDOW_HEIGHT
+    }
+}
+
 /// The application theme mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -66,14 +120,16 @@ fn dark_palette() -> iced::theme::Palette {
     }
 }
 
+/// The light palette. Its role colors are deep enough to read as text at
+/// 4.5:1 on every surface and badge fill (see [`token_self_check`]).
 fn light_palette() -> iced::theme::Palette {
     iced::theme::Palette {
         background: color(0xF6, 0xF7, 0xF9),
         text: color(0x1B, 0x1D, 0x22),
-        primary: color(0x3B, 0x6F, 0xF6),
-        success: color(0x2E, 0x9E, 0x6B),
-        warning: color(0xB7, 0x79, 0x1F),
-        danger: color(0xD1, 0x43, 0x43),
+        primary: color(0x2D, 0x55, 0xBD),
+        success: color(0x20, 0x6F, 0x4B),
+        warning: color(0x86, 0x58, 0x17),
+        danger: color(0xAD, 0x38, 0x38),
     }
 }
 
@@ -477,10 +533,10 @@ pub fn selectable(
     }
 }
 
-/// A small status pill.
-pub fn badge_style(theme: &iced::Theme, role: Role) -> iced::widget::container::Style {
+/// A badge role's text color and fill.
+fn badge_colors(theme: &iced::Theme, role: Role) -> (iced::Color, iced::Color) {
     let palette = theme.palette();
-    let (base, background) = match role {
+    match role {
         Role::Neutral => (muted(theme), raised(theme)),
         Role::Accent => (palette.primary, accent_soft(theme)),
         Role::Success => (
@@ -495,7 +551,13 @@ pub fn badge_style(theme: &iced::Theme, role: Role) -> iced::widget::container::
             palette.danger,
             mix(palette.danger, palette.background, 0.86),
         ),
-    };
+    }
+}
+
+/// A small status pill.
+pub fn badge_style(theme: &iced::Theme, role: Role) -> iced::widget::container::Style {
+    let palette = theme.palette();
+    let (base, background) = badge_colors(theme, role);
     iced::widget::container::Style {
         background: Some(background.into()),
         text_color: Some(base),
@@ -662,6 +724,29 @@ fn check_palette(mode: ThemeMode, label: &str) -> Result<(), String> {
             if color.relative_contrast(background) < 4.5 {
                 return Err(format!(
                     "{label}: {tier} text contrast is below 4.5 on the {name}"
+                ));
+            }
+        }
+    }
+    // Role colors label badges, links, errors and compared lines, so each
+    // reaches 4.5:1 on every surface and on its own badge fill.
+    for role in [
+        Role::Neutral,
+        Role::Accent,
+        Role::Success,
+        Role::Warning,
+        Role::Danger,
+    ] {
+        let (color, badge) = badge_colors(&theme, role);
+        for (name, background) in [
+            ("canvas", palette.background),
+            ("card", surface(&theme)),
+            ("raised", raised(&theme)),
+            ("badge", badge),
+        ] {
+            if color.relative_contrast(background) < 4.5 {
+                return Err(format!(
+                    "{label}: {role:?} text contrast is below 4.5 on the {name}"
                 ));
             }
         }

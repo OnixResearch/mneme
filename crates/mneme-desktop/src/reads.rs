@@ -688,6 +688,7 @@ fn install_notes(state: &mut State, outcome: Result<mneme_notes::vault::NoteInde
             state.notes_total = listing.total;
             state.notes_truncated = listing.truncated;
             state.notes_message.clear();
+            state.unmerged = index.unmerged().into_iter().cloned().collect();
             state.index = Some(std::sync::Arc::new(index));
             state.navigation.listing_generation =
                 state.navigation.listing_generation.wrapping_add(1);

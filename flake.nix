@@ -184,6 +184,15 @@
               StartupWMClass=mneme
               EOF
               desktop-file-validate $out/share/applications/mneme.desktop
+            ''
+            + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+              # The application bundle Finder, Launchpad and the Dock start.
+              # Its executable is the package's own binary, as nixpkgs links
+              # other bundled applications.
+              contents=$out/Applications/Mneme.app/Contents
+              mkdir -p $contents/MacOS
+              ln -s $out/bin/mneme-desktop $contents/MacOS/mneme-desktop
+              cp ${./packaging/macos/Info.plist} $contents/Info.plist
             '';
             meta = {
               description = "Local knowledge workspace and durable external agent memory";
@@ -335,6 +344,30 @@
             grep -q "mneme-desktop" version.txt
             touch "$out"
           '';
+          # The macOS bundle's property list is well formed and names the
+          # binary the package installs; on macOS the built bundle runs it.
+          macos-bundle =
+            pkgs.runCommand "mneme-macos-bundle-check" { nativeBuildInputs = [ pkgs.libxml2 ]; }
+              (
+                ''
+                  plist=${./packaging/macos/Info.plist}
+                  xmllint --noout "$plist"
+                  value() {
+                    xmllint --xpath "string(//dict/key[.='$1']/following-sibling::*[1])" "$plist"
+                  }
+                  test "$(value CFBundleExecutable)" = mneme-desktop
+                  test "$(value CFBundlePackageType)" = APPL
+                  test "$(value CFBundleIdentifier)" = org.onixresearch.mneme
+                ''
+                + pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+                  bundle=${self.packages.${system}.default}/Applications/Mneme.app/Contents
+                  test -x "$bundle/MacOS/$(value CFBundleExecutable)"
+                  "$bundle/MacOS/mneme-desktop" --version | grep -q mneme-desktop
+                ''
+                + ''
+                  touch "$out"
+                ''
+              );
           # The installed CLI reasons with the packaged engine when the caller sets
           # nothing, and an explicitly empty engine variable still disables it.
           cli-reasoning = pkgs.runCommand "mneme-cli-reasoning-check" { nativeBuildInputs = [ pkgs.jq ]; } ''

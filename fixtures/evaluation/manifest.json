@@ -117,6 +117,18 @@
       "description": "Structured views: note properties read and written, table and board views, a card moved by its property, refused view definitions, the link graph and view fences."
     },
     {
+      "id": "ui-sync",
+      "suite": "ui/sync",
+      "path": "ui/sync.json",
+      "description": "A folder shared by a file-sync tool: copies recognised by name, reported with their differences, settled three ways, unsaved changes protected, unfinished merges listed, the workspace ignored."
+    },
+    {
+      "id": "ui-reach",
+      "suite": "ui/reach",
+      "path": "ui/reach.json",
+      "description": "Desktop reach: zoom levels within the window, readable contrast for every text color, and the macOS bundle's link to the installed binary."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct File {
+pub(super) struct File {
     path: String,
     source: String,
 }
@@ -80,7 +80,7 @@ pub fn vaults(
 }
 
 /// A temporary folder holding `files`, opened as a vault.
-fn opened(
+pub(super) fn opened(
     files: &[File],
 ) -> Result<
     (
@@ -99,7 +99,7 @@ fn opened(
 }
 
 /// Write each file under `root`, creating its directories.
-fn write_files(root: &std::path::Path, files: &[File]) -> Result<(), String> {
+pub(super) fn write_files(root: &std::path::Path, files: &[File]) -> Result<(), String> {
     for file in files {
         let path = root.join(&file.path);
         if let Some(parent) = path.parent() {
@@ -111,7 +111,7 @@ fn write_files(root: &std::path::Path, files: &[File]) -> Result<(), String> {
 }
 
 /// One sync from `scan`, failing on any refused file.
-fn synced(
+pub(super) fn synced(
     vault: &mneme_desktop::notes::Vault,
     scan: &mneme_desktop::notes::folder::Scan,
 ) -> Result<mneme_desktop::notes::folder::Report, String> {

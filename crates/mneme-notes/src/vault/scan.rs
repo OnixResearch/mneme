@@ -5,8 +5,9 @@
 //! [`plan`] compares it with one index: a note file at no committed note's
 //! path is new, a file whose bytes differ from its note's committed source has
 //! changed, and a committed note whose file is gone is missing. A missing note
-//! stays committed; removing a note is a separate, explicit act. Nothing here
-//! reads a file.
+//! stays committed; removing a note is a separate, explicit act. A new file
+//! named as a file-sync tool names the copy it keeps beside a note it could not
+//! merge is a conflict, not a note. Nothing here reads a file.
 
 /// Note files one folder scan reports at most.
 pub const SCAN_FILE_LIMIT: usize = 100_000;
@@ -41,6 +42,9 @@ pub struct Plan {
     /// Notes whose committed source could not be read, so a file at their path
     /// is not compared and not imported.
     pub unreadable: Vec<Located>,
+    /// Copies a file-sync tool left beside a note in the folder or committed:
+    /// not imported.
+    pub conflicts: Vec<super::sync::Conflict>,
 }
 
 impl Plan {
@@ -111,10 +115,19 @@ pub fn plan(found: &[Found], index: &super::NoteIndex) -> Result<Plan, Refusal> 
         changed: Vec::with_capacity(files.len()),
         missing: Vec::with_capacity(committed.len()),
         unreadable: Vec::new(),
+        conflicts: Vec::new(),
     };
     for (path, digest) in &files {
         let Some(entry) = committed.get(path) else {
-            plan.added.push((*path).to_owned());
+            match super::sync::copy_of(path).filter(|original| {
+                files.contains_key(original.as_str()) || committed.contains_key(original.as_str())
+            }) {
+                Some(original) => plan.conflicts.push(super::sync::Conflict {
+                    copy: (*path).to_owned(),
+                    original,
+                }),
+                None => plan.added.push((*path).to_owned()),
+            }
             continue;
         };
         let located = Located {
@@ -190,13 +203,28 @@ mod tests {
             found("edited.md", "# New\n"),
             found("locked.md", "# Back\n"),
             found("fresh/new.md", "# New note\n"),
+            found("same.sync-conflict-20260501-101010-ABCDEFG.md", "# Other\n"),
+            found("lone (conflicted copy 2026-05-01).md", "# Lone\n"),
         ];
         let plan = plan(&scan, &index).expect("plan");
         let located = |byte: u8, path: &str| Located {
             document: crate::vault::tests::id(byte),
             path: path.to_owned(),
         };
-        assert_eq!(plan.added, vec!["fresh/new.md".to_owned()]);
+        assert_eq!(
+            plan.added,
+            vec![
+                "fresh/new.md".to_owned(),
+                "lone (conflicted copy 2026-05-01).md".to_owned()
+            ]
+        );
+        assert_eq!(
+            plan.conflicts,
+            vec![crate::vault::sync::Conflict {
+                copy: "same.sync-conflict-20260501-101010-ABCDEFG.md".to_owned(),
+                original: "same.md".to_owned(),
+            }]
+        );
         assert_eq!(plan.changed, vec![located(2, "edited.md")]);
         assert_eq!(plan.missing, vec![located(3, "gone.md")]);
         assert_eq!(plan.unreadable, vec![located(4, "locked.md")]);

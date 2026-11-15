@@ -5,9 +5,24 @@
 //! its digest without being read again, so a periodic walk of an unchanged
 //! folder reads only directory entries. Hidden directories and files, the
 //! workspace's own `.mneme` among them, are never walked.
+//!
+//! A copy a file-sync tool left beside a note is not imported: a sync reports
+//! it with how it differs from the note, and [`super::Vault::settle_conflict`]
+//! keeps one version or both.
 
 /// Directories one walk enters at most.
 const DIRECTORY_LIMIT: usize = 100_000;
+
+/// Conflicts one sync compares with their note at most; later ones are listed
+/// with the reason they were not compared.
+const CONFLICT_COMPARE_LIMIT: usize = 20;
+
+/// Names a kept copy tries before the rename is refused.
+const KEPT_NAME_ATTEMPTS: u32 = 100;
+
+/// The ignore files [`super::Vault::ignore_workspace`] writes: git's and
+/// Syncthing's.
+const IGNORE_FILES: [&str; 2] = [".gitignore", ".stignore"];
 
 /// The note files one walk found, kept so the next walk reads only the files
 /// whose size or modification time changed.
@@ -85,6 +100,29 @@ pub struct Report {
     pub missing: Vec<String>,
     /// Files that could not be imported, with the reason.
     pub failed: Vec<(String, String)>,
+    /// Copies a file-sync tool left beside notes, in path order: not imported.
+    pub conflicts: Vec<Conflicted>,
+}
+
+/// A copy a file-sync tool left beside a note, and how it differs from the
+/// note's committed source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflicted {
+    pub conflict: mneme_notes::vault::sync::Conflict,
+    /// The note's committed lines against the copy's, or why they were not
+    /// compared.
+    pub comparison: Result<Vec<mneme_notes::vault::sync::Line>, String>,
+}
+
+/// What to keep of a note and the copy a file-sync tool left beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// Keep the note as it is and delete the copy.
+    KeepCurrent,
+    /// Replace the note's text with the copy's, then delete the copy.
+    UseOther,
+    /// Keep the copy as a note of its own, renamed so the next sync imports it.
+    KeepBoth,
 }
 
 impl Report {
@@ -192,6 +230,158 @@ fn scanned_file(
         modified,
         digest: mneme_core::ContentDigest::of_source_bytes(&bytes),
     })
+}
+
+/// Compare each conflict's copy with its note's committed source in `index`.
+pub(crate) fn compared(
+    root: &std::path::Path,
+    index: &mneme_notes::vault::NoteIndex,
+    conflicts: Vec<mneme_notes::vault::sync::Conflict>,
+) -> Vec<Conflicted> {
+    conflicts
+        .into_iter()
+        .enumerate()
+        .map(|(position, conflict)| {
+            let comparison = if position < CONFLICT_COMPARE_LIMIT {
+                comparison(root, index, &conflict)
+            } else {
+                Err(format!(
+                    "only the first {CONFLICT_COMPARE_LIMIT} conflicts are compared"
+                ))
+            };
+            Conflicted {
+                conflict,
+                comparison,
+            }
+        })
+        .collect()
+}
+
+/// How one copy differs from its note's committed source.
+fn comparison(
+    root: &std::path::Path,
+    index: &mneme_notes::vault::NoteIndex,
+    conflict: &mneme_notes::vault::sync::Conflict,
+) -> Result<Vec<mneme_notes::vault::sync::Line>, String> {
+    let note = index
+        .at_path(&conflict.original)
+        .ok_or_else(|| format!("{} is not a committed note yet", conflict.original))?;
+    let current = index
+        .source(note.document)
+        .ok_or_else(|| format!("{} could not be read", conflict.original))?;
+    let other = copy_text(root, &conflict.copy).map_err(|error| error.to_string())?;
+    Ok(mneme_notes::vault::sync::compare(current, &other))
+}
+
+/// The text of a copy: UTF-8 within the index's source bound.
+fn copy_text(root: &std::path::Path, copy: &str) -> Result<String, crate::model::UiError> {
+    let bytes = mneme_store::payload::read_working_file(root, copy)?
+        .ok_or_else(|| crate::model::UiError::State(format!("{copy} is gone")))?;
+    if bytes.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
+        return Err(crate::model::UiError::State(format!(
+            "{copy} is larger than {} KiB",
+            mneme_notes::vault::INDEX_SOURCE_LIMIT / 1024
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| crate::model::UiError::State(format!("{copy} is not UTF-8 text")))
+}
+
+fn io_error(error: &std::io::Error) -> crate::model::UiError {
+    crate::model::UiError::Io(error.to_string())
+}
+
+impl super::Vault {
+    /// Settle one conflict a folder sync reported and say what was done. The
+    /// copy must still be named as a copy of the note, and a note with unsaved
+    /// changes is not replaced.
+    pub fn settle_conflict(
+        &self,
+        conflict: &mneme_notes::vault::sync::Conflict,
+        resolution: Resolution,
+    ) -> Result<String, crate::model::UiError> {
+        if mneme_notes::vault::sync::copy_of(&conflict.copy).as_deref()
+            != Some(conflict.original.as_str())
+        {
+            return Err(crate::model::UiError::State(format!(
+                "{} is not a copy of {}",
+                conflict.copy, conflict.original
+            )));
+        }
+        let working = mneme_store::payload::working_directory(&self.root)?;
+        let copy = working.join(mneme_store::payload::validate_relative_path(
+            &conflict.copy,
+        )?);
+        match resolution {
+            Resolution::KeepCurrent => {
+                std::fs::remove_file(&copy).map_err(|error| io_error(&error))?;
+                Ok(format!(
+                    "kept {}; the other version was deleted",
+                    conflict.original
+                ))
+            }
+            Resolution::UseOther => {
+                let text = copy_text(&self.root, &conflict.copy)?;
+                let index = self.index()?;
+                let note = index.at_path(&conflict.original).ok_or_else(|| {
+                    crate::model::UiError::State(format!(
+                        "{} is not a committed note yet",
+                        conflict.original
+                    ))
+                })?;
+                let mut controller = self.open_note(note.document)?;
+                if controller.state().draft.is_some() {
+                    return Err(crate::model::UiError::State(format!(
+                        "\"{}\" has unsaved changes; save or discard them first",
+                        controller.state().title
+                    )));
+                }
+                controller.set_draft(text)?;
+                controller.save_draft()?;
+                std::fs::remove_file(&copy).map_err(|error| io_error(&error))?;
+                Ok(format!("{} now holds the other version", conflict.original))
+            }
+            Resolution::KeepBoth => {
+                let kept = (1..=KEPT_NAME_ATTEMPTS)
+                    .map(|attempt| mneme_notes::vault::sync::kept_name(&conflict.original, attempt))
+                    .find(|name| !working.join(name).exists())
+                    .ok_or_else(|| {
+                        crate::model::UiError::State(format!(
+                            "no free name is left beside {}",
+                            conflict.original
+                        ))
+                    })?;
+                let target = working.join(mneme_store::payload::validate_relative_path(&kept)?);
+                std::fs::rename(&copy, target).map_err(|error| io_error(&error))?;
+                Ok(format!("kept both: the other version is now {kept}"))
+            }
+        }
+    }
+
+    /// Add the workspace directory to the folder's `.gitignore` and
+    /// `.stignore`, so git and Syncthing leave each device's workspace alone.
+    /// Returns the files that changed; other lines are kept.
+    pub fn ignore_workspace(&self) -> Result<Vec<String>, crate::model::UiError> {
+        let folder = self.folder().ok_or_else(|| {
+            crate::model::UiError::State(
+                "this vault does not keep its notes in a folder".to_owned(),
+            )
+        })?;
+        let mut written = Vec::with_capacity(IGNORE_FILES.len());
+        for name in IGNORE_FILES {
+            let path = folder.join(name);
+            let existing = match std::fs::read_to_string(&path) {
+                Ok(text) => Some(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(io_error(&error)),
+            };
+            if let Some(text) = mneme_notes::vault::sync::ignored(existing.as_deref()) {
+                std::fs::write(&path, text).map_err(|error| io_error(&error))?;
+                written.push(name.to_owned());
+            }
+        }
+        Ok(written)
+    }
 }
 
 #[cfg(test)]

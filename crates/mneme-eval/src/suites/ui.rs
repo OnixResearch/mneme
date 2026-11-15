@@ -1919,7 +1919,7 @@ pub(super) fn load_and_run(
     fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,
-    runner: fn(&crate::cases::Case) -> Result<(), String>,
+    runner: impl Fn(&crate::cases::Case) -> Result<(), String>,
 ) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
     let mut outcomes = Vec::new();
     for fixture in fixtures {

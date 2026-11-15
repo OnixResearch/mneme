@@ -1,0 +1,174 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/sync",
+  "cases": [
+    {
+      "id": "copies-are-recognised-by-name",
+      "expect": "copies-are-recognised-by-name",
+      "value": {
+        "copies": [
+          [
+            "garden/Beds.sync-conflict-20260501-101010-ABCDEFG.md",
+            "garden/Beds.md"
+          ],
+          [
+            "Beds (Ann's conflicted copy 2026-05-01).md",
+            "Beds.md"
+          ],
+          [
+            "Beds (conflicted copy 2026-05-01 101010).adoc",
+            "Beds.adoc"
+          ]
+        ],
+        "notes": [
+          "Beds.md",
+          "Beds (draft).md",
+          "Beds.sync-conflict-2026-101010-A.md",
+          ".sync-conflict-20260501-101010-ABCDEFG.md"
+        ]
+      }
+    },
+    {
+      "id": "a-sync-reports-copies-instead-of-importing-them",
+      "expect": "a-sync-reports-copies-instead-of-importing-them",
+      "value": {
+        "files": [
+          {
+            "path": "Beds.md",
+            "source": "# Beds\n\nPeas.\nKale.\n"
+          },
+          {
+            "path": "Beds.sync-conflict-20260501-101010-ABCDEFG.md",
+            "source": "# Beds\n\nBeans.\nKale.\nMulch.\n"
+          },
+          {
+            "path": "garden/Paths.md",
+            "source": "# Paths\n"
+          },
+          {
+            "path": "garden/Paths (Ann's conflicted copy 2026-05-01).md",
+            "source": "# Paths\n\nGravel.\n"
+          },
+          {
+            "path": "Lone (conflicted copy 2026-05-01 101010).md",
+            "source": "# Lone\n"
+          }
+        ],
+        "added": 3,
+        "conflicts": [
+          [
+            "Beds.sync-conflict-20260501-101010-ABCDEFG.md",
+            "Beds.md"
+          ],
+          [
+            "garden/Paths (Ann's conflicted copy 2026-05-01).md",
+            "garden/Paths.md"
+          ]
+        ],
+        "changed": [
+          "-Peas.",
+          "+Beans.",
+          "+Mulch."
+        ]
+      }
+    },
+    {
+      "id": "a-conflict-is-settled-three-ways",
+      "expect": "a-conflict-is-settled-three-ways",
+      "value": {
+        "files": [
+          {
+            "path": "A.md",
+            "source": "# A\n\nMine.\n"
+          },
+          {
+            "path": "A.sync-conflict-20260501-101010-ABCDEFG.md",
+            "source": "# A\n\nTheirs.\n"
+          },
+          {
+            "path": "B.md",
+            "source": "# B\n\nMine.\n"
+          },
+          {
+            "path": "B (conflicted copy 2026-05-01 101010).md",
+            "source": "# B\n\nTheirs.\n"
+          },
+          {
+            "path": "C.md",
+            "source": "# C\n\nMine.\n"
+          },
+          {
+            "path": "C (Ann's conflicted copy 2026-05-01).md",
+            "source": "# C\n\nTheirs.\n"
+          }
+        ],
+        "replaced": [
+          "A.md",
+          "# A\n\nTheirs.\n"
+        ],
+        "kept": [
+          "B.md",
+          "# B\n\nMine.\n"
+        ],
+        "renamed": "C (other version).md"
+      }
+    },
+    {
+      "id": "unsaved-changes-and-other-files-are-not-settled",
+      "expect": "unsaved-changes-and-other-files-are-not-settled",
+      "value": {
+        "files": [
+          {
+            "path": "Beds.md",
+            "source": "# Beds\n\nPeas.\n"
+          },
+          {
+            "path": "Beds.sync-conflict-20260501-101010-ABCDEFG.md",
+            "source": "# Beds\n\nBeans.\n"
+          }
+        ],
+        "copy": "Beds.sync-conflict-20260501-101010-ABCDEFG.md",
+        "draft": "# Beds\n\nPeas, unsaved.\n"
+      }
+    },
+    {
+      "id": "unfinished-merges-are-listed",
+      "expect": "unfinished-merges-are-listed",
+      "value": {
+        "files": [
+          {
+            "path": "Plan.md",
+            "source": "# Plan\n\n<<<<<<< HEAD\nMarch.\n=======\nApril.\n>>>>>>> laptop\n"
+          },
+          {
+            "path": "Git notes.md",
+            "source": "# Git notes\n\n```\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> x\n```\n"
+          },
+          {
+            "path": "Heading.md",
+            "source": "Heading\n=======\n\nText.\n"
+          }
+        ],
+        "unmerged": [
+          "Plan.md"
+        ]
+      }
+    },
+    {
+      "id": "the-workspace-is-kept-out-of-git-and-syncthing",
+      "expect": "the-workspace-is-kept-out-of-git-and-syncthing",
+      "value": {
+        "files": [
+          {
+            "path": "Beds.md",
+            "source": "# Beds\n"
+          }
+        ],
+        "existing": "*.tmp",
+        "gitignore": "*.tmp\n/.mneme\n",
+        "stignore": "/.mneme\n"
+      }
+    }
+  ]
+}

@@ -1257,6 +1257,27 @@ fn keyboard_shortcuts_cover_tabs_notes_commit_and_cancel() {
         )),
         Some(Message::Escape)
     ));
+    for (character, modifiers, change) in [
+        ("=", iced::keyboard::Modifiers::CTRL, ZoomChange::In),
+        (
+            "+",
+            iced::keyboard::Modifiers::CTRL | iced::keyboard::Modifiers::SHIFT,
+            ZoomChange::In,
+        ),
+        ("-", iced::keyboard::Modifiers::CTRL, ZoomChange::Out),
+        ("0", iced::keyboard::Modifiers::CTRL, ZoomChange::Reset),
+    ] {
+        assert!(
+            matches!(
+                shortcut_for(&key_event(
+                    iced::keyboard::Key::Character(character.into()),
+                    modifiers
+                )),
+                Some(Message::Zoom(found)) if found == change
+            ),
+            "Ctrl+{character}"
+        );
+    }
 }
 
 #[test]
@@ -4274,5 +4295,75 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
             mneme_notes::editing::highlight::Category::Emphasis,
             mneme_notes::editing::highlight::Category::Strong
         ]
+    );
+}
+
+#[test]
+fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
+    let temp = tempfile::tempdir().expect("temp");
+    let folder = temp.path();
+    let copy = "Beds.sync-conflict-20260501-101010-ABCDEFG.md";
+    std::fs::write(folder.join("Beds.md"), "# Beds\n\nPeas.\n").expect("beds");
+    std::fs::write(folder.join(copy), "# Beds\n\nBeans.\n").expect("copy");
+    std::fs::write(
+        folder.join("Plan.md"),
+        "# Plan\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n",
+    )
+    .expect("plan");
+    let mut state = State::new(Config {
+        workspace: folder.to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: None,
+        is_folder: true,
+    });
+    let copies: Vec<&str> = state
+        .conflicts
+        .iter()
+        .map(|item| item.conflict.copy.as_str())
+        .collect();
+    assert_eq!(copies, vec![copy]);
+    let unmerged: Vec<&str> = state
+        .unmerged
+        .iter()
+        .map(|note| note.title.as_str())
+        .collect();
+    assert_eq!(unmerged, vec!["Plan"]);
+
+    let syncing = |state: &mut State, action: navigation::Syncing| {
+        let _ = update(state, Message::Syncing(action));
+    };
+    syncing(&mut state, navigation::Syncing::Compare(copy.to_owned()));
+    assert_eq!(state.compared_copy.as_deref(), Some(copy));
+    syncing(
+        &mut state,
+        navigation::Syncing::Settle(
+            copy.to_owned(),
+            mneme_desktop::notes::folder::Resolution::UseOther,
+        ),
+    );
+    assert_eq!(state.message, "Beds.md now holds the other version");
+    assert!(state.conflicts.is_empty());
+    assert_eq!(state.compared_copy, None);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Beds.md")).expect("beds"),
+        "# Beds\n\nBeans.\n"
+    );
+    assert!(!folder.join(copy).exists());
+    syncing(
+        &mut state,
+        navigation::Syncing::Settle(
+            copy.to_owned(),
+            mneme_desktop::notes::folder::Resolution::KeepCurrent,
+        ),
+    );
+    assert_eq!(
+        state.message,
+        format!("{copy} is no longer in conflict"),
+        "a settled copy cannot be settled twice"
+    );
+    syncing(&mut state, navigation::Syncing::IgnoreWorkspace);
+    assert_eq!(
+        state.message,
+        "the workspace is now ignored in .gitignore and .stignore"
     );
 }

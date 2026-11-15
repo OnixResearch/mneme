@@ -1,0 +1,56 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/reach",
+  "cases": [
+    {
+      "id": "zoom-steps-within-the-window",
+      "expect": "zoom-steps-within-the-window",
+      "value": {
+        "larger": [
+          100,
+          110,
+          125,
+          150,
+          175,
+          200,
+          200
+        ],
+        "smallest": 80,
+        "windows": [
+          [
+            1360,
+            860,
+            150
+          ],
+          [
+            2560,
+            1440,
+            200
+          ],
+          [
+            700,
+            600,
+            100
+          ]
+        ]
+      }
+    },
+    {
+      "id": "every-text-color-is-readable-in-both-themes",
+      "expect": "every-text-color-is-readable-in-both-themes",
+      "value": {
+        "minimum": 4.5
+      }
+    },
+    {
+      "id": "the-macos-bundle-runs-the-installed-binary",
+      "expect": "the-macos-bundle-runs-the-installed-binary",
+      "value": {
+        "plist": "../../packaging/macos/Info.plist",
+        "manifest": "../../crates/mneme-desktop/Cargo.toml",
+        "identifier": "org.onixresearch.mneme"
+      }
+    }
+  ]
+}
