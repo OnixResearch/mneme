@@ -3073,6 +3073,59 @@ Next slice: navigation and link maintenance — quick switcher, command palette,
 back and forward history, tabs, folder tree, tags, outline, rename that
 rewrites inbound links, embeds, heading links and delete through forget.
 
+## Note navigation: 2026-11-14
+
+Archived `add-note-navigation` (capability `note-navigation`).
+
+Engine (`OnixResearch/mneme-core` `12386de34ea01b950569384aa358c5bb43f87e62`,
+pushed): `Documents::move_with_updates` commits a move and checked source
+updates of other documents in one revision; an update whose document changed
+since it was read refuses the whole move, and updating the moved document is
+refused. Engine gates: 701 tests and the full-catalog ratchet at 1,502
+identities with 0 new and 0 stale.
+
+App core: `linking::rewrite::retarget` (keeps `#heading` and `|alias`, skips
+code), `linking::tags`, `editing::outline`, `listing::ranking`,
+`listing::history::{Trail, Tabs}` and `listing::tree::rows`; the index records
+each note's tags and serves committed sources. Desktop: renames, archives and
+restores rewrite inbound wiki links in the move's revision and report how many
+notes were relinked; `Vault::delete_note` forgets a note's source; a
+navigation module holds the quick switcher (Ctrl+O), the command palette
+(Ctrl+K, Ctrl+Shift+P), back and forward (Ctrl+Alt+Left/Right), up to eight
+tabs (Ctrl+W), the List/Folders sidebar with collapsible folders, tag chips,
+the Outline tab and the delete confirmation; Markdown `[[Note#Heading]]`
+links open at the heading and `![[Note]]`/`![[Note#Heading]]` lines embed a
+note or section through `preview::transclusion`. The header shows four
+shortcuts and the palette lists them all; the revision label moved to the
+note's footer so the tabs share the path's row.
+
+Under Xvfb with a release build on a four-note folder vault: the switcher
+opened "Garden plan" from "gard"; its preview embedded the Peas section of
+"Seed list"; three tabs showed and Ctrl+Alt+Left went back; the "beans" link
+opened "Seed list" and the Outline tab moved the caret to "## Peas"; the
+folder view grouped `journal/` and `reference/`; the `#garden` chip listed
+two notes; the palette ran "Show list" after an arrow selection; renaming
+"Seed list" to "Seeds" rewrote `[[Seeds#Beans|beans]]`, `![[Seeds#Peas]]`
+and `[[Seeds]]` in the two other files and reported "links updated in 2
+notes"; deleting "Frost dates" removed its file and list row and left its link
+unresolved. The smoke run found that a deletion's list reload was cancelled by
+the next note's load under background dispatch; the reload now starts after
+the load, with a regression test that fails on the old order.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T00-47-10-556Z-10a2b6cb/` passed all ten
+gates and recorded `complete` at `2026-11-15T01:10:18.760Z`, bound to source
+fingerprint
+`392220601364f9affcd534a59194172163e0d8f80ce3bc955bcaa670ac461ef2`: 424 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 278 cases passed (the new `ui/navigation` suite has eight),
+the Nix package, and the application flake checks including both Octet
+profiles; the full-catalog baseline holds 1,959 identities with 0 new and 0
+stale. Only x86_64-linux was checked.
+
+Next slice: a notes-first surface — plain-language note chrome with engine
+details on demand, a proposals inbox and agent activity.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
