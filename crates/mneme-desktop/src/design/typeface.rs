@@ -1,4 +1,4 @@
-//! Font faces the views may request.
+//! Embedded font support used by Mneme shell views.
 //!
 //! The text renderer shapes plain Latin text with exactly one face. It draws
 //! nothing when that face lacks the glyphs, and it stops the process when no

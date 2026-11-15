@@ -12,6 +12,7 @@ pub mod bookmarks;
 pub mod branching;
 pub mod canvas;
 pub mod clip;
+pub mod companion;
 pub mod consolidation;
 pub mod continuation;
 pub mod daily;
@@ -131,6 +132,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/editor", editor::essentials),
     ("ui/bookmarks", bookmarks::run),
     ("ui/canvas", canvas::run),
+    ("ui/companion", companion::run),
     ("ui/markdown", markdown::notes),
     ("ui/mentions", mentions::run),
     ("ui/folder-vault", folders::vaults),

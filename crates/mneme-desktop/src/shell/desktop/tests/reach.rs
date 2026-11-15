@@ -181,7 +181,7 @@ fn graph_filters_groups_and_depth_apply_and_are_kept_per_vault() {
 const PAPER_THEME: &str = r##"{"format": "mneme.theme", "name": "Paper", "dark": {"background": "#101820", "text": "#f2efe6", "primary": "#8ab4f8", "success": "#81c995", "warning": "#fdd663", "danger": "#f28b82"}}"##;
 
 #[test]
-fn a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused() {
+fn a_theme_file_restyles_the_window_is_kept_per_vault_and_a_broken_one_is_refused() {
     let (temp, _) = demo_state();
     let settings = tempfile::tempdir().expect("settings");
     let themes = settings.path().join("themes");
@@ -193,7 +193,7 @@ fn a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused
     )
     .expect("theme");
     let mut state = state_with_settings(temp.path(), settings.path());
-    let plain = shell_digest(&state).expect("render");
+    let plain = window_digest(&state).expect("render");
     navigate(&mut state, navigation::Action::OpenPalette);
     assert_eq!(
         state.themes_found,
@@ -207,7 +207,7 @@ fn a_theme_file_restyles_the_shell_is_kept_per_vault_and_a_broken_one_is_refused
         iced::Color::from_rgb8(0x10, 0x18, 0x20)
     );
     assert_ne!(
-        shell_digest(&state).expect("render"),
+        window_digest(&state).expect("render"),
         plain,
         "the shell is restyled"
     );

@@ -3,12 +3,14 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 #![allow(unknown_lints)]
 
+extern crate self as mneme_desktop;
+
 pub mod design;
 pub mod keys;
 pub mod model;
 pub mod notes;
 pub mod preview;
-pub mod typeface;
+pub mod shell;
 
 /// The application identity: the window's Wayland application id and X11
 /// class, and the basename of the installed `mneme.desktop` entry.

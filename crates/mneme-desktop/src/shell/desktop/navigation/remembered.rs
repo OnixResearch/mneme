@@ -5,7 +5,7 @@ use super::*;
 
 /// Apply the zoom, theme and sidebar the window settings remember; a damaged
 /// settings file leaves the defaults and is reported once the vault opens.
-pub(crate) fn recall_window(state: &mut State, directory: &std::path::Path) {
+pub(in crate::shell::desktop) fn recall_window(state: &mut State, directory: &std::path::Path) {
     match mneme_desktop::notes::prefs::Store::window(directory) {
         Ok(store) => {
             if let Some(remembered) = store.section::<Remembered>(WINDOW_SECTION) {
@@ -45,7 +45,10 @@ pub(crate) fn recall_window(state: &mut State, directory: &std::path::Path) {
 }
 
 /// Load the opt-in worker profile without making a missing file an error.
-pub(crate) fn load_assistant_settings(state: &mut State, directory: Option<&std::path::Path>) {
+pub(in crate::shell::desktop) fn load_assistant_settings(
+    state: &mut State,
+    directory: Option<&std::path::Path>,
+) {
     match mneme_desktop::notes::workers::assistant::Settings::load(directory) {
         Ok(settings) => state.assistant_settings = settings,
         Err(error) => state.assistant_config_problem = Some(error),
@@ -54,7 +57,7 @@ pub(crate) fn load_assistant_settings(state: &mut State, directory: Option<&std:
 
 /// Write the zoom, theme and sidebar to the window settings, when there are
 /// any; a failed write is reported and the window keeps working.
-pub(crate) fn remember_window(state: &mut State) {
+pub(in crate::shell::desktop) fn remember_window(state: &mut State) {
     let remembered = Remembered {
         zoom_percent: state.zoom.percent(),
         is_dark: state.dark,
@@ -84,7 +87,7 @@ pub(crate) fn remember_window(state: &mut State) {
 
 /// The window's theme: the vault's theme file's palette for the mode, or
 /// Mneme's own.
-pub(crate) fn window_theme(state: &State) -> iced::Theme {
+pub(in crate::shell::desktop) fn window_theme(state: &State) -> iced::Theme {
     let mode = if state.dark {
         mneme_desktop::design::ThemeMode::Dark
     } else {
@@ -98,7 +101,7 @@ pub(crate) fn window_theme(state: &State) -> iced::Theme {
 
 /// List the theme files in the configuration directory's `themes` folder,
 /// by name, for the palette.
-pub(crate) fn scan_themes(state: &mut State) {
+pub(in crate::shell::desktop) fn scan_themes(state: &mut State) {
     let found = state
         .settings_dir
         .as_ref()
@@ -124,7 +127,7 @@ pub(crate) fn scan_themes(state: &mut State) {
 }
 
 /// Read and check the theme file `name` from the configuration directory.
-pub(crate) fn load_theme(
+pub(in crate::shell::desktop) fn load_theme(
     state: &State,
     name: &str,
 ) -> Result<mneme_desktop::design::Palettes, String> {
@@ -145,7 +148,10 @@ pub(crate) fn load_theme(
 /// Use the theme file `name`, or Mneme's own theme, for this vault, and keep
 /// the choice in the vault's settings. A refused file leaves the theme as it
 /// was.
-pub(crate) fn use_theme(state: &mut State, name: Option<String>) -> iced::Task<Message> {
+pub(in crate::shell::desktop) fn use_theme(
+    state: &mut State,
+    name: Option<String>,
+) -> iced::Task<Message> {
     let chosen = match name {
         Some(name) => match load_theme(state, &name) {
             Ok(palettes) => {
@@ -173,7 +179,7 @@ pub(crate) fn use_theme(state: &mut State, name: Option<String>) -> iced::Task<M
 }
 
 /// Use the theme file the vault's settings name, or return why it was not.
-pub(crate) fn recall_theme(state: &mut State) -> Option<String> {
+pub(in crate::shell::desktop) fn recall_theme(state: &mut State) -> Option<String> {
     let chosen = state
         .prefs
         .as_ref()
@@ -190,7 +196,7 @@ pub(crate) fn recall_theme(state: &mut State) -> Option<String> {
 
 /// Keep the vault's settings store, and return why it, one of its sections
 /// or the window's settings could not be read.
-pub(crate) fn adopt_prefs(
+pub(in crate::shell::desktop) fn adopt_prefs(
     state: &mut State,
     prefs: Option<Result<mneme_desktop::notes::prefs::Store, String>>,
 ) -> Option<String> {
@@ -229,7 +235,7 @@ pub(crate) fn adopt_prefs(
 }
 
 /// Use the daily-note settings `store` keeps, or say why they are not used.
-pub(crate) fn recall_daily(
+pub(in crate::shell::desktop) fn recall_daily(
     state: &mut State,
     store: &mneme_desktop::notes::prefs::Store,
 ) -> Option<String> {
@@ -242,7 +248,7 @@ pub(crate) fn recall_daily(
 }
 
 /// Load the vault's spell setting and keep its user list bounded.
-pub(crate) fn recall_spelling(state: &mut State) -> Option<String> {
+pub(in crate::shell::desktop) fn recall_spelling(state: &mut State) -> Option<String> {
     state.spelling = state
         .prefs
         .as_ref()

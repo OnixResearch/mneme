@@ -2456,7 +2456,7 @@ pub(super) fn outline_section(state: &State) -> iced::Element<'_, Message> {
     let mut outline = iced::widget::column![
         iced::widget::text("Outline")
             .size(mneme_desktop::design::TEXT_MD)
-            .font(mneme_desktop::typeface::support().bold()),
+            .font(mneme_desktop::design::typeface::support().bold()),
     ]
     .spacing(2);
     if state.headings.is_empty() {

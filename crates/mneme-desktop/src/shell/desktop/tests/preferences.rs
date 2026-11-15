@@ -2,8 +2,8 @@
 
 use super::*;
 
-const AFF: &str = include_str!("../../../mneme-notes/tests/fixtures/synthetic.aff");
-const DIC: &str = include_str!("../../../mneme-notes/tests/fixtures/synthetic.dic");
+const AFF: &str = include_str!("../../../../../mneme-notes/tests/fixtures/synthetic.aff");
+const DIC: &str = include_str!("../../../../../mneme-notes/tests/fixtures/synthetic.dic");
 
 fn synthetic() -> mneme_notes::editing::Dictionary {
     mneme_notes::editing::Dictionary::parse_hunspell(AFF, DIC).expect("synthetic dictionary")

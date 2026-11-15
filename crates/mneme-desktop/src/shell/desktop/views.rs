@@ -82,7 +82,7 @@ pub(super) fn header_bar(
 }
 
 fn bold_font() -> iced::Font {
-    mneme_desktop::typeface::support().bold()
+    mneme_desktop::design::typeface::support().bold()
 }
 
 /// Identify the revision and erasure generation a panel was built from.
@@ -109,11 +109,11 @@ fn metadata_label(metadata: &mneme_desktop::model::ViewMetadata, state: &State) 
 }
 
 fn italic_font() -> iced::Font {
-    mneme_desktop::typeface::support().italic()
+    mneme_desktop::design::typeface::support().italic()
 }
 
 fn monospace_font() -> iced::Font {
-    mneme_desktop::typeface::support().monospace()
+    mneme_desktop::design::typeface::support().monospace()
 }
 
 pub(super) fn sidebar(
@@ -348,7 +348,7 @@ pub(super) fn bookmarks_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![
         iced::widget::text("Bookmarks")
             .size(mneme_desktop::design::TEXT_MD)
-            .font(mneme_desktop::typeface::support().bold()),
+            .font(mneme_desktop::design::typeface::support().bold()),
         content,
     ]
     .spacing(mneme_desktop::design::SPACE_XS);
@@ -2154,7 +2154,7 @@ fn is_title_part(state: &State, index: usize, part: &mneme_desktop::preview::Par
 /// Every part of the open note in source order: rendered and clickable, the
 /// open part as its source editor. Parts touch, so a click between two parts
 /// opens one of them.
-pub(crate) fn rendered_parts(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn rendered_parts(state: &State) -> iced::Element<'_, Message> {
     let open = state.editing.active_part.as_ref();
     let mut column = iced::widget::column![];
     let mut is_open_shown = false;

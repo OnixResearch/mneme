@@ -553,6 +553,12 @@
       "suite": "ui/rich",
       "path": "ui/rich.json",
       "description": "Bounded Markdown and AsciiDoc code, math, footnotes, diagrams, fallbacks and formula cost."
+    },
+    {
+      "id": "ui-companion",
+      "suite": "ui/companion",
+      "path": "ui/companion.json",
+      "description": "The Android companion's phone routes, capture into a synced folder, a workspace kept outside it, search and Inbox."
     }
   ]
 }

@@ -69,4 +69,5 @@ export const expectedCapabilities = {
   'add-export-publish': 'export-publish',
   'add-version-history': 'version-history',
   'add-rich-rendering': 'rich-rendering',
+  'add-android-companion': 'android-companion',
 };

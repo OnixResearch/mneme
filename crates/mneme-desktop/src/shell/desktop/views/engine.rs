@@ -3,7 +3,7 @@
 
 use super::*;
 
-pub(crate) fn table_section(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn table_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![table_controls(state)].spacing(6);
     let Some(page) = state.table.as_ref() else {
         section = section.push(iced::widget::text(if state.table_message.is_empty() {
@@ -157,7 +157,7 @@ fn table_selection<'a>(
     }
 }
 
-pub(crate) fn graph_section(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn graph_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![graph_intro()].spacing(6);
     let Some(graph) = state.graph.as_ref() else {
         section = section.push(iced::widget::text(if state.graph_message.is_empty() {
@@ -428,7 +428,7 @@ fn graph_edge_detail(
     )
 }
 
-pub(crate) fn inspector_section(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn inspector_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![inspector_heading()].spacing(6);
     let Some(inspector) = state.claim_inspector.as_ref() else {
         if !state.claim_message.is_empty() {
@@ -766,7 +766,7 @@ fn valid_time_label(valid: &mneme_core::ValidTime) -> String {
     }
 }
 
-pub(crate) fn checkpoint_section(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn checkpoint_section(state: &State) -> iced::Element<'_, Message> {
     let mut section =
         iced::widget::column![checkpoint_heading(), checkpoint_list(state)].spacing(6);
     if let Some(detail) = checkpoint_detail(state) {
@@ -946,7 +946,7 @@ fn checkpoint_outcomes(
     .into()
 }
 
-pub(crate) fn recall_section(state: &State) -> iced::Element<'_, Message> {
+pub(in crate::shell::desktop) fn recall_section(state: &State) -> iced::Element<'_, Message> {
     let mut section = iced::widget::column![recall_controls(state)].spacing(6);
     if let Some(active) = recall_active_execution(state) {
         section = section.push(active);
@@ -1053,7 +1053,7 @@ fn recall_response(response: &mneme_recall::Response) -> iced::Element<'_, Messa
 }
 
 /// State the used and allowed amount of every limit the response reports.
-pub(crate) fn recall_budget_label(budget: &mneme_recall::BudgetUse) -> String {
+pub(in crate::shell::desktop) fn recall_budget_label(budget: &mneme_recall::BudgetUse) -> String {
     format!(
         "Budget: items {}/{} · text bytes {}/{} · excerpt bytes {}/{} · time {}ms/{}ms · work {}/{}",
         budget.items_used,
@@ -1070,7 +1070,9 @@ pub(crate) fn recall_budget_label(budget: &mneme_recall::BudgetUse) -> String {
 }
 
 /// State how many candidates the panel renders and what the response reported.
-pub(crate) fn recall_candidates_label(response: &mneme_recall::Response) -> String {
+pub(in crate::shell::desktop) fn recall_candidates_label(
+    response: &mneme_recall::Response,
+) -> String {
     format!(
         "Showing {} of {} candidates the response returned · response truncated {} · omissions {}",
         response.candidates.len(),
@@ -1081,7 +1083,9 @@ pub(crate) fn recall_candidates_label(response: &mneme_recall::Response) -> Stri
 }
 
 /// One candidate line, marking text the panel itself cut.
-pub(crate) fn recall_candidate_line(candidate: &mneme_recall::Candidate) -> String {
+pub(in crate::shell::desktop) fn recall_candidate_line(
+    candidate: &mneme_recall::Candidate,
+) -> String {
     let text_value = candidate
         .text
         .chars()

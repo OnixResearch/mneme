@@ -101,7 +101,7 @@ Iced embeds one regular Fira Sans face. Its text renderer shapes plain Latin
 text with a single face and no fallback. Observed on a host without system
 fonts: bold and monospaced text is not drawn, and italic text stops the
 process in the shaper (`no default font found`), because no registered face
-has the requested slant. `mneme_desktop::typeface` therefore reads the
+has the requested slant. `mneme_desktop::design::typeface` therefore reads the
 registered faces once and requests a bold, italic or monospaced face only when
 one exists; otherwise the text is drawn with the body face, which is the
 embedded face when the generic sans-serif family resolves to nothing. Text
@@ -141,3 +141,88 @@ upstream semantic test establishes OS accessibility support.
 - [Iced widget library](https://github.com/brittonr/rats/blob/6be26efd727611b10232fb6657653ea2b15ff651/iced/crates/iced-widgets/src/lib.rs)
 - [Native renderer evidence and limits](https://github.com/brittonr/rats/blob/6be26efd727611b10232fb6657653ea2b15ff651/docs/iced-native-renderer.md)
 - [Root license](https://github.com/brittonr/rats/blob/6be26efd727611b10232fb6657653ea2b15ff651/LICENSE)
+
+## Android Phase A
+
+`crates/mneme-android` is an isolated Cargo workspace and a Gradle-free ARM64
+NativeActivity. It uses the same pinned Iced fork as the desktop shell, winit's
+Android NativeActivity event loop, Iced's tiny-skia renderer and a wgpu surface
+blit. `tools/build-mneme-android.sh` packages the `.so` with `aapt2`, `jar`,
+`zipalign` and `apksigner`; it does not use Gradle, Java UI code, or `dx`.
+
+The checked host toolchain is Rust 1.99.1, NDK 29.0.14206865 (API 24 linker),
+Android SDK platform/build-tools 35, and JDK 21. The Nix-pinned Rust compiler
+does not include Android `rust-std`; install the matching target component for
+the exact pinned release before building:
+
+```sh
+env -u NIX_CONFIG nix shell \
+  github:NixOS/nixpkgs/ac588ef1c914865dad517b337ea0eb9694a4021c#rustup \
+  -c rustup target add --toolchain 1.99.1 aarch64-linux-android
+```
+
+Then, from the repository root, the full build/install/focus check is:
+
+```sh
+export ANDROID_HOME="$HOME/.cache/rats-android-sdk"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+export JAVA_HOME=/nix/store/v6wbpgyray6ysrs5d554wjzxgg6pamns-openjdk-21.0.12.1+1
+NIX_CONFIG=$'min-free = 0\nmax-free = 0\nauto-optimise-store = false' \
+  nix develop --no-write-lock-file -c bash -c '
+    export CARGO_TARGET_DIR=$HOME/.cache/mneme-wt-android-target CARGO_INCREMENTAL=0
+    export PATH=$HOME/.rustup/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin:$PATH
+    export ANDROID_HOME=$HOME/.cache/rats-android-sdk
+    export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865
+    export JAVA_HOME=/nix/store/v6wbpgyray6ysrs5d554wjzxgg6pamns-openjdk-21.0.12.1+1
+    bash tools/build-mneme-android.sh --verify --device 53011FDKD000TX
+  '
+```
+
+The demo opens `AndroidApp::internal_data_path()/vault` in app-private storage, creates one
+synthetic `Welcome to Mneme.md` only if it is absent, imports it through
+`mneme-desktop::notes::Vault::ensure_folder`/`sync_folder`, and renders the note
+list with `mneme-desktop::design` tokens. This proves local folder-vault read
+and rendering only; it is not yet the Syncthing path, nor does it implement
+search, capture or Inbox review.
+
+`arboard` is the desktop-only dependency that cannot compile for Android: its
+Android target has no clipboard backend. It is now a non-Android target
+dependency; the Android `read_clipboard` implementation returns `None`; the
+shell's Iced window clipboard is the separate route for text paste. Iced/winit,
+Rats widgets, `mneme-notes`, Mneme's pinned engine
+crates, bundled SQLite, `tempfile`/`rustix`, fontdb/cosmic-text and tiny-skia
+compile in the Android application graph when winit's `android-native-activity`
+and `android-activity`'s `native-activity` features are enabled by the Android
+app. Mneme has no separate `rfd`/native file-dialog dependency. The desktop
+shell's font adapter uses Iced's embedded Fira Sans face and tolerates missing
+styled system faces.
+
+For a Syncthing folder, the planned permission boundary is Android's Storage
+Access Framework: the user selects an existing synced folder through
+`ACTION_OPEN_DOCUMENT_TREE`, and Mneme retains only the persistable URI grant.
+No broad storage permission (`MANAGE_EXTERNAL_STORAGE`) is planned. The current
+folder-vault API takes a filesystem `Path`, not a document URI, so the Android
+shell still needs an SAF document-tree adapter (or a bounded private staging
+and publish adapter) before it can read and write that synced folder. Do not
+reconfigure Syncthing or grant the app storage access without the phone owner’s
+approval.
+
+### Phase B shell extraction plan
+
+The current `mneme-desktop/src/lib.rs` already has six root children:
+`design`, `keys`, `model`, `notes`, `preview` and `typeface`. To add a public
+`shell` without exceeding the crate-root fan-out limit, move the physical
+`keys.rs` and `model.rs` modules under a new `application` parent and preserve
+their existing public paths with `pub use application::{keys, model};`. The
+root then has six children: `application`, `design`, `notes`, `preview`,
+`shell` and `typeface`.
+
+Move the body of `src/main.rs` to `src/shell/mod.rs`, along with its existing
+`commands`, `editing`, `navigation`, `reads`, `views` and `tests` children
+(including the nested test fixtures). The `shell` directory will contain its
+root plus six children, within the same limit. Turn the desktop `src/main.rs`
+into a thin call to the library's desktop runner; expose a narrow
+state/message/update/view API from `mneme_desktop::shell` for the Android
+NativeActivity to drive. Keep command, rendering and test implementation
+details private. The Android event loop stays in `mneme-android`, but both
+frontends consume the same application state, update function and view.
