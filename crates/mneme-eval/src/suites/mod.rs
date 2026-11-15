@@ -3,6 +3,7 @@
 // intentional suite module layout
 
 pub mod api;
+pub mod assistant;
 pub mod attaching;
 pub mod authimport;
 pub mod auxiliary;
@@ -124,6 +125,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
     ("ui/attach", attaching::files),
+    ("ui/assist", assistant::run),
     ("ui/glance", glancing::cards),
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),

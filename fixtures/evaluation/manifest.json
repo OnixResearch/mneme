@@ -147,6 +147,12 @@
       "description": "Pasting and dropping: files sorted by kind, clipboard images encoded within the bound, images placed after the caret's part, and a note file from elsewhere imported as a note."
     },
     {
+      "id": "ui-assist",
+      "suite": "ui/assist",
+      "path": "ui/assist.json",
+      "description": "Opt-in bounded note assistance: source citations, no-source and no-citation disclosures, unconfigured and worker failures, and unsaved write proposals."
+    },
+    {
       "id": "ui-glance",
       "suite": "ui/glance",
       "path": "ui/glance.json",

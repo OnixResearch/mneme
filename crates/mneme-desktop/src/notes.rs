@@ -12,6 +12,7 @@
 //! imports the files other editors added or changed (see [`folder`]).
 #![forbid(unsafe_code)]
 
+pub mod assistant;
 pub mod folder;
 pub mod graph;
 pub mod pins;

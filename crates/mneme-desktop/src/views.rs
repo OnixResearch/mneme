@@ -2098,6 +2098,7 @@ pub(super) fn context_pane(
         ContextTab::Outline => navigation::outline_section(state),
         ContextTab::Properties => properties_section(state),
         ContextTab::Engine => memory_hint(state),
+        ContextTab::Assistant => assistant_section(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -2106,6 +2107,7 @@ pub(super) fn context_pane(
                 tab_button("Outline", ContextTab::Outline, state.context_tab),
                 tab_button("Properties", ContextTab::Properties, state.context_tab),
                 tab_button("Memory", ContextTab::Engine, state.context_tab),
+                tab_button("Assistant", ContextTab::Assistant, state.context_tab),
             ]
             .spacing(4),
             iced::widget::scrollable(content)
@@ -2119,6 +2121,158 @@ pub(super) fn context_pane(
     .height(iced::Length::Fill)
     .style(mneme_desktop::design::card)
     .into()
+}
+
+fn assistant_section(state: &State) -> iced::Element<'_, Message> {
+    let mut section = iced::widget::column![
+        iced::widget::text("Note assistant")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text(
+            "Questions use bounded note search. Summaries and drafts stay proposals until you insert them; inserted text is still an unsaved editor draft."
+        )
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::muted_text),
+        iced::widget::text_input("Ask a question about this vault", &state.assistant.query)
+            .id(FOCUS_ASSISTANT_QUERY)
+            .on_input(Message::AssistantQuery)
+            .on_submit(Message::AssistantAsk)
+            .style(mneme_desktop::design::text_input_style),
+        iced::widget::row![
+            iced::widget::button("Ask")
+                .style(mneme_desktop::design::primary_button)
+                .on_press(Message::AssistantAsk),
+            iced::widget::button("Summarize note")
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::AssistantSummarize),
+            iced::widget::button("Draft selection")
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::AssistantDraftSelection),
+        ]
+        .spacing(4),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM);
+    if state.assistant.is_running() {
+        section = section.push(
+            iced::widget::button("Cancel")
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::AssistantCancel),
+        );
+    }
+    if let Some(problem) = state.assistant_config_problem.as_ref() {
+        section = section.push(
+            iced::widget::text(format!("Configuration error: {problem}"))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
+    if !state.assistant.message.is_empty() {
+        section = section.push(
+            iced::widget::text(state.assistant.message.clone())
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::muted_text),
+        );
+    }
+    if let Some(output) = state.assistant.output.as_ref() {
+        section = section.push(assistant_output(output));
+    }
+    section.into()
+}
+
+fn assistant_output(
+    output: &mneme_desktop::notes::assistant::Output,
+) -> iced::Element<'_, Message> {
+    let mut content = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    match output {
+        mneme_desktop::notes::assistant::Output::Answer {
+            text,
+            sources,
+            notice,
+            coverage,
+        } => {
+            content = content.push(iced::widget::text("Answer").font(bold_font()));
+            content = content.push(iced::widget::text(text.clone()));
+            content = content.push(
+                iced::widget::text(coverage.clone())
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::muted_text),
+            );
+            if let Some(notice) = notice {
+                content = content.push(
+                    iced::widget::text(notice.clone())
+                        .size(mneme_desktop::design::TEXT_XS)
+                        .style(mneme_desktop::design::danger_text),
+                );
+            }
+            content = content.push(assistant_source_rows(sources));
+        }
+        mneme_desktop::notes::assistant::Output::Proposal {
+            kind,
+            text,
+            sources,
+        } => {
+            let label = match kind {
+                mneme_desktop::notes::assistant::ProposalKind::Summary => "Summary proposal",
+                mneme_desktop::notes::assistant::ProposalKind::Draft => "Draft proposal",
+            };
+            content = content.push(iced::widget::text(label).font(bold_font()));
+            content = content.push(iced::widget::text(text.clone()));
+            content = content.push(assistant_source_rows(sources));
+            content = content.push(
+                iced::widget::row![
+                    iced::widget::button("Insert")
+                        .style(mneme_desktop::design::primary_button)
+                        .on_press(Message::AssistantInsert),
+                    iced::widget::button("Discard")
+                        .style(mneme_desktop::design::secondary_button)
+                        .on_press(Message::AssistantDiscard),
+                ]
+                .spacing(6),
+            );
+        }
+    }
+    iced::widget::container(content)
+        .padding(8)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
+}
+
+fn assistant_source_rows(
+    sources: &[mneme_desktop::notes::assistant::Source],
+) -> iced::Element<'static, Message> {
+    let mut rows = iced::widget::column![
+        iced::widget::text("Sources")
+            .size(mneme_desktop::design::TEXT_SM)
+            .font(bold_font())
+    ]
+    .spacing(3);
+    if sources.is_empty() {
+        rows = rows.push(iced::widget::text("No source notes were retrieved."));
+    }
+    for source in sources {
+        let status = if source.is_cited {
+            "cited"
+        } else {
+            "retrieved, not cited"
+        };
+        let marker = if source.marker.is_empty() {
+            "note".to_owned()
+        } else {
+            source.marker.clone()
+        };
+        rows = rows.push(
+            iced::widget::button(iced::widget::text(format!(
+                "{marker} · {} · {status}",
+                source.title
+            )))
+            .width(iced::Length::Fill)
+            .padding([3, 5])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::AssistantOpenSource(source.document)),
+        );
+    }
+    rows.into()
 }
 
 fn memory_hint(state: &State) -> iced::Element<'_, Message> {

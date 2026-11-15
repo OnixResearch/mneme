@@ -394,6 +394,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             label: "Open graph",
             message: Message::Structured(Structured::OpenGraph),
         },
+        Command {
+            label: "Ask…",
+            message: Message::AssistantOpen,
+        },
     ]);
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
@@ -527,7 +531,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 11] {
+fn note_commands(state: &State) -> [Command; 13] {
     [
         Command {
             label: "Save note",
@@ -586,6 +590,14 @@ fn note_commands(state: &State) -> [Command; 11] {
             message: Message::Structured(Structured::InsertView(
                 mneme_notes::listing::query::Layout::Board,
             )),
+        },
+        Command {
+            label: "Summarize note",
+            message: Message::AssistantSummarize,
+        },
+        Command {
+            label: "Draft from selection",
+            message: Message::AssistantDraftSelection,
         },
     ]
 }
