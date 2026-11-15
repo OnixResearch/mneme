@@ -2281,8 +2281,16 @@ fn search_replace_commits_one_folder_revision(
     let second = vault
         .create_note(&expectation.second_title, mneme_notes::Format::Markdown)
         .map_err(|error| error.to_string())?;
-    save_note(&vault, first, "# First\n\nneedle in first note\n")?;
-    save_note(&vault, second, "# Second\n\nneedle in second note\n")?;
+    save_note(
+        &vault,
+        first,
+        &format!("# {}\n\nneedle in first note\n", expectation.first_title),
+    )?;
+    save_note(
+        &vault,
+        second,
+        &format!("# {}\n\nneedle in second note\n", expectation.second_title),
+    )?;
     let base = open_workspace(vault.root())?
         .current_revision()
         .map_err(|error| error.to_string())?;
@@ -2389,10 +2397,17 @@ fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String>
     let document = vault
         .create_note(&expectation.title, mneme_notes::Format::Markdown)
         .map_err(|error| error.to_string())?;
-    save_note(&vault, document, "# Drafted\n\nneedle in source\n")?;
+    save_note(
+        &vault,
+        document,
+        &format!("# {}\n\nneedle in source\n", expectation.title),
+    )?;
     let mut controller = vault.open_note(document).map_err(|error| error.to_string())?;
     controller
-        .set_draft("# Drafted\n\nneedle in unsaved draft\n")
+        .set_draft(&format!(
+            "# {}\n\nneedle in unsaved draft\n",
+            expectation.title
+        ))
         .map_err(|error| error.to_string())?;
     let error = vault
         .preview_replace(
