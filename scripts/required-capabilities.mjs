@@ -45,6 +45,7 @@ export const expectedCapabilities = {
   'add-note-navigation': 'note-navigation',
   'add-notes-first-surface': 'notes-first-surface',
   'add-structured-views': 'structured-views',
+  'add-vault-tasks': 'vault-tasks',
   'add-vault-sync': 'vault-sync',
   'add-desktop-reach': 'desktop-reach',
   'add-rendered-editing': 'rendered-editing',

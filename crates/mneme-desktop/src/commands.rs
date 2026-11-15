@@ -202,6 +202,11 @@ pub(super) enum NoteInstruction {
         name: String,
         value: String,
     },
+    /// Toggle one unchanged checklist item in another note.
+    ToggleTask {
+        document: mneme_core::RecordId,
+        task: mneme_notes::editing::tasks::Item,
+    },
     /// Bring a note file from outside the vault in as a new note.
     ImportFile(std::path::PathBuf),
     /// Keep one version of a note, or both, after a file-sync conflict.
@@ -223,6 +228,7 @@ impl NoteInstruction {
             NoteInstruction::Restore => "restoring the note",
             NoteInstruction::Delete => "deleting the note",
             NoteInstruction::SetProperty { .. } => "moving the card",
+            NoteInstruction::ToggleTask { .. } => "ticking a task",
             NoteInstruction::ImportFile(_) => "importing the note file",
             NoteInstruction::Settle { .. } => "settling the conflict",
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
@@ -237,6 +243,7 @@ impl NoteInstruction {
             NoteInstruction::Create { .. }
             | NoteInstruction::Delete
             | NoteInstruction::SetProperty { .. }
+            | NoteInstruction::ToggleTask { .. }
             | NoteInstruction::ImportFile(_)
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace => Panel::Header,
@@ -291,6 +298,8 @@ pub(super) enum CommandOutcome {
     Deleted(mneme_core::RecordId),
     /// Another note's property changed; the message says how.
     PropertySet(String),
+    /// A task in another note was toggled and the note list needs a reload.
+    TaskToggled(String),
     /// The folder's files changed: a conflict was settled, when `settled`
     /// names its copy, or ignore files were written.
     FolderChanged {
@@ -733,6 +742,23 @@ fn move_command(
     }
 }
 
+/// Toggle one task through the note-list command path.
+fn toggle_task_command(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    task: mneme_notes::editing::tasks::Item,
+) -> Result<CommandOutcome, CommandFailure> {
+    let action = if task.is_done {
+        "reopened"
+    } else {
+        "completed"
+    };
+    vault
+        .toggle_task(document, &task)
+        .map(|title| CommandOutcome::TaskToggled(format!("{action} a task in \"{title}\"")))
+        .map_err(|error| failure(error.to_string(), false))
+}
+
 /// Run one note-list command through the vault.
 fn run_note_command(
     vault: &mneme_desktop::notes::Vault,
@@ -778,6 +804,9 @@ fn run_note_command(
                 })
             })
             .map_err(|error| failure(error.to_string(), false)),
+        NoteInstruction::ToggleTask { document, task } => {
+            toggle_task_command(vault, document, task)
+        }
         NoteInstruction::ImportFile(path) => import_file_command(vault, &path),
         NoteInstruction::Settle {
             conflict,
@@ -973,6 +1002,21 @@ fn has_moved_note(state: &State, subject: Option<mneme_core::RecordId>) -> bool 
         .controller
         .as_ref()
         .is_some_and(|controller| controller.state().document == subject)
+}
+
+/// Report when a command result belongs to a note the window has left.
+fn should_report_moved_note(
+    state: &mut State,
+    is_moved: bool,
+    label: &str,
+    subject: Option<mneme_core::RecordId>,
+    failure: Option<&str>,
+) -> bool {
+    if !is_moved {
+        return false;
+    }
+    report_other_note(state, label, subject, failure);
+    true
 }
 
 /// Keep text typed while a command ran as a draft over the new revision.
@@ -1305,9 +1349,8 @@ fn apply_folder_change(
     reads::begin_read(state, reads::ReadKind::Notes, None)
 }
 
-/// Report another note's changed property and reload the list, so views
-/// show it.
-fn apply_property_set(state: &mut State, message: String) -> iced::Task<Message> {
+/// Report another note's change and reload the list, so views show it.
+fn apply_other_note_change(state: &mut State, message: String) -> iced::Task<Message> {
     state.message = message;
     reads::begin_read(state, reads::ReadKind::Notes, None)
 }
@@ -1364,6 +1407,33 @@ fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> ice
     }
 }
 
+/// Apply a failed command to the note that still belongs to the window.
+fn apply_command_failure(
+    state: &mut State,
+    mut error: CommandFailure,
+    finished: Option<&CommandInstruction>,
+    label: &str,
+    subject: Option<mneme_core::RecordId>,
+) -> iced::Task<Message> {
+    let has_moved_note = has_moved_note(state, subject);
+    if should_report_moved_note(
+        state,
+        has_moved_note,
+        label,
+        subject,
+        Some(error.message.as_str()),
+    ) {
+        return iced::Task::none();
+    }
+    let is_reload = apply_failure_state(state, &mut error, finished);
+    let panel = finished.map_or(Panel::Header, CommandInstruction::panel);
+    report(state, panel, error.message);
+    if is_reload {
+        return refresh_after_mutation(state);
+    }
+    iced::Task::none()
+}
+
 fn apply_command_result(
     state: &mut State,
     result: CommandResult,
@@ -1377,8 +1447,7 @@ fn apply_command_result(
         .map_or(Panel::Header, CommandInstruction::panel);
     match result.outcome {
         Ok(CommandOutcome::Document(command)) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
+            if should_report_moved_note(state, has_moved_note, label, subject, None) {
                 return iced::Task::none();
             }
             if matches!(
@@ -1397,8 +1466,7 @@ fn apply_command_result(
             document,
             announcement,
         }) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
+            if should_report_moved_note(state, has_moved_note, label, subject, None) {
                 return iced::Task::none();
             }
             clear_created_title(state, finished.as_ref());
@@ -1407,36 +1475,25 @@ fn apply_command_result(
             iced::Task::batch([load, notes])
         }
         Ok(CommandOutcome::ImagesImported { imported, failure }) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
+            if should_report_moved_note(state, has_moved_note, label, subject, None) {
                 return iced::Task::none();
             }
             apply_image_import(state, &imported, failure, finished.as_ref())
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
-        Ok(CommandOutcome::PropertySet(message)) => apply_property_set(state, message),
+        Ok(CommandOutcome::PropertySet(message)) | Ok(CommandOutcome::TaskToggled(message)) => {
+            apply_other_note_change(state, message)
+        }
         Ok(CommandOutcome::FolderChanged { settled, message }) => {
             apply_folder_change(state, settled, message)
         }
         Ok(CommandOutcome::DraftInventory(inventory)) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
+            if should_report_moved_note(state, has_moved_note, label, subject, None) {
                 return iced::Task::none();
             }
             apply_draft_inventory(state, inventory)
         }
-        Err(mut error) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, Some(error.message.as_str()));
-                return iced::Task::none();
-            }
-            let is_reload = apply_failure_state(state, &mut error, finished.as_ref());
-            report(state, panel, error.message);
-            if is_reload {
-                return refresh_after_mutation(state);
-            }
-            iced::Task::none()
-        }
+        Err(error) => apply_command_failure(state, error, finished.as_ref(), label, subject),
     }
 }

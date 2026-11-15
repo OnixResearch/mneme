@@ -1,6 +1,5 @@
-//! Table and board views over the vault: which notes a view shows, what it
-//! filters on, which properties are its columns, how it sorts and, on a board,
-//! which property sorts the notes into lanes.
+//! Table, board and task views over the vault: which notes a view shows, what
+//! it filters on, which properties are its columns, and how it sorts or groups.
 //!
 //! A view is written in a note as a fenced `mneme-view` block of `name: value`
 //! lines, so it is versioned, linked and synced like any other note:
@@ -25,6 +24,7 @@ const VIEW_LINE_LIMIT: usize = 64;
 pub enum Layout {
     Table,
     Board,
+    Tasks,
 }
 
 /// Which notes a view starts from.
@@ -85,6 +85,41 @@ pub struct Row {
     pub cells: Vec<String>,
 }
 
+/// One task row tied to the note and source line it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRow {
+    pub note: crate::vault::NoteSummary,
+    pub item: crate::editing::tasks::Item,
+}
+
+/// The four date groups in an agenda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgendaKind {
+    Overdue,
+    Today,
+    Upcoming,
+    Undated,
+}
+
+impl AgendaKind {
+    /// The visible heading for this group.
+    pub fn label(self) -> &'static str {
+        match self {
+            AgendaKind::Overdue => "Overdue",
+            AgendaKind::Today => "Today",
+            AgendaKind::Upcoming => "Upcoming",
+            AgendaKind::Undated => "Undated",
+        }
+    }
+}
+
+/// Open tasks placed in one agenda group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgendaGroup {
+    pub kind: AgendaKind,
+    pub items: Vec<TaskRow>,
+}
+
 /// One lane of a board: the group value and its notes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lane {
@@ -101,7 +136,9 @@ pub struct Shown {
     pub rows: Vec<Row>,
     /// The lanes of a board, in order. Empty for a table.
     pub lanes: Vec<Lane>,
-    /// Notes that matched before the row limit.
+    /// Checklist items for a task view, in source order. Empty otherwise.
+    pub tasks: Vec<TaskRow>,
+    /// Notes that matched before the row limit, or task rows before their limit.
     pub total: usize,
 }
 
@@ -132,6 +169,14 @@ pub fn parse(text: &str) -> Result<View, String> {
     if view.layout == Layout::Board && view.group.is_none() {
         return Err("a board needs `group:`".to_owned());
     }
+    if view.layout == Layout::Tasks
+        && view
+            .group
+            .as_deref()
+            .is_some_and(|group| !group.eq_ignore_ascii_case("agenda"))
+    {
+        return Err("a task view only supports `group: agenda`".to_owned());
+    }
     Ok(view)
 }
 
@@ -153,6 +198,10 @@ fn apply_line(view: View, name: &str, value: &str) -> Result<View, String> {
             }),
             "board" => Ok(View {
                 layout: Layout::Board,
+                ..view
+            }),
+            "tasks" => Ok(View {
+                layout: Layout::Tasks,
                 ..view
             }),
             other => Err(format!("unknown layout `{other}`")),
@@ -318,7 +367,6 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
                 .all(|filter| passes(index, note, filter))
         })
         .collect();
-    let total = matched.len();
     if let Some(sort) = &view.sort {
         matched.sort_by(|left, right| {
             compare(
@@ -328,6 +376,10 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
             )
         });
     }
+    if view.layout == Layout::Tasks {
+        return task_rows(index, &matched, view);
+    }
+    let total = matched.len();
     matched.truncate(view.limit);
     let rows: Vec<Row> = matched
         .into_iter()
@@ -342,11 +394,12 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
         .collect();
     let lanes = match (view.layout, view.group.as_deref()) {
         (Layout::Board, Some(group)) => lanes(index, rows, group, &view.lanes),
-        (Layout::Board, None) | (Layout::Table, _) => {
+        (Layout::Board, None) | (Layout::Table, _) | (Layout::Tasks, _) => {
             return Shown {
                 columns: view.columns.clone(),
                 rows,
                 lanes: Vec::new(),
+                tasks: Vec::new(),
                 total,
             };
         }
@@ -355,8 +408,88 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
         columns: view.columns.clone(),
         rows: Vec::new(),
         lanes,
+        tasks: Vec::new(),
         total,
     }
+}
+
+fn task_rows(
+    index: &crate::vault::NoteIndex,
+    notes: &[&crate::vault::NoteSummary],
+    view: &View,
+) -> Shown {
+    let mut tasks = Vec::with_capacity(view.limit);
+    let mut total = 0usize;
+    for note in notes {
+        let Some(source) = index.source(note.document) else {
+            continue;
+        };
+        let format = crate::Format::of_path(&note.path);
+        for item in crate::editing::tasks::items(source, format) {
+            total = total.saturating_add(1);
+            if tasks.len() < view.limit {
+                tasks.push(TaskRow {
+                    note: (*note).clone(),
+                    item,
+                });
+            }
+        }
+    }
+    Shown {
+        columns: view.columns.clone(),
+        rows: Vec::new(),
+        lanes: Vec::new(),
+        tasks,
+        total,
+    }
+}
+
+/// Group open task rows by their first due, scheduled or start date.
+pub fn agenda(tasks: &[TaskRow], today: &str) -> Result<Vec<AgendaGroup>, String> {
+    let today = crate::editing::tasks::parse_date(today)
+        .ok_or_else(|| "the agenda needs today's date as YYYY-MM-DD".to_owned())?;
+    let mut groups = vec![
+        AgendaGroup {
+            kind: AgendaKind::Overdue,
+            items: Vec::new(),
+        },
+        AgendaGroup {
+            kind: AgendaKind::Today,
+            items: Vec::new(),
+        },
+        AgendaGroup {
+            kind: AgendaKind::Upcoming,
+            items: Vec::new(),
+        },
+        AgendaGroup {
+            kind: AgendaKind::Undated,
+            items: Vec::new(),
+        },
+    ];
+    for task in tasks.iter().filter(|task| !task.item.is_done) {
+        let position = match agenda_date(&task.item) {
+            Some(date) if date < today.as_str() => 0,
+            Some(date) if date == today.as_str() => 1,
+            Some(_) => 2,
+            None => 3,
+        };
+        if let Some(group) = groups.get_mut(position) {
+            group.items.push(task.clone());
+        }
+    }
+    for group in &mut groups {
+        group
+            .items
+            .sort_by(|left, right| agenda_date(&left.item).cmp(&agenda_date(&right.item)));
+    }
+    Ok(groups)
+}
+
+fn agenda_date(item: &crate::editing::tasks::Item) -> Option<&str> {
+    item.due
+        .as_deref()
+        .or(item.scheduled.as_deref())
+        .or(item.start.as_deref())
 }
 
 /// Sort rows into lanes by `group`: the named lanes first in their order,
@@ -473,6 +606,58 @@ mod tests {
     }
 
     #[test]
+    fn a_task_view_lists_items_and_groups_open_rows_by_date() {
+        let index = crate::vault::tests::index(vec![
+            crate::vault::tests::markdown_note(
+                1,
+                "Alpha",
+                "---\nstatus: active\n---\n#work\n* [ ] late 📅 2026-05-01\n* [ ] planned ⏳ 2026-05-12\n* [ ] today 📅 2026-05-10\n* [ ] undated\n* [x] closed 📅 2026-05-01\n",
+            ),
+            crate::vault::tests::markdown_note(
+                2,
+                "Other",
+                "---\nstatus: paused\n---\n#work\n* [ ] excluded 📅 2026-05-01\n",
+            ),
+        ]);
+        let view = parse("layout: tasks\nfrom: #work\nwhere: status = active\ngroup: agenda\n")
+            .expect("task view");
+        let shown = run(&index, &view);
+        assert_eq!(shown.total, 5);
+        assert_eq!(
+            shown
+                .tasks
+                .iter()
+                .map(|row| row.item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["late", "planned", "today", "undated", "closed"]
+        );
+        let groups = agenda(&shown.tasks, "2026-05-10").expect("agenda");
+        assert_eq!(
+            groups
+                .iter()
+                .map(|group| (
+                    group.kind.label(),
+                    group
+                        .items
+                        .iter()
+                        .map(|row| row.item.text.as_str())
+                        .collect::<Vec<_>>()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Overdue", vec!["late"]),
+                ("Today", vec!["today"]),
+                ("Upcoming", vec!["planned"]),
+                ("Undated", vec!["undated"]),
+            ]
+        );
+        assert_eq!(
+            agenda(&shown.tasks, "2026-02-30").map(|_| ()),
+            Err("the agenda needs today's date as YYYY-MM-DD".to_owned())
+        );
+    }
+
+    #[test]
     fn a_malformed_view_is_refused_with_its_line() {
         assert_eq!(
             parse("layout: board\n").map(|_| ()),
@@ -485,6 +670,10 @@ mod tests {
         assert_eq!(
             parse("where: status\n").map(|_| ()),
             Err("line 1: cannot read the filter `status`".to_owned())
+        );
+        assert_eq!(
+            parse("layout: tasks\ngroup: status\n").map(|_| ()),
+            Err("a task view only supports `group: agenda`".to_owned())
         );
     }
 }

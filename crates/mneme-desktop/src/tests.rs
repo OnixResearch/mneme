@@ -2576,6 +2576,46 @@ fn board_state() -> (
     (temp, state, board, beds)
 }
 
+/// A task view over one note, with a task view inside that same note too.
+fn tasks_state() -> (
+    tempfile::TempDir,
+    State,
+    mneme_core::RecordId,
+    mneme_core::RecordId,
+) {
+    let (temp, _) = demo_state();
+    let vault = mneme_desktop::notes::Vault::open(
+        temp.path(),
+        "ui-test",
+        parse_scope("project:cedar").expect("scope"),
+    );
+    let save = |title: &str, source: &str| {
+        let document = vault
+            .create_note(title, mneme_notes::Format::Markdown)
+            .expect("note");
+        let mut controller = vault.open_note(document).expect("open");
+        controller.set_draft(source).expect("draft");
+        controller.save_draft().expect("save");
+        document
+    };
+    let work = save(
+        "Work",
+        "#work\n* [ ] Review the plan 📅 2026-05-15\n\n```mneme-view\nlayout: tasks\nfrom: #work\n```\n",
+    );
+    let list = save(
+        "Tasks",
+        "# Task list\n\n```mneme-view\nlayout: tasks\nfrom: #work\n```\n",
+    );
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: Some(list),
+        is_folder: false,
+        settings: None,
+    });
+    (temp, state, list, work)
+}
+
 fn lanes_of(state: &State) -> Vec<(String, Vec<String>)> {
     state
         .views
@@ -2618,6 +2658,92 @@ fn a_board_card_moves_another_note_to_the_next_lane() {
         ],
         "the board follows the committed move"
     );
+}
+
+#[test]
+fn a_task_view_ticks_another_note_and_reloads_its_rows() {
+    let (_temp, mut state, _list, work) = tasks_state();
+    let task = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .cloned()
+        .expect("listed task from Work");
+    structured(&mut state, navigation::Structured::ToggleTask(task));
+    let source = state
+        .index
+        .as_deref()
+        .and_then(|index| index.source(work))
+        .expect("refreshed task source");
+    assert!(source.contains("* [x] Review the plan"), "{source}");
+    let is_done = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .is_some_and(|row| row.item.is_done);
+    assert!(is_done, "the note list refresh updates the task view");
+}
+
+#[test]
+fn a_task_view_tick_in_the_open_note_is_one_undo_step() {
+    let (_temp, mut state, _list, work) = tasks_state();
+    let task = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .cloned()
+        .expect("listed task from Work");
+    let _ = update(&mut state, Message::OpenNote(work));
+    let before = state.editor.text();
+    structured(&mut state, navigation::Structured::ToggleTask(task));
+    assert!(state.editor.text().contains("* [x] Review the plan"));
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::Undo));
+    assert_eq!(state.editor.text(), before, "the tick is one undo step");
+}
+
+#[test]
+fn a_task_view_refuses_to_commit_over_another_notes_draft() {
+    let (_temp, mut state, _list, work) = tasks_state();
+    let task = state
+        .views
+        .values()
+        .filter_map(|shown| shown.as_ref().ok())
+        .flat_map(|shown| shown.tasks.iter())
+        .find(|row| row.note.document == work)
+        .cloned()
+        .expect("listed task from Work");
+    let mut controller = state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .open_note(work)
+        .expect("open work");
+    let draft = controller.draft_source().to_owned();
+    controller
+        .set_draft(format!("{draft}\nUnsaved change.\n"))
+        .expect("draft");
+    structured(&mut state, navigation::Structured::ToggleTask(task));
+    assert!(
+        state.message.contains("unsaved changes"),
+        "{}",
+        state.message
+    );
+    let source = state
+        .vault
+        .as_ref()
+        .expect("vault")
+        .open_note(work)
+        .expect("reopen work")
+        .state()
+        .source
+        .clone();
+    assert!(source.contains("* [ ] Review the plan"), "{source}");
 }
 
 #[test]
@@ -2713,6 +2839,18 @@ fn a_view_block_is_inserted_and_the_graph_follows_the_open_note() {
         state.navigation.link_graph.is_none(),
         "Escape leaves the graph"
     );
+}
+
+#[test]
+fn the_palette_inserts_task_and_agenda_views() {
+    let (_temp, mut state, _list, _work) = tasks_state();
+    structured(
+        &mut state,
+        navigation::Structured::InsertView(mneme_notes::listing::query::Layout::Tasks),
+    );
+    assert!(state.editor.text().contains("layout: tasks"));
+    structured(&mut state, navigation::Structured::InsertAgendaView);
+    assert!(state.editor.text().contains("group: agenda"));
 }
 
 /// Add `block` to the rendered view as a part of its own after the note.

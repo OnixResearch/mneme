@@ -628,6 +628,23 @@
       }
     },
     {
+      "capability": "vault-tasks",
+      "change": "add-vault-tasks",
+      "suites": [
+        "ui/tasks"
+      ],
+      "cases": {
+        "ui/tasks": [
+          "date-parsing",
+          "code-blocks-are-ignored",
+          "view-lists-tasks-from-a-real-vault",
+          "ticking-another-note-commits",
+          "a-draft-refuses-a-task-toggle",
+          "agenda-groups-against-a-fixed-today"
+        ]
+      }
+    },
+    {
       "capability": "vault-sync",
       "change": "add-vault-sync",
       "suites": [
