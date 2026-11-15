@@ -22,6 +22,10 @@ pub const NOTE_TITLE_LIMIT: usize = 200;
 
 /// Note files one import commit carries at most.
 const FOLDER_IMPORT_BATCH: usize = 500;
+/// Aggregate source bytes one replace review holds before and after.
+const REPLACEMENT_SOURCE_BYTE_LIMIT: usize = 16 * 1024 * 1024;
+/// Changed source lines one replace review displays at most.
+const REPLACEMENT_LINE_LIMIT: usize = 10_000;
 
 /// The vault inventory of one committed revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +70,10 @@ pub struct NoteSearch {
     pub hits: Vec<mneme_notes::search::Hit>,
     /// In-scope notes examined, whether decided by title, path or source text.
     pub scanned: usize,
+    /// Total notes in the authorized scope, including notes outside the index bound.
+    pub total: usize,
+    /// Whether the note index omitted notes beyond its storage bound.
+    pub index_truncated: bool,
     /// In-scope notes whose source was not searched, with the reason.
     pub skipped: Vec<String>,
     /// Set when hits were cut at the limit or the index was bounded.
@@ -85,11 +93,46 @@ impl NoteSearch {
             query: report.query,
             hits: report.hits,
             scanned: report.scanned,
+            total: index.total(),
+            index_truncated: index.is_truncated(),
             skipped: report.skipped,
             truncated: report.truncated,
             exhaustive: report.exhaustive,
         }
     }
+}
+
+/// One changed line shown before a vault-wide replacement is committed.
+#[allow(unknown_lints, usize_in_public_api)] // source line numbers match search results
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacementChange {
+    pub document: mneme_core::RecordId,
+    pub title: String,
+    pub path: String,
+    pub line: usize,
+    pub before: String,
+    pub after: String,
+}
+
+/// One complete source replacement held by the review until it is committed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacementSource {
+    pub document: mneme_core::RecordId,
+    pub title: String,
+    pub path: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// A revision-bound, reviewed set of literal source replacements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplacementPreview {
+    pub metadata: crate::model::ViewMetadata,
+    pub query: String,
+    pub find: String,
+    pub replacement: String,
+    pub changes: Vec<ReplacementChange>,
+    pub sources: Vec<ReplacementSource>,
 }
 
 /// Derived link state for one note, with the labels of the revision it read.
@@ -952,6 +995,301 @@ impl Vault {
         Ok(NoteSearch::from_report(&index, report))
     }
 
+    /// Preview a literal replacement in every note matched by an exhaustive query.
+    pub fn preview_replace(
+        &self,
+        query: &str,
+        find: &str,
+        replacement: &str,
+    ) -> Result<ReplacementPreview, crate::model::UiError> {
+        if find.is_empty() || find.contains('\n') || find.contains('\r') {
+            return Err(crate::model::UiError::State(
+                "find text must be a nonempty, single-line literal".to_owned(),
+            ));
+        }
+        if replacement.contains('\n') || replacement.contains('\r') {
+            return Err(crate::model::UiError::State(
+                "replacement text must be a single line".to_owned(),
+            ));
+        }
+
+        let index = self.index()?;
+        let report = mneme_notes::search::run(
+            &index,
+            query,
+            mneme_notes::search::SEARCH_RESULT_LIMIT,
+        )
+        .map_err(|refusal| crate::model::UiError::State(refusal.reason()))?;
+        if !report.exhaustive {
+            let reason = if index.is_truncated() {
+                "the vault index reached its note bound"
+            } else if !report.skipped.is_empty() {
+                "one or more note sources could not be searched"
+            } else {
+                "the search result bound was reached"
+            };
+            return Err(crate::model::UiError::State(format!(
+                "replace preview requires exhaustive search; {reason}"
+            )));
+        }
+
+        let drafts = crate::model::DraftStore::new(&self.root);
+        let mut sources = Vec::new();
+        let mut changes = Vec::new();
+        let mut source_bytes = 0_usize;
+        for hit in report.hits {
+            let note = hit.note;
+            let source = index.source(note.document).ok_or_else(|| {
+                crate::model::UiError::State(format!(
+                    "replace preview could not read {}'s committed source",
+                    note.title
+                ))
+            })?;
+            let after = source.replace(find, replacement);
+            if after == source {
+                continue;
+            }
+            let inventory = drafts.discover(note.document);
+            if !inventory.complete {
+                return Err(crate::model::UiError::State(format!(
+                    "replace refused for {}: its draft inventory is incomplete",
+                    note.title
+                )));
+            }
+            if !inventory.candidates.is_empty() || note.pending_draft {
+                return Err(crate::model::UiError::State(format!(
+                    "replace refused for {}: it has unsaved changes (draft)",
+                    note.title
+                )));
+            }
+            if sources.len() >= mneme_doc::MAX_BATCH_DOCUMENTS {
+                return Err(crate::model::UiError::State(format!(
+                    "replace preview exceeds the {}-note batch bound",
+                    mneme_doc::MAX_BATCH_DOCUMENTS
+                )));
+            }
+            source_bytes = source_bytes
+                .saturating_add(source.len())
+                .saturating_add(after.len());
+            if source_bytes > REPLACEMENT_SOURCE_BYTE_LIMIT {
+                return Err(crate::model::UiError::State(format!(
+                    "replace preview exceeds its {} MiB source bound",
+                    REPLACEMENT_SOURCE_BYTE_LIMIT / (1024 * 1024)
+                )));
+            }
+            let source_entry = ReplacementSource {
+                document: note.document,
+                title: note.title.clone(),
+                path: note.path.clone(),
+                before: source.to_owned(),
+                after: after.clone(),
+            };
+            for (line, (before, after)) in source.lines().zip(after.lines()).enumerate() {
+                if before == after {
+                    continue;
+                }
+                if changes.len() >= REPLACEMENT_LINE_LIMIT {
+                    return Err(crate::model::UiError::State(format!(
+                        "replace preview exceeds its {REPLACEMENT_LINE_LIMIT}-line review bound"
+                    )));
+                }
+                changes.push(ReplacementChange {
+                    document: note.document,
+                    title: note.title.clone(),
+                    path: note.path.clone(),
+                    line: line.saturating_add(1),
+                    before: before.to_owned(),
+                    after: after.to_owned(),
+                });
+            }
+            sources.push(source_entry);
+        }
+        if sources.is_empty() {
+            return Err(crate::model::UiError::State(
+                "no matching text was found in the searched notes".to_owned(),
+            ));
+        }
+        Ok(ReplacementPreview {
+            metadata: catalog_metadata(index.key()),
+            query: report.query,
+            find: find.to_owned(),
+            replacement: replacement.to_owned(),
+            changes,
+            sources,
+        })
+    }
+
+    /// Commit a reviewed replacement as one revision, updating the working files too.
+    pub fn commit_replace(
+        &self,
+        preview: &ReplacementPreview,
+    ) -> Result<mneme_core::WorkspaceRevisionId, crate::model::UiError> {
+        if preview.sources.is_empty() || preview.changes.is_empty() {
+            return Err(crate::model::UiError::State(
+                "replace review has no changes".to_owned(),
+            ));
+        }
+        if preview.sources.len() > mneme_doc::MAX_BATCH_DOCUMENTS
+            || preview.changes.len() > REPLACEMENT_LINE_LIMIT
+        {
+            return Err(crate::model::UiError::State(
+                "replace review exceeds its committed bounds".to_owned(),
+            ));
+        }
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        if let Some(failure) = crate::model::opening::recover_workspace(
+            &mut workspace,
+            crate::model::opening::OpenRecovery::Publications,
+        ) {
+            return Err(crate::model::UiError::State(failure));
+        }
+        let index = self.index()?;
+        let metadata = catalog_metadata(index.key());
+        let base_revision = workspace.current_revision()?;
+        if metadata.revision != preview.metadata.revision
+            || metadata.generation != preview.metadata.generation
+            || metadata.scope != self.scope
+            || base_revision != metadata.revision
+        {
+            return Err(crate::model::UiError::Conflict(
+                "the vault changed after the replacement review; preview it again".to_owned(),
+            ));
+        }
+
+        let drafts = crate::model::DraftStore::new(&self.root);
+        let mut documents = Vec::with_capacity(preview.sources.len());
+        let mut originals = Vec::with_capacity(preview.sources.len());
+        for source in &preview.sources {
+            let note = index.note(source.document).ok_or_else(|| {
+                crate::model::UiError::Conflict(format!(
+                    "{} is no longer in the reviewed vault index",
+                    source.title
+                ))
+            })?;
+            if note.path != source.path
+                || note.title != source.title
+                || index.source(source.document) != Some(source.before.as_str())
+            {
+                return Err(crate::model::UiError::Conflict(format!(
+                    "{} changed after the replacement review; preview it again",
+                    source.title
+                )));
+            }
+            let inventory = drafts.discover(source.document);
+            if !inventory.complete {
+                return Err(crate::model::UiError::State(format!(
+                    "replace refused for {}: its draft inventory is incomplete",
+                    source.title
+                )));
+            }
+            if !inventory.candidates.is_empty() || note.pending_draft {
+                return Err(crate::model::UiError::State(format!(
+                    "replace refused for {}: it has unsaved changes (draft)",
+                    source.title
+                )));
+            }
+            let current = mneme_store::payload::read_working_file(&self.root, &source.path)?
+                .ok_or_else(|| {
+                    crate::model::UiError::Conflict(format!(
+                        "{} has no managed working file; sync the folder and preview again",
+                        source.title
+                    ))
+                })?;
+            if current != source.before.as_bytes() {
+                return Err(crate::model::UiError::Conflict(format!(
+                    "{}'s working file differs from its committed source; sync and preview again",
+                    source.title
+                )));
+            }
+            originals.push((source.path.clone(), current));
+            documents.push(mneme_doc::BatchDocument {
+                path: source.path.clone(),
+                title: Some(source.title.clone()),
+                document_id: Some(source.document),
+            });
+        }
+
+        let mut fingerprint = Vec::new();
+        for source in &preview.sources {
+            fingerprint.extend_from_slice(source.document.to_hex().as_bytes());
+            fingerprint.push(0);
+            fingerprint.extend_from_slice(source.path.as_bytes());
+            fingerprint.push(0);
+            fingerprint.extend_from_slice(source.after.as_bytes());
+            fingerprint.push(0);
+        }
+        let digest = mneme_core::ContentDigest::of_source_bytes(&fingerprint);
+        let request = mneme_doc::BatchImportRequest {
+            actor: self.actor.clone(),
+            scope: self.scope.clone(),
+            base_revision,
+            idempotency_key: format!(
+                "ui-search-replace-{}-{}",
+                base_revision.to_hex(),
+                digest.to_hex()
+            ),
+            documents,
+            policy: import_policy(),
+            render_config: import_render_config(),
+        };
+
+        for (index, source) in preview.sources.iter().enumerate() {
+            if let Err(error) = mneme_store::payload::publish_working_file(
+                &self.root,
+                &source.path,
+                source.after.as_bytes(),
+            ) {
+                let rollback =
+                    restore_replacement_files(&self.root, &originals, &preview.sources, index + 1);
+                return Err(crate::model::UiError::State(match rollback {
+                    Some(rollback) => format!(
+                        "could not stage {} for replacement: {error}; rollback also failed: {rollback}",
+                        source.path
+                    ),
+                    None => format!("could not stage {} for replacement: {error}", source.path),
+                }));
+            }
+        }
+
+        let outcome = mneme_doc::Documents::new(&mut workspace)
+            .import_working_files(request.clone());
+        let revisions = match outcome {
+            Ok(revisions) => revisions,
+            Err(error) if crate::model::may_have_committed(&error) => {
+                match mneme_doc::Documents::new(&mut workspace).import_working_files(request) {
+                    Ok(revisions) => revisions,
+                    Err(retry) => {
+                        return Err(crate::model::UiError::State(format!(
+                            "replace commit result is uncertain; staged files were kept for recovery: {retry}"
+                        )));
+                    }
+                }
+            }
+            Err(error) => {
+                let rollback = restore_replacement_files(
+                    &self.root,
+                    &originals,
+                    &preview.sources,
+                    originals.len(),
+                );
+                return Err(crate::model::UiError::State(match rollback {
+                    Some(rollback) => format!(
+                        "replace was not committed: {error}; restoring staged files also failed: {rollback}"
+                    ),
+                    None => format!("replace was not committed: {error}"),
+                }));
+            }
+        };
+        revisions
+            .first()
+            .map(|revision| revision.workspace_revision)
+            .ok_or_else(|| {
+                crate::model::UiError::State(
+                    "replace batch committed without a revision receipt".to_owned(),
+                )
+            })
+    }
+
     /// Derive outgoing links and backlinks for one committed note.
     pub fn links_for(
         &self,
@@ -970,6 +1308,33 @@ impl Vault {
     ) -> Result<mneme_notes::linking::Resolution, crate::model::UiError> {
         Ok(self.index()?.resolve(target))
     }
+}
+
+/// Restore only files that still contain this operation's staged bytes.
+fn restore_replacement_files(
+    root: &std::path::Path,
+    originals: &[(String, Vec<u8>)],
+    sources: &[ReplacementSource],
+    count: usize,
+) -> Option<String> {
+    let mut failures = Vec::new();
+    for position in (0..count.min(originals.len()).min(sources.len())).rev() {
+        let (path, before) = &originals[position];
+        let after = &sources[position].after;
+        match mneme_store::payload::read_working_file(root, path) {
+            Ok(Some(current)) if current == after.as_bytes() => {
+                if let Err(error) = mneme_store::payload::publish_working_file(root, path, before) {
+                    failures.push(format!("{path}: {error}"));
+                }
+            }
+            Ok(Some(current)) if current == *before => {}
+            Ok(_) => failures.push(format!(
+                "{path}: working file changed during rollback and was kept"
+            )),
+            Err(error) => failures.push(format!("{path}: {error}")),
+        }
+    }
+    (!failures.is_empty()).then(|| failures.join("; "))
 }
 
 /// The [`mneme_notes::ports::CatalogSource`] adapter over one vault.

@@ -4,12 +4,18 @@
 //! were cut at the requested limit, a source was skipped, or the index itself
 //! was bounded. A bounded report never claims that a phrase is absent.
 
+mod query;
+mod regex;
+
 /// Longest accepted query, in characters.
 pub const SEARCH_QUERY_LIMIT: usize = 200;
-/// Most hits one report returns.
-pub const SEARCH_RESULT_LIMIT: usize = 20;
-/// Characters of context in one snippet.
-pub const SEARCH_SNIPPET_CHARS: usize = 160;
+/// Most notes one report returns.
+#[allow(unknown_lints, usize_in_public_api)] // bounded by the index note limit
+pub const SEARCH_RESULT_LIMIT: usize = crate::vault::INDEX_NOTE_LIMIT;
+/// Matching source lines returned for one note at a time.
+#[allow(unknown_lints, usize_in_public_api)] // page size for matching source lines
+pub const SEARCH_LINE_PAGE_SIZE: usize = 10;
+const SEARCH_LINE_TEXT_LIMIT: usize = 240;
 
 /// Which field produced a search match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +23,7 @@ pub enum MatchKind {
     Title,
     Path,
     Source,
+    Filter,
 }
 
 impl MatchKind {
@@ -26,6 +33,7 @@ impl MatchKind {
             MatchKind::Title => "title",
             MatchKind::Path => "path",
             MatchKind::Source => "content",
+            MatchKind::Filter => "filter",
         }
     }
 
@@ -34,18 +42,28 @@ impl MatchKind {
             MatchKind::Title => 0,
             MatchKind::Path => 1,
             MatchKind::Source => 2,
+            MatchKind::Filter => 3,
         }
     }
 }
 
-/// One search hit: the note, its strongest matching field and a snippet for a
-/// source match.
+/// One search hit and its first page of relevant source lines.
+#[allow(unknown_lints, usize_in_public_api)] // public search result line numbers mirror the editor
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub note: crate::vault::NoteSummary,
     pub kind: MatchKind,
     pub matches: usize,
-    pub snippet: Option<String>,
+    pub lines: Vec<LineMatch>,
+    pub lines_total: usize,
+}
+
+/// One matching source line. Its line number starts at one.
+#[allow(unknown_lints, usize_in_public_api)] // one-based source line numbers
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineMatch {
+    pub line: usize,
+    pub text: String,
 }
 
 /// One search over one index.
@@ -64,12 +82,14 @@ pub struct Report {
 }
 
 /// Why a query was refused before searching.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The query is empty after trimming.
     Empty,
     /// The query exceeds [`SEARCH_QUERY_LIMIT`] characters.
     TooLong,
+    /// The query uses malformed syntax or a refused regular-expression feature.
+    Syntax(String),
 }
 
 impl Refusal {
@@ -78,6 +98,7 @@ impl Refusal {
         match self {
             Refusal::Empty => "search query is required".to_owned(),
             Refusal::TooLong => format!("search query exceeds {SEARCH_QUERY_LIMIT} characters"),
+            Refusal::Syntax(reason) => format!("search query syntax: {reason}"),
         }
     }
 }
@@ -94,31 +115,43 @@ pub fn validated_query(query: &str) -> Result<String, Refusal> {
     Ok(query.to_owned())
 }
 
-/// A hit before its snippet is cut: the entry it came from is kept so the
-/// snippet is only computed for hits the report returns.
+/// A hit with its source index entry, kept until the report is ordered.
 struct Candidate<'a> {
     entry: &'a crate::vault::Entry,
     kind: MatchKind,
     matches: usize,
+    lines: Vec<LineMatch>,
+    lines_total: usize,
 }
 
-/// Search titles, paths and committed sources of every indexed note.
+/// Search every indexed note using the bounded query language.
 ///
-/// Hits are one per note with its strongest field (title, then path, then
-/// source), ordered by that field, normalized title, path and identity, and cut
-/// at `limit` (clamped to `1..=SEARCH_RESULT_LIMIT`).
+/// Note hits are ordered by their matching field, title, path and identity;
+/// each hit includes its first page of matching source lines.
 #[allow(unknown_lints, usize_in_public_api)] // result limits mirror collection lengths
 pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result<Report, Refusal> {
     let query = validated_query(query)?;
+    let parsed = query::parse(&query)?;
     let limit = limit.clamp(1, SEARCH_RESULT_LIMIT);
-    let needle = query.to_lowercase();
     let mut candidates = Vec::with_capacity(index.entries().len());
     let mut skipped = Vec::with_capacity(index.entries().len());
+    let mut scanned = 0_usize;
+    let mut work = 0_usize;
     for entry in index.entries() {
-        match candidate(entry, &needle) {
+        scanned = scanned.saturating_add(1);
+        match candidate(entry, &parsed, &mut work) {
             Ok(Some(found)) => candidates.push(found),
             Ok(None) => {}
-            Err(reason) => skipped.push(format!("{}: {reason}", entry.summary.title)),
+            Err(query::MatchError::Source(reason)) => {
+                skipped.push(format!("{}: {reason}", entry.summary.title));
+            }
+            Err(query::MatchError::RegexWork) => {
+                skipped.push(format!(
+                    "search stopped: regular-expression work bound of {} checks was reached",
+                    regex::WORK_LIMIT
+                ));
+                break;
+            }
         }
     }
     candidates.sort_by(|left, right| {
@@ -135,7 +168,10 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
                     .cmp(&right.entry.summary.document.to_hex())
             })
     });
-    let is_truncated = candidates.len() > limit || index.is_truncated();
+    let is_work_limited = skipped
+        .iter()
+        .any(|reason| reason.starts_with("search stopped:"));
+    let is_truncated = candidates.len() > limit || index.is_truncated() || is_work_limited;
     candidates.truncate(limit);
     let hits = candidates
         .into_iter()
@@ -143,18 +179,14 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
             note: found.entry.summary.clone(),
             kind: found.kind,
             matches: found.matches,
-            snippet: match (found.kind, &found.entry.body) {
-                (MatchKind::Source, crate::vault::Body::Indexed { text, .. }) => {
-                    snippet_for(text, &needle, &query)
-                }
-                _ => None,
-            },
+            lines: found.lines,
+            lines_total: found.lines_total,
         })
         .collect();
     Ok(Report {
         query,
         hits,
-        scanned: index.entries().len(),
+        scanned,
         exhaustive: !is_truncated && skipped.is_empty(),
         skipped,
         truncated: is_truncated,
@@ -165,72 +197,100 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
 /// searched.
 fn candidate<'a>(
     entry: &'a crate::vault::Entry,
-    needle: &str,
-) -> Result<Option<Candidate<'a>>, String> {
-    let title_matches = entry.lower_title.match_indices(needle).count();
-    if title_matches > 0 {
-        return Ok(Some(Candidate {
-            entry,
-            kind: MatchKind::Title,
-            matches: title_matches,
-        }));
+    parsed: &query::Parsed,
+    work: &mut usize,
+) -> Result<Option<Candidate<'a>>, query::MatchError> {
+    if !query::matches_entry(entry, parsed, work)? {
+        return Ok(None);
     }
-    let path_matches = entry.lower_path.match_indices(needle).count();
-    if path_matches > 0 {
-        return Ok(Some(Candidate {
-            entry,
-            kind: MatchKind::Path,
-            matches: path_matches,
-        }));
-    }
-    match &entry.body {
-        crate::vault::Body::Indexed { lower, .. } => {
-            let source_matches = lower.match_indices(needle).count();
-            Ok((source_matches > 0).then_some(Candidate {
-                entry,
-                kind: MatchKind::Source,
-                matches: source_matches,
-            }))
-        }
-        crate::vault::Body::Skipped(reason) => Err(reason.clone()),
-    }
+    let (lines, lines_total) = line_hits(entry, parsed, 0, SEARCH_LINE_PAGE_SIZE, work)?;
+    let kind = if query::title_matches(entry, parsed) {
+        MatchKind::Title
+    } else if query::path_matches(entry, parsed) {
+        MatchKind::Path
+    } else if lines_total > 0 {
+        MatchKind::Source
+    } else {
+        MatchKind::Filter
+    };
+    Ok(Some(Candidate {
+        entry,
+        kind,
+        matches: lines_total.max(1),
+        lines,
+        lines_total,
+    }))
 }
 
-/// Lowercase text and the source character index of each lowercase character.
-fn lowercase_with_map(text: &str) -> (String, Vec<usize>) {
-    let mut lower = String::with_capacity(text.len());
-    let mut map = Vec::with_capacity(text.len());
-    for (index, character) in text.chars().enumerate() {
-        for lower_character in character.to_lowercase() {
-            lower.push(lower_character);
-            map.push(index);
+/// Matching lines in one source, with a count used by later line pages.
+fn line_hits(
+    entry: &crate::vault::Entry,
+    parsed: &query::Parsed,
+    offset: usize,
+    limit: usize,
+    work: &mut usize,
+) -> Result<(Vec<LineMatch>, usize), query::MatchError> {
+    let (text, lower) = match &entry.body {
+        crate::vault::Body::Indexed { text, lower, .. } => (text, lower),
+        crate::vault::Body::Skipped(_) => return Ok((Vec::new(), 0)),
+    };
+    let end = offset.saturating_add(limit);
+    let eligible = query::line_filters(entry, parsed, work);
+    let mut lines = Vec::with_capacity(limit.min(SEARCH_LINE_PAGE_SIZE));
+    let mut total = 0_usize;
+    for (position, (line, lowercase)) in text.lines().zip(lower.lines()).enumerate() {
+        if !query::relevant_line(lowercase, line, parsed, &eligible, work)? {
+            continue;
         }
+        if offset <= total && total < end {
+            lines.push(LineMatch {
+                line: position.saturating_add(1),
+                text: line_excerpt(line),
+            });
+        }
+        total = total.saturating_add(1);
     }
-    (lower, map)
+    Ok((lines, total))
 }
 
-/// The first match with its surrounding context, whitespace collapsed.
-fn snippet_for(text: &str, needle: &str, query: &str) -> Option<String> {
-    let (lower, map) = lowercase_with_map(text);
-    let byte = lower.find(needle)?;
-    let lowered_char = lower.get(..byte)?.chars().count();
-    let original = *map.get(lowered_char)?;
-    let characters: Vec<char> = text.chars().collect();
-    let context = SEARCH_SNIPPET_CHARS / 2;
-    let start = original.saturating_sub(context);
-    let end = original
-        .saturating_add(query.chars().count())
-        .saturating_add(context)
-        .min(characters.len());
-    let snippet: String = characters.get(start..end)?.iter().collect();
-    let mut snippet = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
-    if start > 0 {
-        snippet = format!("… {snippet}");
+fn line_excerpt(line: &str) -> String {
+    let mut excerpt = String::with_capacity(line.len().min(SEARCH_LINE_TEXT_LIMIT));
+    let mut characters = line.chars();
+    for character in characters.by_ref().take(SEARCH_LINE_TEXT_LIMIT) {
+        excerpt.push(character);
     }
-    if end < characters.len() {
-        snippet.push_str(" …");
+    if characters.next().is_some() {
+        excerpt.push('…');
     }
-    Some(snippet)
+    excerpt
+}
+
+/// Read another page of matching source lines for one indexed note.
+#[allow(unknown_lints, usize_in_public_api)] // source line paging mirrors the index
+pub fn lines_for(
+    index: &crate::vault::NoteIndex,
+    document: mneme_core::RecordId,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<LineMatch>, Refusal> {
+    let query = validated_query(query)?;
+    let parsed = query::parse(&query)?;
+    let entry = index
+        .entries()
+        .iter()
+        .find(|entry| entry.summary.document == document)
+        .ok_or_else(|| Refusal::Syntax("the note is no longer in this index".to_owned()))?;
+    let limit = limit.min(SEARCH_LINE_PAGE_SIZE);
+    let mut work = 0_usize;
+    let (lines, _) = line_hits(entry, &parsed, offset, limit, &mut work).map_err(|error| match error {
+        query::MatchError::Source(reason) => Refusal::Syntax(reason),
+        query::MatchError::RegexWork => Refusal::Syntax(format!(
+            "regular-expression work bound of {} checks was reached",
+            regex::WORK_LIMIT
+        )),
+    })?;
+    Ok(lines)
 }
 
 #[cfg(test)]
@@ -246,11 +306,11 @@ mod tests {
     }
 
     #[test]
-    fn title_beats_path_beats_source_and_snippets_cover_source_hits() {
+    fn title_beats_path_beats_source_and_returns_matching_lines() {
         let mut by_path = note(2, "Second", "nothing here");
         by_path.path = Some("quick/second.adoc".to_owned());
         let index = index(vec![
-            note(3, "Third", "= Third\n\nThe Quick brown fox.\n"),
+            note(3, "Third", "= Third\n\nThe Quick brown fox.\nAnother quick line.\n"),
             by_path,
             note(1, "Quick start", "body"),
         ]);
@@ -261,12 +321,42 @@ mod tests {
             vec![MatchKind::Title, MatchKind::Path, MatchKind::Source]
         );
         assert_eq!(report.query, "quick");
-        assert_eq!(report.hits[0].snippet, None);
-        let snippet = report.hits[2].snippet.as_deref().expect("snippet");
-        assert!(snippet.contains("Quick brown fox"), "{snippet}");
+        assert_eq!(report.hits[2].lines_total, 2);
+        assert!(report.hits[2].lines[0].text.contains("Quick brown fox"));
         assert_eq!(report.scanned, 3);
         assert!(report.exhaustive);
         assert!(!report.truncated);
+    }
+
+    #[test]
+    fn note_results_and_source_lines_page_past_the_first_page() {
+        let notes: Vec<_> = (1..=23)
+            .map(|byte| note(byte, &format!("Note {byte}"), "quick"))
+            .collect();
+        let index = index(notes);
+        let report = run(&index, "quick", SEARCH_RESULT_LIMIT).expect("search");
+        assert_eq!(report.hits.len(), 23);
+        assert!(report.exhaustive);
+
+        let source = (0..12)
+            .map(|number| format!("quick line {number}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let index = index(vec![note(30, "Many lines", &source)]);
+        let report = run(&index, "quick", SEARCH_RESULT_LIMIT).expect("search");
+        let hit = report.hits.first().expect("line hit");
+        assert_eq!(hit.lines.len(), SEARCH_LINE_PAGE_SIZE);
+        assert_eq!(hit.lines_total, 12);
+        let next = lines_for(
+            &index,
+            hit.note.document,
+            "quick",
+            hit.lines.len(),
+            SEARCH_LINE_PAGE_SIZE,
+        )
+        .expect("next lines");
+        assert_eq!(next.len(), 2);
+        assert_eq!(next[0].line, 11);
     }
 
     #[test]
@@ -316,10 +406,10 @@ mod tests {
     }
 
     #[test]
-    fn snippets_map_case_folded_positions_back_to_the_source() {
-        let text = format!("{} İstanbul quick tail", "word ".repeat(40));
-        let snippet = snippet_for(&text, "quick", "quick").expect("snippet");
-        assert!(snippet.starts_with("… "));
-        assert!(snippet.contains("İstanbul quick tail"), "{snippet}");
+    fn syntax_errors_are_refusals_not_panics() {
+        let index = index(vec![note(1, "Alpha", "body")]);
+        for query in ["OR quick", "quick OR", "tag:", "task:later", "/(x)/"] {
+            assert!(run(&index, query, SEARCH_RESULT_LIMIT).is_err(), "{query:?}");
+        }
     }
 }

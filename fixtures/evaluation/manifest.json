@@ -81,6 +81,12 @@
       "description": "Per-revision vault index: uncapped listing, exhaustive backlinks and search, scope and erasure, list windows."
     },
     {
+      "id": "ui-search",
+      "suite": "ui/search",
+      "path": "ui/search.json",
+      "description": "Search operators, paged matching lines, explicit incompleteness, and one-revision vault-wide replace."
+    },
+    {
       "id": "ui-editor",
       "suite": "ui/editor",
       "path": "ui/editor.json",

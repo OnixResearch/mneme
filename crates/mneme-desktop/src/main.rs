@@ -284,6 +284,10 @@ fn accept_value(flag: &str, value: String) -> Result<String, String> {
 /// that carries text. The shell's key layer claims them instead (see [`view`]).
 /// How often a resting pointer's hover card checks its delay.
 const GLANCE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+/// Search results are shown in small pages even when the vault index is large.
+const SEARCH_NOTE_PAGE_SIZE: usize = 20;
+/// The reviewed changes are paged so the UI stays responsive for large reviews.
+const REPLACEMENT_REVIEW_PAGE_SIZE: usize = 20;
 
 fn subscription(state: &State) -> iced::Subscription<Message> {
     let revalidate =
@@ -458,6 +462,16 @@ struct State {
     settings_message: String,
     search: Option<mneme_desktop::notes::NoteSearch>,
     search_message: String,
+    /// First note hit shown by the Search sidebar's current result page.
+    search_offset: usize,
+    replacement_find: String,
+    replacement_text: String,
+    replacement_preview:
+        Option<std::sync::Arc<mneme_desktop::notes::ReplacementPreview>>,
+    replacement_offset: usize,
+    replacement_message: String,
+    /// One-based result line to place under the editor caret after a note load.
+    pending_search_line: Option<(mneme_core::RecordId, usize)>,
     controller: Option<mneme_desktop::model::WorkspaceController>,
     editor: iced::widget::text_editor::Content,
     preview: Vec<mneme_desktop::preview::Block>,
@@ -823,6 +837,18 @@ enum Message {
     ToggleArchived,
     ToggleTheme,
     SearchNotes,
+    MoreSearchLines(mneme_core::RecordId),
+    SearchResultsPage(bool),
+    ReplacementReviewPage(bool),
+    OpenSearchLine {
+        document: mneme_core::RecordId,
+        line: usize,
+    },
+    ReplacementFind(String),
+    ReplacementText(String),
+    PreviewReplace,
+    CommitReplace,
+    CancelReplacePreview,
     NextNote(bool),
     RenameTitle(String),
     RenamePath(String),
@@ -1718,6 +1744,7 @@ fn apply_note_load(
         Ok(loaded) => loaded,
         Err(error) => {
             // A failed load never clears the note on screen or its draft.
+            state.pending_search_line = None;
             state.message = error;
             append_announcement_suffix(state, announcement);
             return reads::begin_images(state);
@@ -1748,6 +1775,21 @@ fn apply_note_load(
     state.load_property_form_from(loaded.selection);
     state.settings_message.clear();
     state.refresh_preview();
+    let pending_line = state
+        .pending_search_line
+        .take()
+        .filter(|(document, _)| *document == opened)
+        .map(|(_, line)| line);
+    if let Some(line) = pending_line {
+        let line = line
+            .saturating_sub(1)
+            .min(state.editor.line_count().saturating_sub(1));
+        state.editor.move_to(iced::widget::text_editor::Cursor {
+            position: iced::widget::text_editor::Position { line, column: 0 },
+            selection: None,
+        });
+        open_rendered_part(state);
+    }
     apply_panels(state, loaded.panels);
     state.message = announcement
         .message
@@ -1758,16 +1800,23 @@ fn apply_note_load(
     if let Some(settings) = announcement.settings.as_deref() {
         state.settings_message = settings.to_owned();
     }
-    if announcement.is_focus_requested && state.editing.writing == editing::Writing::Source {
+    if (announcement.is_focus_requested || pending_line.is_some())
+        && state.editing.writing == editing::Writing::Source
+    {
         let images = reads::begin_images(state);
         return iced::Task::batch([focus_source_editor(state), images]);
     }
-    if announcement.is_focus_requested {
+    if announcement.is_focus_requested && pending_line.is_none() {
         // The rendered view opens with every part rendered: nothing has focus.
         state.focus_target = None;
         state.focus_status.clear();
     }
-    reads::begin_images(state)
+    let images = reads::begin_images(state);
+    if pending_line.is_some() {
+        iced::Task::batch([focus_source_editor(state), images])
+    } else {
+        images
+    }
 }
 
 /// Clear the panels that belong to the previously open note.
@@ -2276,6 +2325,31 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
+        Message::MoreSearchLines(document) => handle_more_search_lines(state, document),
+        Message::SearchResultsPage(forward) => handle_search_results_page(state, forward),
+        Message::ReplacementReviewPage(forward) => {
+            handle_replacement_review_page(state, forward)
+        }
+        Message::OpenSearchLine { document, line } => open_search_line(state, document, line),
+        Message::ReplacementFind(find) => {
+            state.replacement_find = find;
+            state.replacement_preview = None;
+            state.replacement_message.clear();
+            iced::Task::none()
+        }
+        Message::ReplacementText(replacement) => {
+            state.replacement_text = replacement;
+            state.replacement_preview = None;
+            state.replacement_message.clear();
+            iced::Task::none()
+        }
+        Message::PreviewReplace => handle_preview_replace(state),
+        Message::CommitReplace => handle_commit_replace(state),
+        Message::CancelReplacePreview => {
+            state.replacement_preview = None;
+            state.replacement_message = "replacement review cancelled".to_owned();
+            iced::Task::none()
+        }
         _ => update_attachments(state, message),
     }
 }
@@ -2475,6 +2549,7 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
 }
 
 fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    state.pending_search_line = None;
     if state
         .controller
         .as_ref()
@@ -2842,6 +2917,10 @@ fn handle_note_filter(state: &mut State, text: String) -> iced::Task<Message> {
     state.note_filter = text;
     state.search = None;
     state.search_message.clear();
+    state.search_offset = 0;
+    state.replacement_preview = None;
+    state.replacement_offset = 0;
+    state.replacement_message.clear();
     scroll_sidebar_to_top(state)
 }
 
@@ -2932,7 +3011,160 @@ fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
         None => Err("search unavailable: the note index is still loading".to_owned()),
     };
     reads::apply_search(state, outcome);
+    state.search_offset = 0;
+    state.replacement_preview = None;
+    state.replacement_message.clear();
+    state.navigation.sidebar = navigation::SidebarMode::Search;
     Some(iced::Task::none())
+}
+
+fn handle_more_search_lines(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    let Some(search) = state.search.as_ref() else {
+        state.search_message = "search results are no longer available".to_owned();
+        return iced::Task::none();
+    };
+    let Some(index) = state.index.as_ref() else {
+        state.search_message = "search index is no longer available".to_owned();
+        return iced::Task::none();
+    };
+    let Some(hit) = search.hits.iter().find(|hit| hit.note.document == document) else {
+        state.search_message = "that note is not in the current search results".to_owned();
+        return iced::Task::none();
+    };
+    if hit.lines.len() >= hit.lines_total {
+        return iced::Task::none();
+    }
+    let query = search.query.clone();
+    let offset = hit.lines.len();
+    let title = hit.note.title.clone();
+    let page = mneme_notes::search::lines_for(
+        index,
+        document,
+        &query,
+        offset,
+        mneme_notes::search::SEARCH_LINE_PAGE_SIZE,
+    );
+    match page {
+        Ok(lines) if !lines.is_empty() => {
+            if let Some(hit) = state
+                .search
+                .as_mut()
+                .and_then(|search| search.hits.iter_mut().find(|hit| hit.note.document == document))
+            {
+                hit.lines.extend(lines);
+            }
+        }
+        Ok(_) => {
+            state.search_message = format!("could not load more matching lines for {title}");
+        }
+        Err(refusal) => {
+            state.search_message = format!(
+                "could not load more matching lines for {}: {}",
+                title,
+                refusal.reason()
+            );
+        }
+    }
+    iced::Task::none()
+}
+
+fn handle_search_results_page(state: &mut State, forward: bool) -> iced::Task<Message> {
+    let total = state.search.as_ref().map_or(0, |search| search.hits.len());
+    let last_start = total.saturating_sub(1) / SEARCH_NOTE_PAGE_SIZE * SEARCH_NOTE_PAGE_SIZE;
+    state.search_offset = if forward {
+        state.search_offset.saturating_add(SEARCH_NOTE_PAGE_SIZE).min(last_start)
+    } else {
+        state.search_offset.saturating_sub(SEARCH_NOTE_PAGE_SIZE)
+    };
+    scroll_sidebar_to_top(state)
+}
+
+fn handle_replacement_review_page(state: &mut State, forward: bool) -> iced::Task<Message> {
+    let total = state
+        .replacement_preview
+        .as_ref()
+        .map_or(0, |preview| preview.changes.len());
+    let last_start = total.saturating_sub(1) / REPLACEMENT_REVIEW_PAGE_SIZE
+        * REPLACEMENT_REVIEW_PAGE_SIZE;
+    state.replacement_offset = if forward {
+        state
+            .replacement_offset
+            .saturating_add(REPLACEMENT_REVIEW_PAGE_SIZE)
+            .min(last_start)
+    } else {
+        state
+            .replacement_offset
+            .saturating_sub(REPLACEMENT_REVIEW_PAGE_SIZE)
+    };
+    scroll_sidebar_to_top(state)
+}
+
+fn handle_preview_replace(state: &mut State) -> iced::Task<Message> {
+    let Some(search) = state.search.as_ref() else {
+        state.replacement_message = "run Search before previewing a replacement".to_owned();
+        return iced::Task::none();
+    };
+    let query = search.query.clone();
+    if query != state.note_filter.trim() {
+        state.replacement_message = "run Search again to refresh the current query".to_owned();
+        return iced::Task::none();
+    }
+    if state.replacement_find.is_empty() {
+        state.replacement_message = "enter the literal text to find".to_owned();
+        return iced::Task::none();
+    }
+    state.replacement_preview = None;
+    state.replacement_offset = 0;
+    state.replacement_message = "building an exhaustive replacement review …".to_owned();
+    let find = state.replacement_find.clone();
+    let replacement = state.replacement_text.clone();
+    let instruction = commands::CommandInstruction::Note(
+        commands::NoteInstruction::PreviewReplace {
+            query,
+            find,
+            replacement,
+        },
+    );
+    commands::begin_command(state, instruction)
+}
+
+fn handle_commit_replace(state: &mut State) -> iced::Task<Message> {
+    let Some(preview) = state.replacement_preview.clone() else {
+        state.replacement_message = "preview the replacement before committing it".to_owned();
+        return iced::Task::none();
+    };
+    state.replacement_message = "committing all reviewed changes as one revision …".to_owned();
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::CommitReplace(preview)),
+    )
+}
+
+fn open_search_line(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    line: usize,
+) -> iced::Task<Message> {
+    if state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == document)
+    {
+        state.pending_search_line = None;
+        if matches!(state.work.load_wait, LoadWait::Note(_)) {
+            cancel_load(state);
+            state.work.load_status.clear();
+        }
+        let line = line.saturating_sub(1).min(state.editor.line_count().saturating_sub(1));
+        state.editor.move_to(iced::widget::text_editor::Cursor {
+            position: iced::widget::text_editor::Position { line, column: 0 },
+            selection: None,
+        });
+        open_rendered_part(state);
+        return focus_source_editor(state);
+    }
+    state.pending_search_line = Some((document, line));
+    begin_note_load(state, document, open_announcement())
 }
 
 fn handle_edit(

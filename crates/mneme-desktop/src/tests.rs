@@ -1109,10 +1109,16 @@ fn shell_content_search_opens_a_hit() {
         let search = state.search.as_ref().expect("search");
         assert_eq!(search.hits.len(), 1);
         assert_eq!(search.hits[0].note.document, alpha);
-        assert!(search.hits[0].snippet.is_some());
-        search.hits[0].note.document
+        assert_eq!(search.hits[0].lines[0].line, 3);
+        (search.hits[0].note.document, search.hits[0].lines[0].line)
     };
-    let _ = update(&mut state, Message::OpenNote(hit));
+    let _ = update(
+        &mut state,
+        Message::OpenSearchLine {
+            document: hit.0,
+            line: hit.1,
+        },
+    );
     assert_eq!(
         state
             .controller
@@ -1122,6 +1128,7 @@ fn shell_content_search_opens_a_hit() {
             .document,
         alpha
     );
+    assert_eq!(state.editor.cursor().position.line, 2);
 }
 
 fn parse(items: &[&str]) -> Result<Startup, String> {
@@ -2812,9 +2819,15 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
                 },
                 kind: mneme_notes::search::MatchKind::Source,
                 matches: 1,
-                snippet: Some("a snippet".to_owned()),
+                lines: vec![mneme_notes::search::LineMatch {
+                    line: 1,
+                    text: "a snippet".to_owned(),
+                }],
+                lines_total: 1,
             }],
             scanned: 1,
+            total: 1,
+            index_truncated: false,
             skipped: Vec::new(),
             truncated: false,
             exhaustive: true,
