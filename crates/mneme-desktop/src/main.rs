@@ -85,6 +85,7 @@ enum ContextTab {
     Outline,
     Properties,
     Engine,
+    History,
 }
 
 enum PreviewImage {
@@ -475,6 +476,13 @@ struct State {
     links_message: String,
     backlink_limit: usize,
     context_tab: ContextTab,
+    /// Bounded pages of the open note's retained committed history.
+    history_pages: Vec<mneme_desktop::notes::NoteHistoryPage>,
+    history_page_index: usize,
+    history_selected_sequence: Option<u64>,
+    history_comparison: Option<mneme_desktop::notes::NoteHistoryComparison>,
+    history_message: String,
+    history_comparison_message: String,
     property_name: String,
     property_value: String,
     /// The projection selection the property form was populated from.
@@ -820,6 +828,11 @@ enum Message {
     /// Switch between the rendered view and the whole source.
     ToggleSource,
     SetContextTab(ContextTab),
+    HistorySelect(u64),
+    HistoryOlder,
+    HistoryNewer,
+    HistoryReload,
+    RestoreHistory,
     ToggleArchived,
     ToggleTheme,
     SearchNotes,
@@ -943,6 +956,7 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
                 "2" => return Some(Message::SetContextTab(ContextTab::Properties)),
                 "3" => return Some(Message::SetContextTab(ContextTab::Engine)),
                 "4" => return Some(Message::SetContextTab(ContextTab::Outline)),
+                "5" => return Some(Message::SetContextTab(ContextTab::History)),
                 "a" => return Some(Message::AcceptProposal),
                 "r" => return Some(Message::RejectProposal),
                 "j" => return Some(Message::GraphNextNode),
@@ -1500,6 +1514,7 @@ fn replace_editor_text(editor: &mut iced::widget::text_editor::Content, text: &s
 /// The listing and the preview are read in the handler; the links and the
 /// table, graph and checkpoint pages are read by the dispatched load.
 fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
+    reads::clear_history(state);
     state.refresh_preview();
     let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
     if matches!(state.work.load_wait, LoadWait::Note(_)) {
@@ -1514,10 +1529,20 @@ fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
         // reloads them when it is shown. Links follow the index read above.
         state.panels_loaded = false;
         refresh_links(state);
-        return iced::Task::batch([notes, images]);
+        let history = reload_visible_history(state);
+        return iced::Task::batch([notes, images, history]);
     }
     let panels = begin_panel_load(state, PanelScope::All);
-    iced::Task::batch([notes, panels, images])
+    let history = reload_visible_history(state);
+    iced::Task::batch([notes, panels, images, history])
+}
+
+fn reload_visible_history(state: &mut State) -> iced::Task<Message> {
+    if state.context_tab == ContextTab::History && state.controller.is_some() {
+        reads::begin_history_page(state, None, true)
+    } else {
+        iced::Task::none()
+    }
 }
 
 /// Dispatch one note load, in the background or inline.
@@ -1730,6 +1755,7 @@ fn apply_note_load(
         .controller
         .as_ref()
         .is_some_and(|previous| previous.state().generation != generation);
+    reads::clear_history(state);
     if is_generation_changed {
         // Every other pane is replaced below. Recall responses are the one
         // cache a note load keeps, and these were read before the erasure
@@ -1749,6 +1775,15 @@ fn apply_note_load(
     state.settings_message.clear();
     state.refresh_preview();
     apply_panels(state, loaded.panels);
+    finish_note_load(state, announcement, title, opened)
+}
+
+fn finish_note_load(
+    state: &mut State,
+    announcement: &NoteAnnouncement,
+    title: String,
+    opened: mneme_core::RecordId,
+) -> iced::Task<Message> {
     state.message = announcement
         .message
         .clone()
@@ -1760,14 +1795,25 @@ fn apply_note_load(
     }
     if announcement.is_focus_requested && state.editing.writing == editing::Writing::Source {
         let images = reads::begin_images(state);
-        return iced::Task::batch([focus_source_editor(state), images]);
+        let history = if state.context_tab == ContextTab::History {
+            reads::begin_history_page(state, None, true)
+        } else {
+            iced::Task::none()
+        };
+        return iced::Task::batch([focus_source_editor(state), images, history]);
     }
     if announcement.is_focus_requested {
         // The rendered view opens with every part rendered: nothing has focus.
         state.focus_target = None;
         state.focus_status.clear();
     }
-    reads::begin_images(state)
+    let images = reads::begin_images(state);
+    let history = if state.context_tab == ContextTab::History {
+        reads::begin_history_page(state, None, true)
+    } else {
+        iced::Task::none()
+    };
+    iced::Task::batch([images, history])
 }
 
 /// Clear the panels that belong to the previously open note.
@@ -2295,11 +2341,106 @@ fn handle_sidebar_scroll(
 /// Show a context tab, reading the engine panels the first time the Engine tab
 /// is shown for the current revision.
 fn handle_context_tab(state: &mut State, tab: ContextTab) -> iced::Task<Message> {
+    if state.context_tab == ContextTab::History && tab != ContextTab::History {
+        reads::clear_history(state);
+    }
     state.context_tab = tab;
     if tab == ContextTab::Engine && !state.panels_loaded && state.controller.is_some() {
         return begin_panel_load(state, PanelScope::All);
     }
+    if tab == ContextTab::History
+        && state.history_pages.is_empty()
+        && !state.history_message.starts_with("loading note history")
+        && state.controller.is_some()
+    {
+        return reads::begin_history_page(state, None, true);
+    }
     iced::Task::none()
+}
+
+fn handle_history_select(state: &mut State, sequence: u64) -> iced::Task<Message> {
+    if !state
+        .history_pages
+        .iter()
+        .any(|page| page.entries.iter().any(|entry| entry.sequence == sequence))
+    {
+        state.history_message = "select a version from the loaded history page".to_owned();
+        return iced::Task::none();
+    }
+    reads::clear_history_comparison(state);
+    state.history_selected_sequence = Some(sequence);
+    let current_text = state.editor.text();
+    let edit_sequence = state.edit_sequence;
+    reads::begin_history_comparison(state, sequence, current_text, edit_sequence)
+}
+
+fn handle_history_older(state: &mut State) -> iced::Task<Message> {
+    if state.history_page_index.saturating_add(1) < state.history_pages.len() {
+        state.history_page_index = state.history_page_index.saturating_add(1);
+        return iced::Task::none();
+    }
+    let Some(page) = state.history_pages.last() else {
+        return reads::begin_history_page(state, None, true);
+    };
+    if !page.has_more {
+        state.history_message = "there are no older retained versions".to_owned();
+        return iced::Task::none();
+    }
+    match page.next_before_sequence {
+        Some(before_sequence) => reads::begin_history_page(state, Some(before_sequence), false),
+        None => {
+            state.history_message = "the history page has no older-page cursor".to_owned();
+            iced::Task::none()
+        }
+    }
+}
+
+fn handle_history_newer(state: &mut State) -> iced::Task<Message> {
+    if state.history_page_index > 0 {
+        state.history_page_index -= 1;
+    }
+    iced::Task::none()
+}
+
+fn handle_history_reload(state: &mut State) -> iced::Task<Message> {
+    reads::clear_history(state);
+    reads::begin_history_page(state, None, true)
+}
+
+fn handle_history_restore(state: &mut State) -> iced::Task<Message> {
+    if state.work.command.instruction.is_some() {
+        state.history_comparison_message =
+            "wait for the current workspace command to finish before restoring a version"
+                .to_owned();
+        return iced::Task::none();
+    }
+    let Some(comparison) = state.history_comparison.as_ref() else {
+        state.history_comparison_message = "select a retained version before restoring".to_owned();
+        return iced::Task::none();
+    };
+    let Some(controller) = state.controller.as_ref() else {
+        state.history_comparison_message = "no note is open".to_owned();
+        return iced::Task::none();
+    };
+    let current_text = state.editor.text();
+    if controller.state().draft.is_some() || controller.draft_source() != current_text.as_str() {
+        state.history_comparison_message =
+            "save or discard the unsaved note changes before restoring a version".to_owned();
+        return iced::Task::none();
+    }
+    if comparison.revision != controller.state().revision
+        || comparison.generation != controller.state().generation
+        || state.history_selected_sequence != Some(comparison.sequence)
+    {
+        reads::clear_history(state);
+        state.history_message = "history changed; reload it before restoring a version".to_owned();
+        return iced::Task::none();
+    }
+    let sequence = comparison.sequence;
+    let revision = comparison.revision;
+    let generation = comparison.generation;
+    let edit_sequence = state.edit_sequence;
+    reads::begin_history_restore(state, sequence, revision, generation, edit_sequence)
 }
 
 fn update_attachments(state: &mut State, message: Message) -> iced::Task<Message> {
@@ -2395,6 +2536,11 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Save => handle_save(state),
         Message::Refresh => handle_refresh(state),
         Message::Revalidate => handle_revalidate(state),
+        Message::HistorySelect(sequence) => handle_history_select(state, sequence),
+        Message::HistoryOlder => handle_history_older(state),
+        Message::HistoryNewer => handle_history_newer(state),
+        Message::HistoryReload => handle_history_reload(state),
+        Message::RestoreHistory => handle_history_restore(state),
         Message::PropertyName(name) => {
             state.property_name = name;
             state.property_dirty = true;
@@ -2569,7 +2715,7 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         .as_ref()
         .is_some_and(|controller| controller.state().unavailable.is_none());
     match state.context_tab {
-        ContextTab::Links | ContextTab::Outline => {
+        ContextTab::Links | ContextTab::Outline | ContextTab::History => {
             if has_note {
                 targets.insert(0, FocusTarget::Editor);
             }
@@ -2983,6 +3129,9 @@ fn persist_editor_text(state: &mut State) -> iced::Task<Message> {
                 .map_err(|error| error.to_string())
         }
     };
+    if state.history_selected_sequence.is_some() {
+        reads::clear_history_comparison(state);
+    }
     match outcome {
         Ok(message) => {
             if !message.is_empty() {

@@ -44,6 +44,20 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 
+# TEMPORARY: integrator replaces with the pushed engine rev
+[patch."ssh://git@github.com/OnixResearch/mneme-core.git"]
+mneme-kernel = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-kernel" }
+mneme-core = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-core" }
+mneme-store = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-store" }
+mneme-memory = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-memory" }
+mneme-consolidation = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-consolidation" }
+mneme-prolog = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-prolog" }
+mneme-retention = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-retention" }
+mneme-doc = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-doc" }
+mneme-datalog = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-datalog" }
+mneme-recall = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-recall" }
+mneme-api = { path = "/home/brittonr/git/OnixResearch/mneme-core-wt-history/crates/mneme-api" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

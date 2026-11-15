@@ -415,7 +415,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 11] {
+fn note_commands(state: &State) -> [Command; 12] {
     [
         Command {
             label: "Save note",
@@ -435,6 +435,10 @@ fn note_commands(state: &State) -> [Command; 11] {
         Command {
             label: "Show outline",
             message: Message::SetContextTab(ContextTab::Outline),
+        },
+        Command {
+            label: "Show version history",
+            message: Message::SetContextTab(ContextTab::History),
         },
         Command {
             label: "Close tab",

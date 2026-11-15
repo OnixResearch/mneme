@@ -1,0 +1,57 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/history",
+  "cases": [
+    {
+      "id": "versions-list-newest-first-with-engine-metadata-and-size",
+      "expect": "versions-list-newest-first-with-engine-metadata-and-size",
+      "value": {
+        "title": "History metadata",
+        "actor": "ui-eval",
+        "sources": [
+          "# History metadata\n\nSmall.\n",
+          "# History metadata\n\nA larger current version.\n"
+        ]
+      }
+    },
+    {
+      "id": "comparison-shows-removed-and-added-lines",
+      "expect": "comparison-shows-removed-and-added-lines",
+      "value": {
+        "title": "History comparison",
+        "older": "# History comparison\n\nKeep this line.\nRemove this line.\n",
+        "current": "# History comparison\n\nKeep this line.\nAdd this line.\n",
+        "removed": ["Remove this line."],
+        "added": ["Add this line."]
+      }
+    },
+    {
+      "id": "restoration-creates-a-new-revision-and-keeps-later-versions",
+      "expect": "restoration-creates-a-new-revision-and-keeps-later-versions",
+      "value": {
+        "title": "History restore",
+        "older": "# History restore\n\nEarlier text.\n",
+        "later": "# History restore\n\nLater committed text.\n"
+      }
+    },
+    {
+      "id": "history-pages-stay-within-the-engine-bound",
+      "expect": "history-pages-stay-within-the-engine-bound",
+      "value": {
+        "title": "History paging",
+        "versions": 14,
+        "maxPage": 10
+      }
+    },
+    {
+      "id": "forgotten-source-is-absent-from-history-and-comparison",
+      "expect": "forgotten-source-is-absent-from-history-and-comparison",
+      "value": {
+        "title": "History forgetting",
+        "forgotten": "# History forgetting\n\nForgotten private phrase.\n",
+        "current": "# History forgetting\n\nPublic current version.\n"
+      }
+    }
+  ]
+}

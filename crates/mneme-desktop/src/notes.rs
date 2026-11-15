@@ -23,6 +23,9 @@ pub const NOTE_TITLE_LIMIT: usize = 200;
 /// Note files one import commit carries at most.
 const FOLDER_IMPORT_BATCH: usize = 500;
 
+/// Maximum record revisions returned by one engine history page.
+const HISTORY_RECORD_PAGE_ENTRIES: usize = 10;
+
 /// The vault inventory of one committed revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteListing {
@@ -133,6 +136,47 @@ impl NoteLinks {
             exhaustive: report.exhaustive,
         }
     }
+}
+
+/// One retained committed note version and its introducing workspace commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteHistoryEntry {
+    pub revision: mneme_core::WorkspaceRevisionId,
+    pub sequence: u64,
+    pub actor: String,
+    pub committed_at_ns: i64,
+    /// The current committed source size minus this version's source size.
+    pub current_minus_revision_bytes: i64,
+}
+
+/// One bounded page of a note's retained committed versions, newest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteHistoryPage {
+    pub entries: Vec<NoteHistoryEntry>,
+    pub has_more: bool,
+    pub next_before_sequence: Option<u64>,
+    pub revision: mneme_core::WorkspaceRevisionId,
+    pub generation: u64,
+}
+
+/// A selected retained version compared with the current editor text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteHistoryComparison {
+    pub sequence: u64,
+    pub revision: mneme_core::WorkspaceRevisionId,
+    pub generation: u64,
+    /// Exact source text that a restore command re-reads before saving.
+    pub source: String,
+    pub lines: Vec<mneme_notes::listing::revisions::LineChange>,
+}
+
+/// One retained source reread for a restore operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteHistorySource {
+    pub sequence: u64,
+    pub revision: mneme_core::WorkspaceRevisionId,
+    pub generation: u64,
+    pub source: String,
 }
 
 /// A workspace-level notes controller.
@@ -962,6 +1006,63 @@ impl Vault {
         Ok(NoteLinks::from_report(&index, report))
     }
 
+    /// Read one bounded page of retained committed versions for a note.
+    pub fn history_page(
+        &self,
+        document: mneme_core::RecordId,
+        before_sequence: Option<u64>,
+    ) -> Result<NoteHistoryPage, crate::model::UiError> {
+        read_history_page(self, document, before_sequence)
+    }
+
+    /// Compare one retained version with the current editor text.
+    pub fn compare_history(
+        &self,
+        document: mneme_core::RecordId,
+        sequence: u64,
+        current_text: &str,
+    ) -> Result<NoteHistoryComparison, crate::model::UiError> {
+        let source = self.history_source(document, sequence)?;
+        let lines = mneme_notes::listing::revisions::compare(&source.text, current_text).map_err(
+            |error| {
+                crate::model::UiError::State(format!(
+                    "history comparison unavailable: {}",
+                    error.message()
+                ))
+            },
+        )?;
+        Ok(NoteHistoryComparison {
+            sequence,
+            revision: source.revision,
+            generation: source.generation,
+            source: source.text,
+            lines,
+        })
+    }
+
+    /// Re-read one retained version for a restore command running off-thread.
+    pub fn read_history_revision(
+        &self,
+        document: mneme_core::RecordId,
+        sequence: u64,
+    ) -> Result<NoteHistorySource, crate::model::UiError> {
+        let source = self.history_source(document, sequence)?;
+        Ok(NoteHistorySource {
+            sequence,
+            revision: source.revision,
+            generation: source.generation,
+            source: source.text,
+        })
+    }
+
+    fn history_source(
+        &self,
+        document: mneme_core::RecordId,
+        sequence: u64,
+    ) -> Result<HistorySourceRead, crate::model::UiError> {
+        read_history_source(self, document, sequence)
+    }
+
     /// Resolve a link target from unsaved draft text against every committed
     /// note in the authorized scope.
     pub fn resolve_draft_link(
@@ -1075,6 +1176,368 @@ fn is_forgotten(
             && suppression.revision.is_none()
             && suppression.mode == mneme_store::SuppressionMode::Forgotten
     })
+}
+
+fn is_history_revision_forgotten(
+    suppressions: &[mneme_store::RetentionSuppression],
+    record: &mneme_core::RecordEnvelope,
+) -> bool {
+    suppressions.iter().any(|suppression| {
+        suppression.target == record.record_id
+            && suppression
+                .revision
+                .is_none_or(|revision| revision == record.revision_id)
+            && suppression.mode == mneme_store::SuppressionMode::Forgotten
+    })
+}
+
+fn read_history_page(
+    vault: &Vault,
+    document: mneme_core::RecordId,
+    before_sequence: Option<u64>,
+) -> Result<NoteHistoryPage, crate::model::UiError> {
+    let workspace = vault.open_workspace_handle()?;
+    let snapshot = workspace.snapshot()?;
+    let suppressions = workspace.active_suppressions()?;
+    if is_forgotten(&suppressions, document) {
+        return Ok(empty_history_page(&snapshot));
+    }
+    let Some(record) = snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == document)
+        .cloned()
+    else {
+        return Ok(empty_history_page(&snapshot));
+    };
+    if record.scope != vault.scope {
+        return Err(crate::model::UiError::Denied);
+    }
+    let current = mneme_doc::DocumentView::parse(record)?;
+    if is_history_revision_forgotten(&suppressions, &current.record) {
+        return Ok(empty_history_page(&snapshot));
+    }
+    read_history_page_entries(
+        vault,
+        HistorySnapshot {
+            workspace,
+            snapshot,
+            suppressions,
+            current,
+        },
+        before_sequence,
+    )
+}
+
+fn read_history_page_entries(
+    vault: &Vault,
+    history: HistorySnapshot,
+    before_sequence: Option<u64>,
+) -> Result<NoteHistoryPage, crate::model::UiError> {
+    let HistorySnapshot {
+        workspace,
+        snapshot,
+        suppressions,
+        current,
+    } = history;
+    let cursor = before_sequence.or_else(|| snapshot.sequence.checked_add(1));
+    let page = workspace.record_revision_commits(current.record.record_id, cursor)?;
+    let mut retained =
+        history_documents(page.entries, snapshot.sequence, &vault.scope, &suppressions)?;
+    retained.pins.push((current.source, snapshot.sequence));
+    let reader = HistorySourceReader::open(
+        &workspace,
+        &snapshot,
+        &vault.scope,
+        &retained.pins,
+        suppressions,
+    )?;
+    let Some(current_bytes) = reader.source_bytes(current.source)? else {
+        return Ok(empty_history_page(&snapshot));
+    };
+    let current_size = history_byte_size(current_bytes.len())?;
+    let entries = history_entries(retained.documents, &reader, current_size)?;
+    check_history_snapshot(&workspace, &snapshot)?;
+    Ok(NoteHistoryPage {
+        entries,
+        has_more: page.has_more,
+        next_before_sequence: page.next_before_sequence,
+        revision: snapshot.revision,
+        generation: snapshot.eligibility_generation,
+    })
+}
+
+fn history_documents(
+    records: Vec<mneme_store::RecordRevisionCommit>,
+    snapshot_sequence: u64,
+    scope: &mneme_core::ScopeId,
+    suppressions: &[mneme_store::RetentionSuppression],
+) -> Result<RetainedHistoryDocuments, crate::model::UiError> {
+    let mut documents = Vec::with_capacity(records.len());
+    let mut pins = Vec::with_capacity(records.len());
+    for entry in records {
+        if entry.commit.sequence > snapshot_sequence
+            || is_history_revision_forgotten(suppressions, &entry.record)
+        {
+            continue;
+        }
+        if &entry.record.scope != scope {
+            return Err(crate::model::UiError::Denied);
+        }
+        let document = mneme_doc::DocumentView::parse(entry.record.clone())?;
+        pins.push((document.source, entry.commit.sequence));
+        documents.push((entry, document));
+    }
+    Ok(RetainedHistoryDocuments { documents, pins })
+}
+
+fn history_entries(
+    documents: Vec<(mneme_store::RecordRevisionCommit, mneme_doc::DocumentView)>,
+    reader: &HistorySourceReader,
+    current_size: i64,
+) -> Result<Vec<NoteHistoryEntry>, crate::model::UiError> {
+    let mut entries = Vec::with_capacity(documents.len());
+    for (entry, document) in documents {
+        if reader.is_forgotten(&entry.record) {
+            continue;
+        }
+        let Some(source) = reader.source_bytes(document.source)? else {
+            continue;
+        };
+        let size = history_byte_size(source.len())?;
+        let current_minus_revision_bytes = current_size.checked_sub(size).ok_or_else(|| {
+            crate::model::UiError::State("history source size change overflows".to_owned())
+        })?;
+        entries.push(NoteHistoryEntry {
+            revision: entry.commit.revision,
+            sequence: entry.commit.sequence,
+            actor: entry.commit.actor,
+            committed_at_ns: entry.commit.committed_at_ns,
+            current_minus_revision_bytes,
+        });
+    }
+    Ok(entries)
+}
+
+fn read_history_source(
+    vault: &Vault,
+    document: mneme_core::RecordId,
+    sequence: u64,
+) -> Result<HistorySourceRead, crate::model::UiError> {
+    let workspace = vault.open_workspace_handle()?;
+    let snapshot = workspace.snapshot()?;
+    let suppressions = workspace.active_suppressions()?;
+    if is_forgotten(&suppressions, document) {
+        return Err(history_source_unavailable());
+    }
+    let record = snapshot
+        .records
+        .iter()
+        .find(|record| record.record_id == document)
+        .ok_or_else(history_source_unavailable)?;
+    if record.scope != vault.scope {
+        return Err(crate::model::UiError::Denied);
+    }
+    let current = mneme_doc::DocumentView::parse(record.clone())?;
+    if is_history_revision_forgotten(&suppressions, &current.record) {
+        return Err(history_source_unavailable());
+    }
+    read_history_source_entry(
+        vault,
+        HistorySnapshot {
+            workspace,
+            snapshot,
+            suppressions,
+            current,
+        },
+        sequence,
+    )
+}
+
+fn read_history_source_entry(
+    vault: &Vault,
+    history: HistorySnapshot,
+    sequence: u64,
+) -> Result<HistorySourceRead, crate::model::UiError> {
+    let HistorySnapshot {
+        workspace,
+        snapshot,
+        suppressions,
+        current,
+    } = history;
+    let page =
+        workspace.record_revision_commits(current.record.record_id, sequence.checked_add(1))?;
+    let entry = page
+        .entries
+        .into_iter()
+        .find(|entry| entry.commit.sequence == sequence)
+        .ok_or_else(history_source_unavailable)?;
+    if entry.record.scope != vault.scope
+        || is_history_revision_forgotten(&suppressions, &entry.record)
+    {
+        return Err(history_source_unavailable());
+    }
+    let previous = mneme_doc::DocumentView::parse(entry.record)?;
+    let pins = [
+        (current.source, snapshot.sequence),
+        (previous.source, sequence),
+    ];
+    let reader =
+        HistorySourceReader::open(&workspace, &snapshot, &vault.scope, &pins, suppressions)?;
+    if reader.source_bytes(current.source)?.is_none() {
+        return Err(history_source_unavailable());
+    }
+    let source = reader
+        .source_bytes(previous.source)?
+        .ok_or_else(history_source_unavailable)?;
+    let text = String::from_utf8(source).map_err(|_| {
+        crate::model::UiError::State("history source is not valid UTF-8".to_owned())
+    })?;
+    check_history_snapshot(&workspace, &snapshot)?;
+    Ok(HistorySourceRead {
+        text,
+        revision: snapshot.revision,
+        generation: snapshot.eligibility_generation,
+    })
+}
+
+fn history_source_unavailable() -> crate::model::UiError {
+    crate::model::UiError::State("history source is no longer retained".to_owned())
+}
+
+fn empty_history_page(snapshot: &mneme_store::Snapshot) -> NoteHistoryPage {
+    NoteHistoryPage {
+        entries: Vec::new(),
+        has_more: false,
+        next_before_sequence: None,
+        revision: snapshot.revision,
+        generation: snapshot.eligibility_generation,
+    }
+}
+
+fn history_byte_size(size: usize) -> Result<i64, crate::model::UiError> {
+    i64::try_from(size).map_err(|_| {
+        crate::model::UiError::State(
+            "history source size is outside the supported range".to_owned(),
+        )
+    })
+}
+
+fn check_history_snapshot(
+    workspace: &mneme_store::Workspace,
+    snapshot: &mneme_store::Snapshot,
+) -> Result<(), crate::model::UiError> {
+    workspace.recheck(snapshot)?;
+    if workspace.current_revision()? != snapshot.revision {
+        return Err(crate::model::UiError::Conflict(
+            "workspace changed while note history was read; reload history".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+struct HistorySourceRead {
+    text: String,
+    revision: mneme_core::WorkspaceRevisionId,
+    generation: u64,
+}
+
+struct HistorySnapshot {
+    workspace: mneme_store::Workspace,
+    snapshot: mneme_store::Snapshot,
+    suppressions: Vec<mneme_store::RetentionSuppression>,
+    current: mneme_doc::DocumentView,
+}
+
+struct RetainedHistoryDocuments {
+    documents: Vec<(mneme_store::RecordRevisionCommit, mneme_doc::DocumentView)>,
+    pins: Vec<(mneme_doc::SourcePin, u64)>,
+}
+
+struct HistorySourceReader {
+    view: mneme_memory::View,
+    scope: mneme_core::ScopeId,
+}
+
+impl HistorySourceReader {
+    fn open(
+        workspace: &mneme_store::Workspace,
+        snapshot: &mneme_store::Snapshot,
+        scope: &mneme_core::ScopeId,
+        pins: &[(mneme_doc::SourcePin, u64)],
+        suppressions: Vec<mneme_store::RetentionSuppression>,
+    ) -> Result<Self, crate::model::UiError> {
+        let capacity = pins
+            .len()
+            .checked_mul(HISTORY_RECORD_PAGE_ENTRIES)
+            .and_then(|capacity| capacity.checked_add(1))
+            .ok_or_else(|| {
+                crate::model::UiError::State("history read capacity overflows".to_owned())
+            })?;
+        let mut history_entries = Vec::with_capacity(capacity.saturating_sub(1));
+        let mut sequence_entries = Vec::with_capacity(capacity);
+        sequence_entries.push((snapshot.revision, snapshot.sequence));
+        for (pin, sequence) in pins {
+            if is_forgotten(&suppressions, pin.source) {
+                continue;
+            }
+            let source_page =
+                workspace.record_revision_commits(pin.source, sequence.checked_add(1))?;
+            for entry in source_page.entries {
+                if entry.commit.sequence <= *sequence {
+                    sequence_entries.push((entry.commit.revision, entry.commit.sequence));
+                    history_entries.push((
+                        (entry.record.record_id, entry.record.revision_id),
+                        entry.record,
+                    ));
+                }
+            }
+        }
+        workspace.recheck(snapshot)?;
+        let history = history_entries.into_iter().collect();
+        let sequences = sequence_entries.into_iter().collect();
+        let view = mneme_memory::View::with_retention(
+            snapshot.clone(),
+            workspace.root(),
+            history,
+            sequences,
+            suppressions,
+        )
+        .with_access(mneme_memory::Access::Operator);
+        Ok(HistorySourceReader {
+            view,
+            scope: scope.clone(),
+        })
+    }
+
+    fn is_forgotten(&self, record: &mneme_core::RecordEnvelope) -> bool {
+        self.view
+            .suppression_for(record)
+            .is_some_and(|suppression| suppression.mode == mneme_store::SuppressionMode::Forgotten)
+    }
+
+    fn source_bytes(
+        &self,
+        pin: mneme_doc::SourcePin,
+    ) -> Result<Option<Vec<u8>>, crate::model::UiError> {
+        let source = match self.view.source_at(pin.source, pin.revision) {
+            Ok(source) => source,
+            Err(mneme_memory::EvidenceError::Missing { .. }) => return Ok(None),
+            Err(error) => return Err(crate::model::UiError::Engine(error)),
+        };
+        if source.record.scope != self.scope || self.is_forgotten(&source.record) {
+            return Ok(None);
+        }
+        match self.view.source_status_for(&source)? {
+            mneme_memory::SourceStatus::Retained(bytes) => Ok(Some(bytes)),
+            mneme_memory::SourceStatus::Pruned
+            | mneme_memory::SourceStatus::Erased
+            | mneme_memory::SourceStatus::Inaccessible(_) => Ok(None),
+            mneme_memory::SourceStatus::Corrupt(_) => Err(crate::model::UiError::State(
+                "history source failed its integrity check".to_owned(),
+            )),
+        }
+    }
 }
 
 fn ensure_available(

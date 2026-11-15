@@ -1541,6 +1541,105 @@ fn a_cloned_background_message_delivers_its_value_once() {
     assert_eq!(format!("{delivery:?}"), "Delivery { is_pending: false }");
 }
 
+fn history_sequence_for_source(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    entries: &[mneme_desktop::notes::NoteHistoryEntry],
+    expected: &str,
+) -> u64 {
+    entries
+        .iter()
+        .find_map(|entry| {
+            vault
+                .read_history_revision(document, entry.sequence)
+                .ok()
+                .filter(|version| version.source == expected)
+                .map(|_| entry.sequence)
+        })
+        .expect("history version")
+}
+
+fn seed_history_panel_state(
+    state: &mut State,
+    older: &str,
+    later: &str,
+) -> (mneme_desktop::notes::Vault, mneme_core::RecordId, u64, u64) {
+    let document = note_document(state, "Alpha");
+    {
+        let controller = state.controller.as_mut().expect("controller");
+        controller.set_draft(older).expect("older draft");
+        controller.save_draft().expect("older version");
+        controller.set_draft(later).expect("later draft");
+        controller.save_draft().expect("later version");
+    }
+    state.editor = iced::widget::text_editor::Content::with_text(later);
+    let vault = state.vault.clone().expect("vault");
+    let _ = update(state, Message::SetContextTab(ContextTab::History));
+    assert!(!state.history_pages.is_empty());
+    let current_sequence =
+        history_sequence_for_source(&vault, document, &state.history_pages[0].entries, later);
+    let older_sequence =
+        history_sequence_for_source(&vault, document, &state.history_pages[0].entries, older);
+    assert_eq!(state.history_pages[0].entries[0].sequence, current_sequence);
+    (vault, document, older_sequence, current_sequence)
+}
+
+fn select_history_comparison(state: &mut State, sequence: u64, older: &str) {
+    let _ = update(state, Message::HistorySelect(sequence));
+    let comparison = state.history_comparison.as_ref().expect("comparison");
+    assert_eq!(comparison.source, older);
+    assert!(comparison.lines.iter().any(|line| {
+        line.kind == mneme_notes::listing::revisions::Kind::Removed
+            && line.text == "old history text"
+    }));
+    assert!(comparison.lines.iter().any(|line| {
+        line.kind == mneme_notes::listing::revisions::Kind::Added && line.text == "new current text"
+    }));
+}
+
+#[test]
+fn history_panel_compares_refuses_dirty_restore_and_restores_as_a_new_revision() {
+    let (_temp, mut state) = demo_state();
+    let older = "= Alpha\n\nold history text\n";
+    let later = "= Alpha\n\nnew current text\n";
+    let (vault, document, older_sequence, current_sequence) =
+        seed_history_panel_state(&mut state, older, later);
+    select_history_comparison(&mut state, older_sequence, older);
+    state.editor = iced::widget::text_editor::Content::with_text("= Alpha\n\nunsaved text\n");
+    let _ = update(&mut state, Message::RestoreHistory);
+    assert!(state.history_comparison_message.contains("save or discard"));
+    state.editor = iced::widget::text_editor::Content::with_text(later);
+    let _ = update(&mut state, Message::RestoreHistory);
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .source,
+        older
+    );
+    let restored = vault
+        .history_page(document, None)
+        .expect("restored history");
+    let newest = restored.entries.first().expect("new revision");
+    assert!(newest.sequence > current_sequence);
+    assert_eq!(
+        vault
+            .read_history_revision(document, newest.sequence)
+            .expect("restored source")
+            .source,
+        older
+    );
+    assert_eq!(
+        vault
+            .read_history_revision(document, current_sequence)
+            .expect("later revision remains")
+            .source,
+        later
+    );
+}
+
 fn note_document(state: &State, title: &str) -> mneme_core::RecordId {
     state
         .notes
@@ -2255,6 +2354,14 @@ fn the_switcher_opens_the_best_match_and_the_palette_runs_a_command() {
     navigate(&mut state, navigation::Action::Choose(None));
     assert_ne!(state.editing.writing, writing, "the command ran");
     navigate(&mut state, navigation::Action::OpenPalette);
+    navigate(
+        &mut state,
+        navigation::Action::Query("show version history".to_owned()),
+    );
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert_eq!(state.context_tab, ContextTab::History);
+    assert!(!state.history_pages.is_empty());
+    navigate(&mut state, navigation::Action::OpenPalette);
     navigate(&mut state, navigation::Action::Query("zzzz".to_owned()));
     navigate(&mut state, navigation::Action::Choose(None));
     assert_eq!(state.message, "nothing matches");
@@ -2906,6 +3013,7 @@ fn deliver_read(
         target,
         images: Vec::new(),
         image_pixel_budget: 0,
+        history_action: None,
     };
     let result = reads::run_read(request);
     let message = Message::ReadFinished {

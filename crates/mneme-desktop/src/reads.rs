@@ -7,6 +7,8 @@
 
 use super::*;
 
+const MAX_HISTORY_CACHED_PAGES: usize = 5;
+
 /// One kind of workspace read the shell dispatches.
 ///
 /// Each kind has its own generation: a newer request of the same kind makes an
@@ -21,6 +23,9 @@ pub(super) enum ReadKind {
     Checkpoint,
     Images,
     Inbox,
+    History,
+    HistoryComparison,
+    HistoryRestore,
 }
 
 impl ReadKind {
@@ -34,6 +39,9 @@ impl ReadKind {
             ReadKind::Checkpoint => "loading the checkpoint inspector …",
             ReadKind::Images => "loading pinned images …",
             ReadKind::Inbox => "reading the inbox …",
+            ReadKind::History => "loading note history …",
+            ReadKind::HistoryComparison => "comparing the selected version …",
+            ReadKind::HistoryRestore => "checking the selected version …",
         }
     }
 
@@ -48,6 +56,9 @@ impl ReadKind {
             ReadKind::Checkpoint => format!("checkpoint list unavailable: {reason}"),
             ReadKind::Images => format!("image preview unavailable: {reason}"),
             ReadKind::Inbox => format!("inbox unavailable: {reason}"),
+            ReadKind::History => format!("note history unavailable: {reason}"),
+            ReadKind::HistoryComparison => format!("history comparison unavailable: {reason}"),
+            ReadKind::HistoryRestore => format!("history restore unavailable: {reason}"),
         }
     }
 
@@ -60,6 +71,7 @@ impl ReadKind {
             | ReadKind::Evidence
             | ReadKind::Checkpoint
             | ReadKind::Images => true,
+            ReadKind::History | ReadKind::HistoryComparison | ReadKind::HistoryRestore => true,
         }
     }
 }
@@ -75,6 +87,9 @@ pub(super) struct ReadGens {
     checkpoint: u64,
     images: u64,
     inbox: u64,
+    history: u64,
+    history_comparison: u64,
+    history_restore: u64,
 }
 
 impl ReadGens {
@@ -86,6 +101,9 @@ impl ReadGens {
             ReadKind::Checkpoint => &mut self.checkpoint,
             ReadKind::Images => &mut self.images,
             ReadKind::Inbox => &mut self.inbox,
+            ReadKind::History => &mut self.history,
+            ReadKind::HistoryComparison => &mut self.history_comparison,
+            ReadKind::HistoryRestore => &mut self.history_restore,
         }
     }
 
@@ -110,6 +128,9 @@ impl ReadGens {
             ReadKind::Checkpoint => self.checkpoint,
             ReadKind::Images => self.images,
             ReadKind::Inbox => self.inbox,
+            ReadKind::History => self.history,
+            ReadKind::HistoryComparison => self.history_comparison,
+            ReadKind::HistoryRestore => self.history_restore,
         }
     }
 
@@ -120,6 +141,9 @@ impl ReadGens {
         self.inspector = self.inspector.saturating_add(1);
         self.checkpoint = self.checkpoint.saturating_add(1);
         self.images = self.images.saturating_add(1);
+        self.history = self.history.saturating_add(1);
+        self.history_comparison = self.history_comparison.saturating_add(1);
+        self.history_restore = self.history_restore.saturating_add(1);
     }
 
     /// Supersede a running inbox read. Opening another note does not: the
@@ -130,6 +154,16 @@ impl ReadGens {
 
     fn cancel_images(&mut self) {
         self.images = self.images.saturating_add(1);
+    }
+
+    fn cancel_history(&mut self) {
+        self.history = self.history.saturating_add(1);
+        self.cancel_history_comparison();
+    }
+
+    fn cancel_history_comparison(&mut self) {
+        self.history_comparison = self.history_comparison.saturating_add(1);
+        self.history_restore = self.history_restore.saturating_add(1);
     }
 }
 
@@ -145,6 +179,26 @@ pub(super) struct ReadRequest {
     pub(super) images: Vec<ImageReference>,
     /// Remaining decoded-pixel memory reserved for the batch.
     pub(super) image_pixel_budget: usize,
+    pub(super) history_action: Option<HistoryAction>,
+}
+
+#[derive(Clone)]
+pub(super) enum HistoryAction {
+    Page {
+        before_sequence: Option<u64>,
+        is_reset: bool,
+    },
+    Compare {
+        sequence: u64,
+        current_text: String,
+        edit_sequence: u64,
+    },
+    Restore {
+        sequence: u64,
+        expected_revision: mneme_core::WorkspaceRevisionId,
+        expected_generation: u64,
+        edit_sequence: u64,
+    },
 }
 
 #[derive(Clone)]
@@ -170,6 +224,20 @@ pub(super) enum ReadOutcome {
     Checkpoint(Result<Box<mneme_desktop::model::CheckpointInspection>, String>),
     Images(ImageReadOutcome),
     Inbox(Result<mneme_desktop::model::review::Inbox, String>),
+    HistoryPage {
+        outcome: Result<mneme_desktop::notes::NoteHistoryPage, String>,
+        before_sequence: Option<u64>,
+        is_reset: bool,
+    },
+    HistoryComparison {
+        outcome: Result<mneme_desktop::notes::NoteHistoryComparison, String>,
+        sequence: u64,
+        edit_sequence: u64,
+    },
+    HistoryRestore {
+        outcome: Result<mneme_desktop::notes::NoteHistorySource, String>,
+        action: Option<HistoryAction>,
+    },
 }
 
 /// One completed read and the generation it belongs to.
@@ -276,7 +344,9 @@ fn inspect<T>(
 
 /// Run one read. This opens workspace handles, so it never runs on the UI thread.
 pub(super) fn run_read(request: ReadRequest) -> ReadResult {
-    let outcome = match request.kind {
+    let kind = request.kind;
+    let generation = request.generation;
+    let outcome = match kind {
         ReadKind::Notes => {
             ReadOutcome::Notes(request.vault.index().map_err(|error| error.to_string()))
         }
@@ -303,11 +373,89 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
         ReadKind::Inbox => {
             ReadOutcome::Inbox(request.vault.inbox().map_err(|error| error.to_string()))
         }
+        ReadKind::History => history_page_read(&request),
+        ReadKind::HistoryComparison => history_comparison_read(&request),
+        ReadKind::HistoryRestore => history_restore_read(&request),
     };
     ReadResult {
-        kind: request.kind,
-        generation: request.generation,
+        kind,
+        generation,
         outcome,
+    }
+}
+
+fn history_page_read(request: &ReadRequest) -> ReadOutcome {
+    match request.history_action.as_ref() {
+        Some(HistoryAction::Page {
+            before_sequence,
+            is_reset,
+        }) => ReadOutcome::HistoryPage {
+            outcome: match request.target {
+                Some(document) => request
+                    .vault
+                    .history_page(document, *before_sequence)
+                    .map_err(|error| error.to_string()),
+                None => Err("no note is open".to_owned()),
+            },
+            before_sequence: *before_sequence,
+            is_reset: *is_reset,
+        },
+        Some(HistoryAction::Compare { .. } | HistoryAction::Restore { .. }) | None => {
+            ReadOutcome::HistoryPage {
+                outcome: Err("invalid note history request".to_owned()),
+                before_sequence: None,
+                is_reset: false,
+            }
+        }
+    }
+}
+
+fn history_comparison_read(request: &ReadRequest) -> ReadOutcome {
+    match request.history_action.as_ref() {
+        Some(HistoryAction::Compare {
+            sequence,
+            current_text,
+            edit_sequence,
+        }) => ReadOutcome::HistoryComparison {
+            outcome: match request.target {
+                Some(document) => request
+                    .vault
+                    .compare_history(document, *sequence, current_text)
+                    .map_err(|error| error.to_string()),
+                None => Err("no note is open".to_owned()),
+            },
+            sequence: *sequence,
+            edit_sequence: *edit_sequence,
+        },
+        Some(HistoryAction::Page { .. } | HistoryAction::Restore { .. }) | None => {
+            ReadOutcome::HistoryComparison {
+                outcome: Err("invalid note history comparison request".to_owned()),
+                sequence: 0,
+                edit_sequence: 0,
+            }
+        }
+    }
+}
+
+fn history_restore_read(request: &ReadRequest) -> ReadOutcome {
+    let action = request.history_action.as_ref();
+    match action {
+        Some(action @ HistoryAction::Restore { sequence, .. }) => ReadOutcome::HistoryRestore {
+            outcome: match request.target {
+                Some(document) => request
+                    .vault
+                    .read_history_revision(document, *sequence)
+                    .map_err(|error| error.to_string()),
+                None => Err("no note is open".to_owned()),
+            },
+            action: Some((*action).clone()),
+        },
+        Some(HistoryAction::Page { .. } | HistoryAction::Compare { .. }) | None => {
+            ReadOutcome::HistoryRestore {
+                outcome: Err("invalid history restore request".to_owned()),
+                action: action.cloned(),
+            }
+        }
     }
 }
 
@@ -322,6 +470,9 @@ fn show_pending(state: &mut State, kind: ReadKind) {
         ReadKind::Checkpoint => state.checkpoint_message = pending,
         // The inbox keeps showing its last read while the next one runs.
         ReadKind::Images | ReadKind::Inbox => {}
+        ReadKind::History => state.history_message = pending,
+        ReadKind::HistoryComparison => state.history_comparison_message = pending,
+        ReadKind::HistoryRestore => state.history_comparison_message = pending,
     }
 }
 
@@ -340,6 +491,12 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
         }
         ReadKind::Images => state.attachments.message = message,
         ReadKind::Inbox => state.inbox_message = message,
+        ReadKind::History => state.history_message = message,
+        ReadKind::HistoryComparison => {
+            state.history_comparison = None;
+            state.history_comparison_message = message;
+        }
+        ReadKind::HistoryRestore => state.history_comparison_message = message,
     }
 }
 
@@ -372,6 +529,7 @@ pub(super) fn begin_read(
         target,
         images: Vec::new(),
         image_pixel_budget: 0,
+        history_action: None,
     };
     match state.work.dispatch {
         LoadDispatch::Inline => {
@@ -388,12 +546,85 @@ pub(super) fn begin_read(
     }
 }
 
-/// Supersede every running read without touching what the panels show.
-///
-/// The caller decides what each panel says afterwards; a result that arrives
-/// later is dropped.
-/// Supersede a running inbox read and drop the inbox read before, which
-/// belongs to a view that is no longer current.
+pub(super) fn begin_history_page(
+    state: &mut State,
+    before_sequence: Option<u64>,
+    is_reset: bool,
+) -> iced::Task<Message> {
+    begin_history_read(
+        state,
+        HistoryAction::Page {
+            before_sequence,
+            is_reset,
+        },
+    )
+}
+
+pub(super) fn begin_history_comparison(
+    state: &mut State,
+    sequence: u64,
+    current_text: String,
+    edit_sequence: u64,
+) -> iced::Task<Message> {
+    begin_history_read(
+        state,
+        HistoryAction::Compare {
+            sequence,
+            current_text,
+            edit_sequence,
+        },
+    )
+}
+
+pub(super) fn begin_history_restore(
+    state: &mut State,
+    sequence: u64,
+    expected_revision: mneme_core::WorkspaceRevisionId,
+    expected_generation: u64,
+    edit_sequence: u64,
+) -> iced::Task<Message> {
+    begin_history_read(
+        state,
+        HistoryAction::Restore {
+            sequence,
+            expected_revision,
+            expected_generation,
+            edit_sequence,
+        },
+    )
+}
+
+fn begin_history_read(state: &mut State, action: HistoryAction) -> iced::Task<Message> {
+    let kind = match &action {
+        HistoryAction::Page { .. } => ReadKind::History,
+        HistoryAction::Compare { .. } => ReadKind::HistoryComparison,
+        HistoryAction::Restore { .. } => ReadKind::HistoryRestore,
+    };
+    let Some(vault) = state.vault.clone() else {
+        show_error(state, kind, kind.cannot_start("no workspace is open"));
+        return iced::Task::none();
+    };
+    let Some(controller) = state.controller.clone() else {
+        show_error(state, kind, kind.cannot_start("no note is open"));
+        return iced::Task::none();
+    };
+    let target = Some(controller.state().document);
+    let generation = state.work.reads.next(kind);
+    show_pending(state, kind);
+    let request = ReadRequest {
+        kind,
+        generation,
+        vault,
+        controller: Some(controller),
+        target,
+        images: Vec::new(),
+        image_pixel_budget: 0,
+        history_action: Some(action),
+    };
+    dispatch_read(state, request)
+}
+
+/// Drop the inbox read and contents that belong to the previous view.
 pub(super) fn supersede_inbox(state: &mut State, reason: &str) {
     state.work.reads.cancel_inbox();
     state.inbox = None;
@@ -417,7 +648,26 @@ pub(super) fn cancel_all(state: &mut State) {
     state.search_message.clear();
     state.claim_message.clear();
     state.checkpoint_message.clear();
+    state.history_message.clear();
+    state.history_comparison_message.clear();
     state.work.load_status.clear();
+}
+
+pub(super) fn clear_history(state: &mut State) {
+    state.work.reads.cancel_history();
+    state.history_pages.clear();
+    state.history_page_index = 0;
+    state.history_selected_sequence = None;
+    state.history_comparison = None;
+    state.history_message.clear();
+    state.history_comparison_message.clear();
+}
+
+pub(super) fn clear_history_comparison(state: &mut State) {
+    state.work.reads.cancel_history_comparison();
+    state.history_comparison = None;
+    state.history_comparison_message =
+        "the note changed; select the version again to compare current text".to_owned();
 }
 
 /// Apply one completed read, unless a newer request superseded it.
@@ -451,7 +701,258 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
             apply_images(state, result.generation, outcome);
             iced::Task::none()
         }
+        ReadOutcome::HistoryPage {
+            outcome,
+            before_sequence,
+            is_reset,
+        } => apply_history_page(state, outcome, before_sequence, is_reset),
+        ReadOutcome::HistoryComparison {
+            outcome,
+            sequence,
+            edit_sequence,
+        } => {
+            apply_history_comparison(state, outcome, sequence, edit_sequence);
+            iced::Task::none()
+        }
+        ReadOutcome::HistoryRestore { outcome, action } => {
+            apply_history_restore(state, outcome, action)
+        }
     }
+}
+
+fn apply_history_page(
+    state: &mut State,
+    outcome: Result<mneme_desktop::notes::NoteHistoryPage, String>,
+    before_sequence: Option<u64>,
+    is_reset: bool,
+) -> iced::Task<Message> {
+    let page = match outcome {
+        Ok(page) => page,
+        Err(error) => {
+            clear_history(state);
+            state.history_message = error;
+            return iced::Task::none();
+        }
+    };
+    if !history_page_is_current(state, &page)
+        || (page.has_more && page.next_before_sequence.is_none())
+    {
+        clear_history(state);
+        state.history_message = "the note changed while history loaded; reload history".to_owned();
+        return iced::Task::none();
+    }
+    if is_reset {
+        clear_history(state);
+    } else if !history_page_cursor_matches(state, before_sequence) {
+        clear_history(state);
+        state.history_message = "history paging changed; reload history".to_owned();
+        return iced::Task::none();
+    }
+    let count = page.entries.len();
+    let has_more = page.has_more;
+    discard_oldest_history_page(state);
+    state.history_pages.push(page);
+    state.history_page_index = state.history_pages.len().saturating_sub(1);
+    state.history_message = if count == 0 && has_more {
+        "no retained source versions on this page; older pages may contain versions".to_owned()
+    } else if count == 0 {
+        "no retained committed versions are available".to_owned()
+    } else {
+        String::new()
+    };
+    iced::Task::none()
+}
+
+fn history_page_is_current(state: &State, page: &mneme_desktop::notes::NoteHistoryPage) -> bool {
+    state.controller.as_ref().is_some_and(|controller| {
+        controller.state().revision == page.revision
+            && controller.state().generation == page.generation
+    })
+}
+
+fn history_page_cursor_matches(state: &State, before_sequence: Option<u64>) -> bool {
+    state.history_pages.last().is_some_and(|previous| {
+        previous.has_more && previous.next_before_sequence == before_sequence
+    })
+}
+
+fn discard_oldest_history_page(state: &mut State) {
+    if state.history_pages.len() != MAX_HISTORY_CACHED_PAGES {
+        return;
+    }
+    let removed = state.history_pages.remove(0);
+    if state.history_selected_sequence.is_some_and(|sequence| {
+        removed
+            .entries
+            .iter()
+            .any(|entry| entry.sequence == sequence)
+    }) {
+        state.history_selected_sequence = None;
+        state.history_comparison = None;
+        state.history_comparison_message.clear();
+    }
+}
+
+fn apply_history_comparison(
+    state: &mut State,
+    outcome: Result<mneme_desktop::notes::NoteHistoryComparison, String>,
+    sequence: u64,
+    edit_sequence: u64,
+) {
+    if state.edit_sequence != edit_sequence || state.history_selected_sequence != Some(sequence) {
+        state.history_comparison = None;
+        state.history_comparison_message =
+            "the note changed while the comparison loaded; select the version again".to_owned();
+        return;
+    }
+    let comparison = match outcome {
+        Ok(comparison) => comparison,
+        Err(error) => {
+            clear_history(state);
+            state.history_comparison_message = error;
+            return;
+        }
+    };
+    let is_current = state.controller.as_ref().is_some_and(|controller| {
+        controller.state().revision == comparison.revision
+            && controller.state().generation == comparison.generation
+    });
+    if !is_current || comparison.sequence != sequence {
+        clear_history(state);
+        state.history_message =
+            "the note changed while the comparison loaded; reload history".to_owned();
+        return;
+    }
+    state.history_comparison = Some(comparison);
+    state.history_comparison_message.clear();
+}
+
+fn apply_history_restore(
+    state: &mut State,
+    outcome: Result<mneme_desktop::notes::NoteHistorySource, String>,
+    action: Option<HistoryAction>,
+) -> iced::Task<Message> {
+    let Some(HistoryAction::Restore {
+        sequence,
+        expected_revision,
+        expected_generation,
+        edit_sequence,
+    }) = action
+    else {
+        state.history_comparison_message = "invalid history restore request".to_owned();
+        return iced::Task::none();
+    };
+    match history_restore_check(
+        state,
+        sequence,
+        expected_revision,
+        expected_generation,
+        edit_sequence,
+    ) {
+        HistoryRestoreCheck::Ready => {}
+        HistoryRestoreCheck::Refused(message) => {
+            state.history_comparison_message = message.to_owned();
+            return iced::Task::none();
+        }
+        HistoryRestoreCheck::Stale => {
+            clear_history(state);
+            state.history_message =
+                "history changed; reload it before restoring a version".to_owned();
+            return iced::Task::none();
+        }
+    }
+    let source = match outcome {
+        Ok(source) => source,
+        Err(error) => {
+            clear_history(state);
+            state.history_comparison_message = error;
+            return iced::Task::none();
+        }
+    };
+    if source.sequence != sequence
+        || source.revision != expected_revision
+        || source.generation != expected_generation
+    {
+        clear_history(state);
+        state.history_message = "history changed; reload it before restoring a version".to_owned();
+        return iced::Task::none();
+    }
+    begin_history_restore_save(state, &source.source)
+}
+
+enum HistoryRestoreCheck {
+    Ready,
+    Refused(&'static str),
+    Stale,
+}
+
+fn history_restore_check(
+    state: &State,
+    sequence: u64,
+    expected_revision: mneme_core::WorkspaceRevisionId,
+    expected_generation: u64,
+    edit_sequence: u64,
+) -> HistoryRestoreCheck {
+    if state.work.command.instruction.is_some() {
+        return HistoryRestoreCheck::Refused(
+            "wait for the current workspace command to finish before restoring a version",
+        );
+    }
+    if state.edit_sequence != edit_sequence {
+        return HistoryRestoreCheck::Refused(
+            "the note changed while restore was checked; select the version again",
+        );
+    }
+    let Some(controller) = state.controller.as_ref() else {
+        return HistoryRestoreCheck::Refused("no note is open");
+    };
+    let current_text = state.editor.text();
+    if controller.state().draft.is_some() || controller.draft_source() != current_text.as_str() {
+        return HistoryRestoreCheck::Refused(
+            "save or discard the unsaved note changes before restoring a version",
+        );
+    }
+    let Some(comparison) = state.history_comparison.as_ref() else {
+        return HistoryRestoreCheck::Refused("select a retained version before restoring");
+    };
+    if comparison.sequence != sequence
+        || comparison.revision != expected_revision
+        || comparison.generation != expected_generation
+        || state.history_selected_sequence != Some(sequence)
+        || controller.state().revision != expected_revision
+        || controller.state().generation != expected_generation
+    {
+        return HistoryRestoreCheck::Stale;
+    }
+    HistoryRestoreCheck::Ready
+}
+
+fn begin_history_restore_save(state: &mut State, source: &str) -> iced::Task<Message> {
+    clear_history(state);
+    let persisted = super::editing::replace_source(
+        state,
+        source,
+        mneme_notes::editing::Caret { line: 0, column: 0 },
+    );
+    let has_draft = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().draft.is_some());
+    if !has_draft {
+        state.history_comparison_message =
+            "the selected version already matches the current text; no new revision was created"
+                .to_owned();
+        return persisted;
+    }
+    state.history_comparison_message =
+        "restoring the selected version as a new revision …".to_owned();
+    let save = super::commands::begin_command(
+        state,
+        super::commands::CommandInstruction::Document(
+            super::commands::DocumentInstruction::SaveDraft,
+        ),
+    );
+    iced::Task::batch([persisted, save])
 }
 
 /// Begin one bounded batch load for current valid pinned image blocks.
@@ -523,6 +1024,7 @@ pub(super) fn begin_images(state: &mut State) -> iced::Task<Message> {
         target: None,
         images,
         image_pixel_budget: pixel_budget,
+        history_action: None,
     };
     dispatch_read(state, request)
 }
@@ -758,6 +1260,7 @@ fn apply_metadata(
     if !is_generation_changed && !is_revision_changed {
         return iced::Task::none();
     }
+    clear_history(state);
     if is_generation_changed {
         // Erasure may have happened: nothing cached from the old generation may
         // be redisplayed, whether or not the open note still loads
