@@ -58,6 +58,20 @@ expect_used = "deny"
 default_scope = ["--workspace"]
 cargo_check_args = ["--all-targets", "--all-features", "--ignore-rust-version"]
 
+# TEMPORARY: integrator replaces with the pushed engine rev.
+[patch."ssh://git@github.com/OnixResearch/mneme-core.git"]
+mneme-kernel = { path = "../mneme-core-wt-exchange/crates/mneme-kernel" }
+mneme-core = { path = "../mneme-core-wt-exchange/crates/mneme-core" }
+mneme-store = { path = "../mneme-core-wt-exchange/crates/mneme-store" }
+mneme-memory = { path = "../mneme-core-wt-exchange/crates/mneme-memory" }
+mneme-consolidation = { path = "../mneme-core-wt-exchange/crates/mneme-consolidation" }
+mneme-prolog = { path = "../mneme-core-wt-exchange/crates/mneme-prolog" }
+mneme-retention = { path = "../mneme-core-wt-exchange/crates/mneme-retention" }
+mneme-doc = { path = "../mneme-core-wt-exchange/crates/mneme-doc" }
+mneme-datalog = { path = "../mneme-core-wt-exchange/crates/mneme-datalog" }
+mneme-recall = { path = "../mneme-core-wt-exchange/crates/mneme-recall" }
+mneme-api = { path = "../mneme-core-wt-exchange/crates/mneme-api" }
+
 # Integer wraparound is a defect, not a wrap-around: shipped builds must abort
 # on overflow instead of silently producing a wrong revision or budget value.
 [profile.release]

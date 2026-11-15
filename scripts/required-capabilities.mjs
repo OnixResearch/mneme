@@ -49,6 +49,7 @@ export const expectedCapabilities = {
   'add-structured-views': 'structured-views',
   'add-vault-tasks': 'vault-tasks',
   'add-vault-sync': 'vault-sync',
+  'add-record-exchange': 'record-exchange',
   'add-desktop-reach': 'desktop-reach',
   'add-rendered-editing': 'rendered-editing',
   'add-paste-and-drop': 'paste-and-drop',

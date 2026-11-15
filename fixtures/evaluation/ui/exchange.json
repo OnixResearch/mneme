@@ -1,0 +1,49 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/exchange",
+  "cases": [
+    {
+      "id": "workspaces-converge-in-either-import-order",
+      "expect": "workspaces-converge-in-either-import-order",
+      "value": {
+        "orders": ["a-then-b", "b-then-a"],
+        "claims": ["birch", "cedar"]
+      }
+    },
+    {
+      "id": "forgotten-source-stays-removed-after-replay",
+      "expect": "forgotten-source-stays-removed-after-replay",
+      "value": {
+        "expectedClaim": "remote-source",
+        "sourceAvailability": "missing",
+        "assertionLifecycle": "missing"
+      }
+    },
+    {
+      "id": "untrusted-device-bundle-is-refused",
+      "expect": "untrusted-device-bundle-is-refused",
+      "value": {
+        "result": "untrusted"
+      }
+    },
+    {
+      "id": "retraction-decision-travels-without-auto-applying",
+      "expect": "retraction-decision-travels-without-auto-applying",
+      "value": {
+        "lifecycle": "proposed",
+        "decisionKind": "retraction",
+        "decisionOutcome": "retracted"
+      }
+    },
+    {
+      "id": "note-evidence-resolves-by-path-and-content",
+      "expect": "note-evidence-resolves-by-path-and-content",
+      "value": {
+        "path": "Notes/Shared.md",
+        "content": "# Shared Notes\n\nThe exact same note bytes are on both devices.\n",
+        "claim": "the note records a shared fact"
+      }
+    }
+  ]
+}

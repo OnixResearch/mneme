@@ -690,6 +690,20 @@
       }
     },
     {
+      "capability": "record-exchange",
+      "change": "add-record-exchange",
+      "suites": ["ui/exchange"],
+      "cases": {
+        "ui/exchange": [
+          "workspaces-converge-in-either-import-order",
+          "forgotten-source-stays-removed-after-replay",
+          "untrusted-device-bundle-is-refused",
+          "retraction-decision-travels-without-auto-applying",
+          "note-evidence-resolves-by-path-and-content"
+        ]
+      }
+    },
+    {
       "capability": "desktop-reach",
       "change": "add-desktop-reach",
       "suites": [
