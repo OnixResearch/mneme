@@ -13,6 +13,24 @@
         "add-memory-evaluation"
       ],
       "status": "planned"
+    },
+    {
+      "id": "add-block-references",
+      "capability": "block-references",
+      "dependencies": [
+        "add-rendered-editing",
+        "add-vault-index"
+      ],
+      "status": "planned"
+    },
+    {
+      "id": "add-comment-records",
+      "capability": "comment-records",
+      "dependencies": [
+        "add-authenticated-import",
+        "add-vault-sync"
+      ],
+      "status": "planned"
     }
   ]
 }
