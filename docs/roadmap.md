@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all sixty-eight changes (fifty-seven product
+The admitted plan is complete: all sixty-nine changes (fifty-eight product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -87,6 +87,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-keys-and-spelling](../openspec/changes/archive/2026-11-15-add-keys-and-spelling/proposal.md) | `keys-and-spelling` | `add-editor-essentials`, `add-keyboard-access` | 14 |
 | [add-richer-views](../openspec/changes/archive/2026-11-15-add-richer-views/proposal.md) | `richer-views` | `add-structured-views`, `add-image-attachments`, `add-rendered-editing` | 14 |
 | [add-record-exchange](../openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | `record-exchange` | `add-vault-sync`, `add-authenticated-import` | 14 |
+| [add-android-companion](../openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | `android-companion` | `add-folder-vaults`, `add-vault-sync`, `add-notes-first-surface` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -352,6 +353,8 @@ Views now include list, gallery and fixed-month calendar layouts beside tables, 
 Vault settings can declare text, number, date, checkbox, list and link properties. A bounded formula language and relation rollups calculate values, and views explain when limits or evaluation errors leave results incomplete.
 
 `add-record-exchange` (#39): Devices can export authored memory records as signed bundles in a user-managed shared folder. Each device trusts peers locally, imports claims as reviewable proposals, and retains decisions as records. Note references resolve by path and exact content digest; forget barriers are applied before records so older bundles cannot restore erased sources.
+
+`add-android-companion` (#37) moves the desktop shell into the `mneme-desktop` library and adds a NativeActivity Android app built without Gradle. On a phone it opens a folder vault on shared storage, such as a Syncthing folder, with all-files access; lists, opens, searches and captures notes in a one-pane layout with Back; and opens the Inbox. Each folder's workspace lives in the app's private storage through the engine's external working tree, so the sync tool sees only note files.
 
 ## Deferred decisions
 

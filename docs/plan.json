@@ -778,6 +778,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-record-exchange"
+    },
+    {
+      "id": "add-android-companion",
+      "capability": "android-companion",
+      "phase": 14,
+      "dependencies": [
+        "add-folder-vaults",
+        "add-vault-sync",
+        "add-notes-first-surface"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-android-companion"
     }
   ]
 }

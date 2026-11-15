@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists sixty-eight implemented and archived changes: fifty-seven product
+lists sixty-nine implemented and archived changes: fifty-eight product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -27,7 +27,8 @@ decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
 The application workspace owns `mneme-notes`, `mneme-desktop`, `mneme-eval` and
-`mneme-cli`. `mneme-notes` is the functional core of the notes experience (wiki
+`mneme-cli`; `crates/mneme-android`, the phone app, is a separate Cargo
+workspace over the same library. `mneme-notes` is the functional core of the notes experience (wiki
 links, the per-revision vault index, backlinks, search, list windows, tags,
 folders, note ranking, back-and-forward history and tabs, link rewrites on
 rename, and the editor's undo history, find and replace, highlighting, outline,
@@ -114,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The sixty-eight archived baselines are under
+and an implementation task list. The sixty-nine archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -188,6 +189,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-keys-and-spelling](openspec/changes/archive/2026-11-15-add-keys-and-spelling/proposal.md) | Spellcheck, Vim mode and remappable keyboard shortcuts |
 | [add-richer-views](openspec/changes/archive/2026-11-15-add-richer-views/proposal.md) | Editing property cells and adding typed list, gallery, calendar, formula and relation views |
 | [add-record-exchange](openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | Exchanging signed memory records across devices with reviewable imports and forget barriers |
+| [add-android-companion](openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | A Gradle-free Android app that reads, searches, captures into and reviews a synced folder vault |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -257,6 +259,7 @@ and
 [`openspec/specs/keys-and-spelling/spec.md`](openspec/specs/keys-and-spelling/spec.md),
 [`openspec/specs/richer-views/spec.md`](openspec/specs/richer-views/spec.md),
 [`openspec/specs/record-exchange/spec.md`](openspec/specs/record-exchange/spec.md),
+[`openspec/specs/android-companion/spec.md`](openspec/specs/android-companion/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -300,6 +303,25 @@ main pane with the context pane under it. Half of a laptop screen under a
 tiling compositor is in the second range. The window asks for at least
 676 × 560. Ctrl+=, Ctrl+- and Ctrl+0 zoom the interface from 80% to 200%, as
 far as the window still holds that layout.
+
+## Android companion
+
+`crates/mneme-android` is a NativeActivity app on the same `mneme-desktop`
+library (`shell::mobile`): it opens a folder vault on shared storage, by
+default `/sdcard/Sync/Mneme`, and lists, opens, searches and captures notes in
+one pane with Back, and opens the Inbox. It needs Android's all-files access
+for that folder and keeps the folder's workspace in its own storage, so a sync
+tool such as Syncthing carries only the note files. Build, sign and install it
+without Gradle, with the Android SDK (build-tools 35), NDK r29 and the
+`aarch64-linux-android` Rust target installed:
+
+```bash
+ANDROID_HOME=... ANDROID_NDK_HOME=... JAVA_HOME=... \
+  bash tools/build-mneme-android.sh --verify --device <adb-serial>
+```
+
+The [mobile assessment](docs/mobile.md) records what the phone build reuses
+and what it does not do yet.
 
 ## Measure retrieval
 
@@ -498,8 +520,9 @@ replacement across notes in one revision; highlighted code, footnotes, TeX
 math and Mermaid flowcharts and sequence diagrams in the rendered view;
 spellchecking with a Hunspell dictionary, an optional Vim mode and remappable
 shortcuts; editable table cells, typed properties, formulas, rollups and list,
-gallery and calendar views; and signed exchange of memory records between
-devices with `mneme exchange`. Each feature's limits are listed in
+gallery and calendar views; signed exchange of memory records between
+devices with `mneme exchange`; and an [Android companion](#android-companion)
+over a synced folder. Each feature's limits are listed in
 [the coverage record](docs/implementation-coverage.md#open-items-and-limits).
 
 Prolog is on by default in the Nix package: its `mneme` wrapper sets

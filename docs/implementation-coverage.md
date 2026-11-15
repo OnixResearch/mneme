@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All sixty-eight changes are archived.
+`openspec/specs/memory-evaluation/`. All sixty-nine changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1285,11 +1285,31 @@ landing), adds no crates, and closes
 | Forget barriers prevent replay | `ExchangeBarrier`, `Engine::apply_exchange_barrier`, `blocked_records` | `forgotten_barrier_blocks_a_delayed_bundle_when_target_is_absent`; `ui/exchange` case `forgotten-source-stays-removed-after-replay` | passed |
 | Note references use shared content identity | `NoteReference`, `note_identity_map`, `rewrite_payload` | `ui/exchange` case `note-evidence-resolves-by-path-and-content` | passed |
 
+## Android companion (`add-android-companion`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-android-companion`; the baseline is
+[`openspec/specs/android-companion/spec.md`](../openspec/specs/android-companion/spec.md).
+The change needs engine `b6d5cc4` (external working trees), adds the
+`crates/mneme-android` app with its own lock file and the `iced` editor types to
+`mneme-eval`, and closes
+[#37](https://github.com/OnixResearch/mneme/issues/37).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Android and desktop run on one library | `shell::desktop` (the former binary shell), `shell::run_desktop`, `shell::mobile::State` over `notes::Vault` and `model::WorkspaceController` | `folder_shell_lists_searches_captures_and_navigates_back`; `ui/companion` case `capture-writes-a-note-file-into-the-synced-folder`; the desktop shell tests | passed |
+| Android runs as a Gradle-free native app | `crates/mneme-android` (`android_main`, `render::run`), `tools/build-mneme-android.sh` | APK built with `aapt2`, `zipalign` and `apksigner`, installed and started on a Pixel 9 Pro Fold | passed |
+| The phone shell is one-pane with Back | `mobile::Route`, `push_route`, `Message::Back`, the NativeActivity back handling | `ui/companion` case `back-returns-through-each-phone-route`; on the phone, note to details and back with the system gesture | passed |
+| The workspace stays outside the synced folder | `WorkingTree::External`, `Workspace::create_for_external_folder`, `Vault::ensure_external_folder`, `mobile::State::workspace_path` | `an_external_folder_workspace_keeps_its_ledger_and_lock_out_of_the_notes`, `an_unknown_working_tree_marker_is_refused`; `ui/companion` case `workspace-stays-outside-the-synced-folder`; on the phone, `/sdcard/Sync/Mneme` held only notes and Syncthing files | passed |
+| Folder access is granted by the user | `Route::Access`, `Effect::OpenAllFilesSettings`, `platform::open_all_files_access` | on the phone, the grant page opened for Mneme only; the vault opened once access was on | passed |
+| The phone reads, searches and captures | `mobile::State` list, note, search and capture routes | `ui/companion` cases `capture-writes-a-note-file-into-the-synced-folder` and `search-and-inbox-work-in-the-phone-layout`; on the phone, a search for "Pixel" found the capture, and the capture reached the desktop's `~/Sync/Mneme` through Syncthing and the desktop app's note list | passed |
+| The Inbox keeps its review decisions | `mobile::State::open_inbox`, `open_proposal`, `decide_proposal` | `inbox_proposal_uses_first_note_as_workspace_controller`; `ui/companion` case `search-and-inbox-work-in-the-phone-layout`; on the phone, the Inbox showed proposals, activity and conflict copies | passed |
+
 ## Open items and limits
 
-All fifty-seven product capabilities in
+All fifty-eight product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All sixty-eight changes are implemented and
+have a registered required suite set. All sixty-nine changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1362,6 +1382,8 @@ Open rows in this file, with the reason each is not a pass:
 | richer-views | Layout and image scope | Calendar shows one configured month; gallery accepts exact pinned-image targets only and does not fetch remote images or arbitrary paths. |
 | record-exchange | Desktop command surface | No desktop palette command is wired; record exchange is exposed through the CLI. |
 | record-exchange | Transport and bundle bounds | Transport uses a user-managed shared folder only; import is capped at 4,096 files and 64 MiB total, with 2 MiB per bundle and 1 MiB per source blob. |
+| android-companion | Phone scope | A note opens as its source text, not rendered; only arm64 is built and the APK is debug-signed; folder access uses all-files access rather than a Storage Access Framework tree, because the workspace's SQLite ledger needs a real path. |
+| android-companion | Sync setup | The app never configures the sync tool; the owner shares the folder and ignores nothing else, since the workspace lives in app storage. |
 
 ## Verification log (2026-11-11)
 

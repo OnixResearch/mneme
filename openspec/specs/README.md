@@ -1,6 +1,6 @@
 # Baseline specifications
 
-All sixty-eight archived changes have populated baselines here: typed-records,
+All sixty-nine archived changes have populated baselines here: typed-records,
 workspace-transactions, evidence-memory, memory-retention, document-authoring,
 datalog-views, memory-retrieval, agent-memory-api, workspace-interface,
 notes-vault, note-management, vault-index, note-editing, markdown-notes,
@@ -10,6 +10,7 @@ hover-preview, keyboard-access, graph-filters, theme-files, bookmarks,
 aliases-and-mentions, note-templates, daily-notes, vault-tasks,
 export-publish, web-clipper, note-assistant, version-history, graph-import,
 canvas, search-operators,
+android-companion,
 rich-rendering, keys-and-spelling, richer-views, record-exchange,
 desktop-visual-system,
 desktop-launcher,

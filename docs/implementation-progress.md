@@ -3409,6 +3409,36 @@ Pixel 9 Pro Fold); #38 needs Mac hardware.
 
 Next slice: #37, the Android companion.
 
+## Android companion: 2026-11-15
+
+Archived `add-android-companion` (capability `android-companion`); it closes
+#37. The desktop shell's state, update and view moved from the binary into the
+`mneme-desktop` library as `shell::desktop` (its modules now under
+`src/shell/desktop/`), `typeface` moved under `design`, and `main.rs` only calls
+`shell::run`. `shell::mobile` is the one-pane phone presentation over the same
+vault, search, capture and review code, and `crates/mneme-android` runs it from
+a NativeActivity that `tools/build-mneme-android.sh` builds, signs and installs
+without Gradle (`arboard` is now desktop-only).
+
+On the phone, a folder vault on shared storage first listed no notes: the
+engine's workspace lock failed with `ENOSYS` on Android's FUSE storage and the
+import was skipped silently after the first refusal. Engine `b6d5cc4` adds
+`WorkingTree::External` and `Workspace::create_for_external_folder`, and
+`notes::Vault::ensure_external_folder` keeps each phone folder's workspace in
+app storage, keyed by the folder path, so the folder holds only notes.
+
+Device check on a Pixel 9 Pro Fold, with Syncthing-Fork 2.1.7.0 (F-Droid build
+signed by its developer) installed with the owner's approval and sharing only
+the new folder `/sdcard/Sync/Mneme` with the desktop's `~/Sync/Mneme`: the phone
+listed the two notes written on the desktop, opened a note and its details and
+returned with system Back, searched "Pixel", and opened the Inbox; a note
+captured on the phone reached `~/Sync/Mneme/phone-capture.md` within seconds,
+and the desktop app opened on that folder listed it among three notes. The
+`ui/companion` suite adds four cases; the run on the branch passed 595 Rust
+tests and strict acceptance with 426 cases.
+
+Next slice: #38, the macOS bundle on Mac hardware.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

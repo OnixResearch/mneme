@@ -4,7 +4,7 @@
 
 Obsidian, Logseq and Notion have phone apps; Mneme has none
 ([#37](https://github.com/OnixResearch/mneme/issues/37)). The
-[mobile assessment](../../../docs/mobile.md) records what a phone build reuses.
+[mobile assessment](../../../../docs/mobile.md) records what a phone build reuses.
 A phone app with its own note engine would drift from the desktop, so the phone
 must run on the same library code and read the same folder vaults a sync tool
 shares.
@@ -44,7 +44,7 @@ App: the shell move, `shell::mobile`, `notes::Vault::ensure_external_folder`,
 the Android crate and build script, and the `ui/companion` acceptance suite.
 Engine `b6d5cc4` adds `WorkingTree::External` and
 `Workspace::create_for_external_folder`. The app never configures the sync
-tool; [vault sync](../../specs/vault-sync/spec.md) still decides how copies and
+tool; [vault sync](../../../specs/vault-sync/spec.md) still decides how copies and
 conflicts are reported.
 
 ## Dependencies

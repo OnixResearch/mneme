@@ -1,7 +1,25 @@
 # Mobile assessment
 
-Assessed 2026-11-14. Mneme has no phone build. This document records what a
-phone version would reuse, what it needs, and the order to build it in.
+Assessed 2026-11-14, before Mneme had a phone build. This document records what
+a phone version would reuse, what it needs, and the order to build it in.
+
+## Status (2026-11-15)
+
+The Android companion (`add-android-companion`, #37) did the order of work
+below. The desktop shell's state, update and view now live in the
+`mneme-desktop` library (`shell::desktop`), and `shell::mobile` is the one-pane
+phone presentation; `crates/mneme-android` runs it from a NativeActivity built
+by `tools/build-mneme-android.sh`. On a Pixel 9 Pro Fold with Syncthing-Fork
+sharing `/sdcard/Sync/Mneme` with a desktop, the phone listed, opened and
+searched the desktop's notes and opened the Inbox, and a note captured on the
+phone appeared on the desktop.
+
+One finding changed the design: Android's shared storage refuses file locks
+(`ENOSYS`), so a workspace cannot live in the folder there. The phone keeps
+each folder's workspace in its own storage through the engine's external
+working tree, and the sync tool sees only note files. Still open: notes open
+as source text, there are no touch selection handles, only arm64 is built, and
+iOS is untouched.
 
 ## Conclusion
 
