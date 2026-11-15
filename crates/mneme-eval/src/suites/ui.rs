@@ -1646,11 +1646,11 @@ fn search_fields(case: &crate::cases::Case) -> Result<(), String> {
         .ok_or_else(|| "the source search returned no hit".to_owned())?;
     if hit.kind != mneme_notes::search::MatchKind::Source
         || !hit
-            .snippet
-            .as_deref()
-            .is_some_and(|snippet| snippet.contains(&expectation.snippet))
+            .lines
+            .first()
+            .is_some_and(|line| line.text.contains(&expectation.snippet))
     {
-        return Err("the source search did not return a matching snippet".to_owned());
+        return Err("the source search did not return a matching line".to_owned());
     }
     Ok(())
 }
@@ -2111,7 +2111,11 @@ fn search_operator_case(case: &crate::cases::Case) -> Result<(), String> {
             expectation.query, search.skipped
         ));
     }
-    let mut actual: Vec<String> = search.hits.iter().map(|hit| hit.note.title.clone()).collect();
+    let mut actual: Vec<String> = search
+        .hits
+        .iter()
+        .map(|hit| hit.note.title.clone())
+        .collect();
     actual.sort();
     let mut expected = expectation.expected_titles;
     expected.sort();
@@ -2122,20 +2126,25 @@ fn search_operator_case(case: &crate::cases::Case) -> Result<(), String> {
         ));
     }
     if case.id == "line-terms-share-one-source-line" {
-        let hit = search.hits.first().ok_or("line: returned no matching note")?;
-        if hit.lines.first().is_none_or(|line| {
-            line.line != 3 || !line.text.contains("cedar sprout")
-        }) {
+        let hit = search
+            .hits
+            .first()
+            .ok_or("line: returned no matching note")?;
+        if hit
+            .lines
+            .first()
+            .is_none_or(|line| line.line != 3 || !line.text.contains("cedar sprout"))
+        {
             return Err(format!(
                 "line: did not return the matching source line: {:?}",
                 hit.lines
             ));
         }
     }
-    if case.id == "regex-matches-with-bounded-engine" {
-        if search.hits.iter().any(|hit| hit.lines_total == 0) {
-            return Err("regex matched a note but returned no matching source line".to_owned());
-        }
+    if case.id == "regex-matches-with-bounded-engine"
+        && search.hits.iter().any(|hit| hit.lines_total == 0)
+    {
+        return Err("regex matched a note but returned no matching source line".to_owned());
     }
     Ok(())
 }
@@ -2170,11 +2179,7 @@ fn search_operator_notes(
     let gamma = vault
         .create_note("Private Sprout", mneme_notes::Format::Markdown)
         .map_err(|error| error.to_string())?;
-    save_note(
-        vault,
-        gamma,
-        "# Private Sprout\n\ncedar sprout private\n",
-    )?;
+    save_note(vault, gamma, "# Private Sprout\n\ncedar sprout private\n")?;
     Ok(vec![alpha, beta, gamma])
 }
 
@@ -2228,14 +2233,16 @@ fn search_results_page_case(case: &crate::cases::Case) -> Result<(), String> {
             }
             lines.extend(next);
         }
-        if lines.len() != hit.lines_total || lines.iter().any(|line| !line.text.contains("needle")) {
-            return Err(format!("matching lines were omitted or misreported for {}", hit.note.title));
+        if lines.len() != hit.lines_total || lines.iter().any(|line| !line.text.contains("needle"))
+        {
+            return Err(format!(
+                "matching lines were omitted or misreported for {}",
+                hit.note.title
+            ));
         }
         matching_lines = matching_lines.saturating_add(lines.len());
     }
-    let expected_lines = expectation
-        .notes
-        .saturating_mul(expectation.matching_lines);
+    let expected_lines = expectation.notes.saturating_mul(expectation.matching_lines);
     if matching_lines != expected_lines {
         return Err(format!(
             "paged {matching_lines} lines instead of {expected_lines}"
@@ -2258,7 +2265,10 @@ fn search_reports_incomplete_sources(case: &crate::cases::Case) -> Result<(), St
     if search.exhaustive
         || !search.hits.is_empty()
         || search.skipped.is_empty()
-        || !search.skipped.iter().any(|reason| reason.contains("Large Note"))
+        || !search
+            .skipped
+            .iter()
+            .any(|reason| reason.contains("Large Note"))
     {
         return Err(format!(
             "search did not explain why it was incomplete: {:?}",
@@ -2268,9 +2278,7 @@ fn search_reports_incomplete_sources(case: &crate::cases::Case) -> Result<(), St
     Ok(())
 }
 
-fn search_replace_commits_one_folder_revision(
-    case: &crate::cases::Case,
-) -> Result<(), String> {
+fn search_replace_commits_one_folder_revision(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: SearchReplaceExpectation = decode(case)?;
     let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
     let vault = mneme_desktop::notes::Vault::ensure_folder(folder.path(), "ui-eval", scope()?)
@@ -2342,7 +2350,10 @@ fn verify_replace_review(
         .map(|change| change.title.clone())
         .collect();
     changed_titles.sort();
-    let mut expected_titles = vec![expectation.first_title.clone(), expectation.second_title.clone()];
+    let mut expected_titles = vec![
+        expectation.first_title.clone(),
+        expectation.second_title.clone(),
+    ];
     expected_titles.sort();
     if changed_titles != expected_titles {
         return Err(format!(
@@ -2368,7 +2379,10 @@ fn verify_replaced_folder_notes(
             .open_note(*document)
             .map_err(|error| error.to_string())?;
         if controller.state().revision != revision
-            || controller.state().source.contains(expectation.find.as_str())
+            || controller
+                .state()
+                .source
+                .contains(expectation.find.as_str())
             || !controller
                 .state()
                 .source
@@ -2382,8 +2396,8 @@ fn verify_replaced_folder_notes(
         let note = index
             .note(*document)
             .ok_or("replaced note missing from index")?;
-        let working = std::fs::read_to_string(folder.join(&note.path))
-            .map_err(|error| error.to_string())?;
+        let working =
+            std::fs::read_to_string(folder.join(&note.path)).map_err(|error| error.to_string())?;
         if working != controller.state().source {
             return Err(format!("folder file {} was not rewritten", note.path));
         }
@@ -2402,21 +2416,23 @@ fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String>
         document,
         &format!("# {}\n\nneedle in source\n", expectation.title),
     )?;
-    let mut controller = vault.open_note(document).map_err(|error| error.to_string())?;
+    let mut controller = vault
+        .open_note(document)
+        .map_err(|error| error.to_string())?;
     controller
-        .set_draft(&format!(
+        .set_draft(format!(
             "# {}\n\nneedle in unsaved draft\n",
             expectation.title
         ))
         .map_err(|error| error.to_string())?;
-    let error = vault
-        .preview_replace(
-            &expectation.find,
-            &expectation.find,
-            &expectation.replacement,
-        )
-        .expect_err("replace preview must refuse a note with an unsaved draft")
-        .to_string();
+    let error = match vault.preview_replace(
+        &expectation.find,
+        &expectation.find,
+        &expectation.replacement,
+    ) {
+        Ok(_) => return Err("replace preview accepted a note with an unsaved draft".to_owned()),
+        Err(error) => error.to_string(),
+    };
     if !error.contains(&expectation.title) || !error.contains("draft") {
         return Err(format!("draft refusal did not name the note: {error}"));
     }
@@ -2425,12 +2441,17 @@ fn search_replace_refuses_draft(case: &crate::cases::Case) -> Result<(), String>
 
 fn search_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
-        "and-terms-match-together" | "quoted-phrase-is-contiguous" | "or-joins-clauses"
-        | "negative-term-excludes-note" | "tag-filters-notes" | "path-filters-notes"
-        | "file-filters-by-file-name" | "line-terms-share-one-source-line"
-        | "task-open-items" | "task-done-items" | "regex-matches-with-bounded-engine" => {
-            search_operator_case(case)
-        }
+        "and-terms-match-together"
+        | "quoted-phrase-is-contiguous"
+        | "or-joins-clauses"
+        | "negative-term-excludes-note"
+        | "tag-filters-notes"
+        | "path-filters-notes"
+        | "file-filters-by-file-name"
+        | "line-terms-share-one-source-line"
+        | "task-open-items"
+        | "task-done-items"
+        | "regex-matches-with-bounded-engine" => search_operator_case(case),
         "search-pages-notes-and-lines-exhaustively" => search_results_page_case(case),
         "search-names-incomplete-sources" => search_reports_incomplete_sources(case),
         "replace-review-commits-one-folder-revision" => {

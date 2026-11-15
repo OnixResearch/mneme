@@ -59,8 +59,9 @@ pub(super) fn parse(source: &str) -> Result<Pattern, String> {
     }
     let mut atoms = Vec::with_capacity(end.saturating_sub(position));
     while position < end {
-        let matcher = parse_atom(&characters, &mut position, end)?;
-        let quantifier = parse_quantifier(&characters, &mut position, end)?;
+        let (matcher, next) = parse_atom(&characters, position, end)?;
+        let (quantifier, next) = parse_quantifier(&characters, next, end)?;
+        position = next;
         atoms.push(Atom {
             matcher,
             quantifier,
@@ -78,61 +79,72 @@ pub(super) fn parse(source: &str) -> Result<Pattern, String> {
 
 fn parse_atom(
     characters: &[char],
-    position: &mut usize,
+    position: usize,
     end: usize,
-) -> Result<Matcher, String> {
+) -> Result<(Matcher, usize), String> {
     let character = characters
-        .get(*position)
+        .get(position)
         .copied()
         .ok_or_else(|| "regular expression ended before an atom".to_owned())?;
-    *position = position.saturating_add(1);
+    let next = position.saturating_add(1);
     match character {
-        '.' => Ok(Matcher::Any),
-        '[' => parse_class(characters, position, end),
-        '\\' => parse_escape(characters, position, end),
+        '.' => Ok((Matcher::Any, next)),
+        '[' => parse_class(characters, next, end),
+        '\\' => parse_escape(characters, next, end),
         '*' | '+' | '?' => Err(format!("quantifier {character} has no preceding atom")),
         '^' | '$' => Err(format!("anchor {character} is only valid at an edge")),
         '(' | ')' | '|' | '{' | '}' => Err(format!(
             "regular-expression operator {character} is outside the supported subset"
         )),
         ']' => Err("unmatched ] in regular expression".to_owned()),
-        other => Ok(Matcher::Literal(other)),
+        other => Ok((Matcher::Literal(other), next)),
     }
 }
 
-fn parse_escape(characters: &[char], position: &mut usize, end: usize) -> Result<Matcher, String> {
+fn parse_escape(
+    characters: &[char],
+    position: usize,
+    end: usize,
+) -> Result<(Matcher, usize), String> {
     let escaped = characters
-        .get(*position)
+        .get(position)
         .copied()
-        .filter(|_| *position < end)
+        .filter(|_| position < end)
         .ok_or_else(|| "regular expression ends with an escape".to_owned())?;
-    *position = position.saturating_add(1);
-    match escaped {
-        'd' => Ok(Matcher::Digit),
-        'w' => Ok(Matcher::Word),
-        's' => Ok(Matcher::Space),
-        other => Ok(Matcher::Literal(other)),
-    }
+    let matcher = match escaped {
+        'd' => Matcher::Digit,
+        'w' => Matcher::Word,
+        's' => Matcher::Space,
+        other if other.is_ascii_alphanumeric() => {
+            return Err(format!(
+                "regular-expression escape \\{other} is outside the supported subset"
+            ));
+        }
+        other => Matcher::Literal(other),
+    };
+    Ok((matcher, position.saturating_add(1)))
 }
 
 fn parse_class(
     characters: &[char],
-    position: &mut usize,
+    position: usize,
     end: usize,
-) -> Result<Matcher, String> {
-    let is_negated = characters.get(*position) == Some(&'^');
+) -> Result<(Matcher, usize), String> {
+    let is_negated = characters.get(position) == Some(&'^');
+    let mut position = position;
     if is_negated {
-        *position = position.saturating_add(1);
+        position = position.saturating_add(1);
     }
     let mut ranges = Vec::with_capacity(8);
-    while *position < end && characters.get(*position) != Some(&']') {
-        let first = class_character(characters, position, end)?;
+    while position < end && characters.get(position) != Some(&']') {
+        let (first, next) = class_character(characters, position, end)?;
+        position = next;
         if position.saturating_add(1) < end
-            && characters.get(*position) == Some(&'-')
+            && characters.get(position) == Some(&'-')
             && characters.get(position.saturating_add(1)) != Some(&']')
         {
-            *position = position.saturating_add(1);
-            let last = class_character(characters, position, end)?;
+            let (last, next) = class_character(characters, position.saturating_add(1), end)?;
+            position = next;
             if first > last {
                 return Err("character-class range is reversed".to_owned());
             }
@@ -144,64 +156,77 @@ fn parse_class(
     if ranges.is_empty() {
         return Err("character class must not be empty".to_owned());
     }
-    if characters.get(*position) != Some(&']') {
+    if characters.get(position) != Some(&']') {
         return Err("character class is not closed".to_owned());
     }
-    *position = position.saturating_add(1);
-    Ok(Matcher::Class { is_negated, ranges })
+    Ok((
+        Matcher::Class { is_negated, ranges },
+        position.saturating_add(1),
+    ))
 }
 
-fn class_character(characters: &[char], position: &mut usize, end: usize) -> Result<char, String> {
+fn class_character(
+    characters: &[char],
+    position: usize,
+    end: usize,
+) -> Result<(char, usize), String> {
     let character = characters
-        .get(*position)
+        .get(position)
         .copied()
-        .filter(|_| *position < end)
+        .filter(|_| position < end)
         .ok_or_else(|| "character class is not closed".to_owned())?;
-    *position = position.saturating_add(1);
     if character != '\\' {
-        return Ok(character);
+        return Ok((character, position.saturating_add(1)));
     }
     let escaped = characters
-        .get(*position)
+        .get(position.saturating_add(1))
         .copied()
-        .filter(|_| *position < end)
+        .filter(|_| position.saturating_add(1) < end)
         .ok_or_else(|| "character class ends with an escape".to_owned())?;
-    *position = position.saturating_add(1);
-    Ok(escaped)
+    if escaped.is_ascii_alphanumeric() {
+        return Err(format!(
+            "character-class escape \\{escaped} is outside the supported subset"
+        ));
+    }
+    Ok((escaped, position.saturating_add(2)))
 }
 
 fn parse_quantifier(
     characters: &[char],
-    position: &mut usize,
+    position: usize,
     end: usize,
-) -> Result<Quantifier, String> {
-    let quantifier = match characters.get(*position).copied() {
+) -> Result<(Quantifier, usize), String> {
+    let quantifier = match characters.get(position).copied() {
         Some('*') => Some(Quantifier::ZeroOrMore),
         Some('+') => Some(Quantifier::OneOrMore),
         Some('?') => Some(Quantifier::ZeroOrOne),
         Some(_) | None => None,
     };
     let Some(quantifier) = quantifier else {
-        return Ok(Quantifier::One);
+        return Ok((Quantifier::One, position));
     };
-    *position = position.saturating_add(1);
-    if *position < end && characters.get(*position).is_some_and(|item| matches!(item, '*' | '+' | '?')) {
+    let next = position.saturating_add(1);
+    if next < end
+        && characters
+            .get(next)
+            .is_some_and(|item| matches!(item, '*' | '+' | '?'))
+    {
         return Err("a regular-expression atom has more than one quantifier".to_owned());
     }
-    Ok(quantifier)
+    Ok((quantifier, next))
 }
 
 /// Whether `text` contains a match, or the shared work bound was reached.
 pub(super) fn is_match(
     pattern: &Pattern,
     text: &str,
-    work: &mut usize,
-) -> Result<bool, WorkLimit> {
+    mut work: usize,
+) -> Result<(bool, usize), (WorkLimit, usize)> {
     let final_state = 1_u128 << pattern.atoms.len();
     let mut states = if pattern.is_anchored_start { 0 } else { 1 };
     states = epsilon_closure(pattern, states);
     if !pattern.is_anchored_end && states & final_state != 0 {
-        return Ok(true);
+        return Ok((true, work));
     }
     for (position, character) in text.chars().enumerate() {
         if !pattern.is_anchored_start || position == 0 {
@@ -210,10 +235,10 @@ pub(super) fn is_match(
         states = epsilon_closure(pattern, states);
         let mut next = 0_u128;
         for (index, atom) in pattern.atoms.iter().enumerate() {
-            if *work >= WORK_LIMIT {
-                return Err(WorkLimit);
+            if work >= WORK_LIMIT {
+                return Err((WorkLimit, work));
             }
-            *work = work.saturating_add(1);
+            work = work.saturating_add(1);
             if states & (1_u128 << index) == 0 {
                 continue;
             }
@@ -228,14 +253,14 @@ pub(super) fn is_match(
         }
         states = epsilon_closure(pattern, next);
         if !pattern.is_anchored_end && states & final_state != 0 {
-            return Ok(true);
+            return Ok((true, work));
         }
     }
     if !pattern.is_anchored_start {
         states |= 1;
     }
     states = epsilon_closure(pattern, states);
-    Ok(states & final_state != 0)
+    Ok((states & final_state != 0, work))
 }
 
 fn epsilon_closure(pattern: &Pattern, mut states: u128) -> u128 {
@@ -288,14 +313,16 @@ mod tests {
                 continue;
             }
             let pattern = parse(pattern).expect("pattern");
-            let mut work = 0_usize;
-            assert!(is_match(&pattern, text, &mut work).expect("bounded match"));
+            let (is_match, _) = is_match(&pattern, text, 0).expect("bounded match");
+            assert!(is_match);
         }
     }
 
     #[test]
     fn unsupported_or_malformed_patterns_are_refused() {
-        for pattern in ["", "[z-a]", "(foo)", "a**", "foo$bar"] {
+        for pattern in [
+            "", "[z-a]", "[\\d]", "\\D", "\\b", "\\1", "(foo)", "a**", "foo$bar",
+        ] {
             assert!(parse(pattern).is_err(), "{pattern:?}");
         }
     }

@@ -466,8 +466,7 @@ struct State {
     search_offset: usize,
     replacement_find: String,
     replacement_text: String,
-    replacement_preview:
-        Option<std::sync::Arc<mneme_desktop::notes::ReplacementPreview>>,
+    replacement_preview: Option<std::sync::Arc<mneme_desktop::notes::ReplacementPreview>>,
     replacement_offset: usize,
     replacement_message: String,
     /// One-based result line to place under the editor caret after a note load.
@@ -1750,6 +1749,14 @@ fn apply_note_load(
             return reads::begin_images(state);
         }
     };
+    apply_loaded_note(state, loaded, announcement)
+}
+
+fn apply_loaded_note(
+    state: &mut State,
+    loaded: LoadedNote,
+    announcement: &NoteAnnouncement,
+) -> iced::Task<Message> {
     let title = loaded.controller.state().title.clone();
     let opened = loaded.controller.state().document;
     let generation = loaded.controller.state().generation;
@@ -2324,12 +2331,16 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
             state.dark = !state.dark;
             iced::Task::none()
         }
+        _ => update_search(state, message),
+    }
+}
+
+fn update_search(state: &mut State, message: Message) -> iced::Task<Message> {
+    match message {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         Message::MoreSearchLines(document) => handle_more_search_lines(state, document),
         Message::SearchResultsPage(forward) => handle_search_results_page(state, forward),
-        Message::ReplacementReviewPage(forward) => {
-            handle_replacement_review_page(state, forward)
-        }
+        Message::ReplacementReviewPage(forward) => handle_replacement_review_page(state, forward),
         Message::OpenSearchLine { document, line } => open_search_line(state, document, line),
         Message::ReplacementFind(find) => {
             state.replacement_find = find;
@@ -3018,7 +3029,10 @@ fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
     Some(iced::Task::none())
 }
 
-fn handle_more_search_lines(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+fn handle_more_search_lines(
+    state: &mut State,
+    document: mneme_core::RecordId,
+) -> iced::Task<Message> {
     let Some(search) = state.search.as_ref() else {
         state.search_message = "search results are no longer available".to_owned();
         return iced::Task::none();
@@ -3046,11 +3060,12 @@ fn handle_more_search_lines(state: &mut State, document: mneme_core::RecordId) -
     );
     match page {
         Ok(lines) if !lines.is_empty() => {
-            if let Some(hit) = state
-                .search
-                .as_mut()
-                .and_then(|search| search.hits.iter_mut().find(|hit| hit.note.document == document))
-            {
+            if let Some(hit) = state.search.as_mut().and_then(|search| {
+                search
+                    .hits
+                    .iter_mut()
+                    .find(|hit| hit.note.document == document)
+            }) {
                 hit.lines.extend(lines);
             }
         }
@@ -3072,7 +3087,10 @@ fn handle_search_results_page(state: &mut State, forward: bool) -> iced::Task<Me
     let total = state.search.as_ref().map_or(0, |search| search.hits.len());
     let last_start = total.saturating_sub(1) / SEARCH_NOTE_PAGE_SIZE * SEARCH_NOTE_PAGE_SIZE;
     state.search_offset = if forward {
-        state.search_offset.saturating_add(SEARCH_NOTE_PAGE_SIZE).min(last_start)
+        state
+            .search_offset
+            .saturating_add(SEARCH_NOTE_PAGE_SIZE)
+            .min(last_start)
     } else {
         state.search_offset.saturating_sub(SEARCH_NOTE_PAGE_SIZE)
     };
@@ -3084,8 +3102,8 @@ fn handle_replacement_review_page(state: &mut State, forward: bool) -> iced::Tas
         .replacement_preview
         .as_ref()
         .map_or(0, |preview| preview.changes.len());
-    let last_start = total.saturating_sub(1) / REPLACEMENT_REVIEW_PAGE_SIZE
-        * REPLACEMENT_REVIEW_PAGE_SIZE;
+    let last_start =
+        total.saturating_sub(1) / REPLACEMENT_REVIEW_PAGE_SIZE * REPLACEMENT_REVIEW_PAGE_SIZE;
     state.replacement_offset = if forward {
         state
             .replacement_offset
@@ -3118,13 +3136,12 @@ fn handle_preview_replace(state: &mut State) -> iced::Task<Message> {
     state.replacement_message = "building an exhaustive replacement review …".to_owned();
     let find = state.replacement_find.clone();
     let replacement = state.replacement_text.clone();
-    let instruction = commands::CommandInstruction::Note(
-        commands::NoteInstruction::PreviewReplace {
+    let instruction =
+        commands::CommandInstruction::Note(commands::NoteInstruction::PreviewReplace {
             query,
             find,
             replacement,
-        },
-    );
+        });
     commands::begin_command(state, instruction)
 }
 
@@ -3155,7 +3172,9 @@ fn open_search_line(
             cancel_load(state);
             state.work.load_status.clear();
         }
-        let line = line.saturating_sub(1).min(state.editor.line_count().saturating_sub(1));
+        let line = line
+            .saturating_sub(1)
+            .min(state.editor.line_count().saturating_sub(1));
         state.editor.move_to(iced::widget::text_editor::Cursor {
             position: iced::widget::text_editor::Position { line, column: 0 },
             selection: None,

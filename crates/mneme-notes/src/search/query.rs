@@ -24,23 +24,30 @@ pub(super) enum MatchError {
 }
 
 pub(super) fn title_matches(entry: &crate::vault::Entry, parsed: &Parsed) -> bool {
-    parsed.clauses.iter().flatten().any(|predicate| {
-        matches!(predicate, Predicate::Text(term) if entry.lower_title.contains(term))
-    })
+    parsed.clauses.iter().flatten().any(
+        |predicate| matches!(predicate, Predicate::Text(term) if entry.lower_title.contains(term)),
+    )
 }
 
 pub(super) fn path_matches(entry: &crate::vault::Entry, parsed: &Parsed) -> bool {
-    parsed.clauses.iter().flatten().any(|predicate| match predicate {
-        Predicate::Text(term) => entry.lower_path.contains(term),
-        Predicate::Path(path) => entry.lower_path.contains(path),
-        Predicate::File(file) => entry
-            .lower_path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.contains(file)),
-        Predicate::Not(_) | Predicate::Tag(_) | Predicate::Task { .. }
-        | Predicate::Line(_) | Predicate::Regex(_) => false,
-    })
+    parsed
+        .clauses
+        .iter()
+        .flatten()
+        .any(|predicate| match predicate {
+            Predicate::Text(term) => entry.lower_path.contains(term),
+            Predicate::Path(path) => entry.lower_path.contains(path),
+            Predicate::File(file) => entry
+                .lower_path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.contains(file)),
+            Predicate::Not(_)
+            | Predicate::Tag(_)
+            | Predicate::Task { .. }
+            | Predicate::Line(_)
+            | Predicate::Regex(_) => false,
+        })
 }
 
 enum Token {
@@ -54,21 +61,23 @@ enum Token {
 /// Parse `AND` terms, quoted phrases, `OR`, negated terms and note filters.
 pub(super) fn parse(source: &str) -> Result<Parsed, super::Refusal> {
     let tokens = lex(source)?;
+    let token_count = tokens.len();
     let mut clauses = Vec::with_capacity(4);
-    let mut current = Vec::with_capacity(tokens.len());
+    let mut current = Vec::with_capacity(token_count);
     let mut line_terms: Option<Vec<String>> = None;
     let mut atom_count = 0_usize;
     for token in tokens {
         match token {
             Token::Or => {
-                flush_line(&mut line_terms, &mut current, &mut atom_count)?;
+                (current, atom_count) = flush_line(line_terms.take(), current, atom_count)?;
                 if current.is_empty() {
                     return Err(syntax("OR needs a term on both sides"));
                 }
-                clauses.push(std::mem::take(&mut current));
+                clauses.push(current);
+                current = Vec::with_capacity(token_count);
             }
             Token::Field(field, value, is_negated) if field == "line" => {
-                flush_line(&mut line_terms, &mut current, &mut atom_count)?;
+                (current, atom_count) = flush_line(line_terms.take(), current, atom_count)?;
                 if is_negated {
                     return Err(syntax("line: cannot be negated"));
                 }
@@ -85,25 +94,26 @@ pub(super) fn parse(source: &str) -> Result<Parsed, super::Refusal> {
                     terms.push(value.to_lowercase());
                 } else {
                     let predicate = Predicate::Text(value.to_lowercase());
-                    push(&mut current, negate(predicate, is_negated), &mut atom_count)?;
+                    (current, atom_count) =
+                        push(current, negate(predicate, is_negated), atom_count)?;
                 }
             }
             Token::Field(field, value, is_negated) => {
-                flush_line(&mut line_terms, &mut current, &mut atom_count)?;
+                (current, atom_count) = flush_line(line_terms.take(), current, atom_count)?;
                 if is_negated {
                     return Err(syntax("field operators cannot be negated"));
                 }
                 let predicate = field_predicate(&field, &value)?;
-                push(&mut current, predicate, &mut atom_count)?;
+                (current, atom_count) = push(current, predicate, atom_count)?;
             }
             Token::Regex(pattern) => {
-                flush_line(&mut line_terms, &mut current, &mut atom_count)?;
+                (current, atom_count) = flush_line(line_terms.take(), current, atom_count)?;
                 let compiled = super::regex::parse(&pattern).map_err(syntax)?;
-                push(&mut current, Predicate::Regex(compiled), &mut atom_count)?;
+                (current, atom_count) = push(current, Predicate::Regex(compiled), atom_count)?;
             }
         }
     }
-    flush_line(&mut line_terms, &mut current, &mut atom_count)?;
+    current = flush_line(line_terms.take(), current, atom_count)?.0;
     if current.is_empty() {
         return Err(syntax("query must end with a search term"));
     }
@@ -116,16 +126,16 @@ fn syntax(reason: impl Into<String>) -> super::Refusal {
 }
 
 fn push(
-    predicates: &mut Vec<Predicate>,
+    mut predicates: Vec<Predicate>,
     predicate: Predicate,
-    atom_count: &mut usize,
-) -> Result<(), super::Refusal> {
-    *atom_count = atom_count.saturating_add(1);
-    if *atom_count > QUERY_ATOM_LIMIT {
+    atom_count: usize,
+) -> Result<(Vec<Predicate>, usize), super::Refusal> {
+    let atom_count = atom_count.saturating_add(1);
+    if atom_count > QUERY_ATOM_LIMIT {
         return Err(syntax(format!("query exceeds {QUERY_ATOM_LIMIT} terms")));
     }
     predicates.push(predicate);
-    Ok(())
+    Ok((predicates, atom_count))
 }
 
 fn negate(predicate: Predicate, is_negated: bool) -> Predicate {
@@ -137,12 +147,12 @@ fn negate(predicate: Predicate, is_negated: bool) -> Predicate {
 }
 
 fn flush_line(
-    terms: &mut Option<Vec<String>>,
-    predicates: &mut Vec<Predicate>,
-    atom_count: &mut usize,
-) -> Result<(), super::Refusal> {
-    let Some(terms) = terms.take() else {
-        return Ok(());
+    terms: Option<Vec<String>>,
+    predicates: Vec<Predicate>,
+    atom_count: usize,
+) -> Result<(Vec<Predicate>, usize), super::Refusal> {
+    let Some(terms) = terms else {
+        return Ok((predicates, atom_count));
     };
     push(predicates, Predicate::Line(terms), atom_count)
 }
@@ -170,7 +180,7 @@ fn lex(source: &str) -> Result<Vec<Token>, super::Refusal> {
     let mut tokens = Vec::with_capacity(characters.len() / 2);
     let mut position = 0_usize;
     while position < characters.len() {
-        skip_space(&characters, &mut position);
+        position = skip_space(&characters, position);
         if position >= characters.len() {
             break;
         }
@@ -181,18 +191,23 @@ fn lex(source: &str) -> Result<Vec<Token>, super::Refusal> {
         if position >= characters.len() {
             return Err(syntax("- needs a term after it"));
         }
-        let token = match characters.get(position) {
-            Some('"') => Token::Phrase(read_quoted(&characters, &mut position)?, is_negated),
+        let (token, next) = match characters.get(position) {
+            Some('"') => {
+                let (phrase, next) = read_quoted(&characters, position)?;
+                (Token::Phrase(phrase, is_negated), next)
+            }
             Some('/') => {
                 if is_negated {
                     return Err(syntax("regular expressions cannot be negated"));
                 }
-                Token::Regex(read_regex(&characters, &mut position)?)
+                let (pattern, next) = read_regex(&characters, position)?;
+                (Token::Regex(pattern), next)
             }
-            Some(_) => read_word(&characters, &mut position, is_negated)?,
+            Some(_) => read_word(&characters, position, is_negated)?,
             None => return Err(syntax("query ended unexpectedly")),
         };
         tokens.push(token);
+        position = next;
     }
     if tokens.is_empty() {
         return Err(super::Refusal::Empty);
@@ -200,21 +215,29 @@ fn lex(source: &str) -> Result<Vec<Token>, super::Refusal> {
     Ok(tokens)
 }
 
-fn skip_space(characters: &[char], position: &mut usize) {
-    while characters.get(*position).is_some_and(|character| character.is_whitespace()) {
-        *position = position.saturating_add(1);
+fn skip_space(characters: &[char], mut position: usize) -> usize {
+    while characters
+        .get(position)
+        .is_some_and(|character| character.is_whitespace())
+    {
+        position = position.saturating_add(1);
     }
+    position
 }
 
-fn read_quoted(characters: &[char], position: &mut usize) -> Result<String, super::Refusal> {
-    *position = position.saturating_add(1);
+fn read_quoted(characters: &[char], position: usize) -> Result<(String, usize), super::Refusal> {
+    let mut position = position.saturating_add(1);
     let mut phrase = String::new();
-    while let Some(character) = characters.get(*position).copied() {
-        *position = position.saturating_add(1);
+    while let Some(character) = characters.get(position).copied() {
+        position = position.saturating_add(1);
         match character {
             '"' if phrase.is_empty() => return Err(syntax("quoted phrase must not be empty")),
-            '"' => return Ok(phrase),
-            '\\' => phrase.push(read_quote_escape(characters, position)?),
+            '"' => return Ok((phrase, position)),
+            '\\' => {
+                let (escaped, next) = read_quote_escape(characters, position)?;
+                phrase.push(escaped);
+                position = next;
+            }
             other => phrase.push(other),
         }
     }
@@ -223,34 +246,33 @@ fn read_quoted(characters: &[char], position: &mut usize) -> Result<String, supe
 
 fn read_quote_escape(
     characters: &[char],
-    position: &mut usize,
-) -> Result<char, super::Refusal> {
+    position: usize,
+) -> Result<(char, usize), super::Refusal> {
     let escaped = characters
-        .get(*position)
+        .get(position)
         .copied()
         .ok_or_else(|| syntax("quoted phrase ends with an escape"))?;
-    *position = position.saturating_add(1);
     match escaped {
-        '"' | '\\' => Ok(escaped),
+        '"' | '\\' => Ok((escaped, position.saturating_add(1))),
         _ => Err(syntax("quoted phrases only escape quotes and backslashes")),
     }
 }
 
-fn read_regex(characters: &[char], position: &mut usize) -> Result<String, super::Refusal> {
-    *position = position.saturating_add(1);
+fn read_regex(characters: &[char], position: usize) -> Result<(String, usize), super::Refusal> {
+    let mut position = position.saturating_add(1);
     let mut pattern = String::new();
-    while let Some(character) = characters.get(*position).copied() {
-        *position = position.saturating_add(1);
+    while let Some(character) = characters.get(position).copied() {
+        position = position.saturating_add(1);
         match character {
-            '/' => return Ok(pattern),
+            '/' => return Ok((pattern, position)),
             '\\' => {
                 pattern.push(character);
                 let escaped = characters
-                    .get(*position)
+                    .get(position)
                     .copied()
                     .ok_or_else(|| syntax("regular expression ends with an escape"))?;
-                *position = position.saturating_add(1);
                 pattern.push(escaped);
+                position = position.saturating_add(1);
             }
             other => pattern.push(other),
         }
@@ -260,112 +282,136 @@ fn read_regex(characters: &[char], position: &mut usize) -> Result<String, super
 
 fn read_word(
     characters: &[char],
-    position: &mut usize,
+    position: usize,
     is_negated: bool,
-) -> Result<Token, super::Refusal> {
+) -> Result<(Token, usize), super::Refusal> {
     let mut name = String::new();
-    while let Some(character) = characters.get(*position).copied() {
+    let mut position = position;
+    while let Some(character) = characters.get(position).copied() {
         if character.is_whitespace() || character == ':' {
             break;
         }
         name.push(character);
-        *position = position.saturating_add(1);
+        position = position.saturating_add(1);
     }
-    if characters.get(*position) == Some(&':') {
+    if characters.get(position) == Some(&':') {
         return read_field(characters, position, name, is_negated);
     }
     if name.is_empty() {
         return Err(syntax("query term is empty"));
     }
     if name == "OR" && !is_negated {
-        return Ok(Token::Or);
+        return Ok((Token::Or, position));
     }
-    Ok(Token::Word(name, is_negated))
+    Ok((Token::Word(name, is_negated), position))
 }
 
 fn read_field(
     characters: &[char],
-    position: &mut usize,
+    position: usize,
     name: String,
     is_negated: bool,
-) -> Result<Token, super::Refusal> {
-    *position = position.saturating_add(1);
-    let value = if characters.get(*position) == Some(&'"') {
+) -> Result<(Token, usize), super::Refusal> {
+    let position = position.saturating_add(1);
+    let (value, position) = if characters.get(position) == Some(&'"') {
         read_quoted(characters, position)?
     } else {
         let mut value = String::new();
-        while let Some(character) = characters.get(*position).copied() {
+        let mut position = position;
+        while let Some(character) = characters.get(position).copied() {
             if character.is_whitespace() {
                 break;
             }
             value.push(character);
-            *position = position.saturating_add(1);
+            position = position.saturating_add(1);
         }
-        value
+        (value, position)
     };
-    match name.as_str() {
-        "tag" | "path" | "file" | "line" | "task" => {
-            Ok(Token::Field(name, value, is_negated))
-        }
-        _ => Ok(Token::Word(format!("{name}:{value}"), is_negated)),
-    }
+    let token = match name.as_str() {
+        "tag" | "path" | "file" | "line" | "task" => Token::Field(name, value, is_negated),
+        _ => Token::Word(format!("{name}:{value}"), is_negated),
+    };
+    Ok((token, position))
 }
 
 /// Whether every clause is false, one is true, or some source was unavailable.
 pub(super) fn matches_entry(
     entry: &crate::vault::Entry,
     parsed: &Parsed,
-    work: &mut usize,
-) -> Result<bool, MatchError> {
+    mut work: usize,
+) -> Result<(bool, usize), (MatchError, usize)> {
     let mut unknown = None;
     for clause in &parsed.clauses {
         match matches_clause(entry, clause, work) {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            Err(error) => unknown = unknown.or(Some(error)),
+            Ok((true, next_work)) => return Ok((true, next_work)),
+            Ok((false, next_work)) => work = next_work,
+            Err((error, next_work)) => {
+                work = next_work;
+                unknown = unknown.or(Some(error));
+            }
         }
     }
     match unknown {
-        Some(error) => Err(error),
-        None => Ok(false),
+        Some(error) => Err((error, work)),
+        None => Ok((false, work)),
     }
 }
 
 fn matches_clause(
     entry: &crate::vault::Entry,
     clause: &[Predicate],
-    work: &mut usize,
-) -> Result<bool, MatchError> {
+    mut work: usize,
+) -> Result<(bool, usize), (MatchError, usize)> {
     let mut unknown = None;
     for predicate in clause {
         match matches_predicate(entry, predicate, work) {
-            Ok(true) => {}
-            Ok(false) => return Ok(false),
-            Err(error) => unknown = unknown.or(Some(error)),
+            Ok((true, next_work)) => work = next_work,
+            Ok((false, next_work)) => return Ok((false, next_work)),
+            Err((error, next_work)) => {
+                work = next_work;
+                unknown = unknown.or(Some(error));
+            }
         }
     }
     match unknown {
-        Some(error) => Err(error),
-        None => Ok(true),
+        Some(error) => Err((error, work)),
+        None => Ok((true, work)),
     }
 }
 
 fn matches_predicate(
     entry: &crate::vault::Entry,
     predicate: &Predicate,
-    work: &mut usize,
-) -> Result<bool, MatchError> {
+    work: usize,
+) -> Result<(bool, usize), (MatchError, usize)> {
     match predicate {
-        Predicate::Text(term) => text_matches(entry, term),
-        Predicate::Not(inner) => matches_predicate(entry, inner, work).map(|found| !found),
+        Predicate::Text(term) => text_matches(entry, term)
+            .map(|is_match| (is_match, work))
+            .map_err(|error| (error, work)),
+        Predicate::Not(inner) => match inner.as_ref() {
+            Predicate::Text(term) => text_matches(entry, term)
+                .map(|is_match| (!is_match, work))
+                .map_err(|error| (error, work)),
+            Predicate::Not(_)
+            | Predicate::Tag(_)
+            | Predicate::Path(_)
+            | Predicate::File(_)
+            | Predicate::Task { .. }
+            | Predicate::Line(_)
+            | Predicate::Regex(_) => Ok((false, work)),
+        },
         Predicate::Tag(tag) => {
-            require_source(entry)?;
-            Ok(entry.tags.iter().any(|candidate| candidate == tag))
+            require_source(entry).map_err(|error| (error, work))?;
+            Ok((entry.tags.iter().any(|candidate| candidate == tag), work))
         }
-        Predicate::Path(path) => Ok(entry.lower_path.contains(path)),
-        Predicate::File(file) => Ok(file_matches(entry, file)),
-        Predicate::Task { is_done } => task_matches(entry, *is_done),
-        Predicate::Line(terms) => line_group_matches(entry, terms),
+        Predicate::Path(path) => Ok((entry.lower_path.contains(path), work)),
+        Predicate::File(file) => Ok((file_matches(entry, file), work)),
+        Predicate::Task { is_done } => task_matches(entry, *is_done)
+            .map(|is_match| (is_match, work))
+            .map_err(|error| (error, work)),
+        Predicate::Line(terms) => line_group_matches(entry, terms)
+            .map(|is_match| (is_match, work))
+            .map_err(|error| (error, work)),
         Predicate::Regex(pattern) => regex_matches(entry, pattern, work),
     }
 }
@@ -402,10 +448,7 @@ fn task_matches(entry: &crate::vault::Entry, is_done: bool) -> Result<bool, Matc
         .any(|line| crate::editing::tasks::state(line) == Some(is_done)))
 }
 
-fn line_group_matches(
-    entry: &crate::vault::Entry,
-    terms: &[String],
-) -> Result<bool, MatchError> {
+fn line_group_matches(entry: &crate::vault::Entry, terms: &[String]) -> Result<bool, MatchError> {
     let (source, lower) = body(entry)?;
     Ok(source
         .lines()
@@ -416,17 +459,17 @@ fn line_group_matches(
 fn regex_matches(
     entry: &crate::vault::Entry,
     pattern: &super::regex::Pattern,
-    work: &mut usize,
-) -> Result<bool, MatchError> {
-    let (source, _) = body(entry)?;
+    mut work: usize,
+) -> Result<(bool, usize), (MatchError, usize)> {
+    let (source, _) = body(entry).map_err(|error| (error, work))?;
     for line in source.lines() {
         match super::regex::is_match(pattern, line, work) {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            Err(_) => return Err(MatchError::RegexWork),
+            Ok((true, next_work)) => return Ok((true, next_work)),
+            Ok((false, next_work)) => work = next_work,
+            Err((_, next_work)) => return Err((MatchError::RegexWork, next_work)),
         }
     }
-    Ok(false)
+    Ok((false, work))
 }
 
 fn body(entry: &crate::vault::Entry) -> Result<(&str, &str), MatchError> {
@@ -436,20 +479,20 @@ fn body(entry: &crate::vault::Entry) -> Result<(&str, &str), MatchError> {
     }
 }
 
-pub(super) fn line_filters(
-    entry: &crate::vault::Entry,
-    parsed: &Parsed,
-    work: &mut usize,
-) -> Vec<bool> {
+pub(super) fn line_filters(entry: &crate::vault::Entry, parsed: &Parsed) -> Vec<bool> {
     parsed
         .clauses
         .iter()
         .map(|clause| {
             clause.iter().all(|predicate| match predicate {
                 Predicate::Text(_) | Predicate::Line(_) | Predicate::Regex(_) => true,
-                Predicate::Not(_) | Predicate::Tag(_) | Predicate::Path(_) | Predicate::File(_)
-                | Predicate::Task { .. } => matches_predicate(entry, predicate, work)
-                    .unwrap_or(false),
+                Predicate::Not(_)
+                | Predicate::Tag(_)
+                | Predicate::Path(_)
+                | Predicate::File(_)
+                | Predicate::Task { .. } => {
+                    matches_predicate(entry, predicate, 0).is_ok_and(|(is_match, _)| is_match)
+                }
             })
         })
         .collect()
@@ -461,8 +504,8 @@ pub(super) fn relevant_line(
     line: &str,
     parsed: &Parsed,
     eligible: &[bool],
-    work: &mut usize,
-) -> Result<bool, MatchError> {
+    mut work: usize,
+) -> Result<(bool, usize), (MatchError, usize)> {
     for (clause, is_eligible) in parsed.clauses.iter().zip(eligible) {
         if !is_eligible {
             continue;
@@ -474,12 +517,15 @@ pub(super) fn relevant_line(
                 Predicate::Line(terms) => {
                     is_line_match |= terms.iter().all(|term| lowercase.contains(term));
                 }
-                Predicate::Regex(pattern) => {
-                    match super::regex::is_match(pattern, line, work) {
-                        Ok(found) => is_line_match |= found,
-                        Err(_) => return Err(MatchError::RegexWork),
+                Predicate::Regex(pattern) => match super::regex::is_match(pattern, line, work) {
+                    Ok((found, next_work)) => {
+                        is_line_match |= found;
+                        work = next_work;
                     }
-                }
+                    Err((_, next_work)) => {
+                        return Err((MatchError::RegexWork, next_work));
+                    }
+                },
                 Predicate::Task { is_done } => {
                     is_line_match |= crate::editing::tasks::state(line) == Some(*is_done);
                 }
@@ -488,8 +534,8 @@ pub(super) fn relevant_line(
             }
         }
         if is_line_match {
-            return Ok(true);
+            return Ok((true, work));
         }
     }
-    Ok(false)
+    Ok((false, work))
 }

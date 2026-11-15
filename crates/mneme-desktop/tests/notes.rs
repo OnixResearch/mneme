@@ -556,7 +556,7 @@ fn archive_collision_is_refused_without_overwriting() {
 }
 
 #[test]
-fn search_matches_title_path_and_committed_source_with_snippets() {
+fn search_matches_title_path_and_committed_source_lines() {
     let temp = workspace();
     let vault = vault(temp.path());
     let alpha = vault
@@ -581,8 +581,7 @@ fn search_matches_title_path_and_committed_source_with_snippets() {
         .expect("source search");
     assert_eq!(source.hits.len(), 1);
     assert_eq!(source.hits[0].kind, mneme_notes::search::MatchKind::Source);
-    let snippet = source.hits[0].snippet.as_deref().expect("snippet");
-    assert!(snippet.contains("quick brown"));
+    assert!(source.hits[0].lines[0].text.contains("quick brown"));
 
     let none = vault.search_notes("zzz-not-present", 20).expect("no hit");
     assert!(none.hits.is_empty());

@@ -75,7 +75,8 @@ pub struct Report {
     pub scanned: usize,
     /// Notes whose source was not searched, with the reason.
     pub skipped: Vec<String>,
-    /// Set when hits were cut at the limit or the index itself was bounded.
+    /// Set when hits were cut at the limit, the index was bounded, or regex
+    /// work stopped before every in-scope note could be checked.
     pub truncated: bool,
     /// Set when every note in the scope was searched and every hit returned.
     pub exhaustive: bool,
@@ -139,13 +140,18 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
     let mut work = 0_usize;
     for entry in index.entries() {
         scanned = scanned.saturating_add(1);
-        match candidate(entry, &parsed, &mut work) {
-            Ok(Some(found)) => candidates.push(found),
-            Ok(None) => {}
-            Err(query::MatchError::Source(reason)) => {
+        match candidate(entry, &parsed, work) {
+            Ok((found, next_work)) => {
+                work = next_work;
+                if let Some(found) = found {
+                    candidates.push(found);
+                }
+            }
+            Err((query::MatchError::Source(reason), next_work)) => {
+                work = next_work;
                 skipped.push(format!("{}: {reason}", entry.summary.title));
             }
-            Err(query::MatchError::RegexWork) => {
+            Err((query::MatchError::RegexWork, _)) => {
                 skipped.push(format!(
                     "search stopped: regular-expression work bound of {} checks was reached",
                     regex::WORK_LIMIT
@@ -164,8 +170,7 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
                 left.entry
                     .summary
                     .document
-                    .to_hex()
-                    .cmp(&right.entry.summary.document.to_hex())
+                    .cmp(&right.entry.summary.document)
             })
     });
     let is_work_limited = skipped
@@ -198,12 +203,13 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
 fn candidate<'a>(
     entry: &'a crate::vault::Entry,
     parsed: &query::Parsed,
-    work: &mut usize,
-) -> Result<Option<Candidate<'a>>, query::MatchError> {
-    if !query::matches_entry(entry, parsed, work)? {
-        return Ok(None);
+    work: usize,
+) -> Result<(Option<Candidate<'a>>, usize), (query::MatchError, usize)> {
+    let (is_match, work) = query::matches_entry(entry, parsed, work)?;
+    if !is_match {
+        return Ok((None, work));
     }
-    let (lines, lines_total) = line_hits(entry, parsed, 0, SEARCH_LINE_PAGE_SIZE, work)?;
+    let (lines, lines_total, work) = line_hits(entry, parsed, 0, SEARCH_LINE_PAGE_SIZE, work)?;
     let kind = if query::title_matches(entry, parsed) {
         MatchKind::Title
     } else if query::path_matches(entry, parsed) {
@@ -213,13 +219,16 @@ fn candidate<'a>(
     } else {
         MatchKind::Filter
     };
-    Ok(Some(Candidate {
-        entry,
-        kind,
-        matches: lines_total.max(1),
-        lines,
-        lines_total,
-    }))
+    Ok((
+        Some(Candidate {
+            entry,
+            kind,
+            matches: lines_total.max(1),
+            lines,
+            lines_total,
+        }),
+        work,
+    ))
 }
 
 /// Matching lines in one source, with a count used by later line pages.
@@ -228,18 +237,21 @@ fn line_hits(
     parsed: &query::Parsed,
     offset: usize,
     limit: usize,
-    work: &mut usize,
-) -> Result<(Vec<LineMatch>, usize), query::MatchError> {
+    mut work: usize,
+) -> Result<(Vec<LineMatch>, usize, usize), (query::MatchError, usize)> {
     let (text, lower) = match &entry.body {
         crate::vault::Body::Indexed { text, lower, .. } => (text, lower),
-        crate::vault::Body::Skipped(_) => return Ok((Vec::new(), 0)),
+        crate::vault::Body::Skipped(_) => return Ok((Vec::new(), 0, work)),
     };
     let end = offset.saturating_add(limit);
-    let eligible = query::line_filters(entry, parsed, work);
+    let eligible = query::line_filters(entry, parsed);
     let mut lines = Vec::with_capacity(limit.min(SEARCH_LINE_PAGE_SIZE));
     let mut total = 0_usize;
     for (position, (line, lowercase)) in text.lines().zip(lower.lines()).enumerate() {
-        if !query::relevant_line(lowercase, line, parsed, &eligible, work)? {
+        let (is_relevant, next_work) =
+            query::relevant_line(lowercase, line, parsed, &eligible, work)?;
+        work = next_work;
+        if !is_relevant {
             continue;
         }
         if offset <= total && total < end {
@@ -250,7 +262,7 @@ fn line_hits(
         }
         total = total.saturating_add(1);
     }
-    Ok((lines, total))
+    Ok((lines, total, work))
 }
 
 fn line_excerpt(line: &str) -> String {
@@ -282,14 +294,14 @@ pub fn lines_for(
         .find(|entry| entry.summary.document == document)
         .ok_or_else(|| Refusal::Syntax("the note is no longer in this index".to_owned()))?;
     let limit = limit.min(SEARCH_LINE_PAGE_SIZE);
-    let mut work = 0_usize;
-    let (lines, _) = line_hits(entry, &parsed, offset, limit, &mut work).map_err(|error| match error {
-        query::MatchError::Source(reason) => Refusal::Syntax(reason),
-        query::MatchError::RegexWork => Refusal::Syntax(format!(
-            "regular-expression work bound of {} checks was reached",
-            regex::WORK_LIMIT
-        )),
-    })?;
+    let (lines, _, _) =
+        line_hits(entry, &parsed, offset, limit, 0).map_err(|(error, _)| match error {
+            query::MatchError::Source(reason) => Refusal::Syntax(reason),
+            query::MatchError::RegexWork => Refusal::Syntax(format!(
+                "regular-expression work bound of {} checks was reached",
+                regex::WORK_LIMIT
+            )),
+        })?;
     Ok(lines)
 }
 
@@ -310,7 +322,11 @@ mod tests {
         let mut by_path = note(2, "Second", "nothing here");
         by_path.path = Some("quick/second.adoc".to_owned());
         let index = index(vec![
-            note(3, "Third", "= Third\n\nThe Quick brown fox.\nAnother quick line.\n"),
+            note(
+                3,
+                "Third",
+                "= Third\n\nThe Quick brown fox.\nAnother quick line.\n",
+            ),
             by_path,
             note(1, "Quick start", "body"),
         ]);
@@ -333,8 +349,8 @@ mod tests {
         let notes: Vec<_> = (1..=23)
             .map(|byte| note(byte, &format!("Note {byte}"), "quick"))
             .collect();
-        let index = index(notes);
-        let report = run(&index, "quick", SEARCH_RESULT_LIMIT).expect("search");
+        let note_index = index(notes);
+        let report = run(&note_index, "quick", SEARCH_RESULT_LIMIT).expect("search");
         assert_eq!(report.hits.len(), 23);
         assert!(report.exhaustive);
 
@@ -342,13 +358,13 @@ mod tests {
             .map(|number| format!("quick line {number}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let index = index(vec![note(30, "Many lines", &source)]);
-        let report = run(&index, "quick", SEARCH_RESULT_LIMIT).expect("search");
+        let note_index = index(vec![note(30, "Many lines", &source)]);
+        let report = run(&note_index, "quick", SEARCH_RESULT_LIMIT).expect("search");
         let hit = report.hits.first().expect("line hit");
         assert_eq!(hit.lines.len(), SEARCH_LINE_PAGE_SIZE);
         assert_eq!(hit.lines_total, 12);
         let next = lines_for(
-            &index,
+            &note_index,
             hit.note.document,
             "quick",
             hit.lines.len(),
@@ -409,7 +425,25 @@ mod tests {
     fn syntax_errors_are_refusals_not_panics() {
         let index = index(vec![note(1, "Alpha", "body")]);
         for query in ["OR quick", "quick OR", "tag:", "task:later", "/(x)/"] {
-            assert!(run(&index, query, SEARCH_RESULT_LIMIT).is_err(), "{query:?}");
+            assert!(
+                run(&index, query, SEARCH_RESULT_LIMIT).is_err(),
+                "{query:?}"
+            );
         }
+    }
+
+    #[test]
+    fn regex_work_bound_is_reported_incomplete() {
+        let source = "x".repeat(crate::vault::INDEX_SOURCE_LIMIT);
+        let index = index(vec![note(1, "Large", &source)]);
+        let report = run(&index, "/^aaaaaaaaaaaaaaaa$/", SEARCH_RESULT_LIMIT)
+            .expect("bounded search report");
+        assert!(report.truncated);
+        assert!(!report.exhaustive);
+        assert!(report.hits.is_empty());
+        assert!(report.skipped.iter().any(|reason| {
+            reason.contains("regular-expression work bound")
+                && reason.contains(&regex::WORK_LIMIT.to_string())
+        }));
     }
 }

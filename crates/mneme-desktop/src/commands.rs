@@ -756,6 +756,32 @@ fn move_command(
     }
 }
 
+fn preview_replace_command(
+    vault: &mneme_desktop::notes::Vault,
+    query: String,
+    find: String,
+    replacement: String,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .preview_replace(&query, &find, &replacement)
+        .map(|preview| CommandOutcome::ReplacementPreview(Box::new(preview)))
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+fn commit_replace_command(
+    vault: &mneme_desktop::notes::Vault,
+    preview: std::sync::Arc<mneme_desktop::notes::ReplacementPreview>,
+) -> Result<CommandOutcome, CommandFailure> {
+    let documents = preview.sources.len();
+    vault
+        .commit_replace(&preview)
+        .map(|revision| CommandOutcome::Replaced {
+            documents,
+            revision,
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
 /// Run one note-list command through the vault.
 fn run_note_command(
     vault: &mneme_desktop::notes::Vault,
@@ -827,20 +853,8 @@ fn run_note_command(
             query,
             find,
             replacement,
-        } => vault
-            .preview_replace(&query, &find, &replacement)
-            .map(|preview| CommandOutcome::ReplacementPreview(Box::new(preview)))
-            .map_err(|error| failure(error.to_string(), false)),
-        NoteInstruction::CommitReplace(preview) => {
-            let documents = preview.sources.len();
-            vault
-                .commit_replace(&preview)
-                .map(|revision| CommandOutcome::Replaced {
-                    documents,
-                    revision,
-                })
-                .map_err(|error| failure(error.to_string(), false))
-        }
+        } => preview_replace_command(vault, query, find, replacement),
+        NoteInstruction::CommitReplace(preview) => commit_replace_command(vault, preview),
     }
 }
 
@@ -1405,60 +1419,163 @@ fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> ice
     }
 }
 
+struct CommandResultContext<'a> {
+    finished: Option<&'a CommandInstruction>,
+    has_moved: bool,
+    label: &'static str,
+    subject: Option<mneme_core::RecordId>,
+    panel: Panel,
+}
+
+fn moved_command_result(state: &mut State, context: &CommandResultContext<'_>) -> bool {
+    if context.has_moved {
+        report_other_note(state, context.label, context.subject, None);
+    }
+    context.has_moved
+}
+
+fn apply_document_result(
+    state: &mut State,
+    command: DocumentCommand,
+    context: &CommandResultContext<'_>,
+) -> iced::Task<Message> {
+    if moved_command_result(state, context) {
+        return iced::Task::none();
+    }
+    if matches!(
+        context.finished,
+        Some(CommandInstruction::Document(
+            DocumentInstruction::RecoverDraft(_)
+        ))
+    ) && state.edit_sequence != state.work.command.edit_mark
+    {
+        state.draft_inventory_message = "recovery finished after newer editor input; the typed text was kept and no candidate was adopted".to_owned();
+        return iced::Task::none();
+    }
+    apply_document_command(state, command, context.panel)
+}
+
+fn apply_opened_result(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    announcement: NoteAnnouncement,
+    context: &CommandResultContext<'_>,
+) -> iced::Task<Message> {
+    if moved_command_result(state, context) {
+        return iced::Task::none();
+    }
+    clear_created_title(state, context.finished);
+    let load = begin_note_load(state, document, announcement);
+    let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
+    iced::Task::batch([load, notes])
+}
+
+fn apply_images_result(
+    state: &mut State,
+    imported: Vec<mneme_doc::images::Imported>,
+    failure: Option<String>,
+    context: &CommandResultContext<'_>,
+) -> iced::Task<Message> {
+    if moved_command_result(state, context) {
+        return iced::Task::none();
+    }
+    apply_image_import(state, &imported, failure, context.finished)
+}
+
+fn apply_draft_inventory_result(
+    state: &mut State,
+    inventory: mneme_desktop::model::DraftInventory,
+    context: &CommandResultContext<'_>,
+) -> iced::Task<Message> {
+    if moved_command_result(state, context) {
+        return iced::Task::none();
+    }
+    apply_draft_inventory(state, inventory)
+}
+
+fn apply_replacement_preview(
+    state: &mut State,
+    preview: Box<mneme_desktop::notes::ReplacementPreview>,
+) -> iced::Task<Message> {
+    state.replacement_message = format!(
+        "{} line changes across {} notes · review before committing",
+        preview.changes.len(),
+        preview.sources.len()
+    );
+    state.replacement_preview = Some(std::sync::Arc::new(*preview));
+    iced::Task::none()
+}
+
+fn apply_replacement_commit(
+    state: &mut State,
+    documents: usize,
+    revision: mneme_core::WorkspaceRevisionId,
+) -> iced::Task<Message> {
+    state.replacement_preview = None;
+    state.replacement_message =
+        format!("replaced text in {documents} notes · one revision {revision}");
+    state.search = None;
+    state.search_message =
+        "search results cleared after replacement; search again to refresh".to_owned();
+    refresh_after_mutation(state)
+}
+
+fn is_replacement_command(instruction: Option<&CommandInstruction>) -> bool {
+    matches!(
+        instruction,
+        Some(CommandInstruction::Note(
+            NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_)
+        ))
+    )
+}
+
+fn apply_command_failure(
+    state: &mut State,
+    mut error: CommandFailure,
+    context: &CommandResultContext<'_>,
+) -> iced::Task<Message> {
+    if context.has_moved && !is_replacement_command(context.finished) {
+        report_other_note(
+            state,
+            context.label,
+            context.subject,
+            Some(error.message.as_str()),
+        );
+        return iced::Task::none();
+    }
+    let is_reload = apply_failure_state(state, &mut error, context.finished);
+    report(state, context.panel, error.message);
+    if is_reload {
+        refresh_after_mutation(state)
+    } else {
+        iced::Task::none()
+    }
+}
+
 fn apply_command_result(
     state: &mut State,
     result: CommandResult,
     finished: Option<CommandInstruction>,
 ) -> iced::Task<Message> {
-    let has_moved_note = has_moved_note(state, result.subject);
-    let label = result.label;
-    let subject = result.subject;
+    let has_moved = has_moved_note(state, result.subject);
     let panel = finished
         .as_ref()
         .map_or(Panel::Header, CommandInstruction::panel);
-    let is_search_replacement = matches!(
-        finished.as_ref(),
-        Some(CommandInstruction::Note(
-            NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_)
-        ))
-    );
+    let context = CommandResultContext {
+        finished: finished.as_ref(),
+        has_moved,
+        label: result.label,
+        subject: result.subject,
+        panel,
+    };
     match result.outcome {
-        Ok(CommandOutcome::Document(command)) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
-                return iced::Task::none();
-            }
-            if matches!(
-                finished.as_ref(),
-                Some(CommandInstruction::Document(
-                    DocumentInstruction::RecoverDraft(_)
-                ))
-            ) && state.edit_sequence != state.work.command.edit_mark
-            {
-                state.draft_inventory_message = "recovery finished after newer editor input; the typed text was kept and no candidate was adopted".to_owned();
-                return iced::Task::none();
-            }
-            apply_document_command(state, *command, panel)
-        }
+        Ok(CommandOutcome::Document(command)) => apply_document_result(state, *command, &context),
         Ok(CommandOutcome::Opened {
             document,
             announcement,
-        }) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
-                return iced::Task::none();
-            }
-            clear_created_title(state, finished.as_ref());
-            let load = begin_note_load(state, document, announcement);
-            let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
-            iced::Task::batch([load, notes])
-        }
+        }) => apply_opened_result(state, document, announcement, &context),
         Ok(CommandOutcome::ImagesImported { imported, failure }) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
-                return iced::Task::none();
-            }
-            apply_image_import(state, &imported, failure, finished.as_ref())
+            apply_images_result(state, imported, failure, &context)
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
@@ -1467,45 +1584,15 @@ fn apply_command_result(
             apply_folder_change(state, settled, message)
         }
         Ok(CommandOutcome::DraftInventory(inventory)) => {
-            if has_moved_note {
-                report_other_note(state, label, subject, None);
-                return iced::Task::none();
-            }
-            apply_draft_inventory(state, inventory)
+            apply_draft_inventory_result(state, inventory, &context)
         }
         Ok(CommandOutcome::ReplacementPreview(preview)) => {
-            state.replacement_message = format!(
-                "{} line changes across {} notes · review before committing",
-                preview.changes.len(),
-                preview.sources.len()
-            );
-            state.replacement_preview = Some(std::sync::Arc::new(*preview));
-            iced::Task::none()
+            apply_replacement_preview(state, preview)
         }
         Ok(CommandOutcome::Replaced {
             documents,
             revision,
-        }) => {
-            state.replacement_preview = None;
-            state.replacement_message = format!(
-                "replaced text in {documents} notes · one revision {revision}"
-            );
-            state.search = None;
-            state.search_message =
-                "search results cleared after replacement; search again to refresh".to_owned();
-            refresh_after_mutation(state)
-        }
-        Err(mut error) => {
-            if has_moved_note && !is_search_replacement {
-                report_other_note(state, label, subject, Some(error.message.as_str()));
-                return iced::Task::none();
-            }
-            let is_reload = apply_failure_state(state, &mut error, finished.as_ref());
-            report(state, panel, error.message);
-            if is_reload {
-                return refresh_after_mutation(state);
-            }
-            iced::Task::none()
-        }
+        }) => apply_replacement_commit(state, documents, revision),
+        Err(error) => apply_command_failure(state, error, &context),
     }
 }
