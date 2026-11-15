@@ -536,7 +536,8 @@ fn aliases(properties: &[properties::Property]) -> Vec<String> {
         properties::Kind::Text
         | properties::Kind::Number
         | properties::Kind::Date
-        | properties::Kind::Checkbox => {
+        | properties::Kind::Checkbox
+        | properties::Kind::Link => {
             let value = property.value.trim();
             if value.is_empty() {
                 Vec::new()

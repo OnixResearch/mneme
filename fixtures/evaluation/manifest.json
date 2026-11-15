@@ -129,6 +129,12 @@
       "description": "Structured views: note properties read and written, table and board views, a card moved by its property, refused view definitions, the link graph and view fences."
     },
     {
+      "id": "ui-views",
+      "suite": "ui/views",
+      "path": "ui/views.json",
+      "description": "Richer views: editable table properties, list, gallery and calendar layouts, bounded formulas and relation rollups with coverage notices."
+    },
+    {
       "id": "ui-tasks",
       "suite": "ui/tasks",
       "path": "ui/tasks.json",

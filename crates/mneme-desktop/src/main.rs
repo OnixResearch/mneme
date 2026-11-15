@@ -568,6 +568,10 @@ struct State {
     note_properties: Vec<mneme_notes::vault::properties::Property>,
     /// Property values typed but not yet applied, by property name.
     property_edits: std::collections::BTreeMap<String, String>,
+    /// Property values typed but not yet applied from a view cell.
+    view_cell_edits: std::collections::BTreeMap<(mneme_core::RecordId, String), String>,
+    /// Declared kinds kept in this vault's settings section.
+    property_types: std::collections::BTreeMap<String, String>,
     new_property_name: String,
     new_property_value: String,
     /// What each view block of the preview shows, by its definition.
@@ -1610,6 +1614,14 @@ fn adopt_prefs(
     let vault_problem = match prefs {
         Some(Ok(store)) => {
             let daily_problem = recall_daily(state, &store);
+            state.property_types = store
+                .section::<std::collections::BTreeMap<String, String>>("property-types")
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(name, kind)| {
+                    !name.is_empty() && navigation::parse_property_kind(kind).is_some()
+                })
+                .collect();
             state.bookmarks = store
                 .section::<Vec<mneme_desktop::notes::pins::Target>>("bookmarks")
                 .unwrap_or_default();

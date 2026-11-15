@@ -9,6 +9,7 @@ mod keystrokes;
 mod pieces;
 mod pins;
 mod reach;
+mod richviews;
 
 #[test]
 fn table_panel_renders_bounded_rows_and_computed_cells() {

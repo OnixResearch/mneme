@@ -5,6 +5,8 @@
 
 use super::*;
 
+mod rich;
+
 pub(super) fn header_bar(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
@@ -2661,58 +2663,24 @@ fn note_property_row<'a>(
     state: &'a State,
     property: &'a mneme_notes::vault::properties::Property,
 ) -> iced::Element<'a, Message> {
-    let kind = match property.kind {
-        mneme_notes::vault::properties::Kind::Text => "text",
-        mneme_notes::vault::properties::Kind::Number => "number",
-        mneme_notes::vault::properties::Kind::Date => "date",
-        mneme_notes::vault::properties::Kind::Checkbox => "checkbox",
-        mneme_notes::vault::properties::Kind::List => "list",
-    };
+    let kind = property_kind_name(property.kind);
+    let type_label = property_type_label(state, property);
+    let value = property_value_input(state, property);
     let name = property.name.clone();
-    let value: iced::Element<'a, Message> =
-        if property.kind == mneme_notes::vault::properties::Kind::Checkbox {
-            let document = state
-                .controller
-                .as_ref()
-                .map(|controller| controller.state().document);
-            let mut checkbox = iced::widget::checkbox(property.value == "true").size(14);
-            if let Some(document) = document {
-                let toggled = name.clone();
-                checkbox = checkbox.on_toggle(move |is_checked| {
-                    Message::Structured(navigation::Structured::MoveCard {
-                        document,
-                        name: toggled.clone(),
-                        value: if is_checked { "true" } else { "false" }.to_owned(),
-                    })
-                });
-            }
-            checkbox.into()
-        } else {
-            let typed = name.clone();
-            let committed = name.clone();
-            iced::widget::text_input(
-                "",
-                state
-                    .property_edits
-                    .get(&property.name)
-                    .map_or(property.value.as_str(), String::as_str),
-            )
-            .on_input(move |value| {
-                Message::Structured(navigation::Structured::PropertyValue(typed.clone(), value))
-            })
-            .on_submit(Message::Structured(navigation::Structured::CommitProperty(
-                committed,
-            )))
-            .style(mneme_desktop::design::text_input_style)
-            .width(iced::Length::Fill)
-            .into()
-        };
     iced::widget::row![
         iced::widget::column![
             iced::widget::text(property.name.clone()).size(mneme_desktop::design::TEXT_SM),
             iced::widget::text(kind)
                 .size(mneme_desktop::design::TEXT_XS)
                 .style(mneme_desktop::design::faint_text),
+            iced::widget::button(
+                iced::widget::text(type_label).size(mneme_desktop::design::TEXT_XS),
+            )
+            .padding([1, 3])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::Structured(
+                navigation::Structured::CyclePropertyType(property.name.clone()),
+            )),
         ]
         .width(iced::Length::Fixed(96.0)),
         value,
@@ -2725,6 +2693,89 @@ fn note_property_row<'a>(
     ]
     .spacing(mneme_desktop::design::SPACE_XS)
     .align_y(iced::Alignment::Center)
+    .into()
+}
+
+fn property_kind_name(kind: mneme_notes::vault::properties::Kind) -> &'static str {
+    match kind {
+        mneme_notes::vault::properties::Kind::Text => "text",
+        mneme_notes::vault::properties::Kind::Number => "number",
+        mneme_notes::vault::properties::Kind::Date => "date",
+        mneme_notes::vault::properties::Kind::Checkbox => "checkbox",
+        mneme_notes::vault::properties::Kind::List => "list",
+        mneme_notes::vault::properties::Kind::Link => "link",
+    }
+}
+
+fn property_type_label(
+    state: &State,
+    property: &mneme_notes::vault::properties::Property,
+) -> String {
+    let declared = state
+        .property_types
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(&property.name))
+        .and_then(|(_, kind)| navigation::parse_property_kind(kind));
+    declared.map_or_else(
+        || format!("Inferred {}", property_kind_name(property.kind)),
+        |kind| format!("Declared {}", navigation::kind_label(kind)),
+    )
+}
+
+fn property_value_input<'a>(
+    state: &'a State,
+    property: &'a mneme_notes::vault::properties::Property,
+) -> iced::Element<'a, Message> {
+    if property.kind == mneme_notes::vault::properties::Kind::Checkbox {
+        checkbox_property_input(state, property)
+    } else {
+        text_property_input(state, property)
+    }
+}
+
+fn checkbox_property_input<'a>(
+    state: &'a State,
+    property: &'a mneme_notes::vault::properties::Property,
+) -> iced::Element<'a, Message> {
+    let document = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let mut checkbox = iced::widget::checkbox(property.value == "true").size(14);
+    if let Some(document) = document {
+        let toggled = property.name.clone();
+        checkbox = checkbox.on_toggle(move |is_checked| {
+            Message::Structured(navigation::Structured::MoveCard {
+                document,
+                name: toggled.clone(),
+                value: if is_checked { "true" } else { "false" }.to_owned(),
+            })
+        });
+    }
+    checkbox.into()
+}
+
+fn text_property_input<'a>(
+    state: &'a State,
+    property: &'a mneme_notes::vault::properties::Property,
+) -> iced::Element<'a, Message> {
+    let typed = property.name.clone();
+    let committed = property.name.clone();
+    iced::widget::text_input(
+        "",
+        state
+            .property_edits
+            .get(&property.name)
+            .map_or(property.value.as_str(), String::as_str),
+    )
+    .on_input(move |value| {
+        Message::Structured(navigation::Structured::PropertyValue(typed.clone(), value))
+    })
+    .on_submit(Message::Structured(navigation::Structured::CommitProperty(
+        committed,
+    )))
+    .style(mneme_desktop::design::text_input_style)
+    .width(iced::Length::Fill)
     .into()
 }
 
@@ -3110,12 +3161,19 @@ fn view_block<'a>(state: &'a State, definition: &'a str) -> iced::Element<'a, Me
     let content: iced::Element<'a, Message> = match state.views.get(definition) {
         Some(Ok(shown)) => match mneme_notes::listing::query::parse(definition) {
             Ok(view) => match view.layout {
-                mneme_notes::listing::query::Layout::Table => view_table(shown),
+                mneme_notes::listing::query::Layout::Table => rich::table(state, shown, &view),
                 mneme_notes::listing::query::Layout::Board => {
                     board(shown, view.group.unwrap_or_default())
                 }
                 mneme_notes::listing::query::Layout::Tasks => {
                     task_view(state, shown, view.group.as_deref())
+                }
+                mneme_notes::listing::query::Layout::List => rich::list(shown),
+                mneme_notes::listing::query::Layout::Gallery => {
+                    rich::gallery(state, shown, view.cover.as_deref().unwrap_or("cover"))
+                }
+                mneme_notes::listing::query::Layout::Calendar => {
+                    rich::calendar(shown, view.month.unwrap_or_default())
                 }
             },
             Err(error) => iced::widget::text(format!("This view cannot be read: {error}"))
@@ -3165,9 +3223,13 @@ fn task_view<'a>(
         list = list.push(task_line(state, row));
     }
     list = list.push(
-        iced::widget::text(task_count(shown.tasks.len(), shown.total))
-            .size(mneme_desktop::design::TEXT_XS)
-            .style(mneme_desktop::design::faint_text),
+        iced::widget::text(task_count(
+            shown.tasks.len(),
+            shown.total,
+            shown.incomplete.as_deref(),
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
     );
     list.into()
 }
@@ -3271,82 +3333,31 @@ fn task_dates(item: &mneme_notes::editing::tasks::Item) -> String {
     dates.join(" · ")
 }
 
-fn task_count(shown: usize, total: usize) -> String {
-    match (shown, total) {
+fn task_count(shown: usize, total: usize, incomplete: Option<&str>) -> String {
+    let count = match (shown, total) {
         (_, 0) => "No tasks match this view.".to_owned(),
         (1, 1) => "1 task".to_owned(),
         (shown, total) if shown == total => format!("{total} tasks"),
         (shown, total) => format!("Showing {shown} of {total} tasks"),
+    };
+    match incomplete {
+        Some(reason) => format!("{count} · incomplete: {reason}"),
+        None => count,
     }
 }
 
 /// How many notes a view shows of how many matched.
-fn view_count(shown_rows: usize, total: usize) -> String {
-    match (shown_rows, total) {
+fn view_count(shown_rows: usize, total: usize, incomplete: Option<&str>) -> String {
+    let count = match (shown_rows, total) {
         (_, 0) => "No notes match this view.".to_owned(),
         (1, 1) => "1 note".to_owned(),
         (shown, total) if shown == total => format!("{total} notes"),
         (shown, total) => format!("Showing {shown} of {total} notes"),
-    }
-}
-
-/// A table: the title column, then one column per property.
-fn view_table(shown: &mneme_notes::listing::query::Shown) -> iced::Element<'_, Message> {
-    let cell = |text: String| {
-        iced::widget::container(
-            iced::widget::text(text)
-                .size(mneme_desktop::design::TEXT_SM)
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .width(iced::Length::FillPortion(1))
-        .clip(true)
     };
-    let mut header = iced::widget::row![
-        iced::widget::container(
-            iced::widget::text("Title")
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text)
-        )
-        .width(iced::Length::FillPortion(2))
-    ];
-    for column in &shown.columns {
-        header = header.push(
-            iced::widget::container(
-                iced::widget::text(column.clone())
-                    .size(mneme_desktop::design::TEXT_XS)
-                    .style(mneme_desktop::design::faint_text),
-            )
-            .width(iced::Length::FillPortion(1)),
-        );
+    match incomplete {
+        Some(reason) => format!("{count} · incomplete: {reason}"),
+        None => count,
     }
-    let mut table =
-        iced::widget::column![header.spacing(mneme_desktop::design::SPACE_SM)].spacing(2);
-    for row in &shown.rows {
-        let mut line = iced::widget::row![
-            iced::widget::button(
-                iced::widget::text(row.note.title.clone())
-                    .size(mneme_desktop::design::TEXT_SM)
-                    .wrapping(iced::widget::text::Wrapping::None)
-            )
-            .padding([2, 4])
-            .width(iced::Length::FillPortion(2))
-            .style(mneme_desktop::design::ghost_button)
-            .on_press(Message::OpenNote(row.note.document))
-        ]
-        .spacing(mneme_desktop::design::SPACE_SM)
-        .align_y(iced::Alignment::Center);
-        for value in &row.cells {
-            line = line.push(cell(value.clone()));
-        }
-        table = table.push(line);
-    }
-    table
-        .push(
-            iced::widget::text(view_count(shown.rows.len(), shown.total))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
-        )
-        .into()
 }
 
 /// A board: one lane per value of `group`, cards that open their note and
@@ -3387,7 +3398,8 @@ fn board(shown: &mneme_notes::listing::query::Shown, group: String) -> iced::Ele
             .style(mneme_desktop::design::scrollable_style),
         iced::widget::text(view_count(
             shown.lanes.iter().map(|lane| lane.rows.len()).sum(),
-            shown.total
+            shown.total,
+            shown.incomplete.as_deref(),
         ))
         .size(mneme_desktop::design::TEXT_XS)
         .style(mneme_desktop::design::faint_text),

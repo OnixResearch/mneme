@@ -656,6 +656,18 @@
       }
     },
     {
+      "capability": "richer-views",
+      "change": "add-richer-views",
+      "suites": ["ui/views"],
+      "cases": {
+        "ui/views": [
+          "all-layouts-and-formulas-run-over-a-real-vault",
+          "declared-kind-refusal-includes-the-reason",
+          "relation-rollups-and-incomplete-views-report-coverage"
+        ]
+      }
+    },
+    {
       "capability": "vault-tasks",
       "change": "add-vault-tasks",
       "suites": [

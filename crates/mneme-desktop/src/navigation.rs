@@ -69,6 +69,12 @@ pub(super) enum Structured {
     PropertyValue(String, String),
     /// Apply the typed value of one property to the note.
     CommitProperty(String),
+    /// A property value typed in a table cell, keyed by note and property.
+    ViewCellValue(mneme_core::RecordId, String, String),
+    /// Apply a table-cell value to its note.
+    CommitViewCell(mneme_core::RecordId, String),
+    /// Cycle a property through the declared kinds and automatic inference.
+    CyclePropertyType(String),
     RemoveProperty(String),
     NewPropertyName(String),
     NewPropertyValue(String),
@@ -658,7 +664,7 @@ fn note_commands(state: &State) -> [Command; 12] {
 }
 
 /// The commands that insert a view block into the open note.
-fn view_commands() -> [Command; 4] {
+fn view_commands() -> [Command; 7] {
     [
         Command {
             label: "Insert table view",
@@ -681,6 +687,24 @@ fn view_commands() -> [Command; 4] {
         Command {
             label: "Insert agenda view",
             message: Message::Structured(Structured::InsertAgendaView),
+        },
+        Command {
+            label: "Insert list view",
+            message: Message::Structured(Structured::InsertView(
+                mneme_notes::listing::query::Layout::List,
+            )),
+        },
+        Command {
+            label: "Insert gallery view",
+            message: Message::Structured(Structured::InsertView(
+                mneme_notes::listing::query::Layout::Gallery,
+            )),
+        },
+        Command {
+            label: "Insert calendar view",
+            message: Message::Structured(Structured::InsertView(
+                mneme_notes::listing::query::Layout::Calendar,
+            )),
         },
     ]
 }
@@ -1317,6 +1341,9 @@ pub(super) fn structured(state: &mut State, action: Structured) -> iced::Task<Me
             let value = state.property_edits.remove(&name).unwrap_or_default();
             write_property(state, &name, Some(&value))
         }
+        Structured::ViewCellValue(document, name, value) => edit_cell(state, document, name, value),
+        Structured::CommitViewCell(document, name) => commit_cell(state, document, name),
+        Structured::CyclePropertyType(name) => cycle_property_type(state, &name),
         Structured::RemoveProperty(name) => {
             state.property_edits.remove(&name);
             write_property(state, &name, None)
@@ -1370,6 +1397,28 @@ pub(super) fn structured(state: &mut State, action: Structured) -> iced::Task<Me
             *reach = depth.clamp(1, mneme_notes::listing::graph::DEPTH_LIMIT);
         }),
     }
+}
+
+fn edit_cell(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    name: String,
+    value: String,
+) -> iced::Task<Message> {
+    state.view_cell_edits.insert((document, name), value);
+    iced::Task::none()
+}
+
+fn commit_cell(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    name: String,
+) -> iced::Task<Message> {
+    let key = (document, name.clone());
+    let Some(value) = state.view_cell_edits.remove(&key) else {
+        return iced::Task::none();
+    };
+    commit_view_cell(state, document, &name, &value)
 }
 
 /// The settings section that keeps a vault's graph filter, groups and depth.
@@ -1448,10 +1497,19 @@ fn write_property(state: &mut State, name: &str, value: Option<&str>) -> iced::T
         state.message = "open a note to change its properties".to_owned();
         return iced::Task::none();
     }
+    if let Some(value) = value
+        && let Err(error) = validate_property_value(state, name, value)
+    {
+        state.message = error;
+        return iced::Task::none();
+    }
     let source = state.editor.text();
     let format = open_note_format(state);
     let updated = match value {
-        Some(value) => mneme_notes::vault::properties::set(&source, format, name, value),
+        Some(value) => {
+            let encoded = source_property_value(state, name, value);
+            mneme_notes::vault::properties::set(&source, format, name, &encoded)
+        }
         None => mneme_notes::vault::properties::remove(&source, format, name),
     };
     let Some(updated) = updated else {
@@ -1463,22 +1521,147 @@ fn write_property(state: &mut State, name: &str, value: Option<&str>) -> iced::T
     editing::replace_source(state, &updated, caret)
 }
 
-/// The view block a new table, board, task list or agenda starts from.
-fn view_template(layout: mneme_notes::listing::query::Layout, group: Option<&str>) -> &'static str {
-    match (layout, group) {
-        (mneme_notes::listing::query::Layout::Table, _) => {
-            "```mneme-view\nlayout: table\nfrom: all\ncolumns: status, due\nsort: title\n```\n"
-        }
-        (mneme_notes::listing::query::Layout::Board, _) => {
-            "```mneme-view\nlayout: board\nfrom: all\ngroup: status\nlanes: todo, doing, done\ncolumns: due\n```\n"
-        }
-        (mneme_notes::listing::query::Layout::Tasks, Some("agenda")) => {
-            "```mneme-view\nlayout: tasks\nfrom: all\ngroup: agenda\n```\n"
-        }
-        (mneme_notes::listing::query::Layout::Tasks, _) => {
-            "```mneme-view\nlayout: tasks\nfrom: all\n```\n"
-        }
+fn commit_view_cell(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    name: &str,
+    value: &str,
+) -> iced::Task<Message> {
+    if let Err(error) = validate_property_value(state, name, value) {
+        state.message = error;
+        return iced::Task::none();
     }
+    let is_open = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == document);
+    if is_open {
+        return write_property(state, name, Some(value));
+    }
+    let value = source_property_value(state, name, value);
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::SetProperty {
+            document,
+            name: name.to_owned(),
+            value,
+        }),
+    )
+}
+
+fn validate_property_value(state: &State, name: &str, value: &str) -> Result<(), String> {
+    let kind = state
+        .property_types
+        .iter()
+        .find(|(property, _)| property.eq_ignore_ascii_case(name))
+        .and_then(|(_, kind)| parse_property_kind(kind));
+    if let Some(kind) = kind {
+        mneme_notes::vault::properties::validate(value, kind)
+            .map_err(|reason| format!("{name} must be {}: {reason}", kind_label(kind)))
+    } else {
+        Ok(())
+    }
+}
+
+fn source_property_value(state: &State, name: &str, value: &str) -> String {
+    let is_list = state
+        .property_types
+        .iter()
+        .find(|(property, _)| property.eq_ignore_ascii_case(name))
+        .and_then(|(_, kind)| parse_property_kind(kind))
+        == Some(mneme_notes::vault::properties::Kind::List);
+    if is_list && !(value.trim().starts_with('[') && value.trim().ends_with(']')) {
+        format!("[{}]", value.trim())
+    } else {
+        value.to_owned()
+    }
+}
+
+fn cycle_property_type(state: &mut State, name: &str) -> iced::Task<Message> {
+    let current = state
+        .property_types
+        .iter()
+        .find(|(property, _)| property.eq_ignore_ascii_case(name))
+        .and_then(|(_, kind)| parse_property_kind(kind));
+    let next = match current {
+        None => Some(mneme_notes::vault::properties::Kind::Text),
+        Some(mneme_notes::vault::properties::Kind::Text) => {
+            Some(mneme_notes::vault::properties::Kind::Number)
+        }
+        Some(mneme_notes::vault::properties::Kind::Number) => {
+            Some(mneme_notes::vault::properties::Kind::Date)
+        }
+        Some(mneme_notes::vault::properties::Kind::Date) => {
+            Some(mneme_notes::vault::properties::Kind::Checkbox)
+        }
+        Some(mneme_notes::vault::properties::Kind::Checkbox) => {
+            Some(mneme_notes::vault::properties::Kind::List)
+        }
+        Some(mneme_notes::vault::properties::Kind::List) => {
+            Some(mneme_notes::vault::properties::Kind::Link)
+        }
+        Some(mneme_notes::vault::properties::Kind::Link) => None,
+    };
+    let mut updated = state.property_types.clone();
+    updated.retain(|property, _| !property.eq_ignore_ascii_case(name));
+    if let Some(kind) = next {
+        updated.insert(name.to_owned(), kind_label(kind).to_owned());
+    }
+    if let Some(store) = state.prefs.as_mut()
+        && let Err(error) = store.put("property-types", &updated)
+    {
+        state.message = format!("property type not saved: {error}");
+        return iced::Task::none();
+    }
+    state.property_types = updated;
+    state.message = next.map_or_else(
+        || format!("{name} uses its inferred type"),
+        |kind| format!("{name} is declared as {}", kind_label(kind)),
+    );
+    iced::Task::none()
+}
+
+pub(super) fn parse_property_kind(value: &str) -> Option<mneme_notes::vault::properties::Kind> {
+    match value.to_ascii_lowercase().as_str() {
+        "text" => Some(mneme_notes::vault::properties::Kind::Text),
+        "number" => Some(mneme_notes::vault::properties::Kind::Number),
+        "date" => Some(mneme_notes::vault::properties::Kind::Date),
+        "checkbox" => Some(mneme_notes::vault::properties::Kind::Checkbox),
+        "list" => Some(mneme_notes::vault::properties::Kind::List),
+        "link" => Some(mneme_notes::vault::properties::Kind::Link),
+        _ => None,
+    }
+}
+
+pub(super) fn kind_label(kind: mneme_notes::vault::properties::Kind) -> &'static str {
+    match kind {
+        mneme_notes::vault::properties::Kind::Text => "text",
+        mneme_notes::vault::properties::Kind::Number => "number",
+        mneme_notes::vault::properties::Kind::Date => "date",
+        mneme_notes::vault::properties::Kind::Checkbox => "checkbox",
+        mneme_notes::vault::properties::Kind::List => "list",
+        mneme_notes::vault::properties::Kind::Link => "link",
+    }
+}
+
+/// The block definition a new view starts from.
+fn view_template(
+    layout: mneme_notes::listing::query::Layout,
+    group: Option<&str>,
+    month: Option<&str>,
+) -> Option<String> {
+    Some(match layout {
+        mneme_notes::listing::query::Layout::Table => "```mneme-view\nlayout: table\nfrom: all\ncolumns: status, due\nsort: title\n```\n".to_owned(),
+        mneme_notes::listing::query::Layout::Board => "```mneme-view\nlayout: board\nfrom: all\ngroup: status\nlanes: todo, doing, done\ncolumns: due\n```\n".to_owned(),
+        mneme_notes::listing::query::Layout::Tasks if group == Some("agenda") => "```mneme-view\nlayout: tasks\nfrom: all\ngroup: agenda\n```\n".to_owned(),
+        mneme_notes::listing::query::Layout::Tasks => "```mneme-view\nlayout: tasks\nfrom: all\n```\n".to_owned(),
+        mneme_notes::listing::query::Layout::List => "```mneme-view\nlayout: list\nfrom: all\ncolumns: status, due\nsort: title\n```\n".to_owned(),
+        mneme_notes::listing::query::Layout::Gallery => "```mneme-view\nlayout: gallery\nfrom: all\ncover: cover\ncolumns: status, due\n```\n".to_owned(),
+        mneme_notes::listing::query::Layout::Calendar => {
+            let month = month?;
+            format!("```mneme-view\nlayout: calendar\nfrom: all\ndate: due\nmonth: {month}\ncolumns: status\n```\n")
+        }
+    })
 }
 
 /// Insert a view block before the caret's line of the open Markdown note.
@@ -1507,7 +1690,15 @@ fn insert_view(
     } else {
         "\n\n"
     };
-    let updated = format!("{before}{separator}{}{after}", view_template(layout, group));
+    let month = state
+        .local_today
+        .as_deref()
+        .and_then(|today| today.get(..7));
+    let Some(template) = view_template(layout, group, month) else {
+        state.message = "calendar needs the system's local date".to_owned();
+        return iced::Task::none();
+    };
+    let updated = format!("{before}{separator}{template}{after}");
     let caret = mneme_notes::editing::Caret { line, column: 0 };
     editing::replace_source(state, &updated, caret)
 }
@@ -1551,6 +1742,10 @@ fn move_card(
     name: String,
     value: String,
 ) -> iced::Task<Message> {
+    if let Err(error) = validate_property_value(state, &name, &value) {
+        state.message = error;
+        return iced::Task::none();
+    }
     let is_open = state
         .controller
         .as_ref()
@@ -1558,6 +1753,7 @@ fn move_card(
     if is_open {
         return write_property(state, &name, Some(&value));
     }
+    let value = source_property_value(state, &name, &value);
     commands::begin_command(
         state,
         commands::CommandInstruction::Note(commands::NoteInstruction::SetProperty {
@@ -1816,6 +2012,7 @@ pub(super) fn after_note_opened(state: &mut State, document: mneme_core::RecordI
     state.navigation.tabs = tabs.show(document);
     state.navigation.is_delete_armed = false;
     state.property_edits.clear();
+    state.view_cell_edits.clear();
     if state.navigation.link_graph == Some(GraphScope::Around) {
         refresh_link_graph(state);
     }

@@ -594,6 +594,16 @@ fn prepare_image_references(
                 .or_insert(*pin);
         }
     }
+    for shown in state.views.values().filter_map(|shown| shown.as_ref().ok()) {
+        for row in &shown.rows {
+            if let Some(target) = row.cover.as_deref()
+                && let Ok(pin) = mneme_doc::images::parse_target(target)
+                && mneme_doc::images::target(pin) == target
+            {
+                references.entry(target.to_owned()).or_insert(pin);
+            }
+        }
+    }
     references = references
         .into_iter()
         .take(super::MAX_PREVIEW_IMAGES)

@@ -1,0 +1,68 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/views",
+  "cases": [
+    {
+      "id": "all-layouts-and-formulas-run-over-a-real-vault",
+      "expect": "all-layouts-and-formulas-run-over-a-real-vault",
+      "value": {
+        "notes": [
+          {
+            "title": "Parent",
+            "source": "---\nstatus: active\npoints: 2\nhours: 3\nrate: 4\napproved: true\ndue: 2026-05-10\ncover: missing-cover\nchildren: [[Alpha]], [[Beta]]\nowner: Ada\n---\n# Parent\n"
+          },
+          {
+            "title": "Alpha",
+            "source": "---\nstatus: done\npoints: 5\ndue: 2026-05-02\ncover: cover.png\n---\n# Alpha\n"
+          },
+          {
+            "title": "Beta",
+            "source": "---\nstatus: done\npoints: 8\ndue: 2026-05-25\n---\n# Beta\n\n* [ ] Review plan 📅 2026-05-25\n"
+          }
+        ],
+        "formulaCells": ["13", "13", "ADA:active", "10", "5", "2", "13", "5", "8"],
+        "boardLanes": [
+          ["active", ["Parent"]],
+          ["done", ["Alpha", "Beta"]]
+        ],
+        "listTitles": ["Alpha", "Beta", "Parent"],
+        "galleryCovers": [
+          ["Alpha", "cover.png"],
+          ["Beta", null],
+          ["Parent", "missing-cover"]
+        ],
+        "calendarEvents": [
+          ["Alpha", "2026-05-02"],
+          ["Parent", "2026-05-10"],
+          ["Beta", "2026-05-25"]
+        ],
+        "tasks": [["Beta", "Review plan"]]
+      }
+    },
+    {
+      "id": "declared-kind-refusal-includes-the-reason",
+      "expect": "declared-kind-refusal-includes-the-reason",
+      "value": {
+        "kind": "number",
+        "value": "tomorrow",
+        "reason": "expected a finite number"
+      }
+    },
+    {
+      "id": "relation-rollups-and-incomplete-views-report-coverage",
+      "expect": "relation-rollups-and-incomplete-views-report-coverage",
+      "value": {
+        "notes": [
+          {"title": "Alpha", "source": "# Alpha\n"},
+          {"title": "Beta", "source": "# Beta\n"},
+          {"title": "Gamma", "source": "# Gamma\n"}
+        ],
+        "limit": 1,
+        "shown": 1,
+        "total": 3,
+        "incomplete": "showing the first 1 of 3 matching notes"
+      }
+    }
+  ]
+}
