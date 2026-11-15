@@ -131,6 +131,8 @@ pub(super) struct Navigator {
     pub(super) trail: mneme_notes::listing::history::Trail,
     pub(super) tabs: mneme_notes::listing::history::Tabs,
     pub(super) picker: Option<Picker>,
+    /// The link or note under the pointer and its hover card.
+    pub(super) glancing: Glancing,
     pub(super) sidebar: SidebarMode,
     pub(super) collapsed: std::collections::BTreeSet<String>,
     pub(super) tag: Option<String>,
@@ -186,6 +188,7 @@ impl Default for Navigator {
             trail: mneme_notes::listing::history::Trail::empty(),
             tabs: mneme_notes::listing::history::Tabs::empty(),
             picker: None,
+            glancing: Glancing::default(),
             sidebar: SidebarMode::List,
             collapsed: std::collections::BTreeSet::new(),
             tag: None,
@@ -203,6 +206,114 @@ impl Default for Navigator {
             tree: std::cell::RefCell::new(None),
         }
     }
+}
+
+/// What the pointer rests on that a hover card can show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Glance {
+    /// A wiki link in the rendered note, by its target.
+    Link(String),
+    /// A note in the list of links or backlinks.
+    Note(mneme_core::RecordId),
+    /// A note in the graph.
+    Node(mneme_core::RecordId),
+}
+
+/// How long the pointer rests on a link or note before its card opens.
+pub(super) const GLANCE_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
+
+/// The link or note under the pointer and its hover card.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Glancing {
+    /// What the pointer rests on, and the first timer tick after it got
+    /// there, from which the delay is counted.
+    hovered: Option<(Glance, Option<std::time::Instant>)>,
+    /// The card for what the pointer rests on, once the delay has passed.
+    card: Option<(Glance, mneme_desktop::preview::transclusion::Embedded)>,
+}
+
+impl Glancing {
+    /// Whether the pointer rests on something whose card is not open yet.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.hovered.is_some() && self.card.is_none()
+    }
+
+    /// The open card, when it is for `glance`.
+    pub(super) fn card_for(
+        &self,
+        glance: &Glance,
+    ) -> Option<&mneme_desktop::preview::transclusion::Embedded> {
+        self.card
+            .as_ref()
+            .filter(|(shown, _)| shown == glance)
+            .map(|(_, card)| card)
+    }
+
+    /// The open card and what it is for.
+    pub(super) fn card(
+        &self,
+    ) -> Option<(&Glance, &mneme_desktop::preview::transclusion::Embedded)> {
+        self.card.as_ref().map(|(glance, card)| (glance, card))
+    }
+}
+
+/// The pointer left `left` and moved onto `entered`.
+///
+/// Resting on something new restarts the delay and closes any open card;
+/// leaving closes it only when it was left from, so a leave reported after
+/// the next enter cannot close the new card.
+pub(super) fn glance(
+    state: &mut State,
+    left: Option<Glance>,
+    entered: Option<Glance>,
+) -> iced::Task<Message> {
+    let glancing = &mut state.navigation.glancing;
+    let current = glancing.hovered.as_ref().map(|(glance, _)| glance);
+    match entered {
+        Some(entered) if current == Some(&entered) => {}
+        Some(entered) => {
+            *glancing = Glancing {
+                hovered: Some((entered, None)),
+                card: None,
+            };
+        }
+        None if left.is_some() && current == left.as_ref() => *glancing = Glancing::default(),
+        None => {}
+    }
+    iced::Task::none()
+}
+
+/// Count the delay from the first tick after the pointer came to rest, and
+/// open the card once it has passed [`GLANCE_DELAY`].
+///
+/// The card is built from the note index, which holds every note's
+/// committed text, so resting on links never starts a read.
+pub(super) fn glance_tick(state: &mut State, now: std::time::Instant) -> iced::Task<Message> {
+    let glancing = &mut state.navigation.glancing;
+    let Some((glance, since)) = glancing.hovered.as_mut() else {
+        return iced::Task::none();
+    };
+    let Some(since) = *since else {
+        *since = Some(now);
+        return iced::Task::none();
+    };
+    if glancing.card.is_some() || now.saturating_duration_since(since) < GLANCE_DELAY {
+        return iced::Task::none();
+    }
+    let glance = glance.clone();
+    let card = match (&glance, state.index.as_deref()) {
+        (_, None) => mneme_desktop::preview::transclusion::Embedded::Missing(
+            "The notes are still being indexed.".to_owned(),
+        ),
+        (Glance::Link(target), Some(index)) => {
+            mneme_desktop::preview::transclusion::glimpse(index, target)
+        }
+        (Glance::Note(document) | Glance::Node(document), Some(index)) => {
+            mneme_desktop::preview::transclusion::glimpse_note(index, *document)
+        }
+    };
+    state.navigation.glancing.card = Some((glance, card));
+    iced::Task::none()
 }
 
 /// One command the palette offers: its label and the message it sends.

@@ -1,7 +1,7 @@
 //! The link graph drawn on a canvas: notes as dots sized by their links,
 //! links as lines, the open note and the note under the cursor labelled.
-//! Dragging pans, the wheel zooms around the cursor, and a click opens the
-//! note under it.
+//! Dragging pans, the wheel zooms around the cursor, a click opens the note
+//! under it, and moving onto or off a note can be reported.
 
 /// Pixels kept clear around the graph.
 const MARGIN: f32 = 32.0;
@@ -10,11 +10,15 @@ const HIT_RADIUS: f32 = 10.0;
 /// Notes labelled without being hovered: the most linked ones.
 const LABELLED: usize = 12;
 
+/// What a canvas reports when the pointer moves off one note and onto another.
+type Hover<Message> = fn(Option<mneme_core::RecordId>, Option<mneme_core::RecordId>) -> Message;
+
 /// A canvas program over one laid-out graph.
 pub struct Canvas<'a, Message> {
     graph: &'a mneme_notes::listing::graph::Drawing,
     open: Option<mneme_core::RecordId>,
     on_open: fn(mneme_core::RecordId) -> Message,
+    on_hover: Option<Hover<Message>>,
 }
 
 impl<'a, Message> Canvas<'a, Message> {
@@ -28,6 +32,16 @@ impl<'a, Message> Canvas<'a, Message> {
             graph,
             open,
             on_open,
+            on_hover: None,
+        }
+    }
+
+    /// Report the note the pointer leaves and the note it moves onto.
+    #[must_use]
+    pub fn on_hover(self, on_hover: Hover<Message>) -> Self {
+        Canvas {
+            on_hover: Some(on_hover),
+            ..self
         }
     }
 }
@@ -67,6 +81,27 @@ impl Camera {
 }
 
 impl<Message> Canvas<'_, Message> {
+    /// Mark the node under the pointer, reporting the change when asked to.
+    fn hover(
+        &self,
+        camera: &mut Camera,
+        hovered: Option<usize>,
+    ) -> Option<iced::widget::Action<Message>> {
+        if hovered == camera.hovered {
+            return None;
+        }
+        let document = |node: Option<usize>| {
+            node.and_then(|node| self.graph.nodes.get(node))
+                .map(|node| node.document)
+        };
+        let left = document(camera.hovered);
+        camera.hovered = hovered;
+        Some(match self.on_hover {
+            Some(on_hover) => iced::widget::Action::publish(on_hover(left, document(hovered))),
+            None => iced::widget::Action::request_redraw(),
+        })
+    }
+
     /// The node under `point`, in canvas coordinates.
     fn node_at(
         &self,
@@ -183,7 +218,9 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         bounds: iced::Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> Option<iced::widget::Action<Message>> {
-        let point = cursor.position_in(bounds)?;
+        let Some(point) = cursor.position_in(bounds) else {
+            return self.hover(camera, None);
+        };
         let iced::widget::canvas::Event::Mouse(mouse) = event else {
             return None;
         };
@@ -194,8 +231,9 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
                     camera.grab = Some(point);
                     camera.has_dragged = true;
                 }
-                camera.hovered = self.node_at(camera, bounds, point);
-                Some(iced::widget::Action::request_redraw())
+                let hovered = self.node_at(camera, bounds, point);
+                self.hover(camera, hovered)
+                    .or_else(|| Some(iced::widget::Action::request_redraw()))
             }
             iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left) => {
                 camera.grab = Some(point);

@@ -1,0 +1,92 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/glance",
+  "cases": [
+    {
+      "id": "a-link-card-shows-the-linked-section",
+      "expect": "a-link-card-shows-the-linked-section",
+      "value": {
+        "notes": [
+          {
+            "title": "Compost",
+            "source": "# Compost\n\nTurn it weekly.\n\n## Greens\n\nKitchen scraps.\n\n## Browns\n\nDry leaves.\n\n### Straw\n\nChopped straw.\n\n## Water\n\nKeep it damp.\n"
+          }
+        ],
+        "target": "Compost#Browns",
+        "title": "Compost",
+        "shown": [
+          "Browns",
+          "Dry leaves.",
+          "Chopped straw."
+        ],
+        "hidden": [
+          "Kitchen scraps.",
+          "Keep it damp.",
+          "Turn it weekly."
+        ]
+      }
+    },
+    {
+      "id": "a-card-shows-the-committed-start-of-the-note",
+      "expect": "a-card-shows-the-committed-start-of-the-note",
+      "value": {
+        "title": "Long notes",
+        "paragraphs": 40,
+        "draft": "Unsaved words."
+      }
+    },
+    {
+      "id": "a-card-without-a-note-says-why",
+      "expect": "a-card-without-a-note-says-why",
+      "value": {
+        "notes": [
+          {
+            "title": "Compost",
+            "source": "# Compost\n\nTurn it weekly.\n\n## Greens\n\nKitchen scraps.\n\n## Browns\n\nDry leaves.\n\n### Straw\n\nChopped straw.\n\n## Water\n\nKeep it damp.\n"
+          },
+          {
+            "title": "Twin",
+            "source": "One twin.\n"
+          },
+          {
+            "title": "Second",
+            "source": "The other twin.\n",
+            "renamed": [
+              "Twin",
+              "elsewhere/twin.md"
+            ]
+          }
+        ],
+        "targets": [
+          [
+            "Nowhere",
+            "No note has this name yet."
+          ],
+          [
+            "Twin",
+            "More than one note has this name; open the link to choose."
+          ],
+          [
+            "Compost#Leaves",
+            "The note has no heading \"Leaves\"."
+          ]
+        ]
+      }
+    },
+    {
+      "id": "only-wiki-links-have-cards",
+      "expect": "only-wiki-links-have-cards",
+      "value": {
+        "paragraph": "See [[Compost#Browns]], [[Seeds|the seed list]] and [the site](https://example.org).",
+        "carded": [
+          "Compost#Browns",
+          "Seeds"
+        ],
+        "plain": [
+          "https://example.org"
+        ]
+      }
+    }
+  ]
+}

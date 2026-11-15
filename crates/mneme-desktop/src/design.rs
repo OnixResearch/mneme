@@ -294,6 +294,18 @@ pub fn card(theme: &iced::Theme) -> iced::widget::container::Style {
     }
 }
 
+/// A card floating over the page, such as a link's hover card. It has no
+/// shadow: the software renderer's redraw does not cover a shadow drawn
+/// past the card, so one would leave a trace when the card closes.
+pub fn popover(theme: &iced::Theme) -> iced::widget::container::Style {
+    iced::widget::container::Style {
+        background: Some(theme.palette().background.into()),
+        text_color: Some(theme.palette().text),
+        border: border(1.0, theme.palette().primary, RADIUS_LG),
+        ..iced::widget::container::Style::default()
+    }
+}
+
 /// The brand mark: a small rounded accent square.
 pub fn brand_dot(theme: &iced::Theme) -> iced::widget::container::Style {
     iced::widget::container::Style {

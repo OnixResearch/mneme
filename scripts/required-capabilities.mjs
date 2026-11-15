@@ -49,4 +49,5 @@ export const expectedCapabilities = {
   'add-desktop-reach': 'desktop-reach',
   'add-rendered-editing': 'rendered-editing',
   'add-paste-and-drop': 'paste-and-drop',
+  'add-hover-preview': 'hover-preview',
 };

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod markdown;
+pub mod pointer;
 pub mod queries;
 pub mod transclusion;
 
@@ -83,6 +84,37 @@ pub enum Block {
         /// Set when cells beyond [`TABLE_CELL_LIMIT`] were dropped.
         is_truncated: bool,
     },
+}
+
+impl Block {
+    /// Whether the block's text holds a wiki link to `target`.
+    pub fn links_to(&self, target: &str) -> bool {
+        self.has_span(|span| matches!(span, Span::Link { target: linked, wiki: true, .. } if linked == target))
+    }
+
+    /// Whether the block's text holds any wiki link.
+    pub fn has_wiki_link(&self) -> bool {
+        self.has_span(|span| matches!(span, Span::Link { wiki: true, .. }))
+    }
+
+    /// Whether any inline span of the block's text is one `is_link` accepts.
+    fn has_span(&self, is_link: impl Fn(&Span) -> bool) -> bool {
+        let is_link = &is_link;
+        match self {
+            Block::Paragraph(spans) | Block::Admonition { spans, .. } => spans.iter().any(is_link),
+            Block::List { items, .. } => items.iter().any(|item| item.spans.iter().any(is_link)),
+            Block::Quote(lines) => lines.iter().flatten().any(is_link),
+            Block::Table { header, rows, .. } => {
+                header.iter().chain(rows).flatten().flatten().any(is_link)
+            }
+            Block::Heading { .. }
+            | Block::Code { .. }
+            | Block::Image { .. }
+            | Block::Rule
+            | Block::Embed { .. }
+            | Block::View { .. } => false,
+        }
+    }
 }
 
 /// A list family.
@@ -1030,12 +1062,27 @@ fn split_wiki_target(raw: &str) -> Option<(String, String)> {
         Some((target, label)) => (target.trim(), label.trim()),
         None => (raw, raw),
     };
-    let target = target.split('#').next().unwrap_or(target).trim();
-    if target.is_empty() {
+    // The heading after `#` stays in the target, as in Markdown notes, so the
+    // link opens at that heading and its hover card shows that section.
+    let (note, heading) = target
+        .split_once('#')
+        .map_or((target, ""), |(note, heading)| {
+            (note.trim(), heading.trim())
+        });
+    if note.is_empty() {
         return None;
     }
-    let label = if label.is_empty() { target } else { label };
-    Some((target.to_owned(), label.to_owned()))
+    let target = if heading.is_empty() {
+        note.to_owned()
+    } else {
+        format!("{note}#{heading}")
+    };
+    let label = if label.is_empty() {
+        target.clone()
+    } else {
+        label.to_owned()
+    };
+    Some((target, label))
 }
 
 /// Parse `link:TARGET[LABEL]`.

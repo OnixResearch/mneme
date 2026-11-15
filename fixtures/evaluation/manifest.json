@@ -141,6 +141,12 @@
       "description": "Pasting and dropping: files sorted by kind, clipboard images encoded within the bound, images placed after the caret's part, and a note file from elsewhere imported as a note."
     },
     {
+      "id": "ui-glance",
+      "suite": "ui/glance",
+      "path": "ui/glance.json",
+      "description": "Link hover cards: a section link's card, the committed and bounded start of a note, why a card shows no note, and which links have cards."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

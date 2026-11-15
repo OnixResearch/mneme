@@ -282,6 +282,9 @@ fn accept_value(flag: &str, value: String) -> Result<String, String> {
 /// Key chords do not come through a subscription: a keyboard subscription only
 /// sees presses no widget captured, and the text widgets capture every press
 /// that carries text. The shell's key layer claims them instead (see [`view`]).
+/// How often a resting pointer's hover card checks its delay.
+const GLANCE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+
 fn subscription(state: &State) -> iced::Subscription<Message> {
     let revalidate =
         iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate);
@@ -297,13 +300,19 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
             None
         }
     });
-    if !has_draft {
-        return iced::Subscription::batch([revalidate, resized, dropped]);
-    }
+    let mut subscriptions = vec![revalidate, resized, dropped];
     // Autosave asks on a short timer only while there is a draft to save.
-    let autosave = iced::time::every(editing::AUTOSAVE_TICK)
-        .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick));
-    iced::Subscription::batch([revalidate, resized, dropped, autosave])
+    if has_draft {
+        subscriptions.push(
+            iced::time::every(editing::AUTOSAVE_TICK)
+                .map(|_| Message::Editor(editing::EditorMessage::AutosaveTick)),
+        );
+    }
+    // A hover card waits on a short timer only while the pointer rests.
+    if state.navigation.glancing.is_waiting() {
+        subscriptions.push(iced::time::every(GLANCE_TICK).map(Message::GlanceTick));
+    }
+    iced::Subscription::batch(subscriptions)
 }
 
 #[derive(Clone, Debug)]
@@ -801,6 +810,13 @@ enum Message {
     CreateNote,
     OpenNote(mneme_core::RecordId),
     OpenLink(String),
+    /// The pointer left one link or note and moved onto another.
+    Glance {
+        left: Option<navigation::Glance>,
+        entered: Option<navigation::Glance>,
+    },
+    /// The hover card's delay timer.
+    GlanceTick(std::time::Instant),
     /// Switch between the rendered view and the whole source.
     ToggleSource,
     SetContextTab(ContextTab),
@@ -2247,6 +2263,8 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
+        Message::Glance { left, entered } => navigation::glance(state, left, entered),
+        Message::GlanceTick(now) => navigation::glance_tick(state, now),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {

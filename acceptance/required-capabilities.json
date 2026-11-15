@@ -689,6 +689,21 @@
       }
     },
     {
+      "capability": "hover-preview",
+      "change": "add-hover-preview",
+      "suites": [
+        "ui/glance"
+      ],
+      "cases": {
+        "ui/glance": [
+          "a-link-card-shows-the-linked-section",
+          "a-card-shows-the-committed-start-of-the-note",
+          "a-card-without-a-note-says-why",
+          "only-wiki-links-have-cards"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

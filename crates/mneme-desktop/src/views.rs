@@ -625,12 +625,7 @@ fn graph_pane(state: &State) -> iced::Element<'_, Message> {
         .as_ref()
         .map(|controller| controller.state().document);
     let body: iced::Element<'_, Message> = match state.link_graph.as_ref() {
-        Some(graph) if !graph.nodes.is_empty() => iced::widget::canvas(
-            mneme_desktop::notes::graph::Canvas::new(graph, open, Message::OpenNote),
-        )
-        .width(iced::Length::Fill)
-        .height(iced::Length::Fill)
-        .into(),
+        Some(graph) if !graph.nodes.is_empty() => graph_canvas(state, graph, open),
         Some(_) | None => iced::widget::text("No notes to draw yet.")
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text)
@@ -645,6 +640,37 @@ fn graph_pane(state: &State) -> iced::Element<'_, Message> {
     .height(iced::Length::Fill)
     .style(mneme_desktop::design::card)
     .into()
+}
+
+/// The graph canvas, with the hover card of the note under the pointer in
+/// its top right corner.
+fn graph_canvas<'a>(
+    state: &'a State,
+    graph: &'a mneme_notes::listing::graph::Drawing,
+    open: Option<mneme_core::RecordId>,
+) -> iced::Element<'a, Message> {
+    let canvas: iced::Element<'a, Message> = iced::widget::canvas(
+        mneme_desktop::notes::graph::Canvas::new(graph, open, Message::OpenNote).on_hover(
+            |left, entered| Message::Glance {
+                left: left.map(navigation::Glance::Node),
+                entered: entered.map(navigation::Glance::Node),
+            },
+        ),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fill)
+    .into();
+    // The card is a layer of its own that is always there, so opening it
+    // leaves the canvas, and the reader's pan and zoom, as they were.
+    let card: iced::Element<'a, Message> = match state.navigation.glancing.card() {
+        Some((navigation::Glance::Node(_), card)) => glance_card(state, card),
+        Some(_) | None => iced::widget::space().into(),
+    };
+    let corner = iced::widget::container(card)
+        .width(iced::Length::Fill)
+        .align_x(iced::alignment::Horizontal::Right)
+        .padding(mneme_desktop::design::SPACE_SM);
+    iced::widget::stack![canvas, corner].into()
 }
 
 /// The inbox: proposals waiting for a decision, the inspector of the one
@@ -2037,7 +2063,8 @@ fn backlinks<'a>(
     }
     let shown = links.backlinks.len().min(state.backlink_limit);
     for note in links.backlinks.iter().take(shown) {
-        content = content.push(
+        content = content.push(glance_area(
+            state,
             iced::widget::button(
                 iced::widget::column![
                     iced::widget::text(note.title.clone()).size(mneme_desktop::design::TEXT_BODY),
@@ -2053,7 +2080,8 @@ fn backlinks<'a>(
                 mneme_desktop::design::Selected::No,
             ))
             .on_press(Message::OpenNote(note.document)),
-        );
+            navigation::Glance::Note(note.document),
+        ));
     }
     if links.backlinks.len() > shown {
         content = content.push(
@@ -2097,7 +2125,7 @@ fn backlinks<'a>(
 }
 
 fn link_row<'a>(
-    state: &State,
+    state: &'a State,
     link: &'a mneme_notes::linking::NoteLink,
 ) -> iced::Element<'a, Message> {
     let status = match (&link.resolved, &link.problem) {
@@ -2114,7 +2142,7 @@ fn link_row<'a>(
         }
         _ => "no note has this name".to_owned(),
     };
-    let mut entry = iced::widget::button(
+    let entry = iced::widget::button(
         iced::widget::column![
             iced::widget::text(format!("[[{}]]", link.target))
                 .size(mneme_desktop::design::TEXT_BODY),
@@ -2129,10 +2157,133 @@ fn link_row<'a>(
     .style(mneme_desktop::design::selectable(
         mneme_desktop::design::Selected::No,
     ));
-    if let Some(document) = link.resolved {
-        entry = entry.on_press(Message::OpenNote(document));
+    match link.resolved {
+        Some(document) => glance_area(
+            state,
+            entry.on_press(Message::OpenNote(document)),
+            navigation::Glance::Note(document),
+        ),
+        None => entry.into(),
     }
-    entry.into()
+}
+
+/// `element` reporting when the pointer rests on it, showing the hover card
+/// of `glance` beside the pointer once it is open.
+fn glance_area<'a>(
+    state: &'a State,
+    element: impl Into<iced::Element<'a, Message>>,
+    glance: navigation::Glance,
+) -> iced::Element<'a, Message> {
+    let card = state
+        .navigation
+        .glancing
+        .card_for(&glance)
+        .map(|card| glance_card(state, card));
+    let area = iced::widget::mouse_area(element)
+        .on_enter(Message::Glance {
+            left: None,
+            entered: Some(glance.clone()),
+        })
+        .on_exit(Message::Glance {
+            left: Some(glance),
+            entered: None,
+        });
+    hover_card(area, card)
+}
+
+/// `element` with `card` floating beside the pointer while it is over it.
+///
+/// The tooltip is there with or without a card, so opening the card keeps the
+/// state of `element`, which is what reports the pointer leaving it.
+fn hover_card<'a>(
+    element: impl Into<iced::Element<'a, Message>>,
+    card: Option<iced::Element<'a, Message>>,
+) -> iced::Element<'a, Message> {
+    let card = card.unwrap_or_else(|| iced::widget::space().into());
+    iced::widget::tooltip(element, card, iced::widget::tooltip::Position::FollowCursor)
+        .gap(mneme_desktop::design::SPACE_MD)
+        .into()
+}
+
+/// A hover card: the start of a linked note, rendered and bounded in size,
+/// or why the link shows no note.
+fn glance_card<'a>(
+    state: &'a State,
+    card: &'a mneme_desktop::preview::transclusion::Embedded,
+) -> iced::Element<'a, Message> {
+    let mut content = iced::widget::column![].spacing(mneme_desktop::design::SPACE_SM);
+    match card {
+        mneme_desktop::preview::transclusion::Embedded::Note { title, blocks } => {
+            // A note that opens with its own title as a heading shows it once.
+            let is_titled = matches!(
+                blocks.first(),
+                Some(mneme_desktop::preview::Block::Heading { text, .. })
+                    if mneme_notes::linking::normalize(text) == mneme_notes::linking::normalize(title)
+            );
+            if !is_titled {
+                content = content.push(
+                    iced::widget::text(title.as_str())
+                        .size(mneme_desktop::design::TEXT_MD)
+                        .font(bold_font()),
+                );
+            }
+            let mut body = iced::widget::column![].spacing(mneme_desktop::design::SPACE_SM);
+            for block in blocks {
+                body = body.push(card_block(state, block));
+            }
+            content = content.push(
+                iced::widget::container(body)
+                    .max_height(GLANCE_CARD_HEIGHT)
+                    .clip(true),
+            );
+            content = content.push(
+                iced::widget::text("Committed text · click to open in a tab")
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            );
+        }
+        mneme_desktop::preview::transclusion::Embedded::Missing(reason) => {
+            content = content.push(
+                iced::widget::text(reason.as_str())
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+            );
+        }
+    }
+    iced::widget::container(content)
+        .padding(mneme_desktop::design::SPACE_MD)
+        .max_width(GLANCE_CARD_WIDTH)
+        .style(mneme_desktop::design::popover)
+        .into()
+}
+
+/// One block of a hover card. Images, embeds and views are named rather than
+/// loaded, so a card never starts a read.
+fn card_block<'a>(
+    state: &'a State,
+    block: &'a mneme_desktop::preview::Block,
+) -> iced::Element<'a, Message> {
+    let named = |label: String| -> iced::Element<'a, Message> {
+        iced::widget::text(label)
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+            .into()
+    };
+    match block {
+        mneme_desktop::preview::Block::Image { caption, .. } => named(format!("Image: {caption}")),
+        mneme_desktop::preview::Block::Embed { target } => {
+            named(format!("Embedded note: {target}"))
+        }
+        mneme_desktop::preview::Block::View { .. } => named("A table or board view".to_owned()),
+        mneme_desktop::preview::Block::Heading { .. }
+        | mneme_desktop::preview::Block::Paragraph(_)
+        | mneme_desktop::preview::Block::List { .. }
+        | mneme_desktop::preview::Block::Code { .. }
+        | mneme_desktop::preview::Block::Quote(_)
+        | mneme_desktop::preview::Block::Admonition { .. }
+        | mneme_desktop::preview::Block::Rule
+        | mneme_desktop::preview::Block::Table { .. } => block_element(state, block),
+    }
 }
 
 /// The note's own properties: front matter fields or header attributes, each
@@ -2539,7 +2690,32 @@ fn memory_section(state: &State) -> iced::Element<'_, Message> {
     .into()
 }
 
+/// The widest a hover card grows, in logical pixels.
+const GLANCE_CARD_WIDTH: f32 = 420.0;
+/// The tallest a hover card's note text grows; longer notes are cut off at
+/// the bottom, above the card's footer.
+const GLANCE_CARD_HEIGHT: f32 = 280.0;
+
+/// One rendered block, with the hover card of a link in it once the pointer
+/// has rested on that link.
 fn preview_block<'a>(
+    state: &'a State,
+    block: &'a mneme_desktop::preview::Block,
+) -> iced::Element<'a, Message> {
+    let element = block_element(state, block);
+    if !block.has_wiki_link() {
+        return element;
+    }
+    let card = match state.navigation.glancing.card() {
+        Some((navigation::Glance::Link(target), card)) if block.links_to(target) => {
+            Some(glance_card(state, card))
+        }
+        Some(_) | None => None,
+    };
+    hover_card(element, card)
+}
+
+fn block_element<'a>(
     state: &'a State,
     block: &'a mneme_desktop::preview::Block,
 ) -> iced::Element<'a, Message> {
@@ -3028,11 +3204,15 @@ fn admonition_label(kind: mneme_desktop::preview::AdmonitionKind) -> &'static st
     kind.label()
 }
 
+/// Inline spans as rich text whose links open on click; a text with wiki
+/// links also reports the one under the pointer for its hover card.
 fn rich_spans(spans: &[mneme_desktop::preview::Span]) -> iced::Element<'static, Message> {
-    let mut converted: Vec<iced::widget::text::Span<'static, String>> =
+    let mut shown: Vec<iced::widget::text::Span<'static, String>> = Vec::with_capacity(spans.len());
+    let mut watched: Vec<iced::widget::text::Span<'static, String>> =
         Vec::with_capacity(spans.len());
+    let mut has_wiki_link = false;
     for span in spans {
-        converted.push(match span {
+        let plain = match span {
             mneme_desktop::preview::Span::Text(value) => {
                 iced::widget::text::Span::new(value.clone())
             }
@@ -3045,19 +3225,48 @@ fn rich_spans(spans: &[mneme_desktop::preview::Span]) -> iced::Element<'static, 
             mneme_desktop::preview::Span::Code(value) => {
                 iced::widget::text::Span::new(value.clone()).font(monospace_font())
             }
-            mneme_desktop::preview::Span::Link { label, target, .. } => {
-                iced::widget::text::Span::new(label.clone())
-                    .link(target.clone())
-                    .underline(true)
+            mneme_desktop::preview::Span::Link { label, .. } => {
+                iced::widget::text::Span::new(label.clone()).underline(true)
             }
             mneme_desktop::preview::Span::LineBreak => iced::widget::text::Span::new("\n"),
-        });
+        };
+        let (linked, reported) = match span {
+            mneme_desktop::preview::Span::Link { target, wiki, .. } => {
+                has_wiki_link |= *wiki;
+                let reported = if *wiki {
+                    plain.clone().link(target.clone())
+                } else {
+                    plain.clone()
+                };
+                (plain.link(target.clone()), reported)
+            }
+            mneme_desktop::preview::Span::Text(_)
+            | mneme_desktop::preview::Span::Strong(_)
+            | mneme_desktop::preview::Span::Emphasis(_)
+            | mneme_desktop::preview::Span::Code(_)
+            | mneme_desktop::preview::Span::LineBreak => (plain.clone(), plain),
+        };
+        shown.push(linked);
+        watched.push(reported);
     }
-    iced::widget::rich_text(converted)
+    let text = iced::widget::rich_text(shown)
         .size(mneme_desktop::design::TEXT_BODY)
         .width(iced::Length::Fill)
-        .on_link_click(Message::OpenLink)
-        .into()
+        .on_link_click(Message::OpenLink);
+    if !has_wiki_link {
+        return text.into();
+    }
+    mneme_desktop::preview::pointer::Watch::new(
+        text,
+        watched,
+        mneme_desktop::design::TEXT_BODY,
+        iced::Length::Fill,
+        |left, entered| Message::Glance {
+            left: left.map(navigation::Glance::Link),
+            entered: entered.map(navigation::Glance::Link),
+        },
+    )
+    .into()
 }
 
 pub(super) fn table_section(state: &State) -> iced::Element<'_, Message> {

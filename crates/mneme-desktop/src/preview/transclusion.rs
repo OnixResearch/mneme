@@ -8,6 +8,8 @@
 pub const PER_NOTE_LIMIT: usize = 16;
 /// Blocks one embed shows at most.
 pub const BLOCK_LIMIT: usize = 200;
+/// Blocks a hover card shows at most: the start of the note.
+pub const CARD_BLOCK_LIMIT: usize = 12;
 
 /// What one embed shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,38 +48,92 @@ pub fn of_blocks(
         .collect()
 }
 
+/// Why a target shows no note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gap<'a> {
+    Ambiguous,
+    NotFound,
+    Unreadable,
+    NoHeading(&'a str),
+}
+
 /// What the embed `target` shows: the note it names, or the section under
 /// the heading after its `#`.
 pub fn resolve(index: &mneme_notes::vault::NoteIndex, target: &str) -> Embedded {
+    let found = named(index, target)
+        .and_then(|(document, heading)| shown(index, document, heading, BLOCK_LIMIT));
+    found.unwrap_or_else(|gap| {
+        Embedded::Missing(match gap {
+            Gap::Ambiguous => "ambiguous embedded note".to_owned(),
+            Gap::NotFound => "embedded note not found".to_owned(),
+            Gap::Unreadable => "embedded note is not readable".to_owned(),
+            Gap::NoHeading(heading) => format!("no heading \"{heading}\" in the embedded note"),
+        })
+    })
+}
+
+/// What a hover card over the link `target` shows: the start of the note it
+/// names, or of the section under the heading after its `#`.
+pub fn glimpse(index: &mneme_notes::vault::NoteIndex, target: &str) -> Embedded {
+    let found = named(index, target)
+        .and_then(|(document, heading)| shown(index, document, heading, CARD_BLOCK_LIMIT));
+    found.unwrap_or_else(|gap| Embedded::Missing(card_gap(gap)))
+}
+
+/// What a hover card over a list entry or graph node for `document` shows:
+/// the start of the note.
+pub fn glimpse_note(
+    index: &mneme_notes::vault::NoteIndex,
+    document: mneme_core::RecordId,
+) -> Embedded {
+    shown(index, document, "", CARD_BLOCK_LIMIT)
+        .unwrap_or_else(|gap| Embedded::Missing(card_gap(gap)))
+}
+
+/// A hover card's words for a target that shows no note.
+fn card_gap(gap: Gap<'_>) -> String {
+    match gap {
+        Gap::Ambiguous => "More than one note has this name; open the link to choose.".to_owned(),
+        Gap::NotFound => "No note has this name yet.".to_owned(),
+        Gap::Unreadable => "This note's committed text is not readable.".to_owned(),
+        Gap::NoHeading(heading) => format!("The note has no heading \"{heading}\"."),
+    }
+}
+
+/// The note `target` names before its `#`, and the heading after it.
+fn named<'a>(
+    index: &mneme_notes::vault::NoteIndex,
+    target: &'a str,
+) -> Result<(mneme_core::RecordId, &'a str), Gap<'a>> {
     let (note, heading) = target.split_once('#').unwrap_or((target, ""));
-    let document = match index.resolve(note) {
-        mneme_notes::linking::Resolution::Resolved(document) => document,
-        mneme_notes::linking::Resolution::Ambiguous => {
-            return Embedded::Missing("ambiguous embedded note".to_owned());
-        }
-        mneme_notes::linking::Resolution::Unresolved => {
-            return Embedded::Missing("embedded note not found".to_owned());
-        }
-    };
+    match index.resolve(note) {
+        mneme_notes::linking::Resolution::Resolved(document) => Ok((document, heading.trim())),
+        mneme_notes::linking::Resolution::Ambiguous => Err(Gap::Ambiguous),
+        mneme_notes::linking::Resolution::Unresolved => Err(Gap::NotFound),
+    }
+}
+
+/// The committed blocks of `document`, or of its section under `heading`
+/// when that is not empty, at most `limit` of them.
+fn shown<'a>(
+    index: &mneme_notes::vault::NoteIndex,
+    document: mneme_core::RecordId,
+    heading: &'a str,
+    limit: usize,
+) -> Result<Embedded, Gap<'a>> {
     let (Some(summary), Some(source)) = (index.note(document), index.source(document)) else {
-        return Embedded::Missing("embedded note is not readable".to_owned());
+        return Err(Gap::Unreadable);
     };
     let blocks = super::parse_in(mneme_notes::Format::of_path(&summary.path), source);
-    let heading = heading.trim();
     let blocks = if heading.is_empty() {
         blocks
     } else {
-        match section(blocks, heading) {
-            Some(blocks) => blocks,
-            None => {
-                return Embedded::Missing(format!("no heading \"{heading}\" in the embedded note"));
-            }
-        }
+        section(blocks, heading).ok_or(Gap::NoHeading(heading))?
     };
-    Embedded::Note {
+    Ok(Embedded::Note {
         title: summary.title.clone(),
-        blocks: blocks.into_iter().take(BLOCK_LIMIT).collect(),
-    }
+        blocks: blocks.into_iter().take(limit).collect(),
+    })
 }
 
 /// The level and text of a heading block.
