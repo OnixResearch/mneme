@@ -3350,6 +3350,65 @@ stale. Only x86_64-linux was checked.
 
 Next slice: #24, rendering math, diagrams, footnotes and highlighted code.
 
+## Gap review integration: 2026-11-15
+
+Twenty changes from the 2026-11-15 gap review against Obsidian, Logseq and
+Notion are implemented, merged and archived under
+`openspec/changes/archive/2026-11-15-*`, with baselines in `openspec/specs/`:
+`add-hover-preview` (#28), `add-keyboard-access` (#43), `add-graph-filters`
+(#34), `add-theme-files` (#40), `add-bookmarks` (#29),
+`add-aliases-and-mentions` (#27), `add-note-templates` (#26),
+`add-daily-notes` (#25), `add-vault-tasks` (#32), `add-export-publish` (#36),
+`add-web-clipper` (#45), `add-note-assistant` (#41), `add-version-history`
+(#31), `add-graph-import` (#42), `add-canvas` (#35), `add-search-operators`
+(#30), `add-rich-rendering` (#24), `add-keys-and-spelling` (#44),
+`add-richer-views` (#33) and `add-record-exchange` (#39). The design-only
+proposals `add-block-references` (#46), `add-comment-records` (#47) and
+`add-plugin-host` (#40) stay active and are registered as optional
+experiments. The plan now lists sixty-eight changes: fifty-seven product and
+eleven tooling capabilities.
+
+Each change was built in its own worktree and merged here. The engine moved
+three times: `b690eda` adds bounded revision attribution reads for version
+history, `c61cd98` adds signed record exchange (imports apply forget barriers
+to incoming records as well as local ones, so a delayed bundle cannot restore
+forgotten evidence), and `1b05d3b` keeps that exchange within the engine's
+Octet rules and baseline. Integration changes beyond the branches: the desktop
+`main.rs` stayed under 5,000 lines by moving canvas editing to
+`editing::spatial`, the assistant to `reads::asking`, bookmarks and search
+results to `navigation::marks`, keyboard chords to `navigation::chords` and
+remembered settings to `navigation::remembered`; the canvas model lives in
+`model::canvas`, clipboard and graph intake in `notes::intake`, code, math and
+diagram rendering in `preview::rich` and the formula language in
+`listing::query::formula`, so no module directory holds more than seven files.
+HTML and PDF exports now carry footnotes, TeX and Mermaid sources; history and
+unlinked mentions load together with a note; the daily-note, assistant and
+history shortcuts joined the remappable keymap; the assistant builds passages
+from search's matching lines; and window memory keeps a search-mode sidebar as
+the note list.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/` passed all ten
+gates and recorded `complete` at `2026-11-15T10:56:32.183Z`, bound to source
+fingerprint
+`01a47dfb8ac80ec7b35cfb034da0f0fd8736be08aff68ca52b9a5f2b19eeef9c`: 593 Rust
+tests, the pinned engine's checks at `1b05d3b` and 128 kernel-proof theorems
+over 47 kernel functions, strict acceptance with 422 cases passed and every
+required capability satisfied, the Nix package, and the twelve application
+flake checks including both Octet profiles. The full-catalog baseline holds
+3,172 identities, all in the ten accepted families; the fixture-manifest
+digest in the evaluation baselines is
+`sha256:a134f869ff5bb1ad3c37da4d9870d142aaa275ba1773d5e0ac7b76c5b853050d`.
+Only x86_64-linux was checked. An earlier attempt of the run stopped in the
+clippy gate on a read-only `bindgen.rs` that a previous build had left in the
+shared target directory; making it writable let `libsqlite3-sys` rebuild.
+
+Open: #37, the Android companion, is in progress on its own branch (a
+Gradle-free NativeActivity APK already installs and lists a folder vault on a
+Pixel 9 Pro Fold); #38 needs Mac hardware.
+
+Next slice: #37, the Android companion.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

@@ -1,13 +1,357 @@
 {
   "schemaVersion": 1,
-  "status": "in_progress",
-  "updatedAt": "2026-11-15T09:30:34.597Z",
+  "status": "complete",
+  "updatedAt": "2026-11-15T10:56:32.183Z",
   "blocker": null,
-  "verification": null,
-  "lastAttempt": {
-    "runId": "2026-11-15T09-28-06-874Z-1ff28b21",
-    "startedAt": "2026-11-15T09:28:06.874Z",
-    "outcome": "incomplete",
+  "verification": {
+    "recordedBy": "scripts/loop-state.mjs verify",
+    "runId": "2026-11-15T10-34-46-732Z-84e43749",
+    "fingerprintAlgorithm": "sha256-source-v1",
+    "sourceFingerprint": "01a47dfb8ac80ec7b35cfb034da0f0fd8736be08aff68ca52b9a5f2b19eeef9c",
+    "startedAt": "2026-11-15T10:34:46.732Z",
+    "completedAt": "2026-11-15T10:56:32.183Z",
+    "capabilities": [
+      {
+        "id": "add-agent-memory-api",
+        "capability": "agent-memory-api",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-agent-memory-api"
+      },
+      {
+        "id": "add-aliases-and-mentions",
+        "capability": "aliases-and-mentions",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-aliases-and-mentions"
+      },
+      {
+        "id": "add-asciidoc-documents",
+        "capability": "document-authoring",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-asciidoc-documents"
+      },
+      {
+        "id": "add-authenticated-import",
+        "capability": "authenticated-import",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-authenticated-import"
+      },
+      {
+        "id": "add-beir-retrieval-benchmarks",
+        "capability": "beir-retrieval-benchmarks",
+        "archivePath": "openspec/changes/archive/2026-11-13-add-beir-retrieval-benchmarks"
+      },
+      {
+        "id": "add-bookmarks",
+        "capability": "bookmarks",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-bookmarks"
+      },
+      {
+        "id": "add-bounded-query-modes",
+        "capability": "bounded-query-modes",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-bounded-query-modes"
+      },
+      {
+        "id": "add-branching-memory-scenarios",
+        "capability": "branching-memory-scenarios",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-branching-memory-scenarios"
+      },
+      {
+        "id": "add-canonical-workspace",
+        "capability": "workspace-transactions",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-canonical-workspace"
+      },
+      {
+        "id": "add-canvas",
+        "capability": "canvas",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-canvas"
+      },
+      {
+        "id": "add-daily-notes",
+        "capability": "daily-notes",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-daily-notes"
+      },
+      {
+        "id": "add-datalog-views",
+        "capability": "datalog-views",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-datalog-views"
+      },
+      {
+        "id": "add-desktop-launcher",
+        "capability": "desktop-launcher",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-desktop-launcher"
+      },
+      {
+        "id": "add-desktop-reach",
+        "capability": "desktop-reach",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-desktop-reach"
+      },
+      {
+        "id": "add-desktop-visual-system",
+        "capability": "desktop-visual-system",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-desktop-visual-system"
+      },
+      {
+        "id": "add-editor-essentials",
+        "capability": "note-editing",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-editor-essentials"
+      },
+      {
+        "id": "add-evidence-memory",
+        "capability": "evidence-memory",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-evidence-memory"
+      },
+      {
+        "id": "add-export-publish",
+        "capability": "export-publish",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-export-publish"
+      },
+      {
+        "id": "add-external-retrieval-benchmarks",
+        "capability": "external-retrieval-benchmarks",
+        "archivePath": "openspec/changes/archive/2026-11-13-add-external-retrieval-benchmarks"
+      },
+      {
+        "id": "add-folder-vaults",
+        "capability": "folder-vaults",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-folder-vaults"
+      },
+      {
+        "id": "add-graph-filters",
+        "capability": "graph-filters",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-graph-filters"
+      },
+      {
+        "id": "add-graph-import",
+        "capability": "graph-import",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-graph-import"
+      },
+      {
+        "id": "add-hover-preview",
+        "capability": "hover-preview",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-hover-preview"
+      },
+      {
+        "id": "add-hybrid-recall",
+        "capability": "memory-retrieval",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-hybrid-recall"
+      },
+      {
+        "id": "add-image-attachments",
+        "capability": "image-attachments",
+        "archivePath": "openspec/changes/archive/2026-11-13-add-image-attachments"
+      },
+      {
+        "id": "add-keyboard-access",
+        "capability": "keyboard-access",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-keyboard-access"
+      },
+      {
+        "id": "add-keys-and-spelling",
+        "capability": "keys-and-spelling",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-keys-and-spelling"
+      },
+      {
+        "id": "add-markdown-notes",
+        "capability": "markdown-notes",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-markdown-notes"
+      },
+      {
+        "id": "add-memory-consolidation",
+        "capability": "memory-consolidation",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-memory-consolidation"
+      },
+      {
+        "id": "add-memory-evaluation",
+        "capability": "memory-evaluation",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-memory-evaluation"
+      },
+      {
+        "id": "add-note-assistant",
+        "capability": "note-assistant",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-note-assistant"
+      },
+      {
+        "id": "add-note-management",
+        "capability": "note-management",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-note-management"
+      },
+      {
+        "id": "add-note-navigation",
+        "capability": "note-navigation",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-note-navigation"
+      },
+      {
+        "id": "add-note-templates",
+        "capability": "note-templates",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-note-templates"
+      },
+      {
+        "id": "add-notes-first-surface",
+        "capability": "notes-first-surface",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-notes-first-surface"
+      },
+      {
+        "id": "add-notes-vault",
+        "capability": "notes-vault",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-notes-vault"
+      },
+      {
+        "id": "add-octet-all-lint-ratchet",
+        "capability": "octet-all-lint-ratchet",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-octet-all-lint-ratchet"
+      },
+      {
+        "id": "add-octet-lint-gate",
+        "capability": "octet-lint-gate",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-octet-lint-gate"
+      },
+      {
+        "id": "add-paste-and-drop",
+        "capability": "paste-and-drop",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-paste-and-drop"
+      },
+      {
+        "id": "add-preserves-record-model",
+        "capability": "typed-records",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-preserves-record-model"
+      },
+      {
+        "id": "add-prolog-reasoning",
+        "capability": "prolog-reasoning",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-prolog-reasoning"
+      },
+      {
+        "id": "add-record-exchange",
+        "capability": "record-exchange",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-record-exchange"
+      },
+      {
+        "id": "add-rendered-editing",
+        "capability": "rendered-editing",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-rendered-editing"
+      },
+      {
+        "id": "add-retention-and-retraction",
+        "capability": "memory-retention",
+        "archivePath": "openspec/changes/archive/2026-11-10-add-retention-and-retraction"
+      },
+      {
+        "id": "add-rich-rendering",
+        "capability": "rich-rendering",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-rich-rendering"
+      },
+      {
+        "id": "add-richer-views",
+        "capability": "richer-views",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-richer-views"
+      },
+      {
+        "id": "add-search-operators",
+        "capability": "search-operators",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-search-operators"
+      },
+      {
+        "id": "add-semantic-retrieval",
+        "capability": "semantic-retrieval",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-semantic-retrieval"
+      },
+      {
+        "id": "add-structured-views",
+        "capability": "structured-views",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-structured-views"
+      },
+      {
+        "id": "add-theme-files",
+        "capability": "theme-files",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-theme-files"
+      },
+      {
+        "id": "add-typed-mcp-tools",
+        "capability": "typed-mcp-tools",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-typed-mcp-tools"
+      },
+      {
+        "id": "add-vault-index",
+        "capability": "vault-index",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-vault-index"
+      },
+      {
+        "id": "add-vault-sync",
+        "capability": "vault-sync",
+        "archivePath": "openspec/changes/archive/2026-11-14-add-vault-sync"
+      },
+      {
+        "id": "add-vault-tasks",
+        "capability": "vault-tasks",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-vault-tasks"
+      },
+      {
+        "id": "add-verified-decision-kernel",
+        "capability": "verified-decision-kernel",
+        "archivePath": "openspec/changes/archive/2026-11-12-add-verified-decision-kernel"
+      },
+      {
+        "id": "add-version-history",
+        "capability": "version-history",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-version-history"
+      },
+      {
+        "id": "add-web-clipper",
+        "capability": "web-clipper",
+        "archivePath": "openspec/changes/archive/2026-11-15-add-web-clipper"
+      },
+      {
+        "id": "add-weighted-lexical-ranking",
+        "capability": "lexical-relevance",
+        "archivePath": "openspec/changes/archive/2026-11-13-add-weighted-lexical-ranking"
+      },
+      {
+        "id": "add-weighted-rank-fusion",
+        "capability": "auxiliary-rank-fusion",
+        "archivePath": "openspec/changes/archive/2026-11-13-add-weighted-rank-fusion"
+      },
+      {
+        "id": "add-workspace-ui",
+        "capability": "workspace-interface",
+        "archivePath": "openspec/changes/archive/2026-11-11-add-workspace-ui"
+      },
+      {
+        "id": "connect-bounded-model-extractor",
+        "capability": "bounded-model-extraction",
+        "archivePath": "openspec/changes/archive/2026-11-14-connect-bounded-model-extractor"
+      },
+      {
+        "id": "evaluate-hidden-answer-models",
+        "capability": "hidden-answer-evaluation",
+        "archivePath": "openspec/changes/archive/2026-11-14-evaluate-hidden-answer-models"
+      },
+      {
+        "id": "expand-octet-full-workspace",
+        "capability": "octet-workspace-gate",
+        "archivePath": "openspec/changes/archive/2026-11-11-expand-octet-full-workspace"
+      },
+      {
+        "id": "extract-headless-engine",
+        "capability": "headless-engine-extraction",
+        "archivePath": "openspec/changes/archive/2026-11-13-extract-headless-engine"
+      },
+      {
+        "id": "fix-draft-custody",
+        "capability": "draft-custody",
+        "archivePath": "openspec/changes/archive/2026-11-14-fix-draft-custody"
+      },
+      {
+        "id": "project-versioned-openspec-work",
+        "capability": "versioned-work-projection",
+        "archivePath": "openspec/changes/archive/2026-11-14-project-versioned-openspec-work"
+      },
+      {
+        "id": "scale-retained-workloads",
+        "capability": "sustained-workload-scaling",
+        "archivePath": "openspec/changes/archive/2026-11-14-scale-retained-workloads"
+      },
+      {
+        "id": "verify-candidate-work-slices",
+        "capability": "candidate-slice-local-verification",
+        "archivePath": "openspec/changes/archive/2026-11-14-verify-candidate-work-slices"
+      }
+    ],
     "gates": [
       {
         "id": "specifications",
@@ -19,10 +363,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-15T09:28:06.993Z",
-        "completedAt": "2026-11-15T09:28:16.903Z",
-        "log": ".mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/specifications.log",
-        "logSha256": "52d42a8dfe9493b13b54807542e3d9a5119677cc67d0ec6ea3923514323e0de6"
+        "startedAt": "2026-11-15T10:34:46.840Z",
+        "completedAt": "2026-11-15T10:34:54.739Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/specifications.log",
+        "logSha256": "5df1e6817540da8c1ab881cabb376e757fa068c481b4620b0af7b9cc833636f7"
       },
       {
         "id": "format",
@@ -43,10 +387,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-15T09:28:16.903Z",
-        "completedAt": "2026-11-15T09:28:17.867Z",
-        "log": ".mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/format.log",
-        "logSha256": "ecccaec6518ca355e9269c660655e2907aaea62a432f7ef19f627c4e7837bb5b"
+        "startedAt": "2026-11-15T10:34:54.739Z",
+        "completedAt": "2026-11-15T10:34:55.716Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/format.log",
+        "logSha256": "cf37f2c6a1d217db80773bebd381b1a51bd6e5890c7ae515e33c1c54521f5251"
       },
       {
         "id": "clippy",
@@ -64,10 +408,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-15T09:28:17.867Z",
-        "completedAt": "2026-11-15T09:28:36.138Z",
-        "log": ".mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/clippy.log",
-        "logSha256": "6004ea0b224bc256fd04adc8ab3a3977f4df32f5a38f52f167eab9f8d663a3b2"
+        "startedAt": "2026-11-15T10:34:55.716Z",
+        "completedAt": "2026-11-15T10:35:07.582Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/clippy.log",
+        "logSha256": "d325324dd41c50ef008b4b7b028349437e61fe941a27c947cf9f14caa24edcde"
       },
       {
         "id": "tests",
@@ -82,10 +426,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-15T09:28:36.138Z",
-        "completedAt": "2026-11-15T09:30:02.882Z",
-        "log": ".mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/tests.log",
-        "logSha256": "bdf70aac89296981da35a46fa417e8e3843b0c23d57121297e55fb7793c3dee6"
+        "startedAt": "2026-11-15T10:35:07.583Z",
+        "completedAt": "2026-11-15T10:36:21.712Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/tests.log",
+        "logSha256": "5f529c5aa0341e892d8c015fdc34002349f1d1d280bbcfa146032131c2991b1f"
       },
       {
         "id": "doctests",
@@ -100,10 +444,10 @@
         "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-15T09:30:02.882Z",
-        "completedAt": "2026-11-15T09:30:04.263Z",
-        "log": ".mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/doctests.log",
-        "logSha256": "2dfdfed8e0a1662c591ca14de370051d1ef569505b45e6b2072965404a871d35"
+        "startedAt": "2026-11-15T10:36:21.712Z",
+        "completedAt": "2026-11-15T10:36:23.275Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/doctests.log",
+        "logSha256": "a00936d9e460044d3d753ada78addedd8f4e2d1fbc3203af514cde20d00cfaff"
       },
       {
         "id": "headless-engine-checks",
@@ -112,16 +456,81 @@
           "scripts/verify-core-dependency.mjs",
           "checks"
         ],
-        "exitCode": 1,
+        "exitCode": 0,
         "signal": null,
         "error": null,
-        "startedAt": "2026-11-15T09:30:04.263Z",
-        "completedAt": "2026-11-15T09:30:34.596Z",
-        "log": ".mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/headless-engine-checks.log",
-        "logSha256": "7081fd9d0a12b8e598a9b8db2fb89267ac1aa676c9c8f0cd8e7a58f9274749c8"
+        "startedAt": "2026-11-15T10:36:23.275Z",
+        "completedAt": "2026-11-15T10:36:32.639Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/headless-engine-checks.log",
+        "logSha256": "63a99d9e7e16a11b70741d2ae9003e2ff774a86f2474702731fd24c6fea8f852"
+      },
+      {
+        "id": "kernel-proofs",
+        "argv": [
+          "node",
+          "scripts/verify-core-dependency.mjs",
+          "proofs"
+        ],
+        "exitCode": 0,
+        "signal": null,
+        "error": null,
+        "startedAt": "2026-11-15T10:36:32.639Z",
+        "completedAt": "2026-11-15T10:42:50.725Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/kernel-proofs.log",
+        "logSha256": "90207962591c1c83d0e7410951b9b47cfefd2117e05df932e84181ada52b74c9"
+      },
+      {
+        "id": "acceptance",
+        "argv": [
+          "just",
+          "acceptance"
+        ],
+        "exitCode": 0,
+        "signal": null,
+        "error": null,
+        "startedAt": "2026-11-15T10:42:50.725Z",
+        "completedAt": "2026-11-15T10:43:05.124Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/acceptance.log",
+        "logSha256": "70f571ce2943cc5c614c1e2826009b1c446f6d22596019f8ceeb14b11b3b9bf7"
+      },
+      {
+        "id": "nix-package",
+        "argv": [
+          "nix",
+          "build",
+          "--no-link",
+          ".#default"
+        ],
+        "exitCode": 0,
+        "signal": null,
+        "error": null,
+        "startedAt": "2026-11-15T10:43:05.124Z",
+        "completedAt": "2026-11-15T10:45:50.916Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/nix-package.log",
+        "logSha256": "aae056c6158449c2d04319abd823f178d90bb0f94738f37f8e8607f3ef256871"
+      },
+      {
+        "id": "nix-checks",
+        "argv": [
+          "nix",
+          "flake",
+          "check",
+          "--no-write-lock-file"
+        ],
+        "exitCode": 0,
+        "signal": null,
+        "error": null,
+        "startedAt": "2026-11-15T10:45:50.916Z",
+        "completedAt": "2026-11-15T10:56:32.124Z",
+        "log": ".mneme-loop/verification/2026-11-15T10-34-46-732Z-84e43749/nix-checks.log",
+        "logSha256": "df4b2714e6a8945322d01d53d352bc874a714b6c3e375054f07f81187fa24905"
       }
-    ],
-    "completedAt": "2026-11-15T09:30:34.597Z",
-    "message": "Gate headless-engine-checks failed (exit 1); see .mneme-loop/verification/2026-11-15T09-28-06-874Z-1ff28b21/headless-engine-checks.log"
+    ]
+  },
+  "lastAttempt": {
+    "runId": "2026-11-15T10-34-46-732Z-84e43749",
+    "startedAt": "2026-11-15T10:34:46.732Z",
+    "completedAt": "2026-11-15T10:56:32.183Z",
+    "outcome": "passed"
   }
 }
