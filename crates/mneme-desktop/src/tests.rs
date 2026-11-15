@@ -82,7 +82,7 @@ fn table_panel_renders_bounded_rows_and_computed_cells() {
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
         .expect("headless surface");
     let capture = surface.render::<()>(
-        views::table_section(&state).map(|_| ()),
+        views::engine::table_section(&state).map(|_| ()),
         &iced::Theme::Light,
     );
     assert_eq!(capture.width(), 900);
@@ -167,7 +167,7 @@ fn graph_panel_renders_nodes_edges_and_coverage() {
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
         .expect("headless surface");
     let capture = surface.render::<()>(
-        views::graph_section(&state).map(|_| ()),
+        views::engine::graph_section(&state).map(|_| ()),
         &iced::Theme::Light,
     );
     assert_eq!(capture.width(), 900);
@@ -217,7 +217,7 @@ fn inspector_panel_renders_times_status_and_corroboration() {
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
         .expect("headless surface");
     let capture = surface.render::<()>(
-        views::inspector_section(&state).map(|_| ()),
+        views::engine::inspector_section(&state).map(|_| ()),
         &iced::Theme::Light,
     );
     assert_eq!(capture.width(), 900);
@@ -279,7 +279,7 @@ fn checkpoint_panel_renders_uncertain_attempts_without_execution() {
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 600, iced::Color::WHITE)
         .expect("headless surface");
     let capture = surface.render::<()>(
-        views::checkpoint_section(&state).map(|_| ()),
+        views::engine::checkpoint_section(&state).map(|_| ()),
         &iced::Theme::Light,
     );
     assert_eq!(capture.width(), 900);
@@ -343,7 +343,7 @@ fn recall_panel_renders_timeout_and_coverage_separately() {
     let mut surface = iced_widgets::headless::HeadlessSurface::new(900, 500, iced::Color::WHITE)
         .expect("headless surface");
     let capture = surface.render::<()>(
-        views::recall_section(&state).map(|_| ()),
+        views::engine::recall_section(&state).map(|_| ()),
         &iced::Theme::Light,
     );
     assert_eq!(capture.width(), 900);
@@ -2212,12 +2212,12 @@ fn recall_panel_labels_cover_cut_text_and_candidate_counts() {
         reason: None,
         boundary: mneme_recall::DataBoundary::default(),
     };
-    let line = views::recall_candidate_line(&response.candidates[0]);
+    let line = views::engine::recall_candidate_line(&response.candidates[0]);
     assert!(line.contains("text cut by the panel"), "{line}");
-    let label = views::recall_candidates_label(&response);
+    let label = views::engine::recall_candidates_label(&response);
     assert!(label.contains("Showing 1 of 1"), "{label}");
     assert!(label.contains("truncated false"), "{label}");
-    let budget = views::recall_budget_label(&response.budget);
+    let budget = views::engine::recall_budget_label(&response.budget);
     assert!(budget.contains("items 1/8"), "{budget}");
     assert!(budget.contains("text bytes 250/4096"), "{budget}");
     assert!(budget.contains("time 1ms/500ms"), "{budget}");
