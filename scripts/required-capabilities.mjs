@@ -42,4 +42,5 @@ export const expectedCapabilities = {
   'add-editor-essentials': 'note-editing',
   'add-markdown-notes': 'markdown-notes',
   'add-folder-vaults': 'folder-vaults',
+  'add-note-navigation': 'note-navigation',
 };

@@ -575,6 +575,25 @@
       }
     },
     {
+      "capability": "note-navigation",
+      "change": "add-note-navigation",
+      "suites": [
+        "ui/navigation"
+      ],
+      "cases": {
+        "ui/navigation": [
+          "a-rename-points-every-link-at-the-new-title",
+          "deleting-a-note-forgets-it-and-its-file",
+          "the-switcher-ranks-titles-then-paths",
+          "back-forward-and-tabs-follow-visits",
+          "folders-come-before-notes-and-collapse",
+          "tags-are-counted-and-select-notes",
+          "headings-outline-a-note-and-links-name-them",
+          "embeds-show-a-note-or-one-section"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

@@ -344,6 +344,31 @@ pub fn primary_button(
     }
 }
 
+/// An irreversible action: danger fill with readable text.
+pub fn danger_button(
+    theme: &iced::Theme,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    let danger = theme.palette().danger;
+    let background = match status {
+        iced::widget::button::Status::Active => danger,
+        iced::widget::button::Status::Hovered => lighten(danger, 0.12),
+        iced::widget::button::Status::Pressed => darken(danger, 0.10),
+        iced::widget::button::Status::Disabled => mix(danger, theme.palette().background, 0.62),
+    };
+    iced::widget::button::Style {
+        background: Some(background.into()),
+        text_color: if iced::Color::WHITE.is_readable_on(background) {
+            iced::Color::WHITE
+        } else {
+            theme.palette().background
+        },
+        border: border(0.0, iced::Color::TRANSPARENT, RADIUS_SM),
+        shadow: iced::Shadow::default(),
+        snap: true,
+    }
+}
+
 /// A secondary action on a raised surface.
 pub fn secondary_button(
     theme: &iced::Theme,

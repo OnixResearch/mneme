@@ -55,6 +55,8 @@ pub(crate) struct Entry {
     pub(crate) body: Body,
     /// The digest of the committed source bytes, when they were readable.
     pub(crate) digest: Option<mneme_core::ContentDigest>,
+    /// The note's tags, lowercase, when its source was parsed.
+    pub(crate) tags: Vec<String>,
 }
 
 /// The outgoing links and backlinks of one note.
@@ -145,6 +147,41 @@ impl NoteIndex {
         } else {
             crate::Format::AsciiDoc
         }
+    }
+
+    /// The committed source of one indexed note, when it was parsed.
+    pub fn source(&self, document: mneme_core::RecordId) -> Option<&str> {
+        match &self.entry(document)?.body {
+            Body::Indexed { text, .. } => Some(text.as_str()),
+            Body::Skipped(_) => None,
+        }
+    }
+
+    /// Every tag of the indexed notes with how many notes carry it, most used
+    /// first, then by name.
+    pub fn tags(&self) -> Vec<(String, u32)> {
+        let mut counts: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+        for tag in self.entries.iter().flat_map(|entry| entry.tags.iter()) {
+            let count = counts.entry(tag.as_str()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        let mut tags: Vec<(String, u32)> = counts
+            .into_iter()
+            .map(|(tag, count)| (tag.to_owned(), count))
+            .collect();
+        tags.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        tags
+    }
+
+    /// The indexed notes that carry `tag`, compared without letter case and a
+    /// leading `#`, in listing order.
+    pub fn tagged(&self, tag: &str) -> Vec<&NoteSummary> {
+        let tag = tag.trim().trim_start_matches('#').to_lowercase();
+        self.entries
+            .iter()
+            .filter(|entry| entry.tags.contains(&tag))
+            .map(|entry| &entry.summary)
+            .collect()
     }
 
     /// Resolve one link target against every indexed note.
@@ -258,6 +295,12 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         }
         crate::ports::NoteText::Unavailable(_) => None,
     };
+    let tags = match &text {
+        crate::ports::NoteText::Text(text) if text.len() <= INDEX_SOURCE_LIMIT => {
+            crate::linking::tags::of_source(text, format)
+        }
+        crate::ports::NoteText::Text(_) | crate::ports::NoteText::Unavailable(_) => Vec::new(),
+    };
     let body = match text {
         crate::ports::NoteText::Text(text) if text.len() > INDEX_SOURCE_LIMIT => {
             Body::Skipped("exceeds the index byte bound".to_owned())
@@ -282,6 +325,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         path,
         body,
         digest,
+        tags,
     }
 }
 
@@ -452,6 +496,26 @@ pub(crate) mod tests {
             index(Vec::new()).preferred_format(),
             crate::Format::AsciiDoc
         );
+    }
+
+    #[test]
+    fn tags_are_counted_across_the_index_and_select_what_carries_them() {
+        let index = index(vec![
+            markdown_note(1, "Plan", "---\ntags: [garden]\n---\nSow #beans.\n"),
+            markdown_note(2, "Beans", "#Beans and #garden"),
+            note(3, "Asciidoc", "= A\n:tags: garden\n"),
+        ]);
+        assert_eq!(
+            index.tags(),
+            vec![("garden".to_owned(), 3), ("beans".to_owned(), 2)]
+        );
+        let tagged: Vec<&str> = index
+            .tagged("#Beans")
+            .iter()
+            .map(|note| note.title.as_str())
+            .collect();
+        assert_eq!(tagged, vec!["Beans", "Plan"]);
+        assert_eq!(index.source(id(2)), Some("#Beans and #garden"));
     }
 
     #[test]

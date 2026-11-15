@@ -169,6 +169,8 @@ pub(super) enum NoteInstruction {
     },
     Archive,
     Restore,
+    /// Forget the open note for good.
+    Delete,
 }
 
 impl NoteInstruction {
@@ -179,6 +181,7 @@ impl NoteInstruction {
             NoteInstruction::Rename { .. } => "renaming the note",
             NoteInstruction::Archive => "archiving the note",
             NoteInstruction::Restore => "restoring the note",
+            NoteInstruction::Delete => "deleting the note",
         }
     }
 
@@ -187,7 +190,7 @@ impl NoteInstruction {
     /// A success is announced with the note it opens.
     fn panel(&self) -> Panel {
         match self {
-            NoteInstruction::Create { .. } => Panel::Header,
+            NoteInstruction::Create { .. } | NoteInstruction::Delete => Panel::Header,
             NoteInstruction::Rename { .. }
             | NoteInstruction::Archive
             | NoteInstruction::Restore => Panel::Settings,
@@ -231,6 +234,8 @@ pub(super) enum CommandOutcome {
     ImageImported(mneme_doc::images::Imported),
     /// A folder vault was compared with its files and brought up to date.
     FolderSynced(Box<mneme_desktop::notes::folder::Report>),
+    /// The note was forgotten for good.
+    Deleted(mneme_core::RecordId),
     DraftInventory(mneme_desktop::model::DraftInventory),
 }
 
@@ -625,10 +630,20 @@ fn move_command(
         Ok(change) => Ok(CommandOutcome::Opened {
             document,
             announcement: NoteAnnouncement {
-                message: Some(format!(
-                    "note {label} · {} · revision {}",
-                    change.path, change.revision
-                )),
+                message: Some(match change.relinked {
+                    0 => format!(
+                        "note {label} · {} · revision {}",
+                        change.path, change.revision
+                    ),
+                    1 => format!(
+                        "note {label} · {} · revision {} · links updated in 1 note",
+                        change.path, change.revision
+                    ),
+                    count => format!(
+                        "note {label} · {} · revision {} · links updated in {count} notes",
+                        change.path, change.revision
+                    ),
+                }),
                 settings: Some(format!("{} · {}", change.title, change.path)),
                 suffix: None,
                 is_focus_requested: true,
@@ -661,6 +676,13 @@ fn run_note_command(
         NoteInstruction::Restore => {
             let document = open_document(document)?;
             move_command(document, "restored", vault.restore_note(document))
+        }
+        NoteInstruction::Delete => {
+            let document = open_document(document)?;
+            vault
+                .delete_note(document)
+                .map(|()| CommandOutcome::Deleted(document))
+                .map_err(|error| failure(error.to_string(), false))
         }
     }
 }
@@ -1085,6 +1107,58 @@ pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::T
     apply_command_result(state, result, finished)
 }
 
+/// Show a refreshed draft inventory.
+fn apply_draft_inventory(
+    state: &mut State,
+    inventory: mneme_desktop::model::DraftInventory,
+) -> iced::Task<Message> {
+    state.draft_inventory = Some(inventory);
+    state.draft_inventory_message =
+        "draft inventory updated; choose a candidate to recover it".to_owned();
+    iced::Task::none()
+}
+
+/// Leave a deleted note: drop it from the history and the tabs, reload the
+/// list and open another note when the deleted one was open.
+fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    let next = navigation::after_note_deleted(state, document);
+    let is_open = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == document);
+    let message = "note deleted: its content and file were forgotten".to_owned();
+    if !is_open {
+        state.message = message;
+        return reads::begin_read(state, reads::ReadKind::Notes, None);
+    }
+    match next {
+        Some(next) => {
+            // A note load cancels the reads in flight, so the list reload
+            // starts after it.
+            let load = begin_note_load(
+                state,
+                next,
+                NoteAnnouncement {
+                    message: Some(message),
+                    settings: None,
+                    suffix: None,
+                    is_focus_requested: false,
+                },
+            );
+            let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
+            iced::Task::batch([load, notes])
+        }
+        None => {
+            state.controller = None;
+            state.recall_runner = None;
+            editing::load_source(state, "");
+            state.refresh_preview();
+            state.message = message;
+            reads::begin_read(state, reads::ReadKind::Notes, None)
+        }
+    }
+}
+
 fn apply_command_result(
     state: &mut State,
     result: CommandResult,
@@ -1135,15 +1209,13 @@ fn apply_command_result(
             apply_image_import(state, imported, finished.as_ref())
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
+        Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
         Ok(CommandOutcome::DraftInventory(inventory)) => {
             if has_moved_note {
                 report_other_note(state, label, subject, None);
                 return iced::Task::none();
             }
-            state.draft_inventory = Some(inventory);
-            state.draft_inventory_message =
-                "draft inventory updated; choose a candidate to recover it".to_owned();
-            iced::Task::none()
+            apply_draft_inventory(state, inventory)
         }
         Err(mut error) => {
             if has_moved_note {

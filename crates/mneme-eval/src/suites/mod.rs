@@ -18,6 +18,7 @@ pub mod folders;
 pub mod images;
 pub mod markdown;
 pub mod modelconsolidation;
+pub mod navigation;
 pub mod prolog;
 pub mod ranking;
 pub mod recall;
@@ -104,6 +105,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/editor", editor::essentials),
     ("ui/markdown", markdown::notes),
     ("ui/folder-vault", folders::vaults),
+    ("ui/navigation", navigation::wayfinding),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

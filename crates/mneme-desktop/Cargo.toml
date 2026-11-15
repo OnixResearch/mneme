@@ -15,6 +15,7 @@ mneme-doc.workspace = true
 mneme-memory.workspace = true
 mneme-notes.workspace = true
 mneme-recall.workspace = true
+mneme-retention.workspace = true
 mneme-store.workspace = true
 num-bigint.workspace = true
 iced = { git = "https://github.com/ibaryshnikov/iced", rev = "1296490", default-features = false, features = ["advanced", "fira-sans", "image-without-codecs", "tiny-skia", "thread-pool", "tokio", "wayland", "x11"] }
@@ -32,7 +33,6 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
-mneme-retention.workspace = true
 tempfile.workspace = true
 
 [lints]

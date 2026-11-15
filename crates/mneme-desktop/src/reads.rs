@@ -639,6 +639,9 @@ pub(super) fn apply_notes(
             state.notes_truncated = listing.truncated;
             state.notes_message.clear();
             state.index = Some(std::sync::Arc::new(index));
+            state.navigation.listing_generation =
+                state.navigation.listing_generation.wrapping_add(1);
+            state.refresh_embeds();
             super::refresh_links(state);
             if state
                 .controller

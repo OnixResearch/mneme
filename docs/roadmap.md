@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty-one changes (thirty product
+The admitted plan is complete: all forty-two changes (thirty-one product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -60,6 +60,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-editor-essentials](../openspec/changes/archive/2026-11-14-add-editor-essentials/proposal.md) | `note-editing` | `add-vault-index`, `add-asciidoc-documents`, `fix-draft-custody` | 13 |
 | [add-markdown-notes](../openspec/changes/archive/2026-11-14-add-markdown-notes/proposal.md) | `markdown-notes` | `add-editor-essentials`, `add-vault-index`, `add-asciidoc-documents` | 13 |
 | [add-folder-vaults](../openspec/changes/archive/2026-11-14-add-folder-vaults/proposal.md) | `folder-vaults` | `add-markdown-notes`, `add-vault-index`, `fix-draft-custody` | 13 |
+| [add-note-navigation](../openspec/changes/archive/2026-11-14-add-note-navigation/proposal.md) | `note-navigation` | `add-vault-index`, `add-markdown-notes`, `add-folder-vaults` | 13 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -212,6 +213,11 @@ majority format.
 workspace in its hidden `.mneme` directory, imports files other editors add or
 change about every six seconds, never reads back Mneme's own pending writes,
 and resolves Obsidian links by file name, so an Obsidian vault opens as it is.
+
+`add-note-navigation` adds a quick switcher and command palette, back and
+forward, tabs, a folder view, tags, an outline, heading links and Markdown
+embeds, rewrites every inbound link when a note is renamed in the same
+revision as the move, and deletes a note by forgetting it after a confirmation.
 
 ## Deferred decisions
 

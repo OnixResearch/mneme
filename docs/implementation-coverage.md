@@ -755,6 +755,25 @@ The engine half is `mneme_store::payload::WorkingTree` and
 | Refused files are reported until they change | `Scan::refusing` remembers the refused digest | `ui/folder-vault` case `a-refused-file-is-reported-until-it-changes` | passed |
 | Links may name a note by its file name | the resolver's file-name fallback | `a_file_name_resolves_only_when_no_title_or_path_matches`; `ui/folder-vault` case `obsidian-links-resolve-by-file-name`; Xvfb review | passed |
 
+## Note navigation (`add-note-navigation`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-note-navigation`; the baseline is
+[`openspec/specs/note-navigation/spec.md`](../openspec/specs/note-navigation/spec.md).
+The engine half is `Documents::move_with_updates` at `OnixResearch/mneme-core`
+`12386de34ea01b950569384aa358c5bb43f87e62`.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Notes open from a quick switcher | `mneme_notes::listing::ranking::{score, summaries}`; the navigation picker (Ctrl+O) | `summaries_rank_titles_above_paths_and_archived_last`, `the_switcher_opens_the_best_match_and_the_palette_runs_a_command`; `ui/navigation` case `the-switcher-ranks-titles-then-paths`; Xvfb review | passed |
+| Commands run from a palette | `navigation::commands` ranked by `ranking::labels` (Ctrl+K, Ctrl+Shift+P); arrows claimed while a picker is open | `the_switcher_opens_the_best_match_and_the_palette_runs_a_command`; Xvfb review with arrow selection | passed |
+| Back, forward and tabs follow the notes opened | `mneme_notes::listing::history::{Trail, Tabs}`; Ctrl+Alt+Left/Right, Ctrl+W and the tab strip | the `history` unit tests, `back_forward_and_tabs_follow_the_notes_opened`; `ui/navigation` case `back-forward-and-tabs-follow-visits`; Xvfb review | passed |
+| Folders and tags organize the list | `mneme_notes::listing::tree::rows` cached by the shell; `linking::tags::of_source` recorded per note; `NoteIndex::{tags, tagged}` | `folders_come_first_by_name_then_titles_and_collapse_hides_rows`, `tags_are_counted_across_the_index_and_select_what_carries_them`, `folders_and_tags_narrow_the_sidebar`; `ui/navigation` cases `folders-come-before-notes-and-collapse`, `tags-are-counted-and-select-notes`; Xvfb review | passed |
+| Headings outline a note and links name them | `mneme_notes::editing::outline::{headings, find}`; the Outline tab; heading targets kept by the Markdown preview | the `outline` unit tests, `embeds_show_the_named_section_and_heading_links_move_the_caret`; `ui/navigation` case `headings-outline-a-note-and-links-name-them`; Xvfb outline jump and heading link | passed |
+| Embeds show a note in place | `Block::Embed`; `mneme_desktop::preview::transclusion::{of_blocks, resolve}` | `a_lone_embed_line_is_an_embed_and_wiki_links_keep_their_heading`, `embeds_show_the_named_section_and_heading_links_move_the_caret`; `ui/navigation` case `embeds-show-a-note-or-one-section`; Xvfb review | passed |
+| A rename relinks in one revision | `linking::rewrite::retarget`; `Vault::link_updates` into `Documents::move_with_updates` | engine `a_move_and_the_link_updates_it_needs_commit_in_one_revision`; `renaming_a_note_points_every_link_at_its_new_title_in_one_revision`; `ui/navigation` case `a-rename-points-every-link-at-the-new-title`; Xvfb rename rewriting the files | passed |
+| Deletion forgets a note after confirmation | `Vault::delete_note` (retention `Forget`); draft discarded first; list reloaded after the next note's load | `deleting_a_note_forgets_it_and_its_working_file`, `deleting_the_open_note_asks_first_then_opens_another`, `a_background_deletion_reloads_the_list_after_opening_the_next_note`; `ui/navigation` case `deleting-a-note-forgets-it-and-its-file`; Xvfb deletion | passed |
+
 ## Desktop visual system (`add-desktop-visual-system`, archived)
 
 Archived 2026-11-11 as
@@ -873,13 +892,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-one changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-two changes are archived.
 
 ## Open items and limits
 
-All thirty product capabilities in
+All thirty-one product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-one changes are implemented and
+have a registered required suite set. All forty-two changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -899,6 +918,7 @@ Open rows in this file, with the reason each is not a pass:
 | memory-retention, workspace-transactions | history entries per view | a view holds at most 1,000,000 history entries; `Workspace::revision_sequences()` refuses more than 1,000,000 revisions |
 | vault-index | index bounds and refresh cost | one index holds at most 100,000 notes and parses at most 512 KiB of each; each commit rereads the whole catalog in the background (about 0.67 s at 10,000 notes), and a note switch at 10,000 notes still takes 0.4–0.64 s because a snapshot read is linear in retained records |
 | folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
+| note-navigation | navigation limits | a note's links to itself keep the old name after its rename; `xref:` macros and Markdown path links are not rewritten; embeds are Markdown-only, one level deep and show committed text; tabs, history and collapsed folders are not kept across restarts; the folder view and tag list read at most the listed notes |
 | markdown-notes | Markdown subset | setext headings, reference links, HTML blocks, footnotes and lazy quote continuation are read as text; front matter is `key: value` lines, not YAML; a Markdown image's pinned target is not an include dependency |
 | note-editing | editor limits | undo copies the whole source per step; selecting a find match does not scroll the editor to it; highlighting is a subset scanner; each autosave is a revision whose cost grows with the vault (issue #17) |
 | workspace-interface | desktop commands | a dispatched command cannot be cancelled and a second command is refused while one runs; each edit persists the edited note's own draft on the UI thread |

@@ -6,6 +6,7 @@
 
 mod commands;
 mod editing;
+mod navigation;
 mod reads;
 mod views;
 
@@ -79,6 +80,7 @@ impl FocusTarget {
 enum ContextTab {
     #[default]
     Links,
+    Outline,
     Properties,
     Engine,
 }
@@ -480,6 +482,12 @@ struct State {
     edit_sequence: u64,
     /// Undo history, find bar, link completion and autosave state.
     editing: editing::EditorState,
+    /// Back and forward, tabs, the pickers, sidebar views and deletion.
+    navigation: navigation::Navigator,
+    /// What each `![[Note]]` embed of the preview shows, by target.
+    embeds: std::collections::BTreeMap<String, mneme_desktop::preview::transclusion::Embedded>,
+    /// The open note's headings, parsed with its preview.
+    headings: Vec<mneme_notes::editing::outline::Heading>,
     message: String,
 }
 
@@ -598,6 +606,8 @@ impl State {
             self.preview.clear();
             self.preview_source.clear();
             self.preview_limited = false;
+            self.embeds.clear();
+            self.headings.clear();
             return;
         };
         let source = controller.draft_source();
@@ -606,6 +616,8 @@ impl State {
             self.preview.clear();
             self.preview_source.clear();
             self.preview_limited = true;
+            self.embeds.clear();
+            self.headings.clear();
             return;
         }
         if !self.preview_limited
@@ -618,11 +630,23 @@ impl State {
             return;
         }
         self.preview = mneme_desktop::preview::parse_in(format, source);
+        self.headings = mneme_notes::editing::outline::headings(source, format);
         self.preview_format = Some(format);
         self.preview_source.clear();
         self.preview_source.push_str(source);
         self.preview_parses = self.preview_parses.saturating_add(1);
         self.preview_limited = false;
+        self.refresh_embeds();
+    }
+
+    /// Resolve every embed of the preview through the note index.
+    fn refresh_embeds(&mut self) {
+        match self.index.as_ref() {
+            Some(index) => {
+                self.embeds = mneme_desktop::preview::transclusion::of_blocks(index, &self.preview);
+            }
+            None => self.embeds.clear(),
+        }
     }
 
     /// Whether a cached panel still belongs to the current document view.
@@ -728,6 +752,7 @@ enum Message {
     SaveAsCopy,
     Edit(iced::widget::text_editor::Action),
     Editor(editing::EditorMessage),
+    Navigation(navigation::Action),
     Save,
     Refresh,
     Revalidate,
@@ -800,6 +825,14 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
         return None;
     };
     let key = key.as_ref();
+    if modifiers.control() && modifiers.alt() {
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) {
+            return Some(Message::Navigation(navigation::Action::Back));
+        }
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight) {
+            return Some(Message::Navigation(navigation::Action::Forward));
+        }
+    }
     if modifiers.alt() && key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowLeft) {
         return Some(Message::ReturnToResult);
     }
@@ -818,6 +851,7 @@ fn shortcut_for(event: &iced::keyboard::Event) -> Option<Message> {
                 "1" => return Some(Message::SetContextTab(ContextTab::Links)),
                 "2" => return Some(Message::SetContextTab(ContextTab::Properties)),
                 "3" => return Some(Message::SetContextTab(ContextTab::Engine)),
+                "4" => return Some(Message::SetContextTab(ContextTab::Outline)),
                 "a" => return Some(Message::AcceptProposal),
                 "r" => return Some(Message::RejectProposal),
                 "j" => return Some(Message::GraphNextNode),
@@ -861,7 +895,10 @@ fn control_shortcut(character: &str, modifiers: iced::keyboard::Modifiers) -> Op
         ("z", true) | ("y", _) => Some(Message::Editor(editing::EditorMessage::Redo)),
         ("z", false) => Some(Message::Editor(editing::EditorMessage::Undo)),
         ("f", _) => Some(Message::Editor(editing::EditorMessage::OpenFind)),
-        ("p", _) => Some(Message::Focus(FocusTarget::NoteFilter)),
+        ("p", false) => Some(Message::Focus(FocusTarget::NoteFilter)),
+        ("p", true) | ("k", _) => Some(Message::Navigation(navigation::Action::OpenPalette)),
+        ("o", _) => Some(Message::Navigation(navigation::Action::OpenSwitcher)),
+        ("w", _) => Some(Message::Navigation(navigation::Action::CloseActiveTab)),
         ("n", _) => Some(Message::Focus(FocusTarget::NewNote)),
         ("e", _) => Some(Message::TogglePreview),
         ("1", _) => Some(Message::Focus(FocusTarget::Editor)),
@@ -1525,6 +1562,7 @@ fn apply_note_load(
         }
     };
     let title = loaded.controller.state().title.clone();
+    let opened = loaded.controller.state().document;
     let generation = loaded.controller.state().generation;
     let is_generation_changed = state
         .controller
@@ -1543,6 +1581,30 @@ fn apply_note_load(
     state.recovery = loaded.controller.state().recovery.clone();
     state.recall_runner = Some(loaded.controller.recall_runner());
     state.controller = Some(loaded.controller);
+    reset_note_panels(state);
+    state.sync_settings();
+    state.load_property_form_from(loaded.selection);
+    state.settings_message.clear();
+    state.refresh_preview();
+    apply_panels(state, loaded.panels);
+    state.message = announcement
+        .message
+        .clone()
+        .unwrap_or_else(|| format!("opened \"{title}\""));
+    append_announcement_suffix(state, announcement);
+    navigation::after_note_opened(state, opened);
+    if let Some(settings) = announcement.settings.as_deref() {
+        state.settings_message = settings.to_owned();
+    }
+    if announcement.is_focus_requested {
+        let images = reads::begin_images(state);
+        return iced::Task::batch([focus_source_editor(state), images]);
+    }
+    reads::begin_images(state)
+}
+
+/// Clear the panels that belong to the previously open note.
+fn reset_note_panels(state: &mut State) {
     state.table = None;
     state.table_selection = None;
     state.table_message.clear();
@@ -1560,24 +1622,6 @@ fn apply_note_load(
     state.search = None;
     state.search_message.clear();
     state.rename_dirty = false;
-    state.sync_settings();
-    state.load_property_form_from(loaded.selection);
-    state.settings_message.clear();
-    state.refresh_preview();
-    apply_panels(state, loaded.panels);
-    state.message = announcement
-        .message
-        .clone()
-        .unwrap_or_else(|| format!("opened \"{title}\""));
-    append_announcement_suffix(state, announcement);
-    if let Some(settings) = announcement.settings.as_deref() {
-        state.settings_message = settings.to_owned();
-    }
-    if announcement.is_focus_requested {
-        let images = reads::begin_images(state);
-        return iced::Task::batch([focus_source_editor(state), images]);
-    }
-    reads::begin_images(state)
 }
 
 fn clear_attachment_preview(state: &mut State) {
@@ -2156,6 +2200,7 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SaveAsCopy => handle_draft_action(state, DraftAction::SaveAsCopy),
         Message::Edit(action) => handle_edit(state, action),
         Message::Editor(message) => editing::update(state, message),
+        Message::Navigation(message) => navigation::update(state, message),
         Message::Save => handle_save(state),
         Message::Refresh => handle_refresh(state),
         Message::Revalidate => handle_revalidate(state),
@@ -2260,9 +2305,33 @@ fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Me
     begin_note_load(state, document, open_announcement())
 }
 
+/// Open the note a link names. A `#Heading` part moves the caret to that
+/// heading once the note is open; a link of only `#Heading` stays in this note.
 fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
-    match resolve_link(state, &target) {
-        Ok(document) => open_note(state, document),
+    let (note, heading) = match target.split_once('#') {
+        Some((note, heading)) => (
+            note.trim().to_owned(),
+            Some(heading.trim().to_owned()).filter(|heading| !heading.is_empty()),
+        ),
+        None => (target, None),
+    };
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let resolved = if note.is_empty() {
+        open.ok_or_else(|| "no note is open".to_owned())
+    } else {
+        resolve_link(state, &note)
+    };
+    match resolved {
+        Ok(document) if Some(document) == open && heading.is_some() => {
+            navigation::jump_to_heading(state, heading.as_deref().unwrap_or_default())
+        }
+        Ok(document) => {
+            state.navigation.pending_heading = heading;
+            open_note(state, document)
+        }
         Err(message) => {
             state.message = message;
             iced::Task::none()
@@ -2309,7 +2378,7 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         .as_ref()
         .is_some_and(|controller| controller.state().unavailable.is_none());
     match state.context_tab {
-        ContextTab::Links => {
+        ContextTab::Links | ContextTab::Outline => {
             if has_note {
                 targets.insert(0, FocusTarget::Editor);
             }
@@ -2385,6 +2454,14 @@ fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Mess
 
 /// Escape cancels a running recall, closes an inspector, or does nothing.
 fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
+    if state.navigation.picker.take().is_some() {
+        return Some(iced::Task::none());
+    }
+    if state.navigation.is_delete_armed {
+        state.navigation.is_delete_armed = false;
+        state.message = "deletion cancelled".to_owned();
+        return Some(iced::Task::none());
+    }
     // Escape is the cancellation for a running load: the handler records a new
     // generation, so the read that was in flight discards its result instead of
     // replacing the note or its draft (workspace-interface: cancellation).
@@ -3075,7 +3152,18 @@ fn view(state: &State) -> iced::Element<'_, Message> {
             views::context_pane(state, layout),
         )
     });
-    mneme_desktop::keys::KeyLayer::new(shell, claim_key).into()
+    let is_picker_open = state.navigation.picker.is_some();
+    let content: iced::Element<'_, Message> = match navigation::picker_view(state) {
+        Some(picker) => iced::widget::stack![shell, picker].into(),
+        None => shell.into(),
+    };
+    mneme_desktop::keys::KeyLayer::new(content, move |event| {
+        if is_picker_open && let Some(message) = navigation::picker_key(event) {
+            return Some(mneme_desktop::keys::Claim::Take(message));
+        }
+        claim_key(event)
+    })
+    .into()
 }
 
 /// Claim the key chords the shell uses as shortcuts before any widget sees
@@ -3093,8 +3181,10 @@ fn claim_key(event: &iced::keyboard::Event) -> Option<mneme_desktop::keys::Claim
     })
 }
 
+/// The shortcuts the header names; the palette shows every shortcut.
+const SHORTCUT_HINT: &str = "Ctrl+O open · Ctrl+K commands · Ctrl+P filter · Ctrl+S save";
 /// Every keyboard shortcut the shell listens for.
-const SHORTCUT_LEGEND: &str = "Ctrl+P filter · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Alt+1/2/3 links/properties/engine · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
+const SHORTCUT_LEGEND: &str = "Ctrl+O open · Ctrl+K or Ctrl+Shift+P commands · Ctrl+Alt+←/→ back/forward · Ctrl+W close tab · Ctrl+P filter · Ctrl+N new note · Ctrl+S save · Ctrl+Z/Y undo/redo · Ctrl+F find · Ctrl+E preview · Alt+1/2/3/4 links/properties/engine/outline · Alt+Up/Down note · Alt+A/R accept/reject · Ctrl+Shift+Enter commit · Esc cancel/return · Ctrl+Tab next field";
 
 /// Width of the shell render evidence surface.
 const SHELL_RENDER_WIDTH: u32 = 1200;

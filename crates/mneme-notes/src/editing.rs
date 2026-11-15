@@ -8,6 +8,7 @@ pub mod autosave;
 pub mod completion;
 pub mod find;
 pub mod highlight;
+pub mod outline;
 pub mod tasks;
 pub mod undo;
 

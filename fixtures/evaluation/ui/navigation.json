@@ -1,0 +1,337 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/navigation",
+  "cases": [
+    {
+      "id": "a-rename-points-every-link-at-the-new-title",
+      "expect": "a-rename-points-every-link-at-the-new-title",
+      "value": {
+        "notes": [
+          {
+            "title": "Seed list",
+            "format": "markdown",
+            "source": "# Seed list\n\n## Beans\n\nBroad beans.\n"
+          },
+          {
+            "title": "Garden plan",
+            "format": "markdown",
+            "source": "# Garden plan\n\nSow [[Seed list#Beans|beans]] from [[seed-list.md]].\n\n`[[Seed list]]` is code.\n"
+          },
+          {
+            "title": "Journal",
+            "format": "asciidoc",
+            "source": "= Journal\n\nSee [[Seed list]] and [[Garden plan]].\n"
+          },
+          {
+            "title": "Unrelated",
+            "format": "markdown",
+            "source": "# Unrelated\n\nNo links here.\n"
+          }
+        ],
+        "renamed": "Seed list",
+        "title": "Seeds",
+        "path": "reference/seeds.md",
+        "relinked": 2,
+        "sources": [
+          [
+            "Garden plan",
+            "# Garden plan\n\nSow [[Seeds#Beans|beans]] from [[Seeds]].\n\n`[[Seed list]]` is code.\n"
+          ],
+          [
+            "Journal",
+            "= Journal\n\nSee [[Seeds]] and [[Garden plan]].\n"
+          ],
+          [
+            "Unrelated",
+            "# Unrelated\n\nNo links here.\n"
+          ],
+          [
+            "Seeds",
+            "# Seed list\n\n## Beans\n\nBroad beans.\n"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "deleting-a-note-forgets-it-and-its-file",
+      "expect": "deleting-a-note-forgets-it-and-its-file",
+      "value": {
+        "notes": [
+          {
+            "title": "Alpha",
+            "format": "markdown",
+            "source": "# Alpha\n\nTo be forgotten.\n"
+          },
+          {
+            "title": "Beta",
+            "format": "asciidoc"
+          }
+        ],
+        "deleted": "Alpha",
+        "remaining": [
+          "Beta"
+        ]
+      }
+    },
+    {
+      "id": "the-switcher-ranks-titles-then-paths",
+      "expect": "the-switcher-ranks-titles-then-paths",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden plan",
+            "format": "markdown"
+          },
+          {
+            "title": "Plan B",
+            "format": "markdown"
+          },
+          {
+            "title": "Old plan",
+            "format": "markdown"
+          },
+          {
+            "title": "Pole lane",
+            "format": "markdown"
+          },
+          {
+            "title": "Weekly",
+            "format": "asciidoc"
+          }
+        ],
+        "archived": [
+          "Old plan"
+        ],
+        "query": "plan",
+        "ranked": [
+          "Plan B",
+          "Garden plan",
+          "Pole lane",
+          "Old plan"
+        ]
+      }
+    },
+    {
+      "id": "back-forward-and-tabs-follow-visits",
+      "expect": "back-forward-and-tabs-follow-visits",
+      "value": {
+        "steps": [
+          "visit:1",
+          "visit:2",
+          "visit:3",
+          "back",
+          "back",
+          "forward",
+          "visit:4",
+          "close:4"
+        ],
+        "current": 3,
+        "tabs": [
+          1,
+          2,
+          3
+        ],
+        "canGoBack": true,
+        "canGoForward": false
+      }
+    },
+    {
+      "id": "folders-come-before-notes-and-collapse",
+      "expect": "folders-come-before-notes-and-collapse",
+      "value": {
+        "notes": [
+          [
+            "Zeta",
+            "zeta.md"
+          ],
+          [
+            "Beds",
+            "garden/beds.md"
+          ],
+          [
+            "Alpha",
+            "alpha.adoc"
+          ],
+          [
+            "Peas",
+            "garden/seeds/peas.md"
+          ],
+          [
+            "Daily",
+            "journal/daily.md"
+          ],
+          [
+            "Frost",
+            "journal/2026/frost.md"
+          ]
+        ],
+        "collapsed": [
+          "journal/2026"
+        ],
+        "rows": [
+          "0:garden/2",
+          "1:seeds/1",
+          "2:Peas",
+          "1:Beds",
+          "0:journal/2",
+          "1:2026/+1",
+          "1:Daily",
+          "0:Alpha",
+          "0:Zeta"
+        ]
+      }
+    },
+    {
+      "id": "tags-are-counted-and-select-notes",
+      "expect": "tags-are-counted-and-select-notes",
+      "value": {
+        "notes": [
+          {
+            "title": "Plan",
+            "format": "markdown",
+            "source": "---\ntags: [garden, Spring]\n---\n# Plan\n\nSow #beans, not `#code` or #123.\n"
+          },
+          {
+            "title": "Beans",
+            "format": "markdown",
+            "source": "# Beans\n\n#Beans and #garden/beds.\n"
+          },
+          {
+            "title": "Log",
+            "format": "asciidoc",
+            "source": "= Log\n:tags: garden, frost\n\nCold #night.\n"
+          }
+        ],
+        "tags": [
+          [
+            "beans",
+            2
+          ],
+          [
+            "garden",
+            2
+          ],
+          [
+            "frost",
+            1
+          ],
+          [
+            "garden/beds",
+            1
+          ],
+          [
+            "spring",
+            1
+          ]
+        ],
+        "tag": "#GARDEN",
+        "tagged": [
+          "Log",
+          "Plan"
+        ]
+      }
+    },
+    {
+      "id": "headings-outline-a-note-and-links-name-them",
+      "expect": "headings-outline-a-note-and-links-name-them",
+      "value": {
+        "source": "---\ntitle: T\n---\n# Plan\ntext\n## Beds ##\n```\n# not a heading\n```\n#tag\n### Late\n",
+        "format": "markdown",
+        "headings": [
+          [
+            1,
+            "Plan",
+            3
+          ],
+          [
+            2,
+            "Beds",
+            5
+          ],
+          [
+            3,
+            "Late",
+            10
+          ]
+        ],
+        "link": [
+          "  beds ",
+          5
+        ],
+        "preview": "![[Seeds#Beans]]\n\nSee [[Seeds#Peas|peas]], [[#Top]] and [[Plan]].\n\n![[Plan]] is not alone.\n",
+        "blocks": [
+          "embed:Seeds#Beans",
+          "paragraph",
+          "paragraph"
+        ],
+        "links": [
+          [
+            "Seeds#Peas",
+            "peas"
+          ],
+          [
+            "#Top",
+            "#Top"
+          ],
+          [
+            "Plan",
+            "Plan"
+          ],
+          [
+            "Plan",
+            "Plan"
+          ]
+        ]
+      }
+    },
+    {
+      "id": "embeds-show-a-note-or-one-section",
+      "expect": "embeds-show-a-note-or-one-section",
+      "value": {
+        "notes": [
+          {
+            "title": "Seeds",
+            "format": "markdown",
+            "source": "# Seeds\n\n## Beans\n\nBroad beans.\n\n### Runner\n\nTall.\n\n## Peas\n\nSugar snap.\n"
+          },
+          {
+            "title": "Frost",
+            "format": "asciidoc",
+            "source": "= Frost\n\nMid May.\n"
+          }
+        ],
+        "embeds": [
+          [
+            "Seeds#Beans",
+            "Seeds",
+            [
+              "heading:2",
+              "paragraph",
+              "heading:3",
+              "paragraph"
+            ]
+          ],
+          [
+            "Frost",
+            "Frost",
+            [
+              "heading:1",
+              "paragraph"
+            ]
+          ],
+          [
+            "Seeds#Nowhere",
+            "no heading \"Nowhere\" in the embedded note",
+            []
+          ],
+          [
+            "Missing note",
+            "embedded note not found",
+            []
+          ]
+        ]
+      }
+    }
+  ]
+}

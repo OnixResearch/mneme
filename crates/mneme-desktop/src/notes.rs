@@ -48,6 +48,10 @@ pub struct NoteChange {
     pub title: String,
     pub path: String,
     pub revision: mneme_core::WorkspaceRevisionId,
+    /// Other notes whose links to this one were pointed at its new name in
+    /// the same revision.
+    #[allow(unknown_lints, usize_in_public_api)] // a count of notes
+    pub relinked: usize,
 }
 
 /// One search over the committed sources of one revision, with the labels of
@@ -713,14 +717,87 @@ impl Vault {
             path: path.to_owned(),
             title: title.clone(),
         };
-        let revision = mneme_doc::Documents::new(&mut workspace).move_document(request)?;
+        let target = title.clone().unwrap_or_else(|| current_title.clone());
+        let updates = self.link_updates(document, &target)?;
+        let relinked = updates.documents.len();
+        let revision =
+            mneme_doc::Documents::new(&mut workspace).move_with_updates(request, updates)?;
         if revision.path != path {
             return Err(crate::model::UiError::Conflict(
                 "the committed move did not reach the requested path".to_owned(),
             ));
         }
         self.publish_moved_working_file(&working_root, path, &current_path, &source)?;
-        note_change(document, path, title, current_title, revision)
+        let mut change = note_change(document, path, title, current_title, revision)?;
+        change.relinked = relinked;
+        Ok(change)
+    }
+
+    /// New sources for every other note whose wiki links name `document`,
+    /// with those links pointed at `target`. A note whose source is not
+    /// indexed keeps its links.
+    fn link_updates(
+        &self,
+        document: mneme_core::RecordId,
+        target: &str,
+    ) -> Result<mneme_doc::SourceUpdates, crate::model::UiError> {
+        let index = self.index()?;
+        let backlinks = index
+            .links(document)
+            .map(|report| report.backlinks)
+            .unwrap_or_default();
+        let names_note = |candidate: &str| {
+            index.resolve(candidate) == mneme_notes::linking::Resolution::Resolved(document)
+        };
+        let documents = backlinks
+            .iter()
+            .filter(|note| note.document != document)
+            .filter_map(|note| {
+                let source = index.source(note.document)?;
+                let format = mneme_notes::Format::of_path(&note.path);
+                let rewritten =
+                    mneme_notes::linking::rewrite::retarget(source, format, &names_note, target)?;
+                Some(mneme_doc::SourceUpdate {
+                    document_id: note.document,
+                    bytes: rewritten.into_bytes(),
+                })
+            })
+            .collect();
+        Ok(mneme_doc::SourceUpdates {
+            policy: import_policy(),
+            render_config: import_render_config(),
+            documents,
+        })
+    }
+
+    /// Delete a note for good: its source is forgotten, so its content, its
+    /// working file and what was derived from it leave the vault and the same
+    /// bytes cannot be imported again.
+    pub fn delete_note(&self, document: mneme_core::RecordId) -> Result<(), crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let view = mneme_doc::Documents::new(&mut workspace).document(document)?;
+        if view.record.scope != self.scope {
+            return Err(crate::model::UiError::Denied);
+        }
+        let base = workspace.current_revision()?;
+        mneme_retention::Engine::new(&mut workspace)
+            .execute(mneme_retention::Request {
+                actor: self.actor.clone(),
+                scope: self.scope.clone(),
+                base_revision: base,
+                idempotency_key: format!("ui-delete-{}-{}", document.to_hex(), base.to_hex()),
+                operation: mneme_retention::OperationKind::Forget,
+                selector: mneme_retention::Selector::Source(view.source.source),
+                effective: None,
+                policy: mneme_retention::Policy {
+                    version: mneme_retention::POLICY_VERSION.to_owned(),
+                    retain_assertion_after_prune: true,
+                    block_content_replay: true,
+                    retain_withdrawn_evidence_metadata: true,
+                },
+            })
+            .map_err(|error| crate::model::UiError::State(error.to_string()))?;
+        Ok(())
     }
 
     /// Read one note's current path, title and source, refusing a foreign scope.
@@ -945,6 +1022,7 @@ fn note_change(
         title: title.unwrap_or(current_title),
         path: path.to_owned(),
         revision: revision.workspace_revision,
+        relinked: 0,
     })
 }
 

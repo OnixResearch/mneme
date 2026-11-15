@@ -777,6 +777,105 @@ fn a_forgotten_note_leaves_the_vault() {
     assert!(vault.open_note(alpha).is_err());
 }
 
+/// Commit \`source\` as the note's text.
+fn save(vault: &mneme_desktop::notes::Vault, document: mneme_core::RecordId, source: &str) {
+    let mut controller = vault.open_note(document).expect("open");
+    controller.set_draft(source).expect("draft");
+    controller.save_draft().expect("save");
+}
+
+fn committed(vault: &mneme_desktop::notes::Vault, document: mneme_core::RecordId) -> String {
+    vault
+        .open_note(document)
+        .expect("open")
+        .draft_source()
+        .to_owned()
+}
+
+#[test]
+fn renaming_a_note_points_every_link_at_its_new_title_in_one_revision() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let seeds = vault
+        .create_note("Seed list", mneme_notes::Format::Markdown)
+        .expect("seeds");
+    let garden = vault
+        .create_note("Garden plan", mneme_notes::Format::Markdown)
+        .expect("garden");
+    let journal = vault
+        .create_note("Journal", mneme_notes::Format::AsciiDoc)
+        .expect("journal");
+    save(
+        &vault,
+        garden,
+        "# Garden plan\n\nSow [[Seed list#Beans|beans]] and [[seed-list.md]].\n\n`[[Seed list]]` stays code.\n",
+    );
+    save(
+        &vault,
+        journal,
+        "= Journal\n\nSee [[Seed list]] and [[Garden plan]].\n",
+    );
+    save(
+        &vault,
+        seeds,
+        "# Seed list\n\nSee [[Seed list#Peas]] here.\n",
+    );
+    let change = vault
+        .rename_note(seeds, "Seeds", "seeds.md")
+        .expect("rename");
+    assert_eq!(change.relinked, 2, "the two other notes that link to it");
+    assert_eq!(
+        committed(&vault, garden),
+        "# Garden plan\n\nSow [[Seeds#Beans|beans]] and [[Seeds]].\n\n`[[Seed list]]` stays code.\n",
+        "headings and aliases are kept; code is not a link"
+    );
+    assert_eq!(
+        committed(&vault, journal),
+        "= Journal\n\nSee [[Seeds]] and [[Garden plan]].\n"
+    );
+    assert_eq!(
+        test_workspace(temp.path())
+            .current_revision()
+            .expect("revision"),
+        change.revision,
+        "the move and the link updates are one revision"
+    );
+    let links = vault.links_for(seeds).expect("links");
+    let mut backlinks: Vec<_> = links.backlinks.iter().map(|note| note.document).collect();
+    backlinks.sort();
+    let mut expected = vec![garden, journal];
+    expected.sort();
+    assert_eq!(
+        backlinks, expected,
+        "every other note's link still resolves; the note's link to itself keeps its text"
+    );
+    let unchanged = vault.archive_note(garden).expect("archive garden");
+    assert_eq!(unchanged.relinked, 0, "no note links to the garden by path");
+}
+
+#[test]
+fn deleting_a_note_forgets_it_and_its_working_file() {
+    let temp = workspace();
+    let vault = vault(temp.path());
+    let alpha = vault
+        .create_note("Alpha", mneme_notes::Format::Markdown)
+        .expect("alpha");
+    vault
+        .create_note("Beta", mneme_notes::Format::Markdown)
+        .expect("beta");
+    let working = mneme_store::payload::working_directory(temp.path())
+        .expect("working directory")
+        .join("alpha.md");
+    assert!(working.exists());
+    vault.delete_note(alpha).expect("delete");
+    let listing = vault.notes().expect("notes");
+    assert_eq!(listing.total, 1);
+    assert!(listing.notes.iter().all(|note| note.document != alpha));
+    assert!(vault.open_note(alpha).is_err());
+    assert!(!working.exists(), "the working file is purged");
+    assert!(vault.delete_note(alpha).is_err(), "a deleted note is gone");
+}
+
 #[test]
 fn scans_never_read_out_of_scope_sources() {
     let temp = workspace();

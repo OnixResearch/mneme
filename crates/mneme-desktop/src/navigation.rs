@@ -1,0 +1,854 @@
+//! Navigation in the desktop shell: the quick switcher and the command
+//! palette, back and forward, tabs, the folder and tag views of the sidebar,
+//! the outline, heading links and deleting a note.
+//!
+//! The decisions come from `mneme_notes::listing` and `mneme_notes::editing`;
+//! this module keeps their values in the window state, applies them and draws
+//! them.
+
+use super::*;
+
+/// Rows the quick switcher and the palette show at most.
+const PICKER_ROWS: usize = 12;
+
+/// The id of the switcher and palette query field.
+pub(super) const PICKER_INPUT: &str = "mneme.navigation.picker";
+
+/// What the navigation layer is asked to do.
+#[derive(Debug, Clone)]
+pub(super) enum Action {
+    OpenSwitcher,
+    OpenPalette,
+    Query(String),
+    /// Move the picker selection down (`true`) or up.
+    Move(Direction),
+    /// Choose the picker row at this position, or the selected one.
+    Choose(Option<usize>),
+    ClosePicker,
+    Back,
+    Forward,
+    SelectTab(mneme_core::RecordId),
+    CloseTab(mneme_core::RecordId),
+    CloseActiveTab,
+    SetSidebar(SidebarMode),
+    ToggleFolder(String),
+    FilterTag(Option<String>),
+    JumpToLine(usize),
+    ArmDelete,
+    ConfirmDelete,
+    CancelDelete,
+    ShowShortcuts,
+}
+
+/// A step through the picker rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    Up,
+    Down,
+}
+
+/// How the sidebar lists the notes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SidebarMode {
+    #[default]
+    List,
+    Folders,
+}
+
+/// Which picker is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PickerKind {
+    Switcher,
+    Palette,
+}
+
+/// An open quick switcher or command palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Picker {
+    pub(super) kind: PickerKind,
+    pub(super) query: String,
+    pub(super) selected: usize,
+}
+
+/// The navigation state of one window.
+#[derive(Debug, Clone)]
+pub(super) struct Navigator {
+    pub(super) trail: mneme_notes::listing::history::Trail,
+    pub(super) tabs: mneme_notes::listing::history::Tabs,
+    pub(super) picker: Option<Picker>,
+    pub(super) sidebar: SidebarMode,
+    pub(super) collapsed: std::collections::BTreeSet<String>,
+    pub(super) tag: Option<String>,
+    /// Set while a back or forward step loads its note, so the load does not
+    /// record a new visit.
+    pub(super) is_stepping: bool,
+    /// The heading a link named, applied when its note has loaded.
+    pub(super) pending_heading: Option<String>,
+    pub(super) is_delete_armed: bool,
+    /// Changes whenever a new note index is installed.
+    pub(super) listing_generation: u64,
+    /// The folder rows last laid out and what they were laid out from, so
+    /// drawing the tree does not rebuild it on every frame.
+    pub(super) tree: std::cell::RefCell<Option<TreeMemo>>,
+}
+
+/// Folder rows and the inputs they were built from.
+#[derive(Debug, Clone)]
+pub(super) struct TreeMemo {
+    key: TreeKey,
+    rows: std::sync::Arc<Vec<mneme_notes::listing::tree::Row>>,
+}
+
+/// Everything the folder rows depend on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeKey {
+    generation: u64,
+    filter: String,
+    is_archived_shown: bool,
+    tag: Option<String>,
+    open: Option<mneme_core::RecordId>,
+    collapsed: std::collections::BTreeSet<String>,
+}
+
+impl Default for Navigator {
+    fn default() -> Self {
+        Navigator {
+            trail: mneme_notes::listing::history::Trail::empty(),
+            tabs: mneme_notes::listing::history::Tabs::empty(),
+            picker: None,
+            sidebar: SidebarMode::List,
+            collapsed: std::collections::BTreeSet::new(),
+            tag: None,
+            is_stepping: false,
+            pending_heading: None,
+            is_delete_armed: false,
+            listing_generation: 0,
+            tree: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+/// One command the palette offers: its label and the message it sends.
+pub(super) struct Command {
+    pub(super) label: &'static str,
+    pub(super) message: Message,
+}
+
+/// The commands the palette offers in the window's current state.
+pub(super) fn commands(state: &State) -> Vec<Command> {
+    let has_note = state.controller.is_some();
+    let mut commands = Vec::with_capacity(16);
+    commands.extend([
+        Command {
+            label: "New note",
+            message: Message::Focus(FocusTarget::NewNote),
+        },
+        Command {
+            label: "Open note…",
+            message: Message::Navigation(Action::OpenSwitcher),
+        },
+        Command {
+            label: "Filter notes",
+            message: Message::Focus(FocusTarget::NoteFilter),
+        },
+        Command {
+            label: if state.navigation.sidebar == SidebarMode::List {
+                "Show folders"
+            } else {
+                "Show list"
+            },
+            message: Message::Navigation(Action::SetSidebar(
+                if state.navigation.sidebar == SidebarMode::List {
+                    SidebarMode::Folders
+                } else {
+                    SidebarMode::List
+                },
+            )),
+        },
+        Command {
+            label: "Toggle light or dark theme",
+            message: Message::ToggleTheme,
+        },
+        Command {
+            label: "Show keyboard shortcuts",
+            message: Message::Navigation(Action::ShowShortcuts),
+        },
+    ]);
+    if state.navigation.trail.can_go_back() {
+        commands.push(Command {
+            label: "Go back",
+            message: Message::Navigation(Action::Back),
+        });
+    }
+    if state.navigation.trail.can_go_forward() {
+        commands.push(Command {
+            label: "Go forward",
+            message: Message::Navigation(Action::Forward),
+        });
+    }
+    if has_note {
+        commands.extend(note_commands(state));
+    }
+    commands
+}
+
+/// The commands that act on the open note.
+fn note_commands(state: &State) -> [Command; 7] {
+    [
+        Command {
+            label: "Save note",
+            message: Message::Save,
+        },
+        Command {
+            label: "Find in note",
+            message: Message::Editor(editing::EditorMessage::OpenFind),
+        },
+        Command {
+            label: "Toggle preview",
+            message: Message::TogglePreview,
+        },
+        Command {
+            label: "Show outline",
+            message: Message::SetContextTab(ContextTab::Outline),
+        },
+        Command {
+            label: "Close tab",
+            message: Message::Navigation(Action::CloseActiveTab),
+        },
+        if is_open_note_archived(state) {
+            Command {
+                label: "Restore note",
+                message: Message::RestoreNote,
+            }
+        } else {
+            Command {
+                label: "Archive note",
+                message: Message::ArchiveNote,
+            }
+        },
+        Command {
+            label: "Delete note…",
+            message: Message::Navigation(Action::ArmDelete),
+        },
+    ]
+}
+
+/// Whether the open note is archived.
+fn is_open_note_archived(state: &State) -> bool {
+    state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| mneme_notes::linking::is_archived_path(&controller.state().path))
+}
+
+/// The picker rows for the open picker: note titles or command labels, with
+/// the message each row sends.
+fn picker_rows(state: &State, picker: &Picker) -> Vec<(String, String, Message)> {
+    match picker.kind {
+        PickerKind::Switcher => state
+            .index
+            .as_ref()
+            .map(|index| {
+                mneme_notes::listing::ranking::summaries(index, &picker.query)
+                    .into_iter()
+                    .take(PICKER_ROWS)
+                    .map(|note| {
+                        (
+                            note.title.clone(),
+                            note.path.clone(),
+                            Message::OpenNote(note.document),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        PickerKind::Palette => {
+            let commands = commands(state);
+            let order = {
+                let labels: Vec<&str> = commands.iter().map(|command| command.label).collect();
+                mneme_notes::listing::ranking::labels(&labels, &picker.query)
+            };
+            let mut slots: Vec<Option<Command>> = commands.into_iter().map(Some).collect();
+            order
+                .into_iter()
+                .take(PICKER_ROWS)
+                .filter_map(|position| slots.get_mut(position)?.take())
+                .map(|command| (command.label.to_owned(), String::new(), command.message))
+                .collect()
+        }
+    }
+}
+
+/// Apply one navigation message.
+pub(super) fn update(state: &mut State, message: Action) -> iced::Task<Message> {
+    match message {
+        Action::OpenSwitcher => open_picker(state, PickerKind::Switcher),
+        Action::OpenPalette => open_picker(state, PickerKind::Palette),
+        Action::Query(query) => {
+            if let Some(picker) = state.navigation.picker.as_mut() {
+                picker.query = query;
+                picker.selected = 0;
+            }
+            iced::Task::none()
+        }
+        Action::Move(direction) => select(state, direction),
+        Action::Choose(position) => choose(state, position),
+        Action::ClosePicker => {
+            state.navigation.picker = None;
+            iced::Task::none()
+        }
+        Action::Back => step(state, Direction::Up),
+        Action::Forward => step(state, Direction::Down),
+        Action::SelectTab(document) => open_note(state, document),
+        Action::CloseTab(document) => close_tab(state, document),
+        Action::CloseActiveTab => match state.navigation.tabs.active() {
+            Some(document) => close_tab(state, document),
+            None => iced::Task::none(),
+        },
+        Action::SetSidebar(mode) => {
+            state.navigation.sidebar = mode;
+            iced::Task::none()
+        }
+        Action::ToggleFolder(path) => {
+            if !state.navigation.collapsed.remove(&path) {
+                state.navigation.collapsed.insert(path);
+            }
+            iced::Task::none()
+        }
+        Action::FilterTag(tag) => {
+            state.navigation.tag = tag;
+            iced::Task::none()
+        }
+        Action::JumpToLine(line) => jump_to_line(state, line),
+        Action::ArmDelete => {
+            state.navigation.is_delete_armed = state.controller.is_some();
+            state.navigation.picker = None;
+            iced::Task::none()
+        }
+        Action::CancelDelete => {
+            state.navigation.is_delete_armed = false;
+            iced::Task::none()
+        }
+        Action::ShowShortcuts => {
+            state.message = SHORTCUT_LEGEND.to_owned();
+            iced::Task::none()
+        }
+        Action::ConfirmDelete => delete_open_note(state),
+    }
+}
+
+/// Delete the open note once the user confirmed it.
+fn delete_open_note(state: &mut State) -> iced::Task<Message> {
+    state.navigation.is_delete_armed = false;
+    // An unsaved draft of the note would otherwise outlive it.
+    if let Some(controller) = state.controller.as_mut()
+        && let Err(error) = controller.discard_draft()
+    {
+        state.message = format!("the note was not deleted: {error}");
+        return iced::Task::none();
+    }
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::Delete),
+    )
+}
+
+/// Move the picker selection one row, staying on the rows shown.
+fn select(state: &mut State, direction: Direction) -> iced::Task<Message> {
+    let count = state
+        .navigation
+        .picker
+        .clone()
+        .map_or(0, |picker| picker_rows(state, &picker).len());
+    if let Some(picker) = state.navigation.picker.as_mut() {
+        picker.selected = match direction {
+            Direction::Down => picker
+                .selected
+                .saturating_add(1)
+                .min(count.saturating_sub(1)),
+            Direction::Up => picker.selected.saturating_sub(1),
+        };
+    }
+    iced::Task::none()
+}
+
+fn open_picker(state: &mut State, kind: PickerKind) -> iced::Task<Message> {
+    state.navigation.picker = Some(Picker {
+        kind,
+        query: String::new(),
+        selected: 0,
+    });
+    iced::widget::operation::focus(PICKER_INPUT)
+}
+
+/// Send the chosen row's message and close the picker.
+fn choose(state: &mut State, position: Option<usize>) -> iced::Task<Message> {
+    let Some(picker) = state.navigation.picker.take() else {
+        return iced::Task::none();
+    };
+    let rows = picker_rows(state, &picker);
+    let Some((_, _, message)) = rows.into_iter().nth(position.unwrap_or(picker.selected)) else {
+        state.message = "nothing matches".to_owned();
+        return iced::Task::none();
+    };
+    super::update(state, message)
+}
+
+/// Step back or forward through the trail.
+fn step(state: &mut State, direction: Direction) -> iced::Task<Message> {
+    let trail = std::mem::replace(
+        &mut state.navigation.trail,
+        mneme_notes::listing::history::Trail::empty(),
+    );
+    let stepped = match direction {
+        Direction::Up => trail.back(),
+        Direction::Down => trail.forward(),
+    };
+    match stepped {
+        Ok((trail, document)) => {
+            state.navigation.trail = trail;
+            state.navigation.is_stepping = true;
+            open_note(state, document)
+        }
+        Err(trail) => {
+            state.navigation.trail = trail;
+            state.message = match direction {
+                Direction::Up => "no earlier note to go back to".to_owned(),
+                Direction::Down => "no later note to go forward to".to_owned(),
+            };
+            iced::Task::none()
+        }
+    }
+}
+
+fn close_tab(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    let tabs = std::mem::replace(
+        &mut state.navigation.tabs,
+        mneme_notes::listing::history::Tabs::empty(),
+    );
+    let (tabs, next) = tabs.close(document);
+    state.navigation.tabs = tabs;
+    match next {
+        Some(next) => open_note(state, next),
+        None => iced::Task::none(),
+    }
+}
+
+/// Record a loaded note in the trail and the tabs, and move to the heading a
+/// link named.
+pub(super) fn after_note_opened(state: &mut State, document: mneme_core::RecordId) {
+    if state.navigation.is_stepping {
+        state.navigation.is_stepping = false;
+    } else {
+        let trail = std::mem::replace(
+            &mut state.navigation.trail,
+            mneme_notes::listing::history::Trail::empty(),
+        );
+        state.navigation.trail = trail.visit(document);
+    }
+    let tabs = std::mem::replace(
+        &mut state.navigation.tabs,
+        mneme_notes::listing::history::Tabs::empty(),
+    );
+    state.navigation.tabs = tabs.show(document);
+    state.navigation.is_delete_armed = false;
+    if let Some(heading) = state.navigation.pending_heading.take() {
+        // The load already chose its own focus; only the caret moves.
+        let _ = jump_to_heading(state, &heading);
+    }
+}
+
+/// Put the caret on the heading `heading` of the open note.
+pub(super) fn jump_to_heading(state: &mut State, heading: &str) -> iced::Task<Message> {
+    let source = state.editor.text();
+    match mneme_notes::editing::outline::find(&source, open_note_format(state), heading) {
+        Some(found) => jump_to_line(state, found.line),
+        None => {
+            state.append_message(&format!("no heading \"{heading}\" in this note"));
+            iced::Task::none()
+        }
+    }
+}
+
+/// Forget a deleted note everywhere the window remembers it, and the note to
+/// show instead.
+pub(super) fn after_note_deleted(
+    state: &mut State,
+    document: mneme_core::RecordId,
+) -> Option<mneme_core::RecordId> {
+    let trail = std::mem::replace(
+        &mut state.navigation.trail,
+        mneme_notes::listing::history::Trail::empty(),
+    );
+    state.navigation.trail = trail.without(document);
+    let tabs = std::mem::replace(
+        &mut state.navigation.tabs,
+        mneme_notes::listing::history::Tabs::empty(),
+    );
+    let (tabs, next) = tabs.close(document);
+    state.navigation.tabs = tabs;
+    next.or_else(|| {
+        state
+            .notes
+            .iter()
+            .map(|note| note.document)
+            .find(|candidate| *candidate != document)
+    })
+}
+
+/// Put the editor caret at the start of `line` and focus the editor.
+fn jump_to_line(state: &mut State, line: usize) -> iced::Task<Message> {
+    let line = line.min(state.editor.line_count().saturating_sub(1));
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line, column: 0 },
+        selection: None,
+    });
+    focus_source_editor(state)
+}
+
+/// The positions in `state.notes` the sidebar lists: the filter, the
+/// archive toggle and the selected tag applied.
+pub(super) fn visible_positions(state: &State, open: Option<mneme_core::RecordId>) -> Vec<usize> {
+    let archived = if state.show_archived {
+        mneme_notes::listing::Archived::Shown
+    } else {
+        mneme_notes::listing::Archived::Hidden
+    };
+    let rows = mneme_notes::listing::visible_rows(&state.notes, &state.note_filter, archived, open);
+    let (Some(tag), Some(index)) = (state.navigation.tag.as_deref(), state.index.as_ref()) else {
+        return rows;
+    };
+    let tagged: std::collections::BTreeSet<mneme_core::RecordId> =
+        index.tagged(tag).iter().map(|note| note.document).collect();
+    rows.into_iter()
+        .filter(|position| {
+            state
+                .notes
+                .get(*position)
+                .is_some_and(|note| tagged.contains(&note.document))
+        })
+        .collect()
+}
+
+/// The folder rows of the listed notes, rebuilt only when what they show
+/// changed.
+pub(super) fn folder_rows(state: &State) -> std::sync::Arc<Vec<mneme_notes::listing::tree::Row>> {
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let key = TreeKey {
+        generation: state.navigation.listing_generation,
+        filter: state.note_filter.clone(),
+        is_archived_shown: state.show_archived,
+        tag: state.navigation.tag.clone(),
+        open,
+        collapsed: state.navigation.collapsed.clone(),
+    };
+    if let Some(memo) = state.navigation.tree.borrow().as_ref()
+        && memo.key == key
+    {
+        return std::sync::Arc::clone(&memo.rows);
+    }
+    let positions = visible_positions(state, open);
+    let rows = std::sync::Arc::new(mneme_notes::listing::tree::rows(
+        positions
+            .iter()
+            .filter_map(|position| state.notes.get(*position)),
+        &state.navigation.collapsed,
+    ));
+    state.navigation.tree.replace(Some(TreeMemo {
+        key,
+        rows: std::sync::Arc::clone(&rows),
+    }));
+    rows
+}
+
+/// The List and Folders switch of the sidebar.
+pub(super) fn sidebar_modes(state: &State) -> iced::Element<'static, Message> {
+    let button = |label: &'static str, mode: SidebarMode| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+            .padding([5, 9])
+            .style(mneme_desktop::design::selectable(
+                if state.navigation.sidebar == mode {
+                    mneme_desktop::design::Selected::Yes
+                } else {
+                    mneme_desktop::design::Selected::No
+                },
+            ))
+            .on_press(Message::Navigation(Action::SetSidebar(mode)))
+    };
+    iced::widget::row![
+        button("List", SidebarMode::List),
+        button("Folders", SidebarMode::Folders)
+    ]
+    .spacing(2)
+    .into()
+}
+
+/// Tags shown as chips under the filter at most.
+const TAG_CHIPS: usize = 16;
+
+/// The most used tags; choosing one lists only its notes.
+pub(super) fn tag_chips(state: &State) -> iced::Element<'static, Message> {
+    let tags = state
+        .index
+        .as_ref()
+        .map(|index| index.tags())
+        .unwrap_or_default();
+    if tags.is_empty() {
+        return iced::widget::space().height(0).into();
+    }
+    let mut chips = iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
+    for (tag, count) in tags.into_iter().take(TAG_CHIPS) {
+        let is_active = state.navigation.tag.as_deref() == Some(tag.as_str());
+        let label = format!("#{tag} {count}");
+        chips = chips.push(
+            iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_XS))
+                .padding([2, 6])
+                .style(mneme_desktop::design::selectable(if is_active {
+                    mneme_desktop::design::Selected::Yes
+                } else {
+                    mneme_desktop::design::Selected::No
+                }))
+                .on_press(Message::Navigation(Action::FilterTag(
+                    (!is_active).then_some(tag),
+                ))),
+        );
+    }
+    chips
+        .wrap()
+        .vertical_spacing(mneme_desktop::design::SPACE_XS)
+        .into()
+}
+
+/// Tab titles are cut to this many characters.
+const TAB_TITLE_CHARS: usize = 24;
+
+/// Back and forward, then one tab per open note.
+pub(super) fn tab_strip(state: &State) -> iced::Element<'static, Message> {
+    let trail = &state.navigation.trail;
+    let step = |label: &'static str, is_enabled: bool, message: Action| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+            .padding([4, 8])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press_maybe(is_enabled.then_some(Message::Navigation(message)))
+    };
+    let mut strip = iced::widget::row![
+        step("←", trail.can_go_back(), Action::Back),
+        step("→", trail.can_go_forward(), Action::Forward),
+    ]
+    .spacing(2)
+    .align_y(iced::Alignment::Center);
+    let active = state.navigation.tabs.active();
+    for document in state.navigation.tabs.open().iter().copied() {
+        let title = state
+            .notes
+            .iter()
+            .find(|note| note.document == document)
+            .map_or_else(|| "note".to_owned(), |note| note.title.clone());
+        let title: String = if title.chars().count() > TAB_TITLE_CHARS {
+            title.chars().take(TAB_TITLE_CHARS).chain(['…']).collect()
+        } else {
+            title
+        };
+        let is_active = active == Some(document);
+        strip = strip.push(
+            iced::widget::row![
+                iced::widget::button(
+                    iced::widget::text(title)
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .padding([4, 8])
+                .style(mneme_desktop::design::selectable(if is_active {
+                    mneme_desktop::design::Selected::Yes
+                } else {
+                    mneme_desktop::design::Selected::No
+                }))
+                .on_press(Message::Navigation(Action::SelectTab(document))),
+                iced::widget::button(iced::widget::text("×").size(mneme_desktop::design::TEXT_SM))
+                    .padding([4, 6])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press(Message::Navigation(Action::CloseTab(document))),
+            ]
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    // Tabs stay on one line and scroll sideways when they overflow.
+    iced::widget::scrollable(strip)
+        .direction(iced::widget::scrollable::Direction::Horizontal(
+            iced::widget::scrollable::Scrollbar::new()
+                .width(3)
+                .scroller_width(3),
+        ))
+        .style(mneme_desktop::design::scrollable_style)
+        .width(iced::Length::Fill)
+        .into()
+}
+
+/// The open note's headings; choosing one moves the caret to it.
+pub(super) fn outline_section(state: &State) -> iced::Element<'_, Message> {
+    let mut outline = iced::widget::column![
+        iced::widget::text("Outline")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(mneme_desktop::typeface::support().bold()),
+    ]
+    .spacing(2);
+    if state.headings.is_empty() {
+        let reason = if state.preview_limited {
+            "This note is too large to outline."
+        } else {
+            "This note has no headings."
+        };
+        return outline
+            .push(
+                iced::widget::text(reason)
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::faint_text),
+            )
+            .into();
+    }
+    for heading in &state.headings {
+        let indent = f32::from(heading.level.saturating_sub(1)).mul_add(12.0, 0.0);
+        outline = outline.push(
+            iced::widget::container(
+                iced::widget::button(
+                    iced::widget::text(heading.text.as_str())
+                        .size(mneme_desktop::design::TEXT_BODY),
+                )
+                .width(iced::Length::Fill)
+                .padding([3, 6])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::Navigation(Action::JumpToLine(heading.line))),
+            )
+            .padding(iced::Padding {
+                left: indent,
+                ..iced::Padding::ZERO
+            })
+            .width(iced::Length::Fill),
+        );
+    }
+    outline.into()
+}
+
+/// The delete button, while no deletion waits for confirmation.
+pub(super) fn delete_button(state: &State) -> Option<iced::Element<'static, Message>> {
+    (!state.navigation.is_delete_armed).then(|| {
+        iced::widget::button("Delete…")
+            .padding([6, 12])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Navigation(Action::ArmDelete))
+            .into()
+    })
+}
+
+/// The confirmation a deletion asks for, on its own row under the actions.
+pub(super) fn delete_confirmation(state: &State) -> Option<iced::Element<'static, Message>> {
+    if !state.navigation.is_delete_armed {
+        return None;
+    }
+    let confirmation = iced::widget::row![
+        iced::widget::text("Forget this note, its file and what was derived from it?")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::danger_text),
+        iced::widget::button("Delete forever")
+            .padding([6, 12])
+            .style(mneme_desktop::design::danger_button)
+            .on_press(Message::Navigation(Action::ConfirmDelete)),
+        iced::widget::button("Cancel")
+            .padding([6, 12])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Navigation(Action::CancelDelete)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .align_y(iced::Alignment::Center);
+    Some(confirmation.into())
+}
+
+/// The key presses an open picker takes: arrows move its selection.
+pub(super) fn picker_key(event: &iced::keyboard::Event) -> Option<Message> {
+    let iced::keyboard::Event::KeyPressed { key, .. } = event else {
+        return None;
+    };
+    let key = key.as_ref();
+    if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) {
+        return Some(Message::Navigation(Action::Move(Direction::Down)));
+    }
+    if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) {
+        return Some(Message::Navigation(Action::Move(Direction::Up)));
+    }
+    None
+}
+
+/// The open picker drawn over the shell, if any.
+pub(super) fn picker_view(state: &State) -> Option<iced::Element<'_, Message>> {
+    let picker = state.navigation.picker.as_ref()?;
+    let placeholder = match picker.kind {
+        PickerKind::Switcher => "Open a note by title or path",
+        PickerKind::Palette => "Run a command",
+    };
+    let mut list = iced::widget::column![].spacing(2).width(iced::Length::Fill);
+    let rows = picker_rows(state, picker);
+    if rows.is_empty() {
+        list = list.push(
+            iced::widget::text("Nothing matches.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::faint_text),
+        );
+    }
+    for (position, (label, detail, _)) in rows.into_iter().enumerate() {
+        let is_selected = position == picker.selected;
+        let mut row =
+            iced::widget::column![iced::widget::text(label).size(mneme_desktop::design::TEXT_BODY)];
+        if !detail.is_empty() {
+            row = row.push(
+                iced::widget::text(detail)
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::faint_text),
+            );
+        }
+        list = list.push(
+            iced::widget::button(row)
+                .width(iced::Length::Fill)
+                .padding([5, 10])
+                .style(mneme_desktop::design::selectable(if is_selected {
+                    mneme_desktop::design::Selected::Yes
+                } else {
+                    mneme_desktop::design::Selected::No
+                }))
+                .on_press(Message::Navigation(Action::Choose(Some(position)))),
+        );
+    }
+    let card = iced::widget::container(
+        iced::widget::column![
+            iced::widget::text_input(placeholder, &picker.query)
+                .id(PICKER_INPUT)
+                .on_input(|query| Message::Navigation(Action::Query(query)))
+                .on_submit(Message::Navigation(Action::Choose(None)))
+                .style(mneme_desktop::design::text_input_style),
+            list,
+            iced::widget::text("Enter opens · ↑/↓ select · Esc closes")
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .padding(mneme_desktop::design::SPACE_MD),
+    )
+    .width(iced::Length::Fixed(560.0))
+    .style(mneme_desktop::design::raised_surface);
+    // A press outside the card closes the picker.
+    let backdrop = iced::widget::mouse_area(
+        iced::widget::container(iced::widget::space())
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill),
+    )
+    .on_press(Message::Navigation(Action::ClosePicker));
+    let placed = iced::widget::container(iced::widget::opaque(card))
+        .center_x(iced::Length::Fill)
+        .padding(iced::Padding {
+            top: 80.0,
+            ..iced::Padding::ZERO
+        });
+    Some(iced::widget::stack![backdrop, placed].into())
+}

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod markdown;
+pub mod transclusion;
 
 /// Sources above this bound are not previewed; the editor still shows them.
 pub const PREVIEW_SOURCE_LIMIT: usize = 512 * 1024;
@@ -64,6 +65,11 @@ pub enum Block {
         caption: String,
     },
     Rule,
+    /// A Markdown line that is exactly `![[Note]]` or `![[Note#Heading]]`:
+    /// the shell shows that note, or that heading's section, in place.
+    Embed {
+        target: String,
+    },
     /// A `|===` table: an optional header row and body rows of inline cells.
     Table {
         header: Option<Vec<Vec<Span>>>,

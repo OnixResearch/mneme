@@ -99,6 +99,13 @@ module is `mneme_doc::markdown` and the desktop reading view is
   word is text), `` `code` ``, links such as `[label](https://example.com)`
   (a relative note path in parentheses is percent-decoded and resolved like a
   wiki link), `[[wiki links]]`, autolinks, bare URLs and backslash escapes.
+- A wiki link may name a heading: `[[Note#Heading]]` opens the note at that
+  heading and `[[#Heading]]` moves within the note. A line that is exactly
+  `![[Note]]` or `![[Note#Heading]]` embeds that note, or the section under
+  that heading, in the reading view, one level deep.
+- Tags are the `tags:` list of the front matter and `#tag` words in prose
+  outside code; a tag needs one character that is not a digit. AsciiDoc notes
+  take their tags from a `:tags:` attribute entry.
 - Raw HTML is escaped, links keep only `http`, `https`, `mailto` or
   scheme-less targets, and images are never fetched; an attached image is
   written as `![caption](mneme-image:…)` and shown from its pinned source.

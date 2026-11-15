@@ -2161,6 +2161,246 @@ fn late_draft_recovery_does_not_replace_text_typed_while_it_runs() {
     );
 }
 
+fn opened(state: &State) -> Option<mneme_core::RecordId> {
+    state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document)
+}
+
+fn navigate(state: &mut State, message: navigation::Action) {
+    let _ = update(state, Message::Navigation(message));
+}
+
+#[test]
+fn back_forward_and_tabs_follow_the_notes_opened() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    let _ = update(&mut state, Message::OpenNote(beta));
+    assert_eq!(opened(&state), Some(beta));
+    assert_eq!(state.navigation.tabs.open(), &[alpha, beta]);
+    navigate(&mut state, navigation::Action::Back);
+    assert_eq!(opened(&state), Some(alpha));
+    assert!(state.navigation.trail.can_go_forward());
+    assert_eq!(
+        state.navigation.tabs.open(),
+        &[alpha, beta],
+        "going back shows a tab; it opens none"
+    );
+    navigate(&mut state, navigation::Action::Forward);
+    assert_eq!(opened(&state), Some(beta));
+    assert!(!state.navigation.trail.can_go_forward());
+    navigate(&mut state, navigation::Action::Forward);
+    assert!(state.message.contains("no later note"), "{}", state.message);
+    navigate(&mut state, navigation::Action::CloseActiveTab);
+    assert_eq!(
+        opened(&state),
+        Some(alpha),
+        "closing a tab shows its neighbour"
+    );
+    assert_eq!(state.navigation.tabs.open(), &[alpha]);
+}
+
+#[test]
+fn the_switcher_opens_the_best_match_and_the_palette_runs_a_command() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    navigate(&mut state, navigation::Action::OpenSwitcher);
+    navigate(&mut state, navigation::Action::Query("bta".to_owned()));
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert!(state.navigation.picker.is_none());
+    assert_eq!(opened(&state), Some(beta), "a fuzzy title match opens");
+    let is_preview_shown = state.show_preview;
+    navigate(&mut state, navigation::Action::OpenPalette);
+    navigate(&mut state, navigation::Action::Query("preview".to_owned()));
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert_ne!(state.show_preview, is_preview_shown, "the command ran");
+    navigate(&mut state, navigation::Action::OpenPalette);
+    navigate(&mut state, navigation::Action::Query("zzzz".to_owned()));
+    navigate(&mut state, navigation::Action::Choose(None));
+    assert_eq!(state.message, "nothing matches");
+    assert_eq!(opened(&state), Some(beta));
+}
+
+/// A workspace whose Markdown "Plan" embeds and links headings of "Seeds".
+fn heading_state() -> (
+    tempfile::TempDir,
+    State,
+    mneme_core::RecordId,
+    mneme_core::RecordId,
+) {
+    let (temp, _) = demo_state();
+    let vault = mneme_desktop::notes::Vault::open(
+        temp.path(),
+        "ui-test",
+        parse_scope("project:cedar").expect("scope"),
+    );
+    let seeds = vault
+        .create_note("Seeds", mneme_notes::Format::Markdown)
+        .expect("seeds");
+    let mut controller = vault.open_note(seeds).expect("open seeds");
+    controller
+        .set_draft("# Seeds\n\n## Beans\n\nBroad beans.\n\n## Peas\n\nSugar snap.\n")
+        .expect("draft");
+    controller.save_draft().expect("save seeds");
+    let plan = vault
+        .create_note("Plan", mneme_notes::Format::Markdown)
+        .expect("plan");
+    let mut controller = vault.open_note(plan).expect("open plan");
+    controller
+        .set_draft("# Plan\n\n![[Seeds#Beans]]\n\nSee [[Seeds#Peas]].\n")
+        .expect("draft");
+    controller.save_draft().expect("save plan");
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: Some(plan),
+        is_folder: false,
+    });
+    (temp, state, plan, seeds)
+}
+
+#[test]
+fn embeds_show_the_named_section_and_heading_links_move_the_caret() {
+    let (_temp, mut state, plan, seeds) = heading_state();
+    assert_eq!(opened(&state), Some(plan));
+    let (title, blocks) = match state.embeds.get("Seeds#Beans").expect("the embed") {
+        mneme_desktop::preview::transclusion::Embedded::Note { title, blocks } => {
+            (title.clone(), blocks.clone())
+        }
+        mneme_desktop::preview::transclusion::Embedded::Missing(reason) => {
+            (reason.clone(), Vec::new())
+        }
+    };
+    assert_eq!(title, "Seeds");
+    assert_eq!(
+        blocks,
+        vec![
+            mneme_desktop::preview::Block::Heading {
+                level: 2,
+                text: "Beans".to_owned()
+            },
+            mneme_desktop::preview::Block::Paragraph(vec![mneme_desktop::preview::Span::Text(
+                "Broad beans.".to_owned()
+            )]),
+        ],
+        "the section stops at the next heading of its level"
+    );
+    let _ = update(&mut state, Message::OpenLink("Seeds#Peas".to_owned()));
+    assert_eq!(opened(&state), Some(seeds));
+    assert_eq!(state.editor.cursor().position.line, 6, "the Peas heading");
+    let _ = update(&mut state, Message::OpenLink("#Beans".to_owned()));
+    assert_eq!(
+        opened(&state),
+        Some(seeds),
+        "a same-note heading link stays"
+    );
+    assert_eq!(state.editor.cursor().position.line, 2);
+    let _ = update(&mut state, Message::OpenLink("Seeds#Nowhere".to_owned()));
+    assert!(state.message.contains("no heading"), "{}", state.message);
+    let outline: Vec<(u8, &str)> = state
+        .headings
+        .iter()
+        .map(|heading| (heading.level, heading.text.as_str()))
+        .collect();
+    assert_eq!(outline, vec![(1, "Seeds"), (2, "Beans"), (2, "Peas")]);
+    navigate(&mut state, navigation::Action::JumpToLine(6));
+    assert_eq!(state.editor.cursor().position.line, 6);
+}
+
+#[test]
+fn deleting_the_open_note_asks_first_then_opens_another() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    navigate(&mut state, navigation::Action::ArmDelete);
+    assert!(state.navigation.is_delete_armed);
+    let _ = update(&mut state, Message::Escape);
+    assert!(!state.navigation.is_delete_armed, "Escape cancels");
+    assert_eq!(state.notes.len(), 2);
+    navigate(&mut state, navigation::Action::ArmDelete);
+    navigate(&mut state, navigation::Action::ConfirmDelete);
+    assert_eq!(opened(&state), Some(beta));
+    assert!(state.notes.iter().all(|note| note.document != alpha));
+    assert!(state.message.contains("deleted"), "{}", state.message);
+    assert!(!state.navigation.tabs.open().contains(&alpha));
+}
+
+#[test]
+fn a_background_deletion_reloads_the_list_after_opening_the_next_note() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    state.work.dispatch = LoadDispatch::Background;
+    navigate(&mut state, navigation::Action::ArmDelete);
+    navigate(&mut state, navigation::Action::ConfirmDelete);
+    let dispatched = state.controller.clone();
+    deliver_command_from(&mut state, Some(alpha), dispatched);
+    // The next note's load cancels the reads in flight; the list reload must
+    // start after it, or the deleted note stays listed.
+    assert!(
+        !state.notes_message.is_empty(),
+        "a list reload is pending after the next note's load started"
+    );
+    let generation = state.work.reads.generation(reads::ReadKind::Notes);
+    deliver_read(&mut state, reads::ReadKind::Notes, generation, None);
+    assert!(state.notes.iter().all(|note| note.document != alpha));
+    assert_eq!(state.notes.len(), 1);
+}
+
+#[test]
+fn folders_and_tags_narrow_the_sidebar() {
+    let (_temp, mut state, plan, seeds) = heading_state();
+    navigate(
+        &mut state,
+        navigation::Action::SetSidebar(navigation::SidebarMode::Folders),
+    );
+    let names = |state: &State| -> Vec<String> {
+        navigation::folder_rows(state)
+            .iter()
+            .map(|row| match row {
+                mneme_notes::listing::tree::Row::Folder { name, .. } => format!("dir:{name}"),
+                mneme_notes::listing::tree::Row::Note { summary, .. } => summary.title.clone(),
+            })
+            .collect()
+    };
+    assert_eq!(names(&state), vec!["Alpha", "Beta", "Plan", "Seeds"]);
+    let vault = state.vault.clone().expect("vault");
+    vault
+        .rename_note(seeds, "Seeds", "garden/seeds.md")
+        .expect("move into a folder");
+    let mut controller = vault.open_note(plan).expect("plan");
+    controller
+        .set_draft("# Plan\n\n#garden work\n")
+        .expect("draft");
+    controller.save_draft().expect("save");
+    reads::apply_notes(&mut state, vault.index().map_err(|error| error.to_string()));
+    assert_eq!(
+        names(&state),
+        vec!["dir:garden", "Seeds", "Alpha", "Beta", "Plan"]
+    );
+    navigate(
+        &mut state,
+        navigation::Action::ToggleFolder("garden".to_owned()),
+    );
+    assert_eq!(names(&state), vec!["dir:garden", "Alpha", "Beta", "Plan"]);
+    navigate(
+        &mut state,
+        navigation::Action::FilterTag(Some("garden".to_owned())),
+    );
+    let listed: Vec<_> = navigation::visible_positions(&state, None)
+        .into_iter()
+        .filter_map(|position| state.notes.get(position))
+        .map(|note| note.title.clone())
+        .collect();
+    assert_eq!(listed, vec!["Plan"]);
+}
+
 #[test]
 fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
     // DesktopAudit-8: each required panel must change the rendered shell;

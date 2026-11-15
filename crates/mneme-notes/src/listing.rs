@@ -3,7 +3,13 @@
 //! A list with tens of thousands of rows cannot build a widget per row on
 //! every frame. The shell renders only the rows that intersect the viewport,
 //! plus a margin, and fills the space above and below them so the scroll
-//! extent stays that of the whole list.
+//! extent stays that of the whole list. [`ranking`] orders notes and commands
+//! by a typed query, [`history`] keeps the back and forward history and the
+//! open tabs, and [`tree`] lays the notes out as folders.
+
+pub mod history;
+pub mod ranking;
+pub mod tree;
 
 /// Whether the vault list includes archived notes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -171,6 +171,11 @@ impl Reader {
             self.list_item(index, line, (kind, depth, text));
             return;
         }
+        if let Some(target) = lone_embed(trimmed) {
+            self.flush();
+            self.blocks.push(super::Block::Embed { target });
+            return;
+        }
         if let Some((caption, target)) = lone_image(trimmed) {
             self.flush();
             self.blocks.push(super::Block::Image {
@@ -396,6 +401,15 @@ fn list_item(line: &str) -> Option<(super::ListKind, usize, &str)> {
         .strip_prefix(". ")
         .or_else(|| rest.strip_prefix(") "))?;
     (digits > 0 && digits <= 9).then_some((super::ListKind::Ordered, depth, text.trim_start()))
+}
+
+/// The target of a line that is exactly one `![[Note]]` or `![[Note#Heading]]`.
+fn lone_embed(trimmed: &str) -> Option<String> {
+    let inner = trimmed.strip_prefix("![[")?.strip_suffix("]]")?;
+    if inner.contains("[[") || inner.contains("]]") {
+        return None;
+    }
+    wiki_target(inner).map(|(target, _)| target)
 }
 
 /// The caption and target of a line that is exactly one `![caption](target)`.
@@ -708,19 +722,34 @@ fn url_link(url: &str) -> super::Span {
     }
 }
 
-/// The target and label of a wiki link: `target`, `target|label` or
-/// `target#heading`. Unlike AsciiDoc, a comma is part of the target.
+/// The target and label of a wiki link: `target`, `target|label`,
+/// `target#heading` or `#heading` in the same note. The heading stays in the
+/// target, so opening the link can move to it. Unlike AsciiDoc, a comma is
+/// part of the target.
 fn wiki_target(raw: &str) -> Option<(String, String)> {
     let raw = raw.trim();
     let (target, label) = raw
         .split_once('|')
         .map_or((raw, raw), |(target, label)| (target.trim(), label.trim()));
-    let target = target.split('#').next().unwrap_or(target).trim();
-    if target.is_empty() {
+    let (note, heading) = target
+        .split_once('#')
+        .map_or((target, ""), |(note, heading)| {
+            (note.trim(), heading.trim())
+        });
+    if note.is_empty() && heading.is_empty() {
         return None;
     }
-    let label = if label.is_empty() { target } else { label };
-    Some((target.to_owned(), label.to_owned()))
+    let target = if heading.is_empty() {
+        note.to_owned()
+    } else {
+        format!("{note}#{heading}")
+    };
+    let label = if label.is_empty() {
+        target.clone()
+    } else {
+        label.to_owned()
+    };
+    Some((target, label))
 }
 
 /// A Markdown link target as the note index resolves it: a relative target
@@ -941,6 +970,53 @@ mod tests {
             matches!(&blocks[1], super::super::Block::Paragraph(_)),
             "an unescaped bracket is not a lone image: {:?}",
             blocks[1]
+        );
+    }
+
+    #[test]
+    fn a_lone_embed_line_is_an_embed_and_wiki_links_keep_their_heading() {
+        let blocks =
+            parse("![[Seeds#Beans]]\n\nSee [[Seeds#Peas|peas]], [[#Top]] and [[Plan]].\n").blocks;
+        assert_eq!(
+            blocks[0],
+            super::super::Block::Embed {
+                target: "Seeds#Beans".to_owned()
+            }
+        );
+        let spans = if let super::super::Block::Paragraph(spans) = &blocks[1] {
+            Some(spans)
+        } else {
+            None
+        };
+        let links: Vec<(String, String)> = spans
+            .expect("a paragraph")
+            .iter()
+            .filter_map(|span| match span {
+                super::super::Span::Link { label, target, .. } => {
+                    Some((target.clone(), label.clone()))
+                }
+                super::super::Span::Text(_)
+                | super::super::Span::Strong(_)
+                | super::super::Span::Emphasis(_)
+                | super::super::Span::Code(_)
+                | super::super::Span::LineBreak => None,
+            })
+            .collect();
+        let pair = |target: &str, label: &str| (target.to_owned(), label.to_owned());
+        assert_eq!(
+            links,
+            vec![
+                pair("Seeds#Peas", "peas"),
+                pair("#Top", "#Top"),
+                pair("Plan", "Plan")
+            ]
+        );
+        assert!(
+            matches!(
+                &parse("![[Plan]] and more\n").blocks[0],
+                super::super::Block::Paragraph(_)
+            ),
+            "an embed shares no line"
         );
     }
 }

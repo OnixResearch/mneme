@@ -479,6 +479,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-folder-vaults"
+    },
+    {
+      "id": "add-note-navigation",
+      "capability": "note-navigation",
+      "phase": 13,
+      "dependencies": [
+        "add-vault-index",
+        "add-markdown-notes",
+        "add-folder-vaults"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-note-navigation"
     }
   ]
 }

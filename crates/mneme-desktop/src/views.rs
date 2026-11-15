@@ -37,7 +37,7 @@ pub(super) fn header_bar(
     ]
     .spacing(mneme_desktop::design::SPACE_MD)
     .align_y(iced::Alignment::Center);
-    let legend = iced::widget::text(SHORTCUT_LEGEND)
+    let legend = iced::widget::text(SHORTCUT_HINT)
         .size(mneme_desktop::design::TEXT_XS)
         .style(mneme_desktop::design::faint_text);
     let theme_button =
@@ -136,14 +136,19 @@ pub(super) fn sidebar(
                 .style(mneme_desktop::design::ghost_button)
                 .on_press(Message::SearchNotes),
                 sidebar_archive_button(state, archived_label),
+                navigation::sidebar_modes(state),
             ]
             .spacing(mneme_desktop::design::SPACE_XS),
+            navigation::tag_chips(state),
             sidebar_search(state),
-            iced::widget::scrollable(sidebar_note_rows(state))
-                .id(SIDEBAR_LIST)
-                .on_scroll(Message::SidebarScrolled)
-                .style(mneme_desktop::design::scrollable_style)
-                .height(iced::Length::Fill),
+            iced::widget::scrollable(match state.navigation.sidebar {
+                navigation::SidebarMode::List => sidebar_note_rows(state),
+                navigation::SidebarMode::Folders => sidebar_folder_rows(state),
+            })
+            .id(SIDEBAR_LIST)
+            .on_scroll(Message::SidebarScrolled)
+            .style(mneme_desktop::design::scrollable_style)
+            .height(iced::Length::Fill),
             iced::widget::text(summary)
                 .size(mneme_desktop::design::TEXT_SM)
                 .style(mneme_desktop::design::faint_text),
@@ -210,12 +215,7 @@ fn sidebar_note_rows(state: &State) -> iced::Element<'_, Message> {
         .controller
         .as_ref()
         .map(|controller| controller.state().document);
-    let archived = if state.show_archived {
-        mneme_notes::listing::Archived::Shown
-    } else {
-        mneme_notes::listing::Archived::Hidden
-    };
-    let rows = mneme_notes::listing::visible_rows(&state.notes, &state.note_filter, archived, open);
+    let rows = navigation::visible_positions(state, open);
     if rows.is_empty() {
         return iced::widget::text("No notes match.")
             .size(mneme_desktop::design::TEXT_SM)
@@ -245,11 +245,88 @@ fn sidebar_note_rows(state: &State) -> iced::Element<'_, Message> {
         .into()
 }
 
+/// The folder rows that intersect the viewport, between spacers that keep the
+/// scroll extent of the whole tree.
+fn sidebar_folder_rows(state: &State) -> iced::Element<'_, Message> {
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let rows = navigation::folder_rows(state);
+    if rows.is_empty() {
+        return iced::widget::text("No notes match.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::faint_text)
+            .into();
+    }
+    let viewport = state
+        .sidebar_viewport
+        .unwrap_or(mneme_notes::listing::Viewport {
+            offset: 0.0,
+            height: SIDEBAR_INITIAL_VIEWPORT,
+        });
+    let window = mneme_notes::listing::window(viewport, SIDEBAR_ROW_HEIGHT, rows.len());
+    let mut tree = iced::widget::column![
+        iced::widget::space().height(iced::Length::Fixed(window.space_before))
+    ];
+    for row in rows.get(window.first..window.end).unwrap_or_default() {
+        let (row, depth) = match row {
+            mneme_notes::listing::tree::Row::Folder {
+                path,
+                name,
+                depth,
+                is_collapsed,
+                notes,
+            } => (
+                sidebar_folder_row(path, &format!("{name}  {notes}"), *is_collapsed),
+                *depth,
+            ),
+            mneme_notes::listing::tree::Row::Note { summary, depth } => (
+                sidebar_note_row(summary, open == Some(summary.document)),
+                *depth,
+            ),
+        };
+        tree = tree.push(
+            iced::widget::container(row)
+                .padding(iced::Padding {
+                    left: f32::from(depth) * 14.0,
+                    ..iced::Padding::ZERO
+                })
+                .width(iced::Length::Fill),
+        );
+    }
+    tree.push(iced::widget::space().height(iced::Length::Fixed(window.space_after)))
+        .into()
+}
+
+/// One fixed-height folder row that collapses or expands the folder.
+fn sidebar_folder_row(
+    path: &str,
+    label: &str,
+    is_collapsed: bool,
+) -> iced::Element<'static, Message> {
+    let marker = if is_collapsed { "▸" } else { "▾" };
+    iced::widget::button(
+        iced::widget::text(format!("{marker} {label}"))
+            .size(mneme_desktop::design::TEXT_BODY)
+            .font(bold_font())
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fixed(SIDEBAR_ROW_HEIGHT))
+    .padding([6, 8])
+    .style(mneme_desktop::design::ghost_button)
+    .on_press(Message::Navigation(navigation::Action::ToggleFolder(
+        path.to_owned(),
+    )))
+    .into()
+}
+
 /// One fixed-height note row: title, then draft and archive marks.
 fn sidebar_note_row(
     note: &mneme_notes::vault::NoteSummary,
     is_active: bool,
-) -> iced::Element<'_, Message> {
+) -> iced::Element<'static, Message> {
     let mut label = if is_active {
         format!("▸ {}", note.title)
     } else {
@@ -475,9 +552,14 @@ fn note_pane(
     }
     if state.controller.is_some() {
         content = content.push(
-            iced::widget::text(footer(state))
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::faint_text),
+            iced::widget::row![
+                iced::widget::text(footer(state))
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .width(iced::Length::Fill)
+                    .style(mneme_desktop::design::faint_text),
+                note_revision(state),
+            ]
+            .spacing(mneme_desktop::design::SPACE_SM),
         );
     }
     iced::widget::container(content.padding(mneme_desktop::design::SPACE_LG))
@@ -493,13 +575,24 @@ fn note_heading<'a>(
     document: &'a mneme_desktop::model::DocumentState,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'a, Message> {
-    let mut heading = iced::widget::column![note_path_revision(state)].spacing(10);
+    // Back, forward and the tabs share the path's row, so they cost the
+    // editor no height.
+    let top: iced::Element<'a, Message> = if state.navigation.tabs.open().is_empty() {
+        note_path(state)
+    } else {
+        iced::widget::row![navigation::tab_strip(state), note_path(state)]
+            .spacing(mneme_desktop::design::SPACE_SM)
+            .align_y(iced::Alignment::Center)
+            .into()
+    };
+    let mut heading = iced::widget::column![top].spacing(10);
     heading = heading.push(
         iced::widget::text(document.title.clone())
             .size(mneme_desktop::design::TEXT_TITLE)
             .font(bold_font()),
     );
     heading = heading.push(active_note_actions(state));
+    heading = heading.extend(navigation::delete_confirmation(state));
     if document.unavailable.is_none() {
         heading = heading.push(image_attachment_controls(state, layout));
     }
@@ -598,26 +691,37 @@ fn unavailable_note(reason: &str) -> iced::Element<'_, Message> {
     .into()
 }
 
-fn note_path_revision(state: &State) -> iced::Element<'_, Message> {
-    let document = state
+/// The open note's path, beside its tabs.
+fn note_path(state: &State) -> iced::Element<'_, Message> {
+    let Some(document) = state
         .controller
         .as_ref()
-        .map(|controller| controller.state());
-    let Some(document) = document else {
+        .map(|controller| controller.state())
+    else {
         return iced::widget::column![].into();
     };
-    iced::widget::row![
-        iced::widget::text(document.path.clone())
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::muted_text),
-        iced::widget::text(format!(
-            "· revision {} · erasure generation {}",
-            document.revision, document.generation
-        ))
+    iced::widget::text(document.path.clone())
         .size(mneme_desktop::design::TEXT_SM)
-        .style(mneme_desktop::design::faint_text),
-    ]
-    .spacing(mneme_desktop::design::SPACE_XS + 2.0)
+        .style(mneme_desktop::design::muted_text)
+        .into()
+}
+
+/// The revision and erasure generation the open note was read at, under it
+/// (DesktopAudit-15).
+fn note_revision(state: &State) -> iced::Element<'_, Message> {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state())
+    else {
+        return iced::widget::column![].into();
+    };
+    iced::widget::text(format!(
+        "revision {} · erasure generation {}",
+        document.revision, document.generation
+    ))
+    .size(mneme_desktop::design::TEXT_XS)
+    .style(mneme_desktop::design::faint_text)
     .into()
 }
 
@@ -663,7 +767,7 @@ fn active_note_actions(state: &State) -> iced::Element<'static, Message> {
             mneme_desktop::design::Role::Neutral,
         ));
     }
-    actions.into()
+    actions.extend(navigation::delete_button(state)).into()
 }
 
 fn note_editor_body(
@@ -918,6 +1022,7 @@ pub(super) fn context_pane(
 ) -> iced::Element<'_, Message> {
     let content = match state.context_tab {
         ContextTab::Links => links_section(state),
+        ContextTab::Outline => navigation::outline_section(state),
         ContextTab::Properties => properties_section(state),
         ContextTab::Engine => memory_hint(state),
     };
@@ -925,6 +1030,7 @@ pub(super) fn context_pane(
         iced::widget::column![
             iced::widget::row![
                 tab_button("Links", ContextTab::Links, state.context_tab),
+                tab_button("Outline", ContextTab::Outline, state.context_tab),
                 tab_button("Properties", ContextTab::Properties, state.context_tab),
                 tab_button("Engine", ContextTab::Engine, state.context_tab),
             ]
@@ -1510,7 +1616,58 @@ fn preview_block<'a>(
             .width(iced::Length::Fill)
             .style(mneme_desktop::design::rule)
             .into(),
+        mneme_desktop::preview::Block::Embed { target } => embed_block(state, target),
     }
+}
+
+/// An embedded note or section, framed, with a link to open it. Embeds inside
+/// it are shown as links, so a note that embeds itself cannot recurse.
+fn embed_block<'a>(state: &'a State, target: &'a str) -> iced::Element<'a, Message> {
+    let mut content = iced::widget::column![].spacing(mneme_desktop::design::SPACE_SM);
+    match state.embeds.get(target) {
+        Some(mneme_desktop::preview::transclusion::Embedded::Note { title, blocks }) => {
+            content = content.push(
+                iced::widget::button(
+                    iced::widget::text(format!("↳ {title}"))
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .font(bold_font()),
+                )
+                .padding([2, 4])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::OpenLink(target.to_owned())),
+            );
+            for block in blocks {
+                content = content.push(match block {
+                    mneme_desktop::preview::Block::Embed { target } => {
+                        embed_link(target, "embedded note")
+                    }
+                    other => preview_block(state, other),
+                });
+            }
+        }
+        Some(mneme_desktop::preview::transclusion::Embedded::Missing(reason)) => {
+            content = content.push(embed_link(target, reason));
+        }
+        None => content = content.push(embed_link(target, "embedded note loading")),
+    }
+    iced::widget::container(content)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::admonition)
+        .into()
+}
+
+/// A one-line link to an embedded note that is not shown in place.
+fn embed_link<'a>(target: &'a str, reason: &str) -> iced::Element<'a, Message> {
+    iced::widget::button(
+        iced::widget::text(format!("{reason}: {target}"))
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+    )
+    .padding([2, 4])
+    .style(mneme_desktop::design::ghost_button)
+    .on_press(Message::OpenLink(target.to_owned()))
+    .into()
 }
 
 /// A bulleted or numbered list; a checklist item shows a box that toggles its

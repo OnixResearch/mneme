@@ -3,6 +3,10 @@
 //! Links are derived presentation data: they are parsed from committed source
 //! text and resolved against the titles and paths of one catalog. A target that
 //! matches no note or more than one note is reported as such and never guessed.
+//! [`rewrite`] points links at a renamed note and [`tags`] reads a note's tags.
+
+pub mod rewrite;
+pub mod tags;
 
 /// Prefix of the logical path an archived note is moved under.
 pub const ARCHIVE_PREFIX: &str = "archive/";
@@ -177,112 +181,128 @@ pub fn is_archived_path(path: &str) -> bool {
 /// and listing, literal and comment blocks are not link sources. In Markdown a
 /// comma belongs to the target and fenced code is not a link source.
 pub fn wiki_links(source: &str, format: crate::Format) -> Vec<WikiLink> {
-    match format {
-        crate::Format::AsciiDoc => asciidoc_links(source),
-        crate::Format::Markdown => markdown_links(source),
-    }
-}
-
-/// The links of a Markdown source: every line outside fenced code, which opens
-/// and closes with three backticks or three tildes.
-fn markdown_links(source: &str) -> Vec<WikiLink> {
-    let mut links = Vec::with_capacity(source.lines().count());
+    let spans = link_spans(source, format);
+    let mut links = Vec::with_capacity(spans.len());
     let mut seen = std::collections::BTreeSet::new();
-    let mut fence: Option<&'static str> = None;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        let marker = ["```", "~~~"]
-            .into_iter()
-            .find(|marker| trimmed.starts_with(marker));
-        match (fence, marker) {
-            (Some(open), Some(found)) if open == found => fence = None,
-            (None, Some(found)) => fence = Some(found),
-            (Some(_), _) => {}
-            (None, None) => {
-                for link in line_links(&strip_monospace(trimmed), crate::Format::Markdown) {
-                    if seen.insert(format!("{}\u{0}{}", normalize(&link.target), link.label)) {
-                        links.push(link);
-                    }
-                }
-            }
+    for span in spans {
+        let Some(link) = parse_wiki_target(&source[span], format) else {
+            continue;
+        };
+        if seen.insert(format!("{}\u{0}{}", normalize(&link.target), link.label)) {
+            links.push(link);
         }
     }
     links
 }
 
-/// The links of an AsciiDoc source.
-fn asciidoc_links(source: &str) -> Vec<WikiLink> {
-    let mut links = Vec::with_capacity(source.lines().count());
-    let mut seen = std::collections::BTreeSet::new();
+/// The block a line of a source starts in, for finding link candidates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    Text,
+    /// Markdown fenced code that the given marker closes.
+    Fence(&'static str),
+    /// An AsciiDoc listing or literal block.
+    Listing,
+    /// An AsciiDoc comment block.
+    Comment,
+}
+
+/// The region after a line and whether the line itself is text.
+///
+/// Markdown fenced code opens and closes with three backticks or three tildes.
+/// AsciiDoc listing (`----`) and literal (`....`) blocks render as code and
+/// comment blocks (`////`) are hidden, so a `[[...]]` inside either is not a
+/// link.
+fn next_region(format: crate::Format, region: Region, trimmed: &str) -> (Region, bool) {
+    match format {
+        crate::Format::Markdown => {
+            let marker = ["```", "~~~"]
+                .into_iter()
+                .find(|marker| trimmed.starts_with(marker));
+            match (region, marker) {
+                (Region::Fence(open), Some(found)) if open == found => (Region::Text, false),
+                (Region::Text, Some(found)) => (Region::Fence(found), false),
+                (Region::Text, None) => (Region::Text, true),
+                (other, _) => (other, false),
+            }
+        }
+        crate::Format::AsciiDoc => {
+            if trimmed.starts_with("////") && region != Region::Listing {
+                let next = if region == Region::Comment {
+                    Region::Text
+                } else {
+                    Region::Comment
+                };
+                return (next, false);
+            }
+            let is_delimiter = is_block_delimiter(trimmed, '-') || is_block_delimiter(trimmed, '.');
+            match (region, is_delimiter) {
+                (Region::Text, true) => (Region::Listing, false),
+                (Region::Listing, true) => (Region::Text, false),
+                (Region::Text, false) => (Region::Text, true),
+                (other, _) => (other, false),
+            }
+        }
+    }
+}
+
+/// The byte range of the text between `[[` and `]]` of every wiki-link
+/// candidate outside code and comments, in source order.
+///
+/// On a line, a candidate runs from a `[[` outside inline monospace to the
+/// first `]]` after it; one that contains a backtick or a line break is not
+/// a candidate, and an unclosed `[[` ends the line.
+pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
+    // Every candidate starts at a `[[`.
+    let mut spans = Vec::with_capacity(source.matches("[[").count());
+    let mut region = Region::Text;
+    let mut offset = 0_usize;
+    for line in source.split_inclusive('\n') {
+        let start = offset;
+        offset = offset.saturating_add(line.len());
+        let content = line.trim_end_matches(['\n', '\r']);
+        let (next, is_text) = next_region(format, region, content.trim());
+        region = next;
+        if is_text {
+            spans.extend(line_spans(content, start));
+        }
+    }
+    spans
+}
+
+/// The link candidates of one line that starts at byte `start` of its source.
+fn line_spans(line: &str, start: usize) -> Vec<std::ops::Range<usize>> {
+    // A link takes at least five bytes: `[[`, one target character, `]]`.
+    let mut spans = Vec::with_capacity(line.len() / 5);
     let mut is_in_code = false;
-    let mut is_in_comment = false;
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("////") {
-            is_in_comment = !is_in_comment;
+    let mut resume_at = 0_usize;
+    for (index, character) in line.char_indices() {
+        if index < resume_at {
             continue;
         }
-        if is_in_comment {
-            continue;
-        }
-        // A listing (`----`) or literal (`....`) block renders as code, so its
-        // delimiters open and close verbatim regions exactly as the preview
-        // reads them; a `[[...]]` inside is text, never a link.
-        if is_block_delimiter(trimmed, '-') || is_block_delimiter(trimmed, '.') {
+        if character == '`' {
             is_in_code = !is_in_code;
             continue;
         }
-        if is_in_code {
+        if is_in_code || !line[index..].starts_with("[[") {
             continue;
         }
-        for link in line_links(&strip_monospace(trimmed), crate::Format::AsciiDoc) {
-            let key = format!("{}\u{0}{}", normalize(&link.target), link.label);
-            if seen.insert(key) {
-                links.push(link);
-            }
-        }
-    }
-    links
-}
-
-/// The wiki links on one line whose monospace spans are already removed.
-///
-/// A link runs from the first `[[` to the first `]]` after it; an unclosed
-/// `[[` ends the line.
-fn line_links(line: &str, format: crate::Format) -> Vec<WikiLink> {
-    // A link takes at least five bytes: `[[`, one target character, `]]`.
-    let mut links = Vec::with_capacity(line.len() / 5);
-    let mut rest = line;
-    while let Some((_, opened)) = rest.split_once("[[") {
-        let Some((raw, after)) = opened.split_once("]]") else {
+        let inner = index.saturating_add(2);
+        let Some(close) = line[inner..].find("]]") else {
             break;
         };
-        if let Some(link) = parse_wiki_target(raw, format) {
-            links.push(link);
+        let end = inner.saturating_add(close);
+        if !line[inner..end].contains('`') {
+            spans.push(start.saturating_add(inner)..start.saturating_add(end));
         }
-        rest = after;
+        resume_at = end.saturating_add(2);
     }
-    links
+    spans
 }
 
 /// Whether one line is a block delimiter of at least four identical characters.
 fn is_block_delimiter(line: &str, character: char) -> bool {
     line.len() >= 4 && line.chars().all(|candidate| candidate == character)
-}
-
-fn strip_monospace(line: &str) -> String {
-    let mut output = String::with_capacity(line.len());
-    let mut is_in_code = false;
-    for character in line.chars() {
-        if character == '`' {
-            is_in_code = !is_in_code;
-            continue;
-        }
-        if !is_in_code {
-            output.push(character);
-        }
-    }
-    output
 }
 
 fn parse_wiki_target(raw: &str, format: crate::Format) -> Option<WikiLink> {
