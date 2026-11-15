@@ -3172,6 +3172,53 @@ x86_64-linux was checked.
 Next slice: structured views — note properties from front matter and header
 attributes, saved table and board views, and a visual link graph.
 
+## Structured views: 2026-11-14
+
+Archived `add-structured-views` (capability `structured-views`); the change is
+app-only.
+
+App core: `mneme_notes::vault::properties` reads Markdown front matter fields
+and AsciiDoc header attributes with a kind and writes or removes one without
+touching other lines; the index records each note's properties and offers its
+tags and resolved link pairs; `listing::query` parses `mneme-view`
+definitions (refusing unknown settings with the line number) and runs tables
+and boards; `listing::graph` builds the two-link neighbourhood or the most
+linked notes and lays them out deterministically. Desktop: the Properties tab
+edits, adds, removes and toggles properties as undoable source edits; a
+`mneme-view` fence becomes `Block::View`, run with the index when the preview
+or the index changes; tables and boards render in the preview, and a board card
+moves to a neighbouring lane on the open note through the editor or on another
+note through `Vault::set_property`, which refuses a note with a draft; the
+palette inserts table and board templates; the Graph pane draws the link graph
+on an iced canvas with pan, zoom and click to open. Enabling the canvas added
+the `lyon` crates to the lock file. The pinned tiny-skia backend translates a
+canvas clip twice and misplaces repainted canvas text, so the canvas clip
+reaches back to the window origin, drawing is culled to the canvas, a clear
+rectangle forces a full repaint and labels are glyph outlines. The revalidation
+message now reads "updated to the vault's latest revision".
+
+Under Xvfb with a release build on a seven-note folder vault: a board grouped
+four tagged notes into todo, doing and done lanes and a table listed the three
+open ones by due date; moving "Seed order" to the next lane rewrote its file to
+`status: doing` and both views followed; in the Properties tab an owner was
+edited, a priority added and a due date removed in the source; the graph showed
+the open note's five neighbours and the vault's seven notes, and a click opened
+"Bo" while a wheel zoom kept the point under the cursor.
+
+The controller run
+`.mneme-loop/verification/2026-11-15T02-24-29-090Z-4177a651/` passed all ten
+gates and recorded `complete` at `2026-11-15T02:43:41.865Z`, bound to source
+fingerprint
+`49b5802742ebfe763cda0729278a2ddd3f5b07fc65f70c0833519f4a8f271a61`: 441 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 290 cases passed (the new `ui/structured` suite has seven), the
+Nix package, and the application flake checks including both Octet profiles;
+the full-catalog baseline holds 2,039 identities with 0 new and 0 stale. Only
+x86_64-linux was checked.
+
+Next slice: reach — macOS packaging, the sync design and its first slice, and
+the accessibility and mobile assessment.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
