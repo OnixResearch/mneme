@@ -10,7 +10,6 @@ name = "mneme-desktop"
 path = "src/main.rs"
 
 [dependencies]
-arboard.workspace = true
 mneme-core.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
@@ -33,6 +32,9 @@ ratcore = { path = "../../vendor/rats/ratcore" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
