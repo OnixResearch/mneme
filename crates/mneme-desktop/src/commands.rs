@@ -497,6 +497,11 @@ pub(super) enum NoteInstruction {
     },
     /// Bring a note file from outside the vault in as a new note.
     ImportFile(std::path::PathBuf),
+    /// Convert a Logseq or Notion folder and commit its report note.
+    ImportGraph {
+        kind: mneme_notes::vault::imports::SourceKind,
+        directory: std::path::PathBuf,
+    },
     /// Keep one version of a note, or both, after a file-sync conflict.
     Settle {
         conflict: mneme_notes::vault::sync::Conflict,
@@ -521,6 +526,7 @@ impl NoteInstruction {
             NoteInstruction::LinkMention { .. } => "linking the mention",
             NoteInstruction::ToggleTask { .. } => "ticking a task",
             NoteInstruction::ImportFile(_) => "importing the note file",
+            NoteInstruction::ImportGraph { .. } => "importing the graph",
             NoteInstruction::Settle { .. } => "settling the conflict",
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
         }
@@ -539,6 +545,7 @@ impl NoteInstruction {
             | NoteInstruction::LinkMention { .. }
             | NoteInstruction::ToggleTask { .. }
             | NoteInstruction::ImportFile(_)
+            | NoteInstruction::ImportGraph { .. }
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace => Panel::Header,
             NoteInstruction::Rename { .. }
@@ -1193,6 +1200,28 @@ fn toggle_task_command(
 }
 
 /// Run one note-list command through the vault.
+fn import_graph_command(
+    vault: &mneme_desktop::notes::Vault,
+    kind: mneme_notes::vault::imports::SourceKind,
+    directory: &std::path::Path,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .ingest_graph(kind, directory)
+        .map(|document| CommandOutcome::Opened {
+            document,
+            announcement: NoteAnnouncement {
+                message: Some(format!(
+                    "{} import finished; the report note lists converted, preserved and omitted items",
+                    kind.label()
+                )),
+                settings: None,
+                suffix: None,
+                is_focus_requested: true,
+            },
+        })
+        .map_err(|error| failure(error.to_string(), false))
+}
+
 fn run_note_command(
     vault: &mneme_desktop::notes::Vault,
     document: Option<mneme_core::RecordId>,
@@ -1251,6 +1280,9 @@ fn run_note_command(
             toggle_task_command(vault, document, task)
         }
         NoteInstruction::ImportFile(path) => import_file_command(vault, &path),
+        NoteInstruction::ImportGraph { kind, directory } => {
+            import_graph_command(vault, kind, &directory)
+        }
         NoteInstruction::Settle {
             conflict,
             resolution,
@@ -1413,6 +1445,16 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
 }
 
 /// Dispatch one command, in the background or inline.
+fn has_unsaved_graph_import(state: &State, instruction: &CommandInstruction) -> bool {
+    matches!(
+        instruction,
+        CommandInstruction::Note(NoteInstruction::ImportGraph { .. })
+    ) && state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().draft.is_some())
+}
+
 pub(super) fn begin_command(
     state: &mut State,
     instruction: CommandInstruction,
@@ -1436,6 +1478,10 @@ pub(super) fn begin_command(
             .as_ref()
             .map(|controller| controller.state().document)
     };
+    if has_unsaved_graph_import(state, &instruction) {
+        state.message = "save or discard the open note's draft before importing".to_owned();
+        return iced::Task::none();
+    }
     let is_document = matches!(instruction, CommandInstruction::Document(_));
     let needs_document =
         is_document || matches!(instruction, CommandInstruction::ImageImport { .. });

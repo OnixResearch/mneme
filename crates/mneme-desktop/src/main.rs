@@ -482,6 +482,8 @@ struct State {
     /// The sidebar list's scrolled viewport, once the list reported one.
     sidebar_viewport: Option<mneme_notes::listing::Viewport>,
     new_note_title: String,
+    import_path: String,
+    import_kind: Option<mneme_notes::vault::imports::SourceKind>,
     /// The last walk of a folder vault's files, so the next sync reads only
     /// changed files; `None` when the vault does not keep its notes in a folder.
     folder_scan: Option<mneme_desktop::notes::folder::Scan>,
@@ -885,6 +887,10 @@ enum Message {
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
+    ImportPath(String),
+    StartImport(mneme_notes::vault::imports::SourceKind),
+    ImportGraph,
+    CancelImport,
     NewNoteFormat(mneme_notes::Format),
     ClipUrl(String),
     SubmitClip,
@@ -2712,6 +2718,10 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SidebarScrolled(viewport) => handle_sidebar_scroll(state, viewport),
         Message::NewNoteTitle(title) => update_title_input(state, title),
         Message::NewNoteFormat(format) => update_format_input(state, format),
+        Message::ImportPath(path) => handle_import_path(state, path),
+        Message::StartImport(kind) => start_import(state, kind),
+        Message::ImportGraph => handle_import_graph(state),
+        Message::CancelImport => cancel_import(state),
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::ClipUrl(url) => update_page_url(state, url),
         Message::SubmitClip => handle_clip_submit(state),
@@ -2748,6 +2758,27 @@ fn update_title_input(state: &mut State, title: String) -> iced::Task<Message> {
     iced::Task::none()
 }
 
+fn handle_import_path(state: &mut State, path: String) -> iced::Task<Message> {
+    state.import_path = path;
+    iced::Task::none()
+}
+
+fn start_import(
+    state: &mut State,
+    kind: mneme_notes::vault::imports::SourceKind,
+) -> iced::Task<Message> {
+    state.import_kind = Some(kind);
+    state.import_path.clear();
+    state.message.clear();
+    iced::Task::none()
+}
+
+fn cancel_import(state: &mut State) -> iced::Task<Message> {
+    state.import_kind = None;
+    state.import_path.clear();
+    iced::Task::none()
+}
+
 fn update_format_input(state: &mut State, format: mneme_notes::Format) -> iced::Task<Message> {
     state.new_note_format = Some(format);
     iced::Task::none()
@@ -2764,7 +2795,6 @@ fn cancel_page_form(state: &mut State) -> iced::Task<Message> {
     state.clip_message.clear();
     iced::Task::none()
 }
-
 /// Record the sidebar viewport so the list renders the rows in view.
 fn handle_sidebar_scroll(
     state: &mut State,
@@ -3562,6 +3592,26 @@ fn handle_clip_submit(state: &mut State) -> iced::Task<Message> {
     )
 }
 
+fn handle_import_graph(state: &mut State) -> iced::Task<Message> {
+    let Some(kind) = state.import_kind else {
+        state.message = "choose a graph or export format first".to_owned();
+        return iced::Task::none();
+    };
+    let directory = state.import_path.trim();
+    if directory.is_empty() {
+        state.message = "enter the folder path to import".to_owned();
+        return iced::Task::none();
+    }
+    state.import_kind = None;
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::ImportGraph {
+            kind,
+            directory: std::path::PathBuf::from(directory),
+        }),
+    )
+}
+
 /// The format a new note is created in: the user's pick, otherwise the
 /// vault's preferred format once the index is loaded, otherwise AsciiDoc.
 fn new_note_format(state: &State) -> mneme_notes::Format {
@@ -3904,8 +3954,8 @@ fn dropped_caption(path: &std::path::Path) -> String {
 /// note, a note file in this vault's folder opens and one from elsewhere is
 /// imported as a new note; anything else is refused with a reason.
 fn handle_drop(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
-    match mneme_desktop::notes::transfer::classify(&path) {
-        mneme_desktop::notes::transfer::Dropped::Image => {
+    match mneme_desktop::notes::intake::transfer::classify(&path) {
+        mneme_desktop::notes::intake::transfer::Dropped::Image => {
             let caption = dropped_caption(&path);
             state.attachments.queue.push(commands::ImageSource {
                 origin: commands::ImageOrigin::File(path),
@@ -3913,8 +3963,8 @@ fn handle_drop(state: &mut State, path: std::path::PathBuf) -> iced::Task<Messag
             });
             start_queued_images(state)
         }
-        mneme_desktop::notes::transfer::Dropped::Note => open_dropped_note(state, path),
-        mneme_desktop::notes::transfer::Dropped::Other => {
+        mneme_desktop::notes::intake::transfer::Dropped::Note => open_dropped_note(state, path),
+        mneme_desktop::notes::intake::transfer::Dropped::Other => {
             state.message = format!(
                 "{} is not a PNG or JPEG image or a Markdown or AsciiDoc note",
                 path.display()

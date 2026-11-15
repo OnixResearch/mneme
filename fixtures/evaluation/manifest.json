@@ -183,6 +183,12 @@
       "description": "Link hover cards: a section link's card, the committed and bounded start of a note, why a card shows no note, and which links have cards."
     },
     {
+      "id": "ui-import",
+      "suite": "ui/import",
+      "path": "ui/import.json",
+      "description": "Synthetic Logseq and Notion trees imported through the vault, with converted links and properties, a CSV table view, and explicit reports for retained or skipped constructs."
+    },
+    {
       "id": "ui-remember",
       "suite": "ui/remember",
       "path": "ui/remember.json",

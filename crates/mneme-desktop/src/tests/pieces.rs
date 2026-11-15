@@ -221,7 +221,8 @@ fn writing_below_the_last_part_starts_a_new_part() {
 /// A one-pixel PNG file in `folder`.
 fn png_file(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
     let path = folder.join(name);
-    let bytes = mneme_desktop::notes::transfer::png(1, 1, &[200, 30, 30, 255]).expect("png");
+    let bytes =
+        mneme_desktop::notes::intake::transfer::png(1, 1, &[200, 30, 30, 255]).expect("png");
     std::fs::write(&path, bytes).expect("png file");
     path
 }
@@ -287,10 +288,12 @@ fn a_dropped_note_file_from_elsewhere_becomes_a_new_note() {
 #[test]
 fn a_pasted_image_attaches_and_pasted_text_goes_into_the_open_part() {
     let (_temp, mut state) = parts_state();
-    let png = mneme_desktop::notes::transfer::png(1, 1, &[0, 0, 0, 255]).expect("png");
+    let png = mneme_desktop::notes::intake::transfer::png(1, 1, &[0, 0, 0, 255]).expect("png");
     let _ = editing::paste_held(
         &mut state,
-        Ok(Some(mneme_desktop::notes::transfer::Held::Image(png))),
+        Ok(Some(mneme_desktop::notes::intake::transfer::Held::Image(
+            png,
+        ))),
     );
     assert!(
         state.editor.text().contains("![Pasted image](mneme-image:"),

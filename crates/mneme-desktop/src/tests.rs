@@ -2758,6 +2758,34 @@ fn the_switcher_opens_the_best_match_and_the_palette_runs_a_command() {
     assert_eq!(opened(&state), Some(beta));
 }
 
+#[test]
+fn graph_imports_are_offered_in_the_palette_and_open_the_folder_form() {
+    let (_temp, mut state) = demo_state();
+    let choices = [
+        (
+            "Import Logseq graph…",
+            mneme_notes::vault::imports::SourceKind::Logseq,
+        ),
+        (
+            "Import Notion export…",
+            mneme_notes::vault::imports::SourceKind::Notion,
+        ),
+    ];
+    for (label, kind) in choices {
+        assert!(
+            navigation::commands(&state)
+                .iter()
+                .any(|command| command.label == label)
+        );
+        navigate(&mut state, navigation::Action::OpenPalette);
+        navigate(&mut state, navigation::Action::Query(label.to_owned()));
+        navigate(&mut state, navigation::Action::Choose(None));
+        assert_eq!(state.import_kind, Some(kind));
+        assert!(state.import_path.is_empty());
+        let _ = update(&mut state, Message::CancelImport);
+    }
+}
+
 /// A workspace whose Markdown "Plan" embeds and links headings of "Seeds".
 fn heading_state() -> (
     tempfile::TempDir,

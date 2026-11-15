@@ -800,9 +800,9 @@ The change is app-only, adds the `arboard` clipboard crate, and closes
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
-| Dropped images are attached | `notes::transfer::classify`; the drop subscription; `handle_drop`; the queue and `start_queued_images`; the batched `ImageImport` | `files_are_sorted_by_extension_without_case`, `dropped_images_attach_in_order_after_the_open_part_as_one_edit`; `ui/attach` case `files-are-sorted-by-kind`; Xvfb drag-and-drop from a drag source | passed |
+| Dropped images are attached | `notes::intake::transfer::classify`; the drop subscription; `handle_drop`; the queue and `start_queued_images`; the batched `ImageImport` | `files_are_sorted_by_extension_without_case`, `dropped_images_attach_in_order_after_the_open_part_as_one_edit`; `ui/attach` case `files-are-sorted-by-kind`; Xvfb drag-and-drop from a drag source | passed |
 | Attached images follow the caret's part | `outline::insert_part`; `apply_image_import` through `replace_source` | `a_part_is_inserted_after_the_part_holding_the_line`, `dropped_images_attach_in_order_after_the_open_part_as_one_edit`, `image_import_appends_to_edits_made_in_flight_without_saving_the_note`; `ui/attach` case `images-go-after-the-part-holding-the-caret` | passed |
-| Pasting takes images and copied files | the paste key binding; `paste_held`; `paste_text`; `notes::transfer::read_clipboard` and `png` | `rgba_pixels_encode_as_png_within_the_bound`, `a_pasted_image_attaches_and_pasted_text_goes_into_the_open_part`; `ui/attach` case `clipboard-pixels-encode-as-png-within-the-bound`; Xvfb clipboard image, copied file and text | passed |
+| Pasting takes images and copied files | the paste key binding; `paste_held`; `paste_text`; `notes::intake::transfer::read_clipboard` and `png` | `rgba_pixels_encode_as_png_within_the_bound`, `a_pasted_image_attaches_and_pasted_text_goes_into_the_open_part`; `ui/attach` case `clipboard-pixels-encode-as-png-within-the-bound`; Xvfb clipboard image, copied file and text | passed |
 | Dropped note files are opened or imported | `open_dropped_note`; `NoteInstruction::ImportFile`; `Vault::import_note` | `a_dropped_note_file_from_elsewhere_becomes_a_new_note`; `ui/attach` case `a-note-file-from-elsewhere-becomes-a-note` | passed |
 
 ## Rendered editing (`add-rendered-editing`, archived)

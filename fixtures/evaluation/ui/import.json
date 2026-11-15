@@ -1,0 +1,75 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/import",
+  "cases": [
+    {
+      "id": "logseq-pages-journal-links-properties-and-report",
+      "expect": "logseq-pages-journal-links-properties-and-report",
+      "value": {
+        "sourceDirectory": "ui/import/logseq",
+        "kind": "logseq",
+        "paths": [
+          "Project/Alpha.md",
+          "Project/Beta.md",
+          "journal/2026-11-15.md"
+        ],
+        "links": [
+          {"source": "Project/Alpha.md", "target": "Project/Beta"},
+          {"source": "journal/2026-11-15.md", "target": "Project/Alpha"}
+        ],
+        "properties": [
+          {"path": "Project/Alpha.md", "name": "status", "value": "active"},
+          {"path": "Project/Alpha.md", "name": "logseq_block_properties", "value": "line 6: owner:: Lea"}
+        ],
+        "tags": [
+          {"path": "Project/Alpha.md", "tag": "planning"},
+          {"path": "Project/Alpha.md", "tag": "alpha"}
+        ],
+        "reportContains": [
+          "((block-alpha))",
+          "((block-beta))",
+          "{{embed ((block-beta))}}",
+          "journals/not-a-date.md",
+          "assets/diagram.svg",
+          "logseq_block_properties",
+          "3 property line(s) converted"
+        ]
+      }
+    },
+    {
+      "id": "notion-pages-database-csv-view-and-report",
+      "expect": "notion-pages-database-csv-view-and-report",
+      "value": {
+        "sourceDirectory": "ui/import/notion",
+        "kind": "notion",
+        "paths": [
+          "Home.md",
+          "Target.md",
+          "databases/tasks/rows/0001-write-notes.md",
+          "databases/tasks/rows/0002-review-links.md",
+          "databases/tasks/Database view.md"
+        ],
+        "links": [
+          {"source": "Home.md", "target": "Target"}
+        ],
+        "properties": [
+          {"path": "databases/tasks/rows/0001-write-notes.md", "name": "Status", "value": "Doing"},
+          {"path": "databases/tasks/rows/0002-review-links.md", "name": "Notes", "value": "with, comma"}
+        ],
+        "tags": [],
+        "reportContains": [
+          "[web](https://example.test)",
+          "![chart](assets/chart.svg)",
+          "assets/chart.svg",
+          "1 local link(s) rewritten",
+          "32-hex page IDs are removed"
+        ],
+        "view": {
+          "path": "databases/tasks/Database view.md",
+          "rows": 2
+        }
+      }
+    }
+  ]
+}

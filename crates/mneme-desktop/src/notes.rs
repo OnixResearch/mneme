@@ -15,9 +15,9 @@
 pub mod daily;
 pub mod folder;
 pub mod graph;
+pub mod intake;
 pub mod pins;
 pub mod prefs;
-pub mod transfer;
 pub mod workers;
 
 /// Maximum title length accepted by note creation.

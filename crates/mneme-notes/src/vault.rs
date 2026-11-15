@@ -10,6 +10,7 @@
 //! it records for each note.
 
 pub mod calendar;
+pub mod imports;
 pub mod properties;
 pub mod scan;
 pub mod sync;

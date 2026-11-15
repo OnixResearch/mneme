@@ -167,7 +167,7 @@ pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Me
         EditorMessage::EditEnd => edit_end(state),
         EditorMessage::PartAction(action) => part_action(state, action),
         EditorMessage::Paste => {
-            let held = mneme_desktop::notes::transfer::read_clipboard();
+            let held = mneme_desktop::notes::intake::transfer::read_clipboard();
             paste_held(state, held)
         }
         EditorMessage::PasteText(text) => paste_text(state, text),
@@ -972,17 +972,17 @@ pub(super) fn key_binding(
 /// system cannot read, is pasted as the window's clipboard text.
 pub(super) fn paste_held(
     state: &mut State,
-    held: Result<Option<mneme_desktop::notes::transfer::Held>, String>,
+    held: Result<Option<mneme_desktop::notes::intake::transfer::Held>, String>,
 ) -> iced::Task<Message> {
     match held {
-        Ok(Some(mneme_desktop::notes::transfer::Held::Image(png))) => {
+        Ok(Some(mneme_desktop::notes::intake::transfer::Held::Image(png))) => {
             state.attachments.queue.push(commands::ImageSource {
                 origin: commands::ImageOrigin::Bytes(png),
                 caption: "Pasted image".to_owned(),
             });
             super::start_queued_images(state)
         }
-        Ok(Some(mneme_desktop::notes::transfer::Held::Files(paths))) => {
+        Ok(Some(mneme_desktop::notes::intake::transfer::Held::Files(paths))) => {
             let tasks: Vec<iced::Task<Message>> = paths
                 .into_iter()
                 .map(|path| super::handle_drop(state, path))

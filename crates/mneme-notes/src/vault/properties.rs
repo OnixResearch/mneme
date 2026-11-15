@@ -4,8 +4,9 @@
 //!
 //! Markdown front matter is the `---` block at the very start of a note, read
 //! as `name: value` lines; `name:` followed by `- item` lines is a list. It is
-//! not YAML: quotes around a simple value are dropped, and lines this reader
-//! does not understand are kept byte for byte when a property is written.
+//! not YAML: quotes around a simple value are dropped, escaped characters in
+//! double-quoted values are decoded, and unknown lines stay byte for byte when
+//! a property is written.
 //! AsciiDoc properties are `:name: value` attribute entries in the document
 //! header, which ends at the first blank line.
 
@@ -137,15 +138,48 @@ fn is_date(value: &str) -> bool {
             .is_none_or(|separator| matches!(separator, b'T' | b' '))
 }
 
-/// A scalar without surrounding quotes.
-fn unquote(value: &str) -> &str {
+/// A scalar without surrounding quotes; decode the common double-quoted escapes.
+fn unquote(value: &str) -> String {
     let value = value.trim();
-    ['"', '\'']
-        .into_iter()
-        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+    if let Some(inner) = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        let mut decoded = String::with_capacity(inner.len());
+        let mut is_escaped = false;
+        for character in inner.chars() {
+            if !is_escaped && character != '\\' {
+                decoded.push(character);
+                continue;
+            }
+            if is_escaped {
+                match character {
+                    '"' => decoded.push('"'),
+                    '\\' => decoded.push('\\'),
+                    'n' => decoded.push('\n'),
+                    'r' => decoded.push('\r'),
+                    't' => decoded.push('\t'),
+                    other => {
+                        decoded.push('\\');
+                        decoded.push(other);
+                    }
+                }
+                is_escaped = false;
+            } else {
+                is_escaped = true;
+            }
+        }
+        if is_escaped {
+            decoded.push('\\');
+        }
+        return decoded;
+    }
+    value
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''))
         .unwrap_or(value)
+        .to_owned()
 }
-
 /// The lines of the front matter block, without its fences, when the note
 /// starts with one that closes.
 fn front_matter_range(lines: &[&str]) -> Option<std::ops::Range<usize>> {
@@ -182,7 +216,7 @@ fn markdown(source: &str) -> Vec<Property> {
         let Some((name, value)) = field(line) else {
             continue;
         };
-        let items: Vec<&str> = block
+        let items: Vec<String> = block
             .iter()
             .skip(index.saturating_add(1))
             .map_while(|next| next.trim_start().strip_prefix("- "))
@@ -194,14 +228,14 @@ fn markdown(source: &str) -> Vec<Property> {
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
         {
-            let items: Vec<&str> = inner
+            let items: Vec<String> = inner
                 .split(',')
                 .map(unquote)
                 .filter(|item| !item.is_empty())
                 .collect();
             (items.join(", "), true)
         } else {
-            (unquote(value).to_owned(), false)
+            (unquote(value), false)
         };
         found.push(Property {
             name: name.to_owned(),
