@@ -315,8 +315,11 @@ fn note_commands(state: &State) -> [Command; 11] {
             message: Message::Editor(editing::EditorMessage::OpenFind),
         },
         Command {
-            label: "Toggle preview",
-            message: Message::TogglePreview,
+            label: match state.editing.writing {
+                editing::Writing::Rendered => "Edit the source",
+                editing::Writing::Source => "Show the rendered note",
+            },
+            message: Message::ToggleSource,
         },
         Command {
             label: "Show outline",

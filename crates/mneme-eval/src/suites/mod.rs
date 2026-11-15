@@ -24,6 +24,7 @@ pub mod prolog;
 pub mod ranking;
 pub mod reach;
 pub mod recall;
+pub mod rendering;
 pub mod reporting;
 pub mod retention;
 pub mod semanticrecall;
@@ -114,6 +115,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/structured", structured::views),
     ("ui/sync", syncing::conflicts),
     ("ui/reach", reach::desktop),
+    ("ui/rendered", rendering::parts),
     ("ui/visual", ui::visual),
     ("ui/launcher", ui::launcher),
 ];

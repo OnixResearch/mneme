@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists forty-six implemented and archived changes: thirty-five product
+lists forty-seven implemented and archived changes: thirty-six product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -114,7 +114,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The forty-six archived baselines are under
+and an implementation task list. The forty-seven archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -166,6 +166,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-structured-views](openspec/changes/archive/2026-11-14-add-structured-views/proposal.md) | Note properties from front matter and headers, table and board views, and the link graph |
 | [add-vault-sync](openspec/changes/archive/2026-11-14-add-vault-sync/proposal.md) | Sharing a folder vault through a sync tool: conflict copies, unfinished merges, the workspace kept per device |
 | [add-desktop-reach](openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | macOS application bundle, interface zoom, readable contrast, accessibility and mobile assessments |
+| [add-rendered-editing](openspec/changes/archive/2026-11-14-add-rendered-editing/proposal.md) | Reading and writing a note in one rendered view, one part open as source at a time |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -213,6 +214,7 @@ and
 [`openspec/specs/structured-views/spec.md`](openspec/specs/structured-views/spec.md),
 [`openspec/specs/vault-sync/spec.md`](openspec/specs/vault-sync/spec.md),
 [`openspec/specs/desktop-reach/spec.md`](openspec/specs/desktop-reach/spec.md),
+[`openspec/specs/rendered-editing/spec.md`](openspec/specs/rendered-editing/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -405,14 +407,16 @@ to the pinned Scryer 0.10.0), and source-first document import/binding/preview.
 The desktop command opens the native notes shell: a vault sidebar with note
 creation and quick filter that lists every note in the scope and renders only
 the rows on screen, AsciiDoc or Markdown notes chosen by the file extension
-(new notes take the picked or majority format), a source editor with a
-rendered preview of either format,
+(new notes take the picked or majority format), a rendered view of either
+format where clicking a paragraph, heading, list, table or code block opens
+its source in place (arrows move between parts, Escape renders them all, and
+Ctrl+E switches to the whole source),
 `[[wiki-link]]` resolution with exhaustive committed backlinks and content
 search served from one per-revision index of the scope, an editor with AsciiDoc
 and Markdown highlighting, undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y), find and replace
-(Ctrl+F), `[[` link completion and autosave after a two-second pause, a preview
-that renders tables and toggles checklist items and shows Markdown `![[Note]]`
-embeds, a quick switcher (Ctrl+O), a command palette (Ctrl+K), back and
+(Ctrl+F), `[[` link completion and autosave after a two-second pause, a
+rendered view that shows tables, toggles checklist items and shows Markdown
+`![[Note]]` embeds, a quick switcher (Ctrl+O), a command palette (Ctrl+K), back and
 forward (Ctrl+Alt+Left/Right), up to eight tabs (Ctrl+W closes one), a folder
 view and tag filter in the sidebar, an Outline tab, `[[Note#Heading]]` links
 that open at the heading, renames that rewrite every inbound link in the same

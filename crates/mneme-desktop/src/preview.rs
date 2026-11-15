@@ -166,6 +166,80 @@ pub fn parse_in(format: mneme_notes::Format, source: &str) -> Vec<Block> {
     parse_reporting_in(format, source).blocks
 }
 
+/// A note's blocks, parsed part by part, and which blocks each part renders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rendered {
+    /// Every part's blocks in source order. Checklist lines count from the
+    /// note's first line.
+    pub blocks: Vec<Block>,
+    pub parts: Vec<Part>,
+}
+
+/// One part of a note's rendered view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The part's zero-based source lines.
+    pub lines: std::ops::Range<usize>,
+    /// The part's blocks within [`Rendered::blocks`]; empty when nothing in
+    /// the part renders, such as front matter or a comment.
+    pub blocks: std::ops::Range<usize>,
+}
+
+/// Parse a note in its format part by part, as its rendered view edits it
+/// (see [`mneme_notes::editing::outline::parts`]).
+pub fn parse_parts(format: mneme_notes::Format, source: &str) -> Rendered {
+    let lines: Vec<&str> = source.lines().collect();
+    let ranges = mneme_notes::editing::outline::parts(source, format);
+    let mut rendered = Rendered {
+        blocks: Vec::with_capacity(ranges.len()),
+        parts: Vec::with_capacity(ranges.len()),
+    };
+    for range in ranges {
+        let joined = lines
+            .get(range.clone())
+            .map(|part| part.join("\n"))
+            .unwrap_or_default();
+        // Only a note's first line opens front matter or a document title: a
+        // later part is read after a blank line, which renders nothing, so its
+        // own first line is not taken for one.
+        let (text, first_line) = match range.start.checked_sub(1) {
+            Some(before) => (format!("\n{joined}"), before),
+            None => (joined, 0),
+        };
+        let first = rendered.blocks.len();
+        rendered.blocks.extend(
+            parse_in(format, &text)
+                .into_iter()
+                .map(|block| shifted(block, first_line)),
+        );
+        rendered.parts.push(Part {
+            lines: range,
+            blocks: first..rendered.blocks.len(),
+        });
+    }
+    rendered
+}
+
+/// A block parsed from a part, with its checklist lines counted from the
+/// note's first line instead of the part's.
+fn shifted(block: Block, by: usize) -> Block {
+    let Block::List { kind, items } = block else {
+        return block;
+    };
+    let items = items
+        .into_iter()
+        .map(|item| ListItem {
+            task: item.task.map(|task| Task {
+                is_done: task.is_done,
+                line: task.line.saturating_add(by),
+            }),
+            depth: item.depth,
+            spans: item.spans,
+        })
+        .collect();
+    Block::List { kind, items }
+}
+
 /// Parse a note's source in its format and report the scanner work it took.
 pub fn parse_reporting_in(format: mneme_notes::Format, source: &str) -> ParseOutcome {
     match format {

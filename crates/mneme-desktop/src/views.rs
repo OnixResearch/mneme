@@ -1466,14 +1466,13 @@ fn active_note_actions(state: &State) -> iced::Element<'static, Message> {
             .padding([6, 14])
             .style(mneme_desktop::design::primary_button)
             .on_press(Message::Save),
-        iced::widget::button(if state.show_preview {
-            "Hide preview"
-        } else {
-            "Show preview"
+        iced::widget::button(match state.editing.writing {
+            editing::Writing::Rendered => "Edit source",
+            editing::Writing::Source => "Rendered view",
         })
         .padding([6, 12])
         .style(mneme_desktop::design::secondary_button)
-        .on_press(Message::TogglePreview),
+        .on_press(Message::ToggleSource),
         iced::widget::button("Refresh")
             .padding([6, 12])
             .style(mneme_desktop::design::secondary_button)
@@ -1506,10 +1505,22 @@ fn note_editor_body(
     state: &State,
     _layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    if state.editing.writing == editing::Writing::Rendered && !state.preview_limited {
+        return rendered_body(state);
+    }
     let format = open_note_format(state);
-    let editor = iced::widget::column![
+    let label = if state.preview_limited {
+        format!(
+            "Source · {} · larger than {} KiB, so it is not rendered",
+            format.label(),
+            mneme_desktop::preview::PREVIEW_SOURCE_LIMIT / 1024
+        )
+    } else {
+        format!("Source · {}", format.label())
+    };
+    iced::widget::column![
         draft_recovery_section(state),
-        iced::widget::text(format!("Source · {}", format.label()))
+        iced::widget::text(label)
             .size(mneme_desktop::design::TEXT_SM)
             .style(mneme_desktop::design::muted_text),
         editing::find_bar(state),
@@ -1530,35 +1541,164 @@ fn note_editor_body(
         editing::autosave_line(state),
     ]
     .spacing(mneme_desktop::design::SPACE_XS)
-    .height(iced::Length::Fill);
-    if state.show_preview {
-        iced::widget::row![
-            editor.width(iced::Length::FillPortion(1)),
-            iced::widget::column![
-                iced::widget::text("Preview")
-                    .size(mneme_desktop::design::TEXT_SM)
-                    .style(mneme_desktop::design::muted_text),
-                iced::widget::container(
-                    iced::widget::scrollable(preview_content(state))
-                        .style(mneme_desktop::design::scrollable_style)
-                )
-                .padding(mneme_desktop::design::SPACE_SM)
-                .height(iced::Length::Fill)
-                .width(iced::Length::Fill)
-                .style(mneme_desktop::design::raised_surface),
-            ]
-            .spacing(mneme_desktop::design::SPACE_XS)
+    .height(iced::Length::Fill)
+    .into()
+}
+
+/// The rendered note: every part rendered except the one open as source.
+fn rendered_body(state: &State) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        draft_recovery_section(state),
+        editing::find_bar(state),
+        // A click that no part takes, below the last one, opens the note's end.
+        iced::widget::mouse_area(
+            iced::widget::scrollable(
+                iced::widget::container(rendered_parts(state))
+                    .padding(iced::Padding::new(0.0).right(mneme_desktop::design::SPACE_MD))
+            )
+            .id(RENDERED_SCROLL)
+            .style(mneme_desktop::design::scrollable_style)
             .height(iced::Length::Fill)
-            .width(iced::Length::FillPortion(1)),
-        ]
-        .spacing(mneme_desktop::design::SPACE_MD)
-        .height(iced::Length::Fill)
-        .into()
-    } else {
-        iced::widget::row![editor.width(iced::Length::Fill)]
-            .height(iced::Length::Fill)
-            .into()
+        )
+        .on_press(Message::Editor(editing::EditorMessage::EditEnd))
+        .interaction(iced::mouse::Interaction::Text),
+        editing::completion_strip(state),
+        editing::autosave_line(state),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .height(iced::Length::Fill)
+    .into()
+}
+
+/// Whether a part is the note's leading title, which the pane's heading
+/// already shows: the first part that renders anything, when it is one
+/// top-level heading.
+fn is_title_part(state: &State, index: usize, part: &mneme_desktop::preview::Part) -> bool {
+    let first = state
+        .preview_parts
+        .iter()
+        .position(|candidate| !candidate.blocks.is_empty());
+    first == Some(index)
+        && matches!(
+            state.preview.get(part.blocks.clone()),
+            Some([mneme_desktop::preview::Block::Heading { level: 1, .. }])
+        )
+}
+
+/// Every part of the open note in source order: rendered and clickable, the
+/// open part as its source editor. Parts touch, so a click between two parts
+/// opens one of them.
+pub(crate) fn rendered_parts(state: &State) -> iced::Element<'_, Message> {
+    let open = state.editing.active_part.as_ref();
+    let mut column = iced::widget::column![];
+    let mut is_open_shown = false;
+    for (index, part) in state.preview_parts.iter().enumerate() {
+        if let Some(open) = open
+            && !is_open_shown
+            && open.start <= part.lines.start
+        {
+            column = column.push(part_editor(state));
+            is_open_shown = true;
+            if *open == part.lines {
+                continue;
+            }
+        }
+        if is_title_part(state, index, part) {
+            continue;
+        }
+        column = column.push(rendered_part(state, index, part));
     }
+    if open.is_some() && !is_open_shown {
+        column = column.push(part_editor(state));
+    }
+    column.push(end_of_note(state)).into()
+}
+
+/// One rendered part; a click opens its source. A part that renders nothing,
+/// such as front matter or a comment, shows its source faintly.
+fn rendered_part<'a>(
+    state: &'a State,
+    index: usize,
+    part: &'a mneme_desktop::preview::Part,
+) -> iced::Element<'a, Message> {
+    let blocks = state.preview.get(part.blocks.clone()).unwrap_or_default();
+    let content: iced::Element<'a, Message> = if blocks.is_empty() {
+        iced::widget::text(source_excerpt(state, &part.lines))
+            .size(mneme_desktop::design::TEXT_SM)
+            .font(monospace_font())
+            .style(mneme_desktop::design::faint_text)
+            .into()
+    } else {
+        let mut rendered = iced::widget::column![].spacing(10);
+        for block in blocks {
+            rendered = rendered.push(preview_block(state, block));
+        }
+        rendered.into()
+    };
+    iced::widget::mouse_area(
+        iced::widget::container(content)
+            .padding([mneme_desktop::design::SPACE_XS, 4.0])
+            .width(iced::Length::Fill),
+    )
+    .on_press(Message::Editor(editing::EditorMessage::EditPart(index)))
+    .interaction(iced::mouse::Interaction::Text)
+    .into()
+}
+
+/// Lines of source a part that renders nothing shows at most.
+const SOURCE_EXCERPT_LINES: usize = 6;
+
+/// The first lines of a part's source, with a mark when there are more.
+fn source_excerpt(state: &State, lines: &std::ops::Range<usize>) -> String {
+    let mut shown: Vec<String> = lines
+        .clone()
+        .take(SOURCE_EXCERPT_LINES)
+        .filter_map(|line| state.editor.line(line).map(|text| text.text.to_string()))
+        .collect();
+    if lines.len() > SOURCE_EXCERPT_LINES {
+        shown.push("…".to_owned());
+    }
+    shown.join("\n")
+}
+
+/// The open part's source editor.
+fn part_editor(state: &State) -> iced::Element<'_, Message> {
+    let format = open_note_format(state);
+    iced::widget::container(
+        iced::widget::text_editor(&state.editing.part_editor)
+            .id(FOCUS_EDITOR)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .on_action(|action| Message::Editor(editing::EditorMessage::PartAction(action)))
+            .key_binding(editing::key_binding(state.editing.completion.is_some()))
+            .highlight_with::<editing::SourceHighlighter>(format, editing::source_format)
+            .style(mneme_desktop::design::editor_style)
+            .padding(8),
+    )
+    .padding([mneme_desktop::design::SPACE_XS, 0.0])
+    .into()
+}
+
+/// The space under the last part, which the rendered view's click area
+/// covers. A note with nothing under its title says where to write.
+fn end_of_note(state: &State) -> iced::Element<'_, Message> {
+    let is_empty = state
+        .preview_parts
+        .iter()
+        .enumerate()
+        .all(|(index, part)| is_title_part(state, index, part));
+    iced::widget::container(
+        iced::widget::text(if is_empty && state.editing.active_part.is_none() {
+            "Click here to write."
+        } else {
+            ""
+        })
+        .size(mneme_desktop::design::TEXT_SM)
+        .style(mneme_desktop::design::faint_text),
+    )
+    .padding([6, 4])
+    .width(iced::Length::Fill)
+    .height(iced::Length::Fixed(64.0))
+    .into()
 }
 
 /// Render only the cached candidate inventory; storage work is message-driven.
@@ -2397,37 +2537,6 @@ fn memory_section(state: &State) -> iced::Element<'_, Message> {
     ]
     .spacing(16)
     .into()
-}
-
-pub(crate) fn preview_content(state: &State) -> iced::Element<'_, Message> {
-    let mut content = iced::widget::column![].spacing(10);
-    if state.preview_limited {
-        content = content.push(
-            iced::widget::text(format!(
-                "Preview disabled: source exceeds {} bytes",
-                mneme_desktop::preview::PREVIEW_SOURCE_LIMIT
-            ))
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::danger_text),
-        );
-    } else if state.preview.is_empty() {
-        content = content.push(
-            iced::widget::text("Nothing to render yet.")
-                .size(mneme_desktop::design::TEXT_SM)
-                .style(mneme_desktop::design::faint_text),
-        );
-    } else {
-        // The note title is already the pane heading; a leading AsciiDoc
-        // document title would duplicate it.
-        let blocks = match state.preview.first() {
-            Some(mneme_desktop::preview::Block::Heading { level: 1, .. }) => &state.preview[1..],
-            _ => state.preview.as_slice(),
-        };
-        for block in blocks {
-            content = content.push(preview_block(state, block));
-        }
-    }
-    content.into()
 }
 
 fn preview_block<'a>(

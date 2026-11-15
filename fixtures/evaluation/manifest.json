@@ -129,6 +129,12 @@
       "description": "Desktop reach: zoom levels within the window, readable contrast for every text color, and the macOS bundle's link to the installed binary."
     },
     {
+      "id": "ui-rendered",
+      "suite": "ui/rendered",
+      "path": "ui/rendered.json",
+      "description": "The rendered view: Markdown and AsciiDoc notes split into parts that keep blocks whole, rendering part by part matching the whole note, and checklist boxes naming their own lines."
+    },
+    {
       "id": "ui-visual",
       "suite": "ui/visual",
       "path": "ui/visual.json",

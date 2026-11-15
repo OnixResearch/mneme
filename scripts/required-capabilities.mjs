@@ -47,4 +47,5 @@ export const expectedCapabilities = {
   'add-structured-views': 'structured-views',
   'add-vault-sync': 'vault-sync',
   'add-desktop-reach': 'desktop-reach',
+  'add-rendered-editing': 'rendered-editing',
 };

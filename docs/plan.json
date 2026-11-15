@@ -537,6 +537,17 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-14-add-desktop-reach"
+    },
+    {
+      "id": "add-rendered-editing",
+      "capability": "rendered-editing",
+      "phase": 14,
+      "dependencies": [
+        "add-editor-essentials",
+        "add-markdown-notes"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-14-add-rendered-editing"
     }
   ]
 }

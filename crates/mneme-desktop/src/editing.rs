@@ -1,9 +1,16 @@
 //! The source editor's shell: undo and redo, find and replace, `[[` link
-//! completion, checklist toggles, autosave and highlighting.
+//! completion, checklist toggles, autosave and highlighting, and the rendered
+//! view's part editor.
 //!
 //! Every decision is taken by `mneme_notes::editing`. This module reads the
 //! editor widget and the clock, applies the result to the widget, and persists
 //! the changed text through the same draft path as typing.
+//!
+//! The note's whole source stays in one editor, the source of truth for undo,
+//! drafts and find. The rendered view opens one part of it at a time in a
+//! second editor: its caret and selection are carried into the source editor,
+//! its edits are performed there through the typing path, and it is rebuilt
+//! from the source editor after every change.
 
 use super::*;
 
@@ -38,6 +45,22 @@ pub(super) enum EditorMessage {
     DismissCompletion,
     ToggleTask(usize),
     AutosaveTick,
+    /// Open one part of the rendered view for editing, by its index.
+    EditPart(usize),
+    /// Open the end of the note for editing.
+    EditEnd,
+    /// One action of the open part's editor.
+    PartAction(iced::widget::text_editor::Action),
+}
+
+/// How the open note is shown and edited.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Writing {
+    /// Rendered parts, one of them open as source at a time.
+    #[default]
+    Rendered,
+    /// The whole source in one editor.
+    Source,
 }
 
 /// Editor state kept beside the text widget.
@@ -52,6 +75,14 @@ pub(super) struct EditorState {
     /// The edit sequence an automatic save was dispatched for.
     pub(super) autosaved_sequence: Option<u64>,
     pub(super) autosave_status: String,
+    pub(super) writing: Writing,
+    /// The source of the part open in the rendered view.
+    pub(super) part_editor: iced::widget::text_editor::Content,
+    /// The source lines of that part; `None` while every part is rendered.
+    pub(super) active_part: Option<std::ops::Range<usize>>,
+    /// Set when the open part is the empty last line right under a part, so
+    /// the first edit there starts a part of its own.
+    pub(super) is_appending: bool,
 }
 
 /// The open find bar.
@@ -127,6 +158,9 @@ pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Me
         EditorMessage::FindPrevious => search(state, Direction::Previous),
         EditorMessage::ReplaceOne => replace_one(state),
         EditorMessage::ReplaceAll => replace_all(state),
+        EditorMessage::EditPart(index) => edit_part(state, index),
+        EditorMessage::EditEnd => edit_end(state),
+        EditorMessage::PartAction(action) => part_action(state, action),
         _ => update_completion(state, message),
     }
 }
@@ -162,6 +196,7 @@ fn reset(state: &mut State) {
     state.editing.idle_ticks = 0;
     state.editing.autosaved_sequence = None;
     state.editing.autosave_status.clear();
+    state.editing.active_part = None;
     if let Some(find) = state.editing.find.as_mut() {
         find.matches = mneme_notes::editing::find::Matches::none();
         find.current = None;
@@ -457,8 +492,260 @@ fn search(state: &mut State, direction: Direction) -> iced::Task<Message> {
             position: position(found.end),
             selection: Some(position(found.start)),
         });
+        if state.editing.writing == Writing::Rendered {
+            follow_caret(state);
+            return reveal_part(state);
+        }
     }
     iced::Task::none()
+}
+
+/// The part of the rendered view that holds `line`, or that line alone when
+/// it is blank between parts or past the last part.
+fn part_at(state: &State, line: usize) -> std::ops::Range<usize> {
+    state
+        .preview_parts
+        .iter()
+        .find(|part| part.lines.contains(&line))
+        .map_or(line..line.saturating_add(1), |part| part.lines.clone())
+}
+
+/// The source editor's text of `lines`.
+fn lines_text(state: &State, lines: &std::ops::Range<usize>) -> String {
+    let texts: Vec<String> = lines
+        .clone()
+        .filter_map(|line| state.editor.line(line).map(|text| text.text.to_string()))
+        .collect();
+    texts.join("\n")
+}
+
+/// A source editor cursor as the part starting at line `start` holds it.
+fn into_part(
+    cursor: iced::widget::text_editor::Cursor,
+    start: usize,
+) -> iced::widget::text_editor::Cursor {
+    let inside =
+        |position: iced::widget::text_editor::Position| iced::widget::text_editor::Position {
+            line: position.line.saturating_sub(start),
+            column: if position.line < start {
+                0
+            } else {
+                position.column
+            },
+        };
+    iced::widget::text_editor::Cursor {
+        position: inside(cursor.position),
+        selection: cursor.selection.map(inside),
+    }
+}
+
+/// A part editor cursor as the source editor holds it.
+fn out_of_part(
+    cursor: iced::widget::text_editor::Cursor,
+    start: usize,
+) -> iced::widget::text_editor::Cursor {
+    let outside =
+        |position: iced::widget::text_editor::Position| iced::widget::text_editor::Position {
+            line: position.line.saturating_add(start),
+            column: position.column,
+        };
+    iced::widget::text_editor::Cursor {
+        position: outside(cursor.position),
+        selection: cursor.selection.map(outside),
+    }
+}
+
+/// Open the part that holds the source editor's caret, carrying the caret
+/// and selection into it. The part editor is rebuilt when its lines or text
+/// changed, and moving to another part ends the open undo step.
+pub(super) fn follow_caret(state: &mut State) {
+    let cursor = state.editor.cursor();
+    let lines = part_at(state, cursor.position.line);
+    let text = lines_text(state, &lines);
+    let is_same_part = state.editing.active_part.as_ref() == Some(&lines);
+    if !is_same_part {
+        seal_history(state);
+        state.editing.is_appending = false;
+    }
+    if !is_same_part || state.editing.part_editor.text() != text {
+        state.editing.part_editor = iced::widget::text_editor::Content::with_text(&text);
+    }
+    state
+        .editing
+        .part_editor
+        .move_to(into_part(cursor, lines.start));
+    state.editing.active_part = Some(lines);
+}
+
+/// Render every part again.
+pub(super) fn leave_part(state: &mut State) {
+    state.editing.is_appending = false;
+    if state.editing.active_part.take().is_some() {
+        seal_history(state);
+        state.editing.completion = None;
+    }
+}
+
+/// Scroll the rendered view so the open part is near the top, by its share
+/// of the note's lines.
+fn reveal_part(state: &State) -> iced::Task<Message> {
+    let Some(lines) = state.editing.active_part.as_ref() else {
+        return iced::Task::none();
+    };
+    let last = state.editor.line_count().saturating_sub(1).max(1);
+    let share = lines.start.min(last) as f32 / last as f32;
+    iced::widget::operation::snap_to(
+        RENDERED_SCROLL,
+        iced::widget::scrollable::RelativeOffset {
+            x: None,
+            y: Some(share),
+        },
+    )
+}
+
+/// Put the source caret at `line` and `column`, open its part and focus it.
+fn open_part_at(state: &mut State, line: usize, column: usize) -> iced::Task<Message> {
+    state.editor.move_to(iced::widget::text_editor::Cursor {
+        position: iced::widget::text_editor::Position { line, column },
+        selection: None,
+    });
+    follow_caret(state);
+    iced::widget::operation::focus(FOCUS_EDITOR)
+}
+
+/// The byte length of the source editor's line `line`.
+fn line_length(state: &State, line: usize) -> usize {
+    state.editor.line(line).map_or(0, |text| text.text.len())
+}
+
+/// Open part `index` of the rendered view with the caret at its end.
+fn edit_part(state: &mut State, index: usize) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let Some(last) = state
+        .preview_parts
+        .get(index)
+        .map(|part| part.lines.end.saturating_sub(1))
+    else {
+        return iced::Task::none();
+    };
+    let column = line_length(state, last);
+    open_part_at(state, last, column)
+}
+
+/// Open the note's last line for editing. When that line is empty and the
+/// line above it is not, the first edit there adds a blank line first, so
+/// what is written below the last part becomes a part of its own.
+fn edit_end(state: &mut State) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let last = state.editor.line_count().saturating_sub(1);
+    let column = line_length(state, last);
+    let task = open_part_at(state, last, column);
+    let is_blank = |line: usize| {
+        state
+            .editor
+            .line(line)
+            .is_none_or(|text| text.text.trim().is_empty())
+    };
+    state.editing.is_appending = last > 0 && is_blank(last) && !is_blank(last - 1);
+    task
+}
+
+/// Which way a caret motion leaves the open part when it cannot move inside
+/// it: `Some(true)` backward, `Some(false)` forward.
+fn leaving(action: &iced::widget::text_editor::Action) -> Option<bool> {
+    let iced::widget::text_editor::Action::Move(motion) = action else {
+        return None;
+    };
+    match motion {
+        iced::widget::text_editor::Motion::Up
+        | iced::widget::text_editor::Motion::PageUp
+        | iced::widget::text_editor::Motion::Left => Some(true),
+        iced::widget::text_editor::Motion::Down
+        | iced::widget::text_editor::Motion::PageDown
+        | iced::widget::text_editor::Motion::Right => Some(false),
+        iced::widget::text_editor::Motion::WordLeft
+        | iced::widget::text_editor::Motion::WordRight
+        | iced::widget::text_editor::Motion::Home
+        | iced::widget::text_editor::Motion::End
+        | iced::widget::text_editor::Motion::DocumentStart
+        | iced::widget::text_editor::Motion::DocumentEnd => None,
+    }
+}
+
+/// Apply one action of the open part's editor. An edit is performed in the
+/// source editor at the same place, through the typing path; a caret motion
+/// that cannot move inside the part opens the neighbouring part.
+fn part_action(
+    state: &mut State,
+    action: iced::widget::text_editor::Action,
+) -> iced::Task<Message> {
+    let Some(lines) = state.editing.active_part.clone() else {
+        return iced::Task::none();
+    };
+    if action.is_edit() {
+        let cursor = out_of_part(state.editing.part_editor.cursor(), lines.start);
+        state.editor.move_to(cursor);
+        if std::mem::take(&mut state.editing.is_appending) {
+            perform(
+                state,
+                iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter),
+            );
+        }
+        return super::handle_edit(state, action);
+    }
+    let direction = leaving(&action);
+    let should_close_completion = !matches!(
+        action,
+        iced::widget::text_editor::Action::Scroll { .. }
+            | iced::widget::text_editor::Action::Focus
+            | iced::widget::text_editor::Action::Blur
+    );
+    let before = state.editing.part_editor.cursor();
+    state.editing.part_editor.perform(action);
+    let after = state.editing.part_editor.cursor();
+    if should_close_completion {
+        state.editing.completion = None;
+    }
+    if before == after
+        && let Some(is_backward) = direction
+    {
+        return step_part(state, &lines, is_backward);
+    }
+    state.editor.move_to(out_of_part(after, lines.start));
+    iced::Task::none()
+}
+
+/// Open the part before or after `lines`: its last line's end going back,
+/// its first line's start going forward.
+fn step_part(
+    state: &mut State,
+    lines: &std::ops::Range<usize>,
+    is_backward: bool,
+) -> iced::Task<Message> {
+    let target = if is_backward {
+        state
+            .preview_parts
+            .iter()
+            .rev()
+            .find(|part| part.lines.end <= lines.start)
+            .map(|part| part.lines.end.saturating_sub(1))
+            .map(|line| (line, line_length(state, line)))
+    } else {
+        state
+            .preview_parts
+            .iter()
+            .find(|part| part.lines.start >= lines.end)
+            .map(|part| (part.lines.start, 0))
+    };
+    let Some((line, column)) = target else {
+        return iced::Task::none();
+    };
+    let focus = open_part_at(state, line, column);
+    iced::Task::batch([focus, reveal_part(state)])
 }
 
 /// Replace the selected match, then select the next one.

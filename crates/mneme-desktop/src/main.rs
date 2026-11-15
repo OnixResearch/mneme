@@ -11,6 +11,8 @@ mod reads;
 mod views;
 
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
+/// The scrollable that holds the rendered view's parts.
+const RENDERED_SCROLL: &str = "mneme.rendered";
 const FOCUS_NOTE_FILTER: &str = "mneme.focus.note-filter";
 const FOCUS_NEW_NOTE: &str = "mneme.focus.new-note";
 /// The scrollable that holds the sidebar's note rows.
@@ -430,6 +432,8 @@ struct State {
     controller: Option<mneme_desktop::model::WorkspaceController>,
     editor: iced::widget::text_editor::Content,
     preview: Vec<mneme_desktop::preview::Block>,
+    /// The parts of the rendered view and the blocks each one renders.
+    preview_parts: Vec<mneme_desktop::preview::Part>,
     /// Source text of the cached preview; an unchanged draft reuses the blocks.
     preview_source: String,
     /// The format the cached preview was read in.
@@ -437,7 +441,6 @@ struct State {
     /// Number of preview parses performed, so tests can prove reuse.
     preview_parses: usize,
     preview_limited: bool,
-    show_preview: bool,
     attachments: Attachments,
     links: Option<mneme_desktop::notes::NoteLinks>,
     links_message: String,
@@ -521,7 +524,6 @@ impl State {
     fn initial() -> Self {
         State {
             dark: true,
-            show_preview: true,
             backlink_limit: BACKLINK_PAGE,
             table_limit: mneme_desktop::model::TABLE_DEFAULT_LIMIT,
             graph_detail_limit: GRAPH_DETAIL_PAGE,
@@ -636,6 +638,7 @@ impl State {
     fn refresh_preview(&mut self) {
         let Some(controller) = self.controller.as_ref() else {
             self.preview.clear();
+            self.preview_parts.clear();
             self.preview_source.clear();
             self.preview_limited = false;
             self.embeds.clear();
@@ -648,6 +651,7 @@ impl State {
         let format = mneme_notes::Format::of_path(&controller.state().path);
         if source.len() > mneme_desktop::preview::PREVIEW_SOURCE_LIMIT {
             self.preview.clear();
+            self.preview_parts.clear();
             self.preview_source.clear();
             self.preview_limited = true;
             self.embeds.clear();
@@ -665,7 +669,9 @@ impl State {
             // (DesktopAudit-6).
             return;
         }
-        self.preview = mneme_desktop::preview::parse_in(format, source);
+        let rendered = mneme_desktop::preview::parse_parts(format, source);
+        self.preview = rendered.blocks;
+        self.preview_parts = rendered.parts;
         self.headings = mneme_notes::editing::outline::headings(source, format);
         self.note_properties = mneme_notes::vault::properties::of_source(source, format);
         self.preview_format = Some(format);
@@ -775,7 +781,8 @@ enum Message {
     CreateNote,
     OpenNote(mneme_core::RecordId),
     OpenLink(String),
-    TogglePreview,
+    /// Switch between the rendered view and the whole source.
+    ToggleSource,
     SetContextTab(ContextTab),
     ToggleArchived,
     ToggleTheme,
@@ -980,7 +987,7 @@ fn control_shortcut(character: &str, modifiers: iced::keyboard::Modifiers) -> Op
         ("o", _) => Some(Message::Navigation(navigation::Action::OpenSwitcher)),
         ("w", _) => Some(Message::Navigation(navigation::Action::CloseActiveTab)),
         ("n", _) => Some(Message::Focus(FocusTarget::NewNote)),
-        ("e", _) => Some(Message::TogglePreview),
+        ("e", _) => Some(Message::ToggleSource),
         ("1", _) => Some(Message::Focus(FocusTarget::Editor)),
         ("2", _) => Some(Message::Focus(FocusTarget::PropertyName)),
         ("3", _) => Some(Message::Focus(FocusTarget::PropertyValue)),
@@ -1685,9 +1692,14 @@ fn apply_note_load(
     if let Some(settings) = announcement.settings.as_deref() {
         state.settings_message = settings.to_owned();
     }
-    if announcement.is_focus_requested {
+    if announcement.is_focus_requested && state.editing.writing == editing::Writing::Source {
         let images = reads::begin_images(state);
         return iced::Task::batch([focus_source_editor(state), images]);
+    }
+    if announcement.is_focus_requested {
+        // The rendered view opens with every part rendered: nothing has focus.
+        state.focus_target = None;
+        state.focus_status.clear();
     }
     reads::begin_images(state)
 }
@@ -1800,7 +1812,9 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.checkpoint = None;
     state.checkpoint_message = format!("checkpoints cleared: {reason}");
     state.preview.clear();
+    state.preview_parts.clear();
     state.preview_source.clear();
+    state.editing.active_part = None;
     state.attachments.cache.clear();
     state.attachments.pending.clear();
     state.recall = mneme_desktop::model::RecallSession::new();
@@ -2183,7 +2197,7 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
-        Message::TogglePreview => handle_toggle_preview(state).unwrap_or_else(iced::Task::none),
+        Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
         Message::ToggleArchived => {
             state.show_archived = !state.show_archived;
@@ -2518,17 +2532,22 @@ fn handle_focus_target(state: &mut State, target: FocusTarget) -> Option<iced::T
         state.message = format!("the {} control is not visible in this tab", target.label());
         return Some(iced::Task::none());
     }
+    if target == FocusTarget::Editor {
+        open_rendered_part(state);
+    }
     state.focus_target = Some(target);
     state.focus_status = format!("focus: {}", target.label());
     Some(iced::widget::operation::focus(target.id()))
 }
 
-/// Focus the source editor when the active tab renders it.
+/// Focus the source editor when the active tab renders it; in the rendered
+/// view, open the part that holds the caret first.
 ///
 /// The Engine tab replaces the writing pane, so the status names that limit
 /// instead of claiming a control that is not on screen (DesktopAudit-7).
 fn focus_source_editor(state: &mut State) -> iced::Task<Message> {
     if available_focus_targets(state).contains(&FocusTarget::Editor) {
+        open_rendered_part(state);
         state.focus_target = Some(FocusTarget::Editor);
         state.focus_status = "focus: source editor".to_owned();
         iced::widget::operation::focus(FocusTarget::Editor.id())
@@ -2555,6 +2574,9 @@ fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Mess
         (None, _) => 0,
     };
     let target = targets[index];
+    if target == FocusTarget::Editor {
+        open_rendered_part(state);
+    }
     state.focus_target = Some(target);
     state.focus_status = format!("focus: {}", target.label());
     Some(iced::widget::operation::focus(target.id()))
@@ -2563,6 +2585,10 @@ fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Mess
 /// Escape cancels a running recall, closes an inspector, or does nothing.
 fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     if state.navigation.picker.take().is_some() {
+        return Some(iced::Task::none());
+    }
+    if state.editing.active_part.is_some() {
+        editing::leave_part(state);
         return Some(iced::Task::none());
     }
     if state.navigation.is_delete_armed {
@@ -2794,14 +2820,35 @@ fn open_note_format(state: &State) -> mneme_notes::Format {
         })
 }
 
-fn handle_toggle_preview(state: &mut State) -> Option<iced::Task<Message>> {
-    state.show_preview = !state.show_preview;
-    state.message = if state.show_preview {
-        "preview shown".to_owned()
-    } else {
-        "preview hidden".to_owned()
+/// Switch between the rendered view and the whole source; the caret stays
+/// where it is, so the rendered view opens the part that holds it.
+fn toggle_source(state: &mut State) -> iced::Task<Message> {
+    state.editing.writing = match state.editing.writing {
+        editing::Writing::Rendered => editing::Writing::Source,
+        editing::Writing::Source => editing::Writing::Rendered,
     };
-    Some(focus_source_editor(state))
+    match state.editing.writing {
+        editing::Writing::Source => {
+            editing::leave_part(state);
+            state.message = "editing the source".to_owned();
+        }
+        editing::Writing::Rendered => {
+            state.message = "editing the rendered note".to_owned();
+        }
+    }
+    focus_source_editor(state)
+}
+
+/// In the rendered view, open the part that holds the source caret so the
+/// editor a focus request names is on screen.
+fn open_rendered_part(state: &mut State) {
+    let is_editable = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().unavailable.is_none());
+    if state.editing.writing == editing::Writing::Rendered && is_editable {
+        editing::follow_caret(state);
+    }
 }
 
 fn handle_search_notes(state: &mut State) -> Option<iced::Task<Message>> {
@@ -2873,6 +2920,9 @@ fn persist_editor_text(state: &mut State) -> iced::Task<Message> {
                 state.message = message;
             }
             state.refresh_preview();
+            if state.editing.active_part.is_some() {
+                editing::follow_caret(state);
+            }
             reads::begin_images(state)
         }
         Err(message) => {

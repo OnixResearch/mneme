@@ -1,4 +1,5 @@
-//! The headings of a note, for its outline and for heading links.
+//! The headings of a note, for its outline and for heading links, and the
+//! parts its rendered view edits one at a time.
 //!
 //! Markdown headings are ATX headings outside front matter and fenced code;
 //! AsciiDoc headings are `=` titles outside listing, literal and comment
@@ -6,6 +7,10 @@
 
 /// Headings one outline lists at most.
 pub const HEADING_LIMIT: usize = 1_000;
+
+/// Parts one note is split into at most; past the bound the last part runs to
+/// the end of the note.
+pub const PART_LIMIT: usize = 10_000;
 
 /// One heading of a note.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +87,253 @@ pub fn find(source: &str, format: crate::Format, wanted: &str) -> Option<Heading
         .find(|heading| crate::linking::normalize(&heading.text) == wanted)
 }
 
+/// The zero-based line ranges a note's rendered view edits one at a time, in
+/// source order.
+///
+/// A part is a run of non-blank lines. A heading stands alone. Fenced code,
+/// AsciiDoc delimited blocks, Markdown front matter, HTML comments and the
+/// AsciiDoc document header stay whole across blank lines; a list stays whole
+/// across blank lines between its items; AsciiDoc block attribute, anchor and
+/// title lines stay with the block or section they precede. Blank lines
+/// between parts belong to none.
+#[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
+pub fn parts(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>> {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut found = Vec::with_capacity(lines.len().min(PART_LIMIT));
+    let mut start = 0;
+    while start < lines.len() {
+        if is_blank(lines[start]) {
+            start += 1;
+            continue;
+        }
+        let end = if found.len() + 1 == PART_LIMIT {
+            lines.len()
+        } else {
+            match format {
+                crate::Format::Markdown => markdown_part_end(&lines, start),
+                crate::Format::AsciiDoc => asciidoc_part_end(&lines, start),
+            }
+        };
+        found.push(start..end);
+        start = end;
+    }
+    found
+}
+
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// The first index at or after `from` whose line satisfies `is_close`, plus
+/// one, or the line count when none does.
+fn closing(lines: &[&str], from: usize, is_close: impl Fn(&str) -> bool) -> usize {
+    lines
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|(_, line)| is_close(line))
+        .map_or(lines.len(), |(index, _)| index + 1)
+}
+
+/// The next non-blank line at or after `from`.
+fn next_content<'a>(lines: &[&'a str], from: usize) -> Option<(usize, &'a str)> {
+    lines
+        .iter()
+        .enumerate()
+        .skip(from)
+        .find(|(_, line)| !is_blank(line))
+        .map(|(index, line)| (index, *line))
+}
+
+/// A Markdown code fence opening: three or more backticks or tildes, indented
+/// at most three spaces; its character and length.
+fn markdown_fence(line: &str) -> Option<(u8, usize)> {
+    let indent = line.len() - line.trim_start().len();
+    let trimmed = line.trim_start().as_bytes();
+    let character = *trimmed.first().filter(|byte| matches!(byte, b'`' | b'~'))?;
+    let length = trimmed
+        .iter()
+        .take_while(|byte| **byte == character)
+        .count();
+    (indent <= 3 && length >= 3).then_some((character, length))
+}
+
+fn is_markdown_heading(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let level = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    let rest = &trimmed[level..];
+    (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' '))
+}
+
+fn is_markdown_list_item(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if ["- ", "* ", "+ "]
+        .iter()
+        .any(|marker| trimmed.starts_with(marker))
+    {
+        return true;
+    }
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0
+        && [". ", ") "]
+            .iter()
+            .any(|marker| trimmed[digits..].starts_with(marker))
+}
+
+fn is_indented(line: &str) -> bool {
+    line.starts_with("  ") || line.starts_with('\t')
+}
+
+/// Where the Markdown part starting at `start` ends.
+fn markdown_part_end(lines: &[&str], start: usize) -> usize {
+    let line = lines[start];
+    if start == 0 && line.trim_end() == "---" {
+        return closing(lines, 1, |line| matches!(line.trim(), "---" | "..."));
+    }
+    if let Some((character, length)) = markdown_fence(line) {
+        return closing(lines, start + 1, |line| {
+            let trimmed = line.trim();
+            trimmed.len() >= length && trimmed.bytes().all(|byte| byte == character)
+        });
+    }
+    if line.trim_start().starts_with("<!--") && !line.contains("-->") {
+        return closing(lines, start + 1, |line| line.contains("-->"));
+    }
+    if is_markdown_heading(line) {
+        return start + 1;
+    }
+    let is_list = is_markdown_list_item(line);
+    let mut index = start + 1;
+    while index < lines.len() {
+        let line = lines[index];
+        if is_blank(line) {
+            let is_continued = is_list
+                && next_content(lines, index)
+                    .is_some_and(|(_, next)| is_markdown_list_item(next) || is_indented(next));
+            if !is_continued {
+                return index;
+            }
+            index = next_content(lines, index).map_or(lines.len(), |(next, _)| next);
+            continue;
+        }
+        let is_unindented_fence = markdown_fence(line).is_some() && !is_indented(line);
+        if is_markdown_heading(line) || is_unindented_fence || line.trim_start().starts_with("<!--")
+        {
+            return index;
+        }
+        index += 1;
+    }
+    lines.len()
+}
+
+/// An AsciiDoc block delimiter: four or more of one delimiter character, `--`
+/// for an open block or `|===` for a table.
+fn is_asciidoc_delimiter(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    if trimmed == "--" || trimmed == "|===" {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 4
+        && matches!(bytes[0], b'-' | b'.' | b'=' | b'*' | b'_' | b'+' | b'/')
+        && bytes.iter().all(|byte| *byte == bytes[0])
+}
+
+fn is_asciidoc_title(line: &str) -> bool {
+    let level = line.bytes().take_while(|byte| *byte == b'=').count();
+    (1..=6).contains(&level) && line[level..].starts_with(' ')
+}
+
+/// A line that belongs to the block after it: a block attribute list, an
+/// anchor or a block title.
+fn is_asciidoc_lead(line: &str) -> bool {
+    let trimmed = line.trim_end();
+    let is_attribute = trimmed.starts_with('[') && trimmed.ends_with(']');
+    let is_title = trimmed
+        .strip_prefix('.')
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|first| !first.is_whitespace() && first != '.');
+    is_attribute || is_title
+}
+
+fn is_asciidoc_list_item(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let markers = trimmed
+        .bytes()
+        .take_while(|byte| matches!(byte, b'*' | b'.' | b'-'))
+        .count();
+    let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+    let is_marked = markers > 0 && trimmed[markers..].starts_with(' ');
+    let is_numbered = digits > 0 && trimmed[digits..].starts_with(". ");
+    let is_term = trimmed.contains(":: ") || trimmed.trim_end().ends_with("::");
+    is_marked || is_numbered || is_term
+}
+
+/// Where the AsciiDoc part starting at `start` ends.
+fn asciidoc_part_end(lines: &[&str], start: usize) -> usize {
+    let line = lines[start];
+    if start == 0 && line.starts_with("= ") {
+        return lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, line)| is_blank(line))
+            .map_or(lines.len(), |(index, _)| index);
+    }
+    let leads = lines[start..]
+        .iter()
+        .take_while(|line| is_asciidoc_lead(line))
+        .count();
+    let head = start + leads;
+    match lines.get(head) {
+        Some(line) if is_asciidoc_delimiter(line) => {
+            let delimiter = line.trim_end();
+            return closing(lines, head + 1, |line| line.trim_end() == delimiter);
+        }
+        Some(line) if is_asciidoc_title(line) => return head + 1,
+        Some(_) | None => {}
+    }
+    asciidoc_run_end(lines, start, head)
+}
+
+/// Where an AsciiDoc paragraph or list run that starts at `start` ends; its
+/// lead lines end at `head`.
+fn asciidoc_run_end(lines: &[&str], start: usize, head: usize) -> usize {
+    let is_list = lines
+        .get(head)
+        .is_some_and(|line| is_asciidoc_list_item(line));
+    let mut index = head + 1;
+    while index < lines.len() {
+        let line = lines[index];
+        if is_blank(line) {
+            let is_continued = is_list
+                && next_content(lines, index).is_some_and(|(_, next)| is_asciidoc_list_item(next));
+            if !is_continued {
+                return index;
+            }
+            index = next_content(lines, index).map_or(lines.len(), |(next, _)| next);
+            continue;
+        }
+        if is_asciidoc_delimiter(line) && lines[index - 1].trim_end() == "+" {
+            // A list continuation attaches the delimited block to the item.
+            let delimiter = line.trim_end();
+            index = closing(lines, index + 1, |line| line.trim_end() == delimiter);
+            continue;
+        }
+        if is_asciidoc_delimiter(line) || is_asciidoc_title(line) {
+            // Lead lines just above the block or section go with it.
+            let leads = lines[start..index]
+                .iter()
+                .rev()
+                .take_while(|line| is_asciidoc_lead(line))
+                .count();
+            return (index - leads).max(start + 1);
+        }
+        index += 1;
+    }
+    lines.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +365,58 @@ mod tests {
         assert_eq!(
             named(&headings(source, crate::Format::AsciiDoc)),
             vec![(1, "Title", 0), (2, "Section", 2), (3, "Sub", 6)]
+        );
+    }
+
+    /// Each part's lines joined, for readable assertions.
+    fn split(source: &str, format: crate::Format) -> Vec<String> {
+        let lines: Vec<&str> = source.lines().collect();
+        parts(source, format)
+            .into_iter()
+            .map(|range| lines[range].join("|"))
+            .collect()
+    }
+
+    #[test]
+    fn markdown_parts_keep_fences_front_matter_and_lists_whole() {
+        let source = "---\ntitle: T\n\nstatus: todo\n---\n# Plan\nFirst line\nsecond line\n\n```\ncode\n\nmore\n```\n- one\n\n- two\n  indented\n\nAfter list\n## Next\n<!-- a\n\nb -->\n";
+        assert_eq!(
+            split(source, crate::Format::Markdown),
+            vec![
+                "---|title: T||status: todo|---",
+                "# Plan",
+                "First line|second line",
+                "```|code||more|```",
+                "- one||- two|  indented",
+                "After list",
+                "## Next",
+                "<!-- a||b -->",
+            ]
+        );
+        assert_eq!(split("\n\n", crate::Format::Markdown), Vec::<String>::new());
+        assert_eq!(
+            split(
+                "Text\n```\nopen fence\n\nnever closed",
+                crate::Format::Markdown
+            ),
+            vec!["Text", "```|open fence||never closed"]
+        );
+    }
+
+    #[test]
+    fn asciidoc_parts_keep_headers_blocks_and_their_leads_whole() {
+        let source = "= Title\n:toc:\n\nIntro text\n[source,rust]\n----\nfn a() {}\n\nfn b() {}\n----\n\n[[beds]]\n== Beds\n* one\n\n* two\n+\n----\nlisting\n----\n\n.Example\n====\ninside\n\nstill\n====\nLast\n";
+        assert_eq!(
+            split(source, crate::Format::AsciiDoc),
+            vec![
+                "= Title|:toc:",
+                "Intro text",
+                "[source,rust]|----|fn a() {}||fn b() {}|----",
+                "[[beds]]|== Beds",
+                "* one||* two|+|----|listing|----",
+                ".Example|====|inside||still|====",
+                "Last",
+            ]
         );
     }
 }

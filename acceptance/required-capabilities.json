@@ -659,6 +659,21 @@
       }
     },
     {
+      "capability": "rendered-editing",
+      "change": "add-rendered-editing",
+      "suites": [
+        "ui/rendered"
+      ],
+      "cases": {
+        "ui/rendered": [
+          "markdown-parts-keep-blocks-whole",
+          "asciidoc-parts-keep-blocks-whole",
+          "parts-render-as-the-whole-note",
+          "checklist-boxes-toggle-their-own-line"
+        ]
+      }
+    },
+    {
       "capability": "desktop-visual-system",
       "change": "add-desktop-visual-system",
       "suites": [

@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all forty-six changes (thirty-five product
+The admitted plan is complete: all forty-seven changes (thirty-six product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -65,6 +65,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-structured-views](../openspec/changes/archive/2026-11-14-add-structured-views/proposal.md) | `structured-views` | `add-note-navigation`, `add-markdown-notes`, `add-vault-index` | 13 |
 | [add-vault-sync](../openspec/changes/archive/2026-11-14-add-vault-sync/proposal.md) | `vault-sync` | `add-folder-vaults`, `add-notes-first-surface` | 13 |
 | [add-desktop-reach](../openspec/changes/archive/2026-11-14-add-desktop-reach/proposal.md) | `desktop-reach` | `add-desktop-visual-system`, `add-desktop-launcher` | 13 |
+| [add-rendered-editing](../openspec/changes/archive/2026-11-14-add-rendered-editing/proposal.md) | `rendered-editing` | `add-editor-essentials`, `add-markdown-notes` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -240,6 +241,15 @@ slices — memory exchange, three-way merge, direct transport — are designed i
 `add-desktop-reach` packages the shell as a macOS application bundle, zooms
 the interface, holds every text color to 4.5:1, and records the
 [accessibility](accessibility.md) and [mobile](mobile.md) assessments.
+
+## Phase 14: closing the gaps with Obsidian, Logseq and Notion
+
+The 2026-11-15 gap review filed issues
+[#22](https://github.com/OnixResearch/mneme/issues/22) to
+[#47](https://github.com/OnixResearch/mneme/issues/47).
+`add-rendered-editing` (#22) reads and writes a note in one rendered view: a
+clicked part opens as source in place, edits go through the typing path, and
+Ctrl+E switches to the whole source.
 
 ## Deferred decisions
 

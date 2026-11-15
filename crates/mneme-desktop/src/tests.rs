@@ -727,6 +727,10 @@ fn native_preview_renders_decoded_rgba_through_iced_image_widget() {
             pin: Some(pin),
             caption: "sample".to_owned(),
         }],
+        preview_parts: vec![mneme_desktop::preview::Part {
+            lines: 0..1,
+            blocks: 0..1,
+        }],
         attachments: Attachments {
             cache: std::collections::BTreeMap::from([(
                 target,
@@ -742,7 +746,7 @@ fn native_preview_renders_decoded_rgba_through_iced_image_widget() {
     let mut surface = iced_widgets::headless::HeadlessSurface::new(320, 360, iced::Color::WHITE)
         .expect("headless surface");
     let capture = surface.render::<()>(
-        views::preview_content(&state).map(|_| ()),
+        views::rendered_parts(&state).map(|_| ()),
         &iced::Theme::Light,
     );
     assert!(
@@ -2235,11 +2239,14 @@ fn the_switcher_opens_the_best_match_and_the_palette_runs_a_command() {
     navigate(&mut state, navigation::Action::Choose(None));
     assert!(state.navigation.picker.is_none());
     assert_eq!(opened(&state), Some(beta), "a fuzzy title match opens");
-    let is_preview_shown = state.show_preview;
+    let writing = state.editing.writing;
     navigate(&mut state, navigation::Action::OpenPalette);
-    navigate(&mut state, navigation::Action::Query("preview".to_owned()));
+    navigate(
+        &mut state,
+        navigation::Action::Query("edit the source".to_owned()),
+    );
     navigate(&mut state, navigation::Action::Choose(None));
-    assert_ne!(state.show_preview, is_preview_shown, "the command ran");
+    assert_ne!(state.editing.writing, writing, "the command ran");
     navigate(&mut state, navigation::Action::OpenPalette);
     navigate(&mut state, navigation::Action::Query("zzzz".to_owned()));
     navigate(&mut state, navigation::Action::Choose(None));
@@ -2699,6 +2706,17 @@ fn a_view_block_is_inserted_and_the_graph_follows_the_open_note() {
     );
 }
 
+/// Add `block` to the rendered view as a part of its own after the note.
+fn rendered(state: &mut State, block: mneme_desktop::preview::Block) {
+    let first = state.preview.len();
+    state.preview.push(block);
+    let line = 1_000 + first;
+    state.preview_parts.push(mneme_desktop::preview::Part {
+        lines: line..line + 1,
+        blocks: first..first + 1,
+    });
+}
+
 #[test]
 fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
     // DesktopAudit-8: each required panel must change the rendered shell;
@@ -2733,37 +2751,39 @@ fn shell_renders_each_panel_content_the_acceptance_suite_credits() {
             .expect("draft");
     });
     changes("the preview blocks", |state| {
-        state.preview.push(mneme_desktop::preview::Block::Heading {
-            level: 2,
-            text: "Rendered heading".to_owned(),
-        });
-        state.preview_source.clear();
+        rendered(
+            state,
+            mneme_desktop::preview::Block::Heading {
+                level: 2,
+                text: "Rendered heading".to_owned(),
+            },
+        );
     });
     // A host without an italic, bold or monospaced face must still draw
     // these spans, and must not stop in the text shaper.
     changes("an emphasised preview span", |state| {
-        state
-            .preview
-            .push(mneme_desktop::preview::Block::Paragraph(vec![
-                mneme_desktop::preview::Span::Emphasis("slanted words".to_owned()),
-            ]));
-        state.preview_source.clear();
+        rendered(
+            state,
+            mneme_desktop::preview::Block::Paragraph(vec![mneme_desktop::preview::Span::Emphasis(
+                "slanted words".to_owned(),
+            )]),
+        );
     });
     changes("a strong preview span", |state| {
-        state
-            .preview
-            .push(mneme_desktop::preview::Block::Paragraph(vec![
-                mneme_desktop::preview::Span::Strong("heavy words".to_owned()),
-            ]));
-        state.preview_source.clear();
+        rendered(
+            state,
+            mneme_desktop::preview::Block::Paragraph(vec![mneme_desktop::preview::Span::Strong(
+                "heavy words".to_owned(),
+            )]),
+        );
     });
     changes("a preview code span", |state| {
-        state
-            .preview
-            .push(mneme_desktop::preview::Block::Paragraph(vec![
-                mneme_desktop::preview::Span::Code("inline code".to_owned()),
-            ]));
-        state.preview_source.clear();
+        rendered(
+            state,
+            mneme_desktop::preview::Block::Paragraph(vec![mneme_desktop::preview::Span::Code(
+                "inline code".to_owned(),
+            )]),
+        );
     });
     changes("the search panel", |state| {
         state.search = Some(mneme_desktop::notes::NoteSearch {
@@ -3563,8 +3583,22 @@ fn is_editor_insert(message: &Message) -> bool {
         message,
         Message::Edit(iced::widget::text_editor::Action::Edit(
             iced::widget::text_editor::Edit::Insert(_)
+        )) | Message::Editor(editing::EditorMessage::PartAction(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(_))
         ))
     )
+}
+
+/// The demo shell with the note's end open in the rendered view, so a part
+/// editor is on screen.
+fn writing_state() -> (tempfile::TempDir, State) {
+    let (temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::EditEnd));
+    assert!(
+        state.editing.active_part.is_some(),
+        "the end of the note is open"
+    );
+    (temp, state)
 }
 
 fn is_shortcut(message: &Message) -> bool {
@@ -3596,7 +3630,7 @@ fn an_alt_chord_is_a_shortcut_and_is_not_typed_into_a_focused_field() {
 fn a_control_digit_chord_is_a_shortcut_and_is_not_typed_into_the_editor() {
     // The window delivers Ctrl+2 with the text "2" on X11. The focused source
     // editor must not insert it into the note.
-    let (_temp, state) = demo_state();
+    let (_temp, state) = writing_state();
     let editor = field_point(&state, 450.0, is_editor_insert);
     let messages = click_then_press(
         &state,
@@ -3615,7 +3649,7 @@ fn a_control_digit_chord_is_a_shortcut_and_is_not_typed_into_the_editor() {
 
 #[test]
 fn a_plain_character_is_still_typed_and_is_not_a_shortcut() {
-    let (_temp, state) = demo_state();
+    let (_temp, state) = writing_state();
     let editor = field_point(&state, 450.0, is_editor_insert);
     let messages = click_then_press(
         &state,
@@ -4366,4 +4400,225 @@ fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
         state.message,
         "the workspace is now ignored in .gitignore and .stignore"
     );
+}
+
+/// A Markdown note with front matter, a title, paragraphs around fenced code
+/// with a blank line inside, and a list.
+const PARTS_SOURCE: &str = "---\nstatus: todo\n---\n# Parts\n\nFirst paragraph.\n\n```\ncode\n\nmore code\n```\n\n- one\n- two\n\nLast paragraph.\n";
+
+/// The shell with the parts note open in the rendered view.
+fn parts_state() -> (tempfile::TempDir, State) {
+    let (temp, _) = demo_state();
+    let vault = mneme_desktop::notes::Vault::open(
+        temp.path(),
+        "ui-test",
+        parse_scope("project:cedar").expect("scope"),
+    );
+    let document = vault
+        .create_note("Parts", mneme_notes::Format::Markdown)
+        .expect("note");
+    let mut controller = vault.open_note(document).expect("open");
+    controller.set_draft(PARTS_SOURCE).expect("draft");
+    controller.save_draft().expect("save");
+    let state = State::new(Config {
+        workspace: temp.path().to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: Some(document),
+        is_folder: false,
+    });
+    assert_eq!(state.editing.writing, editing::Writing::Rendered);
+    (temp, state)
+}
+
+fn edit_part(state: &mut State, index: usize) {
+    let _ = update(
+        state,
+        Message::Editor(editing::EditorMessage::EditPart(index)),
+    );
+}
+
+fn part_action(state: &mut State, action: iced::widget::text_editor::Action) {
+    let _ = update(
+        state,
+        Message::Editor(editing::EditorMessage::PartAction(action)),
+    );
+}
+
+fn type_into_part(state: &mut State, text: &str) {
+    for character in text.chars() {
+        let edit = if character == '\n' {
+            iced::widget::text_editor::Edit::Enter
+        } else {
+            iced::widget::text_editor::Edit::Insert(character)
+        };
+        part_action(state, iced::widget::text_editor::Action::Edit(edit));
+    }
+}
+
+fn open_lines(state: &State) -> Option<std::ops::Range<usize>> {
+    state.editing.active_part.clone()
+}
+
+#[test]
+fn editing_a_rendered_part_changes_only_its_lines() {
+    let (_temp, mut state) = parts_state();
+    let lines: Vec<std::ops::Range<usize>> = state
+        .preview_parts
+        .iter()
+        .map(|part| part.lines.clone())
+        .collect();
+    assert_eq!(lines, vec![0..3, 3..4, 5..6, 7..12, 13..15, 16..17]);
+    edit_part(&mut state, 2);
+    assert_eq!(open_lines(&state), Some(5..6));
+    assert_eq!(state.editing.part_editor.text(), "First paragraph.");
+    type_into_part(&mut state, " More.");
+    let expected = PARTS_SOURCE.replace("First paragraph.", "First paragraph. More.");
+    assert_eq!(state.editor.text(), expected);
+    assert_eq!(
+        state.controller.as_ref().expect("note").draft_source(),
+        expected,
+        "the edit is the note's draft"
+    );
+    assert_eq!(open_lines(&state), Some(5..6));
+    assert_eq!(state.editing.part_editor.text(), "First paragraph. More.");
+    edit_part(&mut state, 3);
+    assert_eq!(
+        state.editing.part_editor.text(),
+        "```\ncode\n\nmore code\n```",
+        "fenced code opens whole, blank line included"
+    );
+}
+
+#[test]
+fn undo_restores_edits_in_two_parts_newest_first() {
+    let (_temp, mut state) = parts_state();
+    edit_part(&mut state, 2);
+    type_into_part(&mut state, "A");
+    edit_part(&mut state, 5);
+    type_into_part(&mut state, "B");
+    let undo = |state: &mut State| {
+        let _ = update(state, Message::Editor(editing::EditorMessage::Undo));
+    };
+    undo(&mut state);
+    assert_eq!(
+        state.editor.text(),
+        PARTS_SOURCE.replace("First paragraph.", "First paragraph.A")
+    );
+    assert_eq!(
+        open_lines(&state),
+        Some(16..17),
+        "the open part follows the caret"
+    );
+    undo(&mut state);
+    assert_eq!(state.editor.text(), PARTS_SOURCE);
+    assert_eq!(open_lines(&state), Some(5..6));
+}
+
+#[test]
+fn arrows_leave_a_part_at_its_edges() {
+    let (_temp, mut state) = parts_state();
+    let arrow = |motion| iced::widget::text_editor::Action::Move(motion);
+    edit_part(&mut state, 2);
+    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Down));
+    assert_eq!(open_lines(&state), Some(7..12), "down past the last line");
+    assert_eq!(state.editing.part_editor.cursor().position.line, 0);
+    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Down));
+    assert_eq!(open_lines(&state), Some(7..12), "down inside the part");
+    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Up));
+    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Up));
+    assert_eq!(open_lines(&state), Some(5..6), "up past the first line");
+    part_action(&mut state, arrow(iced::widget::text_editor::Motion::Up));
+    assert_eq!(open_lines(&state), Some(3..4), "the title opens too");
+    assert_eq!(state.editor.text(), PARTS_SOURCE, "moving never edits");
+}
+
+#[test]
+fn a_blank_line_opens_on_its_own_and_writing_there_makes_a_new_part() {
+    let (_temp, mut state) = parts_state();
+    edit_part(&mut state, 5);
+    type_into_part(&mut state, "\n");
+    assert_eq!(
+        open_lines(&state),
+        Some(17..18),
+        "a new blank line opens alone"
+    );
+    type_into_part(&mut state, "\nNew part");
+    assert!(
+        state
+            .editor
+            .text()
+            .ends_with("Last paragraph.\n\nNew part\n"),
+        "{:?}",
+        state.editor.text()
+    );
+    assert_eq!(open_lines(&state), Some(18..19));
+    assert_eq!(
+        state.preview_parts.last().map(|part| part.lines.clone()),
+        Some(18..19)
+    );
+}
+
+#[test]
+fn escape_closes_the_part_and_the_source_view_keeps_the_caret() {
+    let (_temp, mut state) = parts_state();
+    edit_part(&mut state, 2);
+    let _ = update(&mut state, Message::Escape);
+    assert_eq!(open_lines(&state), None);
+    let _ = update(&mut state, Message::ToggleSource);
+    assert_eq!(state.editing.writing, editing::Writing::Source);
+    assert_eq!(state.message, "editing the source");
+    assert_eq!(open_lines(&state), None);
+    let _ = update(&mut state, Message::ToggleSource);
+    assert_eq!(state.editing.writing, editing::Writing::Rendered);
+    assert_eq!(
+        open_lines(&state),
+        Some(5..6),
+        "the rendered view opens the part that holds the caret"
+    );
+}
+
+#[test]
+fn finding_text_opens_the_part_that_holds_it() {
+    let (_temp, mut state) = parts_state();
+    let _ = update(
+        &mut state,
+        Message::Editor(editing::EditorMessage::OpenFind),
+    );
+    let _ = update(
+        &mut state,
+        Message::Editor(editing::EditorMessage::FindQuery("more code".to_owned())),
+    );
+    assert_eq!(open_lines(&state), Some(7..12));
+    assert_eq!(
+        state.editing.part_editor.selection().as_deref(),
+        Some("more code"),
+        "the match is selected in the part"
+    );
+}
+
+#[test]
+fn writing_below_the_last_part_starts_a_new_part() {
+    let (_temp, mut state) = parts_state();
+    let _ = update(&mut state, Message::Editor(editing::EditorMessage::EditEnd));
+    assert_eq!(
+        open_lines(&state),
+        Some(17..18),
+        "the empty last line opens"
+    );
+    assert_eq!(
+        state.editor.text(),
+        PARTS_SOURCE,
+        "opening alone edits nothing"
+    );
+    type_into_part(&mut state, "Tail");
+    assert!(
+        state.editor.text().ends_with("Last paragraph.\n\nTail"),
+        "{:?}",
+        state.editor.text()
+    );
+    assert_eq!(
+        state.preview_parts.last().map(|part| part.lines.clone()),
+        Some(18..19)
+    );
+    assert_eq!(open_lines(&state), Some(18..19));
 }

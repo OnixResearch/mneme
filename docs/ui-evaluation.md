@@ -456,11 +456,12 @@ inspection page:
   (`Ctrl+P`), note count/truncation label, new-note field (`Ctrl+N`) and create
   control. Notes are listed from `Documents::list_documents` in deterministic
   title/path/identity order.
-- **Main pane:** path/revision breadcrumb, note title, save/refresh/preview
-  controls, exact source editor, and a rendered AsciiDoc-subset reading view
-  (`Ctrl+E` toggles it). The rendered view handles headings, paragraphs, lists,
+- **Main pane:** path/revision breadcrumb, note title, save/refresh/source
+  controls, and the rendered note; since `add-rendered-editing` a clicked part
+  opens as its exact source in place and `Ctrl+E` switches to one editor over
+  the whole source. The rendered view handles headings, paragraphs, lists,
   listing and quote blocks, admonitions, rules, inline emphasis/monospace, and
-  links. Wiki links in the preview open the resolved committed note.
+  links. Wiki links in it open the resolved committed note.
 - **Context panel:** Links (outgoing resolution and committed backlinks with
   ambiguity/unresolved/scan-bound labels), Properties (typed properties,
   property editing, binding), and Memory (the existing bounded table, graph,

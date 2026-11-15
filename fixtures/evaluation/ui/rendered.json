@@ -1,0 +1,136 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/rendered",
+  "cases": [
+    {
+      "id": "markdown-parts-keep-blocks-whole",
+      "expect": "markdown-parts-keep-blocks-whole",
+      "value": {
+        "format": "markdown",
+        "source": "---\ntitle: T\n\nstatus: todo\n---\n# Plan\nFirst line\nsecond line\n\n```\ncode\n\nmore\n```\n- one\n\n- two\n  indented\n\nAfter list\n## Next\n<!-- a\n\nb -->\n",
+        "parts": [
+          [
+            0,
+            5
+          ],
+          [
+            5,
+            6
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            9,
+            14
+          ],
+          [
+            14,
+            18
+          ],
+          [
+            19,
+            20
+          ],
+          [
+            20,
+            21
+          ],
+          [
+            21,
+            24
+          ]
+        ]
+      }
+    },
+    {
+      "id": "asciidoc-parts-keep-blocks-whole",
+      "expect": "asciidoc-parts-keep-blocks-whole",
+      "value": {
+        "format": "asciidoc",
+        "source": "= Title\n:toc:\n\nIntro text\n[source,rust]\n----\nfn a() {}\n\nfn b() {}\n----\n\n[[beds]]\n== Beds\n* one\n\n* two\n+\n----\nlisting\n----\n\n.Example\n====\ninside\n\nstill\n====\nLast\n",
+        "parts": [
+          [
+            0,
+            2
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            4,
+            10
+          ],
+          [
+            11,
+            13
+          ],
+          [
+            13,
+            20
+          ],
+          [
+            21,
+            27
+          ],
+          [
+            27,
+            28
+          ]
+        ]
+      }
+    },
+    {
+      "id": "parts-render-as-the-whole-note",
+      "expect": "parts-render-as-the-whole-note",
+      "value": {
+        "notes": [
+          {
+            "format": "markdown",
+            "source": "---\nstatus: doing\ndue: 2026-05-03\n---\n# Garden plan\n\nThe **north beds** get peas and kale this spring; see [[Seeds]] for the order. Add mulch in June.\n\n## Tasks\n\n- [x] Turn the compost\n- [x] Sow the peas\n- [ ] Mend the fence\n\n> [!note] Water\n> Every second day until the seedlings are up.\n\n```rust\nfn water(days: u32) -> u32 {\n\n    days / 2\n}\n```\n\n| Bed | Crop |\n| --- | --- |\n| North | Peas |\n| South | Kale |\n\nLast line of the plan.\n\n\nWater the beans."
+          },
+          {
+            "format": "asciidoc",
+            "source": "= Beds\n:toc:\n\nThe beds run north to south.\n\n[source,rust]\n----\nfn beds() -> u8 {\n\n    4\n}\n----\n\n== Soil\n\n* Compost in spring\n* Mulch in June\n+\nNOTE: Keep the mulch off the stems.\n\n.Rotation\n====\nPeas, then kale.\n\nBeans last.\n====\n"
+          },
+          {
+            "format": "markdown",
+            "source": "---\ntitle: T\n\nstatus: todo\n---\n# Plan\nFirst line\nsecond line\n\n```\ncode\n\nmore\n```\n- one\n\n- two\n  indented\n\nAfter list\n## Next\n<!-- a\n\nb -->\n"
+          },
+          {
+            "format": "asciidoc",
+            "source": "= Title\n:toc:\n\nIntro text\n[source,rust]\n----\nfn a() {}\n\nfn b() {}\n----\n\n[[beds]]\n== Beds\n* one\n\n* two\n+\n----\nlisting\n----\n\n.Example\n====\ninside\n\nstill\n====\nLast\n"
+          },
+          {
+            "format": "markdown",
+            "source": "# Views\n\n```mneme-view\nlayout: board\ngroup: status\n```\n\n![[Seeds]]\n\n![Beds](beds.png)\n\n> quoted\n> lines\n\n1. first\n2. second\n\n---\n\n| a | b |\n| - | - |\n| 1 | 2 |\n"
+          },
+          {
+            "format": "asciidoc",
+            "source": "= Notes\n\nNOTE: Keep it short.\n\n|===\n| A | B\n\n| 1 | 2\n|===\n\n. first\n. second\n\n----\nunclosed listing\n"
+          },
+          {
+            "format": "markdown",
+            "source": "Text\n```\nopen fence\n\nnever closed"
+          }
+        ]
+      }
+    },
+    {
+      "id": "checklist-boxes-toggle-their-own-line",
+      "expect": "checklist-boxes-toggle-their-own-line",
+      "value": {
+        "format": "markdown",
+        "source": "# Tasks\n\nIntro.\n\n- [ ] first\n- [x] second\n\nMiddle.\n\n- [ ] third\n",
+        "lines": [
+          4,
+          5,
+          9
+        ]
+      }
+    }
+  ]
+}

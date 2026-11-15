@@ -790,6 +790,21 @@ The change is app-only.
 | Other actors' activity is listed | `listing::inbox::{feed, sentence}`; decided claims reported by their decision | `the_feed_leaves_out_the_reader_and_words_each_event`, `the_inbox_lists_proposals_and_what_other_actors_recorded`; `ui/inbox` case `activity-leaves-out-the-reader`; Xvfb review | passed |
 | The inbox follows the vault | `ReadKind::Inbox` kept across note switches, superseded on erasure; read at boot, when shown and after an outside change | `the_inbox_reviews_a_proposal_and_drops_it_once_decided` (startup read); Xvfb: agent commits while the window ran raised the count to 3 | passed |
 
+## Rendered editing (`add-rendered-editing`, archived)
+
+Archived 2026-11-14 as
+`openspec/changes/archive/2026-11-14-add-rendered-editing`; the baseline is
+[`openspec/specs/rendered-editing/spec.md`](../openspec/specs/rendered-editing/spec.md).
+The change is app-only and closes [#22](https://github.com/OnixResearch/mneme/issues/22).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| A note is read and written in one rendered view | `views::rendered_body`, `rendered_parts`, `part_editor`; `EditorMessage::EditPart` | `editing_a_rendered_part_changes_only_its_lines`, `native_preview_renders_decoded_rgba_through_iced_image_widget`, `shell_renders_each_panel_content_the_acceptance_suite_credits`; Xvfb Markdown and AsciiDoc notes | passed |
+| Parts keep blocks whole | `outline::parts`; `preview::parse_parts` | `markdown_parts_keep_fences_front_matter_and_lists_whole`, `asciidoc_parts_keep_headers_blocks_and_their_leads_whole`; `ui/rendered` cases `markdown-parts-keep-blocks-whole`, `asciidoc-parts-keep-blocks-whole`, `parts-render-as-the-whole-note`, `checklist-boxes-toggle-their-own-line` | passed |
+| Editing a part edits the note | `part_action` through `handle_edit`; `follow_caret` after every persisted change | `undo_restores_edits_in_two_parts_newest_first`, `finding_text_opens_the_part_that_holds_it`, `a_plain_character_is_still_typed_and_is_not_a_shortcut`, `a_control_digit_chord_is_a_shortcut_and_is_not_typed_into_the_editor`; Xvfb typing, autosave and a checkbox | passed |
+| Moving between parts | `step_part`; Escape; `EditEnd` with `is_appending` | `arrows_leave_a_part_at_its_edges`, `a_blank_line_opens_on_its_own_and_writing_there_makes_a_new_part`, `writing_below_the_last_part_starts_a_new_part`; Xvfb arrows, Escape and writing below the note | passed |
+| The whole source stays one step away | `toggle_source`; Ctrl+E; palette | `escape_closes_the_part_and_the_source_view_keeps_the_caret`, `the_switcher_opens_the_best_match_and_the_palette_runs_a_command`; Xvfb Ctrl+E both ways | passed |
+
 ## Vault sync (`add-vault-sync`, archived)
 
 Archived 2026-11-14 as `openspec/changes/archive/2026-11-14-add-vault-sync`;
@@ -951,13 +966,13 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All forty-six changes are archived.
+`openspec/specs/memory-evaluation/`. All forty-seven changes are archived.
 
 ## Open items and limits
 
-All thirty-five product capabilities in
+All thirty-six product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All forty-six changes are implemented and
+have a registered required suite set. All forty-seven changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -979,6 +994,7 @@ Open rows in this file, with the reason each is not a pass:
 | folder-vaults | sync model | changes are found by a walk about every six seconds, not by file-system events; a deleted file's note is reported missing and kept; a same-size edit within the file system's timestamp resolution is seen only after the next change; a walk stops at 100,000 directories or note files |
 | note-navigation | navigation limits | a note's links to itself keep the old name after its rename; `xref:` macros and Markdown path links are not rewritten; embeds are Markdown-only, one level deep and show committed text; tabs, history and collapsed folders are not kept across restarts; the folder view and tag list read at most the listed notes |
 | notes-first-surface | inbox scope | notes created or edited through the agent API are not activity, since documents carry no actor in the memory view; the inbox shows the newest 200 proposals and 50 events; it follows the window's revision checks rather than a push |
+| rendered-editing | editing scope | markup is shown as source inside the open part, not hidden; a selection stays inside one part; a click opens a part with the caret at its end, not where the click was; scrolling to a part opened by keyboard is approximate |
 | vault-sync | sync slice | memory records, history, drafts and attached images stay per device; copies are recognised by the Syncthing, Dropbox and Nextcloud name forms only; the first 20 copies are compared, none over 512 KiB; settling replaces whole text |
 | desktop-reach | platform and assistive scope | the macOS bundle is not built, run, signed or notarized here; no screen reader support in the pinned toolkit; buttons are not keyboard-focusable; the zoom is not remembered; no phone build |
 | structured-views | view and graph scope | front matter is `name: value` lines, not YAML; views live in Markdown notes; cards move by buttons, not by dragging; a view shows 500 rows and a note runs 8 views; the graph shows 400 notes, its layout costs time quadratic in them, and its pan and zoom are not kept |
