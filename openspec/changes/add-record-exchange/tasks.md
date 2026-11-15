@@ -17,8 +17,8 @@
   custody, explicit peer-key trust, shared-folder bounds and barrier-first
   import; verified by the CLI check and real-workspace acceptance suite.
 - [x] 2.2 Add `ui/exchange` acceptance for either exchange order, forgotten-source
-  replay, untrusted signatures, and reviewable retraction decisions; verified
-  by all four required exchange cases.
+  replay, untrusted signatures, note identity, and reviewable retraction
+  decisions; verified by all five required exchange cases.
 
 ## 3. Records and verification
 
