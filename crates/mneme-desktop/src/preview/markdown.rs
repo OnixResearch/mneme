@@ -14,8 +14,8 @@
 /// candidates stay text, which keeps every line's work proportional to it.
 const CONSTRUCT_LIMIT: usize = super::LINK_LABEL_LIMIT;
 
-/// Parse a Markdown source into reading blocks, reporting the scanner work.
-pub(super) fn parse(source: &str) -> super::ParseOutcome {
+/// Parse Markdown into raw blocks, retaining definitions for note finalization.
+pub(super) fn parse(source: &str) -> super::RawParse {
     let mut reader = Reader::new(source.lines().count());
     for (index, line) in source.lines().enumerate() {
         reader.steps = reader.steps.saturating_add(line.len());
@@ -54,6 +54,8 @@ struct Reader {
     quote: Vec<String>,
     table: Vec<String>,
     fence: Option<Fence>,
+    display_math: Option<(String, String)>,
+    footnotes: Vec<super::FootnoteDefinition>,
     region: Region,
     steps: usize,
 }
@@ -61,12 +63,14 @@ struct Reader {
 impl Reader {
     fn new(line_count: usize) -> Reader {
         Reader {
-            blocks: Vec::with_capacity(line_count),
+            blocks: Vec::with_capacity(line_count.min(super::PREVIEW_SOURCE_LIMIT)),
             paragraph: Vec::new(),
             list: None,
             quote: Vec::new(),
             table: Vec::new(),
             fence: None,
+            display_math: None,
+            footnotes: Vec::new(),
             region: Region::Body,
             steps: 0,
         }
@@ -75,6 +79,10 @@ impl Reader {
     fn line(&mut self, index: usize, line: &str) {
         let trimmed = line.trim();
         if self.fenced_line(line, trimmed) || self.hidden_line(index, trimmed) {
+            return;
+        }
+        if self.display_math.is_some() || trimmed.starts_with("$$") {
+            self.math_line(trimmed);
             return;
         }
         if trimmed.is_empty() {
@@ -99,7 +107,46 @@ impl Reader {
             self.blocks.push(super::Block::Rule);
             return;
         }
+        if let Some((label, text)) = footnote_definition(trimmed) {
+            self.flush();
+            self.footnotes
+                .push(super::FootnoteDefinition { label, text });
+            return;
+        }
         self.content_line(index, line, trimmed);
+    }
+
+    fn math_line(&mut self, trimmed: &str) {
+        if self.display_math.is_none() {
+            self.flush();
+            let rest = trimmed.strip_prefix("$$").unwrap_or_default();
+            if let Some(close) = rest.find("$$") {
+                let body = rest[..close].trim().to_owned();
+                let source = trimmed.to_owned();
+                self.blocks
+                    .push(math_block(source, body, &mut self.steps, None));
+            } else {
+                self.display_math = Some((trimmed.to_owned(), rest.trim().to_owned()));
+            }
+            return;
+        }
+        let Some((source, body)) = self.display_math.as_mut() else {
+            return;
+        };
+        if let Some(close) = trimmed.find("$$") {
+            body.push_str(trimmed[..close].trim());
+            source.push('\n');
+            source.push_str(trimmed);
+            if let Some((source, body)) = self.display_math.take() {
+                self.blocks
+                    .push(math_block(source, body, &mut self.steps, None));
+            }
+        } else {
+            body.push('\n');
+            body.push_str(trimmed);
+            source.push('\n');
+            source.push_str(trimmed);
+        }
     }
 
     /// Collect a line inside fenced code, closing it at its own fence.
@@ -114,7 +161,7 @@ impl Reader {
             return true;
         }
         if let Some(fence) = self.fence.take() {
-            self.blocks.push(fenced_block(fence));
+            self.blocks.push(fenced_block(fence, &mut self.steps));
         }
         true
     }
@@ -308,16 +355,60 @@ impl Reader {
         self.blocks.push(block);
     }
 
-    fn finish(mut self) -> super::ParseOutcome {
+    fn finish(mut self) -> super::RawParse {
         self.flush();
         if let Some(fence) = self.fence.take() {
-            self.blocks.push(fenced_block(fence));
+            self.blocks.push(fenced_block(fence, &mut self.steps));
         }
-        super::ParseOutcome {
+        if let Some((source, _)) = self.display_math.take() {
+            self.blocks.push(math_block(
+                source,
+                String::new(),
+                &mut self.steps,
+                Some("malformed formula: unclosed display-math delimiter"),
+            ));
+        }
+        super::RawParse {
             blocks: self.blocks,
             steps: self.steps,
+            footnotes: self.footnotes,
         }
     }
+}
+
+fn math_block(
+    source: String,
+    body: String,
+    steps: &mut usize,
+    error: Option<&str>,
+) -> super::Block {
+    let layout = match error {
+        Some(reason) => Err(reason.to_owned()),
+        None => {
+            let outcome = super::math::layout(&body);
+            *steps = steps.saturating_add(outcome.steps);
+            outcome.result
+        }
+    };
+    super::Block::Math {
+        source,
+        layout,
+        is_display: true,
+    }
+}
+
+fn footnote_definition(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("[^")?;
+    let (label, text) = rest.split_once("]:")?;
+    if label.is_empty()
+        || label.len() > 64
+        || !label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    Some((label.to_owned(), text.trim().to_owned()))
 }
 
 /// A code fence opening: three or more backticks or tildes and an optional
@@ -399,16 +490,13 @@ fn list_item(line: &str) -> Option<(super::ListKind, usize, &str)> {
 
 /// A closed or unclosed fenced block: a view when its language is
 /// `mneme-view`, code otherwise.
-fn fenced_block(fence: Fence) -> super::Block {
+fn fenced_block(fence: Fence, steps: &mut usize) -> super::Block {
     if fence.language.as_deref() == Some(super::queries::VIEW_LANGUAGE) {
         return super::Block::View {
             definition: fence.lines.join("\n"),
         };
     }
-    super::Block::Code {
-        language: fence.language,
-        lines: fence.lines,
-    }
+    super::code_block(fence.language, fence.lines, steps)
 }
 
 /// The target of a line that is exactly one `![[Note]]` or `![[Note#Heading]]`.
@@ -603,6 +691,12 @@ struct Scan {
 impl Scan {
     /// The construct at the start of `rest`: bytes consumed and its span.
     fn construct(&mut self, rest: &str) -> Option<(usize, super::Span)> {
+        if let Some((consumed, span)) = super::markdown_math(rest, &mut self.steps) {
+            return Some((consumed, span));
+        }
+        if let Some((consumed, span)) = footnote_reference(rest, &mut self.steps) {
+            return Some((consumed, span));
+        }
         if let Some(inner) = rest.strip_prefix("[[") {
             let close = self.closer(inner, "]]")?;
             let (target, label) = wiki_target(&inner[..close])?;
@@ -719,6 +813,32 @@ impl Scan {
             }
         }
     }
+}
+
+fn footnote_reference(rest: &str, steps: &mut usize) -> Option<(usize, super::Span)> {
+    let inner = rest.strip_prefix("[^")?;
+    let close = inner.find(']')?;
+    *steps = steps.saturating_add(close);
+    let label = &inner[..close];
+    if label.is_empty()
+        || label.len() > 64
+        || !label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return None;
+    }
+    let consumed = close.saturating_add(3);
+    Some((
+        consumed,
+        super::Span::FootnoteReference {
+            label: label.to_owned(),
+            source: rest[..consumed].to_owned(),
+            body: None,
+            number: None,
+            reason: None,
+        },
+    ))
 }
 
 /// A link whose label is its URL.
@@ -844,13 +964,19 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(
-            blocks[4],
+        assert!(matches!(
+            &blocks[4],
             super::super::Block::Code {
-                language: Some("rust".to_owned()),
-                lines: vec!["let x = 1;".to_owned()]
-            }
-        );
+                language: Some(language),
+                lines,
+                highlighted: Some(tokens),
+                highlight_error: None,
+            } if language == "rust"
+                && lines == &["let x = 1;".to_owned()]
+                && tokens.first().is_some_and(|line| {
+                    line.iter().any(|token| token.kind == super::super::code::Kind::Keyword)
+                })
+        ));
         assert_eq!(
             blocks[5],
             super::super::Block::Quote(vec![vec![
@@ -1021,6 +1147,8 @@ mod tests {
                 | super::super::Span::Strong(_)
                 | super::super::Span::Emphasis(_)
                 | super::super::Span::Code(_)
+                | super::super::Span::Math { .. }
+                | super::super::Span::FootnoteReference { .. }
                 | super::super::Span::LineBreak => None,
             })
             .collect();

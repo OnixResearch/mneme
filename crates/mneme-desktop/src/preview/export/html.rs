@@ -176,8 +176,21 @@ fn render_block(
         crate::preview::Block::List { kind, items } => {
             render_list(*kind, items, context, html);
         }
-        crate::preview::Block::Code { language, lines } => {
-            render_code(language.as_deref(), lines, html)
+        crate::preview::Block::Code {
+            language, lines, ..
+        } => render_code(language.as_deref(), lines, html),
+        crate::preview::Block::Math {
+            source, is_display, ..
+        } => render_math(source, *is_display, html),
+        crate::preview::Block::Diagram { source, .. } => {
+            render_source("diagram", source, html);
+        }
+        crate::preview::Block::Footnotes { entries } => render_footnotes(entries, html),
+        crate::preview::Block::Fallback { source, reason } => {
+            render_source("fallback", source, html);
+            html.push_str("<p class=\"fallback\">");
+            escape(reason, html);
+            html.push_str("</p>");
         }
         crate::preview::Block::Quote(lines) => render_quote(lines, context, html),
         crate::preview::Block::Admonition { kind, spans } => {
@@ -222,6 +235,39 @@ fn render_code(language: Option<&str>, lines: &[String], html: &mut String) {
         escape(line, html);
     }
     html.push_str("</code></pre>");
+}
+
+/// TeX is exported as its source: the static page carries no math renderer.
+fn render_math(source: &str, is_display: bool, html: &mut String) {
+    if is_display {
+        render_source("math", source, html);
+    } else {
+        html.push_str("<p><code class=\"math\">");
+        escape(source, html);
+        html.push_str("</code></p>");
+    }
+}
+
+/// A block whose source is kept as written, such as a diagram.
+fn render_source(class: &str, source: &str, html: &mut String) {
+    html.push_str("<pre class=\"");
+    html.push_str(class);
+    html.push_str("\">");
+    escape(source, html);
+    html.push_str("</pre>");
+}
+
+fn render_footnotes(entries: &[crate::preview::FootnoteEntry], html: &mut String) {
+    html.push_str("<section class=\"footnotes\"><ol>");
+    for entry in entries {
+        html.push_str(&format!(
+            "<li id=\"fn-{}\" value=\"{}\">",
+            entry.number, entry.number
+        ));
+        escape(&entry.text, html);
+        html.push_str("</li>");
+    }
+    html.push_str("</ol></section>");
 }
 
 fn render_admonition(
@@ -323,6 +369,17 @@ fn render_spans(
             crate::preview::Span::Strong(text) => wrapped("strong", text, html),
             crate::preview::Span::Emphasis(text) => wrapped("em", text, html),
             crate::preview::Span::Code(text) => wrapped("code", text, html),
+            crate::preview::Span::Math { source, .. } => {
+                html.push_str("<code class=\"math\">");
+                escape(source, html);
+                html.push_str("</code>");
+            }
+            crate::preview::Span::FootnoteReference { number, source, .. } => match number {
+                Some(number) => {
+                    html.push_str(&format!("<sup><a href=\"#fn-{number}\">{number}</a></sup>"))
+                }
+                None => escape(source, html),
+            },
             crate::preview::Span::Link {
                 label,
                 target,

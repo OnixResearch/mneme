@@ -37,6 +37,10 @@ pub fn of_blocks(
             | super::Block::Paragraph(_)
             | super::Block::List { .. }
             | super::Block::Code { .. }
+            | super::Block::Math { .. }
+            | super::Block::Diagram { .. }
+            | super::Block::Footnotes { .. }
+            | super::Block::Fallback { .. }
             | super::Block::Quote(_)
             | super::Block::Admonition { .. }
             | super::Block::Image { .. }
@@ -143,6 +147,10 @@ fn heading_of(block: &super::Block) -> Option<(u8, &str)> {
         super::Block::Paragraph(_)
         | super::Block::List { .. }
         | super::Block::Code { .. }
+        | super::Block::Math { .. }
+        | super::Block::Diagram { .. }
+        | super::Block::Footnotes { .. }
+        | super::Block::Fallback { .. }
         | super::Block::Quote(_)
         | super::Block::Admonition { .. }
         | super::Block::Image { .. }

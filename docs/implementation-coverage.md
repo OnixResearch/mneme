@@ -1277,6 +1277,7 @@ Open rows in this file, with the reason each is not a pass:
 | Capability | Short open item | Reason: concrete limits |
 | export-publish | PDF omits raster images and dynamic views | These blocks produce notices; output is bounded to 50,000 text lines and 8 MiB. |
 | export-publish | No CLI note-export command | The CLI does not depend on the desktop preview/export renderer; export is exposed through the desktop palette. |
+| export-publish | Math and diagrams in exports | HTML and PDF exports keep TeX formulas and Mermaid diagrams as their source text, without highlighting; footnotes become a numbered list. |
 | web-clipper | Browser extension and image downloading | Neither is included; images remain links and another producer must call `import_html`. |
 | web-clipper | Pages requiring browser rendering | The importer tokenizes bounded UTF-8 HTML/XHTML; it does not execute JavaScript or apply CSS/layout, so client-rendered article content is not captured. |
 | note-assistant | Evidence-memory retrieval and memory extraction | Ask searches note passages only (at most eight passages of 4 KiB each); it does not retrieve evidence records or create Inbox proposals from extracted claims. |

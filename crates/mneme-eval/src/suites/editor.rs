@@ -326,6 +326,10 @@ fn table_case(case: &crate::cases::Case) -> Result<(), String> {
                         | mneme_desktop::preview::Span::Emphasis(text)
                         | mneme_desktop::preview::Span::Code(text) => text.clone(),
                         mneme_desktop::preview::Span::Link { label, .. } => label.clone(),
+                        mneme_desktop::preview::Span::Math { source, .. }
+                        | mneme_desktop::preview::Span::FootnoteReference { source, .. } => {
+                            source.clone()
+                        }
                         mneme_desktop::preview::Span::LineBreak => " ".to_owned(),
                     })
                     .collect()

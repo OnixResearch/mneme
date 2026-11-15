@@ -241,6 +241,34 @@ mod tests {
     }
 
     #[test]
+    fn site_keeps_math_diagrams_and_footnotes_readable() {
+        let index = catalog(&[(
+            "Paper",
+            "paper.md",
+            "Claim [^one] with $x^2$.\n\n[^one]: The source.\n\n```mermaid\nflowchart TD\nA --> B\n```\n",
+            7,
+        )]);
+        let selected = super::select(&index, &super::Selection::Folder(String::new()))
+            .expect("folder selection");
+        let files = super::site(&index, &selected, &[]).expect("site");
+        let page = files
+            .iter()
+            .find(|file| file.path.starts_with("paper-"))
+            .expect("note page");
+        let html = String::from_utf8(page.bytes.clone()).expect("HTML text");
+        assert!(html.contains("<sup><a href=\"#fn-1\">1</a></sup>"), "{html}");
+        assert!(html.contains("<li id=\"fn-1\" value=\"1\">The source.</li>"));
+        assert!(html.contains("<code class=\"math\">$x^2$</code>"));
+        assert!(html.contains("<pre class=\"diagram\">flowchart TD\nA --&gt; B</pre>"));
+        let document = mneme_core::RecordId::from_bytes([7; 16]);
+        let pdf = super::pdf(&index, document).expect("PDF");
+        let text = String::from_utf8_lossy(&pdf.bytes);
+        assert!(text.contains("Claim [1] with $x^2$."));
+        assert!(text.contains("1. The source."));
+        assert!(text.contains("flowchart TD"));
+    }
+
+    #[test]
     fn pdf_is_valid_pdf_14_with_text_fonts_and_reported_substitutions() {
         let index = catalog(&[(
             "Manual",

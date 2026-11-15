@@ -535,6 +535,12 @@
       "suite": "ui/keys",
       "path": "ui/keys.json",
       "description": "Hunspell spelling, Vim command sequences, remap conflicts, and settings retention."
+    },
+    {
+      "id": "ui-rich",
+      "suite": "ui/rich",
+      "path": "ui/rich.json",
+      "description": "Bounded Markdown and AsciiDoc code, math, footnotes, diagrams, fallbacks and formula cost."
     }
   ]
 }

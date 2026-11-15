@@ -41,6 +41,7 @@ pub mod remembering;
 pub mod rendering;
 pub mod reporting;
 pub mod retention;
+pub mod rich;
 pub mod semanticrecall;
 pub mod structured;
 pub mod syncing;
@@ -138,6 +139,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/sync", syncing::conflicts),
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
+    ("ui/rich", rich::suite),
     ("ui/attach", attaching::files),
     ("ui/export", exporting::exports),
     ("ui/clip", clip::pages),

@@ -7,14 +7,18 @@
 //! `markdown` submodule into the same blocks.
 #![forbid(unsafe_code)]
 
+pub mod code;
+pub mod diagram;
 pub mod export;
 mod markdown;
+pub mod math;
 pub mod pointer;
 pub mod queries;
 pub mod transclusion;
 
 /// Sources above this bound are not previewed; the editor still shows them.
 pub const PREVIEW_SOURCE_LIMIT: usize = 512 * 1024;
+const FALLBACK_SOURCE_LIMIT: usize = 4096;
 
 /// Longest inline `link:` label the preview carries.
 ///
@@ -39,6 +43,17 @@ pub struct ParseOutcome {
     pub steps: usize,
 }
 
+struct RawParse {
+    blocks: Vec<Block>,
+    steps: usize,
+    footnotes: Vec<FootnoteDefinition>,
+}
+
+struct FootnoteDefinition {
+    label: String,
+    text: String,
+}
+
 /// One rendered reading block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
@@ -54,6 +69,24 @@ pub enum Block {
     Code {
         language: Option<String>,
         lines: Vec<String>,
+        highlighted: Option<Vec<Vec<code::Span>>>,
+        highlight_error: Option<String>,
+    },
+    Math {
+        source: String,
+        layout: Result<math::Layout, String>,
+        is_display: bool,
+    },
+    Diagram {
+        source: String,
+        drawing: Result<diagram::Drawing, String>,
+    },
+    Footnotes {
+        entries: Vec<FootnoteEntry>,
+    },
+    Fallback {
+        source: String,
+        reason: String,
     },
     Quote(Vec<Vec<Span>>),
     Admonition {
@@ -110,6 +143,10 @@ impl Block {
             }
             Block::Heading { .. }
             | Block::Code { .. }
+            | Block::Math { .. }
+            | Block::Diagram { .. }
+            | Block::Footnotes { .. }
+            | Block::Fallback { .. }
             | Block::Image { .. }
             | Block::Rule
             | Block::Embed { .. }
@@ -140,6 +177,15 @@ pub struct Task {
     pub is_done: bool,
     /// The zero-based source line of the item.
     pub line: usize,
+}
+
+/// One numbered note linked from a footnote reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FootnoteEntry {
+    pub label: String,
+    pub number: u32,
+    pub text: String,
+    pub source: String,
 }
 
 /// A recognized admonition.
@@ -177,6 +223,17 @@ pub enum Span {
         target: String,
         wiki: bool,
     },
+    Math {
+        source: String,
+        layout: Result<math::Layout, String>,
+    },
+    FootnoteReference {
+        label: String,
+        source: String,
+        body: Option<String>,
+        number: Option<u32>,
+        reason: Option<String>,
+    },
     LineBreak,
 }
 
@@ -185,6 +242,7 @@ enum Pending {
     None,
     Quote,
     Source(Option<String>),
+    Math(String),
     Admonition(AdmonitionKind),
     TableHeader,
 }
@@ -216,17 +274,31 @@ pub struct Part {
     /// The part's blocks within [`Rendered::blocks`]; empty when nothing in
     /// the part renders, such as front matter or a comment.
     pub blocks: std::ops::Range<usize>,
+    /// Whether an empty source-only part is consumed syntax, not visible text.
+    pub is_hidden: bool,
 }
 
 /// Parse a note in its format part by part, as its rendered view edits it
 /// (see [`mneme_notes::editing::outline::parts`]).
 pub fn parse_parts(format: mneme_notes::Format, source: &str) -> Rendered {
+    if source.len() > PREVIEW_SOURCE_LIMIT {
+        return Rendered {
+            blocks: vec![source_fallback(source)],
+            parts: vec![Part {
+                lines: 0..0,
+                blocks: 0..1,
+                is_hidden: false,
+            }],
+        };
+    }
     let lines: Vec<&str> = source.lines().collect();
     let ranges = mneme_notes::editing::outline::parts(source, format);
     let mut rendered = Rendered {
         blocks: Vec::with_capacity(ranges.len()),
         parts: Vec::with_capacity(ranges.len()),
     };
+    let mut footnotes = Vec::new();
+    let mut steps = 0usize;
     for range in ranges {
         let joined = lines
             .get(range.clone())
@@ -240,15 +312,28 @@ pub fn parse_parts(format: mneme_notes::Format, source: &str) -> Rendered {
             None => (joined, 0),
         };
         let first = rendered.blocks.len();
+        let parsed = parse_raw_in(format, &text);
+        steps = steps.saturating_add(parsed.steps);
+        let is_hidden = parsed.blocks.is_empty() && !parsed.footnotes.is_empty();
+        let remaining_footnotes = lines.len().saturating_sub(footnotes.len());
+        let footnote_count = parsed.footnotes.len().min(remaining_footnotes);
+        footnotes.reserve(footnote_count);
+        footnotes.extend(parsed.footnotes.into_iter().take(footnote_count));
         rendered.blocks.extend(
-            parse_in(format, &text)
+            parsed
+                .blocks
                 .into_iter()
                 .map(|block| shifted(block, first_line)),
         );
         rendered.parts.push(Part {
             lines: range,
             blocks: first..rendered.blocks.len(),
+            is_hidden,
         });
+    }
+    finalize_footnotes(&mut rendered.blocks, footnotes, &mut steps);
+    if let Some(last) = rendered.parts.last_mut() {
+        last.blocks.end = rendered.blocks.len();
     }
     rendered
 }
@@ -275,9 +360,17 @@ fn shifted(block: Block, by: usize) -> Block {
 
 /// Parse a note's source in its format and report the scanner work it took.
 pub fn parse_reporting_in(format: mneme_notes::Format, source: &str) -> ParseOutcome {
-    match format {
-        mneme_notes::Format::AsciiDoc => parse_reporting(source),
-        mneme_notes::Format::Markdown => markdown::parse(source),
+    if source.len() > PREVIEW_SOURCE_LIMIT {
+        return ParseOutcome {
+            blocks: vec![source_fallback(source)],
+            steps: FALLBACK_SOURCE_LIMIT,
+        };
+    }
+    let mut parsed = parse_raw_in(format, source);
+    finalize_footnotes(&mut parsed.blocks, parsed.footnotes, &mut parsed.steps);
+    ParseOutcome {
+        blocks: parsed.blocks,
+        steps: parsed.steps,
     }
 }
 
@@ -287,6 +380,38 @@ pub fn parse_reporting_in(format: mneme_notes::Format, source: &str) -> ParseOut
 /// counts the characters it examines, so an unclosed markup run cannot hide a
 /// quadratic scan behind a fast small input.
 pub fn parse_reporting(source: &str) -> ParseOutcome {
+    if source.len() > PREVIEW_SOURCE_LIMIT {
+        return ParseOutcome {
+            blocks: vec![source_fallback(source)],
+            steps: FALLBACK_SOURCE_LIMIT,
+        };
+    }
+    let mut parsed = parse_raw(source);
+    finalize_footnotes(&mut parsed.blocks, parsed.footnotes, &mut parsed.steps);
+    ParseOutcome {
+        blocks: parsed.blocks,
+        steps: parsed.steps,
+    }
+}
+
+fn source_fallback(source: &str) -> Block {
+    let snippet: String = source.chars().take(FALLBACK_SOURCE_LIMIT).collect();
+    Block::Fallback {
+        source: snippet,
+        reason: format!(
+            "preview source limit reached; showing the first {FALLBACK_SOURCE_LIMIT} characters"
+        ),
+    }
+}
+
+fn parse_raw_in(format: mneme_notes::Format, source: &str) -> RawParse {
+    match format {
+        mneme_notes::Format::AsciiDoc => parse_raw(source),
+        mneme_notes::Format::Markdown => markdown::parse(source),
+    }
+}
+
+fn parse_raw(source: &str) -> RawParse {
     let mut parser = Parser::new();
     let mut steps = 0;
     let line_count = source.lines().count();
@@ -296,8 +421,202 @@ pub fn parse_reporting(source: &str) -> ParseOutcome {
         parser.line = index;
         parser.parse_line(line, &mut steps);
     }
-    let blocks = parser.finish(&mut steps);
-    ParseOutcome { blocks, steps }
+    let (blocks, footnotes) = parser.finish(&mut steps);
+    RawParse {
+        blocks,
+        steps,
+        footnotes,
+    }
+}
+
+const FOOTNOTE_LIMIT: usize = 2048;
+
+fn finalize_footnotes(
+    blocks: &mut Vec<Block>,
+    definitions: Vec<FootnoteDefinition>,
+    steps: &mut usize,
+) {
+    let source_by_label = footnote_sources(&definitions, steps);
+    let mut number_by_label = std::collections::BTreeMap::new();
+    let mut entries = Vec::with_capacity(definitions.len().min(FOOTNOTE_LIMIT));
+    for block in blocks.iter_mut() {
+        visit_spans(block, &mut |span| {
+            *steps = steps.saturating_add(1);
+            finalize_footnote_reference(span, &source_by_label, &mut number_by_label, &mut entries);
+        });
+    }
+    append_unreferenced_footnotes(definitions, &mut number_by_label, &mut entries);
+    if !entries.is_empty() {
+        blocks.push(Block::Footnotes { entries });
+    }
+}
+
+fn footnote_sources(
+    definitions: &[FootnoteDefinition],
+    steps: &mut usize,
+) -> std::collections::BTreeMap<String, String> {
+    let mut source_by_label = std::collections::BTreeMap::new();
+    for definition in definitions {
+        *steps = steps.saturating_add(definition.label.len().saturating_add(definition.text.len()));
+        source_by_label
+            .entry(definition.label.clone())
+            .or_insert_with(|| definition.text.clone());
+    }
+    source_by_label
+}
+
+fn finalize_footnote_reference(
+    span: &mut Span,
+    source_by_label: &std::collections::BTreeMap<String, String>,
+    number_by_label: &mut std::collections::BTreeMap<String, u32>,
+    entries: &mut Vec<FootnoteEntry>,
+) {
+    let Span::FootnoteReference {
+        label,
+        source,
+        body,
+        number,
+        reason,
+    } = span
+    else {
+        return;
+    };
+    if body.is_none() && reason.is_some() {
+        return;
+    }
+    if body.is_some() && entries.len() >= FOOTNOTE_LIMIT {
+        *number = None;
+        *reason = Some("footnote limit reached".to_owned());
+        return;
+    }
+    if let Some(text) = body.clone() {
+        let Some(note_number) = footnote_number(entries.len()) else {
+            *number = None;
+            *reason = Some("footnote limit reached".to_owned());
+            return;
+        };
+        let key = format!("@inline:{note_number}");
+        *label = key.clone();
+        *number = Some(note_number);
+        *reason = None;
+        number_by_label.insert(key.clone(), note_number);
+        entries.push(FootnoteEntry {
+            label: key,
+            number: note_number,
+            text,
+            source: source.to_string(),
+        });
+        return;
+    }
+    if let Some(note_number) = number_by_label.get(label).copied() {
+        *number = Some(note_number);
+        *reason = None;
+        return;
+    }
+    if entries.len() >= FOOTNOTE_LIMIT {
+        *number = None;
+        *reason = Some("footnote limit reached".to_owned());
+        return;
+    }
+    let Some(text) = source_by_label.get(label).cloned() else {
+        *number = None;
+        *reason = Some(format!("footnote definition {label:?} was not found"));
+        return;
+    };
+    let Some(note_number) = footnote_number(entries.len()) else {
+        *number = None;
+        *reason = Some("footnote limit reached".to_owned());
+        return;
+    };
+    number_by_label.insert(label.clone(), note_number);
+    *number = Some(note_number);
+    *reason = None;
+    entries.push(FootnoteEntry {
+        label: label.clone(),
+        number: note_number,
+        text,
+        source: source.to_string(),
+    });
+}
+
+fn footnote_number(entry_count: usize) -> Option<u32> {
+    let next = entry_count.checked_add(1)?;
+    u32::try_from(next).ok()
+}
+
+fn append_unreferenced_footnotes(
+    definitions: Vec<FootnoteDefinition>,
+    number_by_label: &mut std::collections::BTreeMap<String, u32>,
+    entries: &mut Vec<FootnoteEntry>,
+) {
+    for definition in definitions {
+        if entries.len() >= FOOTNOTE_LIMIT {
+            break;
+        }
+        if number_by_label.contains_key(&definition.label) {
+            continue;
+        }
+        let Some(note_number) = footnote_number(entries.len()) else {
+            break;
+        };
+        number_by_label.insert(definition.label.clone(), note_number);
+        entries.push(FootnoteEntry {
+            source: format!("[^{}]:", definition.label),
+            label: definition.label,
+            number: note_number,
+            text: definition.text,
+        });
+    }
+}
+
+fn visit_spans(block: &mut Block, visit: &mut impl FnMut(&mut Span)) {
+    match block {
+        Block::Paragraph(spans) | Block::Admonition { spans, .. } => {
+            for span in spans {
+                visit(span);
+            }
+        }
+        Block::List { items, .. } => {
+            for item in items {
+                for span in &mut item.spans {
+                    visit(span);
+                }
+            }
+        }
+        Block::Quote(lines) => {
+            for spans in lines {
+                for span in spans {
+                    visit(span);
+                }
+            }
+        }
+        Block::Table { header, rows, .. } => {
+            for row in header.iter_mut() {
+                for cell in row {
+                    for span in cell {
+                        visit(span);
+                    }
+                }
+            }
+            for row in rows {
+                for cell in row {
+                    for span in cell {
+                        visit(span);
+                    }
+                }
+            }
+        }
+        Block::Heading { .. }
+        | Block::Code { .. }
+        | Block::Math { .. }
+        | Block::Diagram { .. }
+        | Block::Footnotes { .. }
+        | Block::Fallback { .. }
+        | Block::Image { .. }
+        | Block::Rule
+        | Block::Embed { .. }
+        | Block::View { .. } => {}
+    }
 }
 
 /// An open `|===` table.
@@ -375,10 +694,12 @@ struct Parser {
     paragraph: Vec<String>,
     list: Option<(ListKind, Vec<ListItem>)>,
     code: Option<(Option<String>, Vec<String>)>,
+    math: Option<(String, Vec<String>)>,
     quote: Option<Vec<String>>,
     table: Option<TableRows>,
     is_in_comment: bool,
     pending: Pending,
+    footnotes: Vec<FootnoteDefinition>,
     /// The zero-based index of the line being parsed.
     line: usize,
 }
@@ -390,10 +711,12 @@ impl Parser {
             paragraph: Vec::new(),
             list: None,
             code: None,
+            math: None,
             quote: None,
             table: None,
             is_in_comment: false,
             pending: Pending::None,
+            footnotes: Vec::new(),
             line: 0,
         }
     }
@@ -401,7 +724,8 @@ impl Parser {
     fn parse_line(&mut self, line: &str, steps: &mut usize) {
         let trimmed = line.trim();
         *steps = steps.saturating_add(line.len());
-        if self.parse_table_line(trimmed, steps)
+        if self.parse_math_line(line, trimmed, steps)
+            || self.parse_table_line(trimmed, steps)
             || self.parse_code_line(line, trimmed, steps)
             || self.parse_quote_line(line, trimmed, steps)
             || self.parse_comment_line(trimmed)
@@ -411,6 +735,29 @@ impl Parser {
             return;
         }
         self.parse_paragraph_line(trimmed, steps);
+    }
+
+    fn parse_math_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
+        if let Some((_, lines)) = self.math.as_mut() {
+            if is_delimiter(trimmed, '+', steps) {
+                if let Some((kind, lines)) = self.math.take() {
+                    self.blocks.push(math_block(&kind, &lines, steps, false));
+                }
+            } else {
+                lines.push(line.to_owned());
+            }
+            return true;
+        }
+        if !is_delimiter(trimmed, '+', steps) {
+            return false;
+        }
+        let Pending::Math(kind) = std::mem::replace(&mut self.pending, Pending::None) else {
+            return false;
+        };
+        flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
+        flush_list(&mut self.list, &mut self.blocks);
+        self.math = Some((kind, Vec::new()));
+        true
     }
 
     /// Collect a line of an open table, or open one at `|===`.
@@ -449,7 +796,7 @@ impl Parser {
         }
         if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
             if let Some((language, lines)) = self.code.take() {
-                self.blocks.push(Block::Code { language, lines });
+                self.blocks.push(code_block(language, lines, steps));
             }
         } else if let Some((_, lines)) = self.code.as_mut() {
             lines.push(line.to_owned());
@@ -501,9 +848,11 @@ impl Parser {
             flush_list(&mut self.list, &mut self.blocks);
             let language = match std::mem::replace(&mut self.pending, Pending::None) {
                 Pending::Source(language) => language,
-                Pending::None | Pending::Quote | Pending::Admonition(_) | Pending::TableHeader => {
-                    None
-                }
+                Pending::None
+                | Pending::Quote
+                | Pending::Math(_)
+                | Pending::Admonition(_)
+                | Pending::TableHeader => None,
             };
             self.code = Some((language, Vec::new()));
             return true;
@@ -630,14 +979,14 @@ impl Parser {
         }
     }
 
-    fn finish(mut self, steps: &mut usize) -> Vec<Block> {
+    fn finish(mut self, steps: &mut usize) -> (Vec<Block>, Vec<FootnoteDefinition>) {
         flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
         flush_list(&mut self.list, &mut self.blocks);
-        if let Some((_, lines)) = self.code {
-            self.blocks.push(Block::Code {
-                language: None,
-                lines,
-            });
+        if let Some((language, lines)) = self.code {
+            self.blocks.push(code_block(language, lines, steps));
+        }
+        if let Some((kind, lines)) = self.math {
+            self.blocks.push(math_block(&kind, &lines, steps, true));
         }
         if let Some(lines) = self.quote {
             self.blocks.push(Block::Quote(quote_lines(&lines, steps)));
@@ -645,7 +994,74 @@ impl Parser {
         if let Some(table) = self.table {
             self.blocks.push(table.into_block(steps));
         }
-        self.blocks
+        (self.blocks, self.footnotes)
+    }
+}
+
+fn code_block(language: Option<String>, lines: Vec<String>, steps: &mut usize) -> Block {
+    if language
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case("mermaid"))
+    {
+        return diagram_block(lines, steps);
+    }
+    let (highlighted, highlight_error) = match language.as_deref() {
+        Some(name) => {
+            let work = lines.iter().fold(0usize, |total, line| {
+                total.saturating_add(line.len()).saturating_add(1)
+            });
+            *steps = steps.saturating_add(work);
+            match code::highlight(name, &lines) {
+                Ok(Some(report)) => (Some(report.lines), None),
+                Ok(None) => (None, None),
+                Err(reason) => (None, Some(reason.to_owned())),
+            }
+        }
+        None => (None, None),
+    };
+    Block::Code {
+        language,
+        lines,
+        highlighted,
+        highlight_error,
+    }
+}
+
+fn diagram_block(lines: Vec<String>, steps: &mut usize) -> Block {
+    let source = lines.join("\n");
+    let outcome = diagram::parse(&source);
+    *steps = steps.saturating_add(outcome.steps);
+    let drawing = outcome.result.and_then(|model| {
+        let layout_steps = match &model {
+            diagram::Model::Flowchart { nodes, edges, .. } => {
+                nodes.len().saturating_add(edges.len())
+            }
+            diagram::Model::Sequence {
+                participants,
+                events,
+            } => participants.len().saturating_add(events.len()),
+        };
+        *steps = steps.saturating_add(layout_steps);
+        diagram::layout(&model)
+    });
+    Block::Diagram { source, drawing }
+}
+
+fn math_block(kind: &str, lines: &[String], steps: &mut usize, is_unclosed: bool) -> Block {
+    let body = lines.join("\n");
+    *steps = steps.saturating_add(body.len());
+    let source = format!("[{kind}]\n++++\n{body}\n++++");
+    let layout = if is_unclosed {
+        Err("malformed formula: unclosed AsciiDoc math block".to_owned())
+    } else {
+        let outcome = math::layout(&body);
+        *steps = steps.saturating_add(outcome.steps);
+        outcome.result
+    };
+    Block::Math {
+        source,
+        layout,
+        is_display: true,
     }
 }
 
@@ -801,6 +1217,12 @@ fn parse_attribute_line(line: &str) -> Option<Pending> {
         return None;
     }
     let inner = line.get(1..line.len() - 1)?.trim();
+    if inner.eq_ignore_ascii_case("stem") || inner.eq_ignore_ascii_case("latexmath") {
+        return Some(Pending::Math(inner.to_owned()));
+    }
+    if inner.eq_ignore_ascii_case("mermaid") {
+        return Some(Pending::Source(Some("mermaid".to_owned())));
+    }
     if inner.eq_ignore_ascii_case("quote") {
         return Some(Pending::Quote);
     }
@@ -868,6 +1290,7 @@ pub fn parse_inline(text: &str) -> Vec<Span> {
 }
 
 fn parse_inline_counted(text: &str, steps: &mut usize) -> Vec<Span> {
+    let initial_steps = *steps;
     let character_count = text.chars().count();
     *steps = steps.saturating_add(character_count);
     let mut characters = Vec::with_capacity(character_count);
@@ -876,6 +1299,12 @@ fn parse_inline_counted(text: &str, steps: &mut usize) -> Vec<Span> {
     let mut text_run = String::with_capacity(text.len());
     let mut index = 0;
     while index < characters.len() {
+        let budget = character_count.saturating_mul(10).saturating_add(1);
+        if steps.saturating_sub(initial_steps) > budget {
+            text_run.extend(characters[index..].iter());
+            *steps = steps.saturating_add(characters.len().saturating_sub(index));
+            break;
+        }
         *steps = steps.saturating_add(1);
         if characters[index] == '\\'
             && let Some(next) = characters.get(index + 1)
@@ -914,6 +1343,9 @@ fn parse_inline_markup(
     spans: &mut Vec<Span>,
     steps: &mut usize,
 ) -> Option<usize> {
+    if let Some(next) = parse_inline_special(characters, index, text_run, spans, steps) {
+        return Some(next);
+    }
     let character = characters[index];
     if character == '`'
         && let Some(end) = find_unescaped(characters, index + 1, '`', steps)
@@ -938,6 +1370,187 @@ fn parse_inline_markup(
         return Some(end + 1);
     }
     parse_inline_link(characters, index, text_run, spans, steps)
+}
+
+fn parse_inline_special(
+    characters: &[char],
+    index: usize,
+    text_run: &mut String,
+    spans: &mut Vec<Span>,
+    steps: &mut usize,
+) -> Option<usize> {
+    if characters[index] == '$' {
+        return parse_dollar_math(characters, index, text_run, spans, steps);
+    }
+    let macros = ["footnote:[", "stem:[", "latexmath:["];
+    let prefix = macros
+        .iter()
+        .find(|prefix| starts_with(characters, index, prefix, steps))?;
+    parse_asciidoc_macro(AsciidocMacro {
+        characters,
+        index,
+        prefix,
+        text_run,
+        spans,
+        steps,
+    })
+}
+
+fn parse_dollar_math(
+    characters: &[char],
+    index: usize,
+    text_run: &mut String,
+    spans: &mut Vec<Span>,
+    steps: &mut usize,
+) -> Option<usize> {
+    if characters.get(index + 1) == Some(&'$') {
+        return None;
+    }
+    let close = bounded_delimiter(characters, index + 1, '$', math::SOURCE_LIMIT, steps);
+    let inner_end = close.unwrap_or(characters.len());
+    let raw_end = close.map_or(characters.len(), |end| end + 1);
+    let raw: String = characters[index..raw_end].iter().collect();
+    let inner: String = characters[index + 1..inner_end].iter().collect();
+    flush_text(text_run, spans);
+    if let Some(close) = close {
+        let outcome = math::layout(&inner);
+        *steps = steps.saturating_add(outcome.steps);
+        spans.push(Span::Math {
+            source: raw,
+            layout: outcome.result,
+        });
+        Some(close + 1)
+    } else {
+        spans.push(Span::Math {
+            source: raw,
+            layout: Err("malformed formula: missing closing dollar delimiter".to_owned()),
+        });
+        Some(characters.len())
+    }
+}
+
+struct AsciidocMacro<'a> {
+    characters: &'a [char],
+    index: usize,
+    prefix: &'a str,
+    text_run: &'a mut String,
+    spans: &'a mut Vec<Span>,
+    steps: &'a mut usize,
+}
+
+fn parse_asciidoc_macro(input: AsciidocMacro<'_>) -> Option<usize> {
+    let AsciidocMacro {
+        characters,
+        index,
+        prefix,
+        text_run,
+        spans,
+        steps,
+    } = input;
+    let body_start = index.saturating_add(prefix.chars().count());
+    let Some(close) = bounded_delimiter(characters, body_start, ']', math::SOURCE_LIMIT, steps)
+    else {
+        let raw: String = characters[index..].iter().collect();
+        flush_text(text_run, spans);
+        if prefix == "footnote:[" {
+            spans.push(Span::FootnoteReference {
+                label: String::new(),
+                source: raw,
+                body: None,
+                number: None,
+                reason: Some("malformed AsciiDoc footnote: missing closing bracket".to_owned()),
+            });
+        } else {
+            spans.push(Span::Math {
+                source: raw,
+                layout: Err("malformed AsciiDoc formula: missing closing bracket".to_owned()),
+            });
+        }
+        return Some(characters.len());
+    };
+    if close <= body_start {
+        return None;
+    }
+    let raw: String = characters[index..=close].iter().collect();
+    let body: String = characters[body_start..close].iter().collect();
+    flush_text(text_run, spans);
+    if prefix == "footnote:[" {
+        spans.push(Span::FootnoteReference {
+            label: String::new(),
+            source: raw,
+            body: Some(body),
+            number: None,
+            reason: None,
+        });
+    } else {
+        let outcome = math::layout(&body);
+        *steps = steps.saturating_add(outcome.steps);
+        spans.push(Span::Math {
+            source: raw,
+            layout: outcome.result,
+        });
+    }
+    Some(close + 1)
+}
+
+fn bounded_delimiter(
+    characters: &[char],
+    start: usize,
+    delimiter: char,
+    limit: usize,
+    steps: &mut usize,
+) -> Option<usize> {
+    let end = start.saturating_add(limit).min(characters.len());
+    let mut index = start;
+    while index < end {
+        *steps = steps.saturating_add(1);
+        if characters[index] == '\\' {
+            index = index.saturating_add(2);
+            continue;
+        }
+        if characters[index] == delimiter {
+            return Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+pub(super) fn markdown_math(rest: &str, steps: &mut usize) -> Option<(usize, Span)> {
+    if !rest.starts_with('$') || rest.starts_with("$$") {
+        return None;
+    }
+    let mut close = None;
+    let mut is_escaped = false;
+    for (index, character) in rest.char_indices().skip(1) {
+        *steps = steps.saturating_add(1);
+        if index > math::SOURCE_LIMIT {
+            break;
+        }
+        if !is_escaped && character == '$' {
+            close = Some(index);
+            break;
+        }
+        is_escaped = character == '\\' && !is_escaped;
+    }
+    let (consumed, source, inner, error) = match close {
+        Some(end) => (end + 1, rest[..=end].to_owned(), &rest[1..end], None),
+        None => (
+            rest.len(),
+            rest.to_owned(),
+            &rest[1..],
+            Some("malformed formula: missing closing dollar delimiter"),
+        ),
+    };
+    let layout = match error {
+        Some(reason) => Err(reason.to_owned()),
+        None => {
+            let outcome = math::layout(inner);
+            *steps = steps.saturating_add(outcome.steps);
+            outcome.result
+        }
+    };
+    Some((consumed, Span::Math { source, layout }))
 }
 
 fn parse_inline_link(
@@ -1190,7 +1803,9 @@ let x = 1;
             other => panic!("expected ordered list, got {other:?}"),
         }
         match &blocks[5] {
-            Block::Code { language, lines } => {
+            Block::Code {
+                language, lines, ..
+            } => {
                 assert_eq!(language.as_deref(), Some("rust"));
                 assert_eq!(
                     lines,
@@ -1260,6 +1875,40 @@ ____
                 }
             ]
         );
+    }
+
+    #[test]
+    fn markdown_footnote_definitions_are_hidden_from_rendered_source_parts() {
+        let rendered = parse_parts(
+            mneme_notes::Format::Markdown,
+            "Read [^one].\n\n[^one]: A retained note.\n",
+        );
+        assert!(
+            rendered
+                .parts
+                .iter()
+                .any(|part| part.lines == (2..3) && part.is_hidden)
+        );
+        assert!(matches!(
+            rendered.blocks.last(),
+            Some(Block::Footnotes { entries }) if entries.len() == 1 && entries[0].text == "A retained note."
+        ));
+    }
+
+    #[test]
+    fn unclosed_asciidoc_math_and_footnotes_keep_source_and_reason() {
+        let math = parse_inline("stem:[x + 1");
+        assert!(math.iter().any(|span| matches!(
+            span,
+            Span::Math { source, layout: Err(reason) }
+                if source == "stem:[x + 1" && reason.contains("closing bracket")
+        )));
+        let footnote = parse_inline("footnote:[missing");
+        assert!(footnote.iter().any(|span| matches!(
+            span,
+            Span::FootnoteReference { source, reason: Some(reason), .. }
+                if source == "footnote:[missing" && reason.contains("closing bracket")
+        )));
     }
 
     #[test]
@@ -1415,6 +2064,9 @@ Visible
                     text.clone()
                 }
                 Span::Link { label, .. } => label.clone(),
+                Span::Math { source, .. } | Span::FootnoteReference { source, .. } => {
+                    source.clone()
+                }
                 Span::LineBreak => " ".to_owned(),
             })
             .collect()

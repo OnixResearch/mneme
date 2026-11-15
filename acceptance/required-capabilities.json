@@ -157,6 +157,34 @@
       }
     },
     {
+      "capability": "rich-rendering",
+      "change": "add-rich-rendering",
+      "suites": ["ui/rich"],
+      "cases": {
+        "ui/rich": [
+          "markdown-code-highlighting",
+          "asciidoc-code-highlighting",
+          "unknown-code-remains-plain",
+          "markdown-footnotes",
+          "asciidoc-footnotes",
+          "markdown-inline-math",
+          "asciidoc-inline-math",
+          "markdown-display-math",
+          "asciidoc-display-math",
+          "markdown-flowchart",
+          "asciidoc-flowchart",
+          "markdown-sequence-diagram",
+          "asciidoc-sequence-diagram",
+          "markdown-malformed-math",
+          "asciidoc-malformed-math",
+          "markdown-malformed-diagram",
+          "asciidoc-malformed-diagram",
+          "unsupported-diagram-kind-falls-back",
+          "many-formulas-bounded-cost"
+        ]
+      }
+    },
+    {
       "capability": "workspace-transactions",
       "change": "add-canonical-workspace",
       "suites": [

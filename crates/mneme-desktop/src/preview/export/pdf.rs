@@ -104,6 +104,13 @@ fn append_block(
         crate::preview::Block::Paragraph(spans) => append_paragraph(lines, spans),
         crate::preview::Block::List { kind, items } => append_list(lines, *kind, items),
         crate::preview::Block::Code { lines: code, .. } => append_code(lines, code),
+        crate::preview::Block::Math { source, .. }
+        | crate::preview::Block::Diagram { source, .. } => append_source(lines, source),
+        crate::preview::Block::Footnotes { entries } => append_footnotes(lines, entries),
+        crate::preview::Block::Fallback { source, reason } => {
+            append_source(lines, source)?;
+            append_text_block(lines, reason, LineStyle::new(Font::Regular, 10, 0))
+        }
         crate::preview::Block::Quote(quote) => append_quote(lines, quote),
         crate::preview::Block::Admonition { kind, spans } => {
             append_admonition(lines, kind.label(), spans)
@@ -153,6 +160,27 @@ fn append_code(lines: &mut Vec<TextLine>, code: &[String]) -> Result<(), String>
     let style = LineStyle::new(Font::Courier, 10, 8);
     for line in code {
         append_preformatted(lines, line, style)?;
+    }
+    blank(lines)
+}
+
+/// Math and diagrams are written as their source: the PDF writer draws text
+/// only.
+fn append_source(lines: &mut Vec<TextLine>, source: &str) -> Result<(), String> {
+    let style = LineStyle::new(Font::Courier, 10, 8);
+    for line in source.lines() {
+        append_preformatted(lines, line, style)?;
+    }
+    blank(lines)
+}
+
+fn append_footnotes(
+    lines: &mut Vec<TextLine>,
+    entries: &[crate::preview::FootnoteEntry],
+) -> Result<(), String> {
+    let style = LineStyle::new(Font::Regular, 10, 0);
+    for entry in entries {
+        append_wrapped(lines, &format!("{}. {}", entry.number, entry.text), style)?;
     }
     blank(lines)
 }
@@ -255,6 +283,11 @@ fn plain_spans(spans: &[crate::preview::Span]) -> String {
             | crate::preview::Span::Strong(value)
             | crate::preview::Span::Emphasis(value)
             | crate::preview::Span::Code(value) => text.push_str(value),
+            crate::preview::Span::Math { source, .. } => text.push_str(source),
+            crate::preview::Span::FootnoteReference { number, source, .. } => match number {
+                Some(number) => text.push_str(&format!("[{number}]")),
+                None => text.push_str(source),
+            },
             crate::preview::Span::Link { label, .. } => text.push_str(label),
             crate::preview::Span::LineBreak => text.push('\n'),
         }

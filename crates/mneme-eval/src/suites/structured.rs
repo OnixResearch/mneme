@@ -329,6 +329,10 @@ fn fence_case(case: &crate::cases::Case) -> Result<(), String> {
                 mneme_desktop::preview::Block::Heading { .. }
                 | mneme_desktop::preview::Block::Paragraph(_)
                 | mneme_desktop::preview::Block::List { .. }
+                | mneme_desktop::preview::Block::Math { .. }
+                | mneme_desktop::preview::Block::Diagram { .. }
+                | mneme_desktop::preview::Block::Footnotes { .. }
+                | mneme_desktop::preview::Block::Fallback { .. }
                 | mneme_desktop::preview::Block::Quote(_)
                 | mneme_desktop::preview::Block::Admonition { .. }
                 | mneme_desktop::preview::Block::Image { .. }

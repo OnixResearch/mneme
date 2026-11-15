@@ -66,4 +66,5 @@ export const expectedCapabilities = {
   'add-daily-notes': 'daily-notes',
   'add-export-publish': 'export-publish',
   'add-version-history': 'version-history',
+  'add-rich-rendering': 'rich-rendering',
 };

@@ -984,6 +984,7 @@ fn native_preview_renders_decoded_rgba_through_iced_image_widget() {
         preview_parts: vec![mneme_desktop::preview::Part {
             lines: 0..1,
             blocks: 0..1,
+            is_hidden: false,
         }],
         attachments: Attachments {
             cache: std::collections::BTreeMap::from([(
@@ -3393,6 +3394,7 @@ fn rendered(state: &mut State, block: mneme_desktop::preview::Block) {
     state.preview_parts.push(mneme_desktop::preview::Part {
         lines: line..line + 1,
         blocks: first..first + 1,
+        is_hidden: false,
     });
 }
 

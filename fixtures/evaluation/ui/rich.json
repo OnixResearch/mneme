@@ -1,0 +1,181 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/rich",
+  "cases": [
+    {
+      "id": "markdown-code-highlighting",
+      "expect": "markdown-code-highlighting",
+      "value": {
+        "format": "markdown",
+        "construct": "highlighted-code",
+        "source": "```rust\nfn main() { let answer = \"yes\"; let count = 42; // note\n}\n```\n"
+      }
+    },
+    {
+      "id": "asciidoc-code-highlighting",
+      "expect": "asciidoc-code-highlighting",
+      "value": {
+        "format": "asciidoc",
+        "construct": "highlighted-code",
+        "source": "[source,rust]\n----\nlet answer = \"yes\"; let count = 42; // note\n----\n"
+      }
+    },
+    {
+      "id": "unknown-code-remains-plain",
+      "expect": "unknown-code-remains-plain",
+      "value": {
+        "format": "markdown",
+        "construct": "plain-code",
+        "source": "```brainfuck\n+++[.-]\n```\n"
+      }
+    },
+    {
+      "id": "markdown-footnotes",
+      "expect": "markdown-footnotes",
+      "value": {
+        "format": "markdown",
+        "construct": "footnotes",
+        "source": "Read [^one].\n\n[^one]: A retained note.\n"
+      }
+    },
+    {
+      "id": "asciidoc-footnotes",
+      "expect": "asciidoc-footnotes",
+      "value": {
+        "format": "asciidoc",
+        "construct": "footnotes",
+        "source": "Read footnote:[A retained note.].\n"
+      }
+    },
+    {
+      "id": "markdown-inline-math",
+      "expect": "markdown-inline-math",
+      "value": {
+        "format": "markdown",
+        "construct": "inline-math",
+        "source": "Equation $\\frac{\\alpha_1}{\\sqrt{x}} + \\sum_{i=1}^{n}$ remains.\n"
+      }
+    },
+    {
+      "id": "asciidoc-inline-math",
+      "expect": "asciidoc-inline-math",
+      "value": {
+        "format": "asciidoc",
+        "construct": "inline-math",
+        "source": "Equation stem:[\\frac{\\alpha_1}{\\sqrt{x}}] and latexmath:[\\sum_{i=1}^{n}].\n"
+      }
+    },
+    {
+      "id": "markdown-display-math",
+      "expect": "markdown-display-math",
+      "value": {
+        "format": "markdown",
+        "construct": "display-math",
+        "source": "$$\n\\frac{a}{b} + \\sqrt{x}\n$$\n"
+      }
+    },
+    {
+      "id": "asciidoc-display-math",
+      "expect": "asciidoc-display-math",
+      "value": {
+        "format": "asciidoc",
+        "construct": "display-math",
+        "source": "[stem]\n++++\n\\frac{a}{b} + \\sqrt{x}\n++++\n"
+      }
+    },
+    {
+      "id": "markdown-flowchart",
+      "expect": "markdown-flowchart",
+      "value": {
+        "format": "markdown",
+        "construct": "flowchart",
+        "source": "```mermaid\nflowchart TD\nA[Start] -->|yes| B{Decision}\nB -.-> C(Stop)\n```\n"
+      }
+    },
+    {
+      "id": "asciidoc-flowchart",
+      "expect": "asciidoc-flowchart",
+      "value": {
+        "format": "asciidoc",
+        "construct": "flowchart",
+        "source": "[mermaid]\n----\nflowchart TD\nA[Start] -->|yes| B{Decision}\nB -.-> C(Stop)\n----\n"
+      }
+    },
+    {
+      "id": "markdown-sequence-diagram",
+      "expect": "markdown-sequence-diagram",
+      "value": {
+        "format": "markdown",
+        "construct": "sequence",
+        "source": "```mermaid\nsequenceDiagram\nparticipant A as Alice\nparticipant B as Bob\nA->>B: hello\nB-->>A: reply\nNote over A,B: completed\n```\n"
+      }
+    },
+    {
+      "id": "asciidoc-sequence-diagram",
+      "expect": "asciidoc-sequence-diagram",
+      "value": {
+        "format": "asciidoc",
+        "construct": "sequence",
+        "source": "[mermaid]\n----\nsequenceDiagram\nparticipant A as Alice\nparticipant B as Bob\nA->>B: hello\nB-->>A: reply\nNote over A,B: completed\n----\n"
+      }
+    },
+    {
+      "id": "markdown-malformed-math",
+      "expect": "markdown-malformed-math",
+      "value": {
+        "format": "markdown",
+        "construct": "malformed-math",
+        "source": "The formula $\\madeup{x}$ stays visible.\n"
+      }
+    },
+    {
+      "id": "asciidoc-malformed-math",
+      "expect": "asciidoc-malformed-math",
+      "value": {
+        "format": "asciidoc",
+        "construct": "malformed-math",
+        "source": "The formula stem:[\\frac{a}] stays visible.\n"
+      }
+    },
+    {
+      "id": "markdown-malformed-diagram",
+      "expect": "markdown-malformed-diagram",
+      "value": {
+        "format": "markdown",
+        "construct": "malformed-diagram",
+        "source": "```mermaid\nflowchart TD\nA -->\n```\n"
+      }
+    },
+    {
+      "id": "asciidoc-malformed-diagram",
+      "expect": "asciidoc-malformed-diagram",
+      "value": {
+        "format": "asciidoc",
+        "construct": "malformed-diagram",
+        "source": "[mermaid]\n----\nflowchart TD\nA -->\n----\n"
+      }
+    },
+    {
+      "id": "unsupported-diagram-kind-falls-back",
+      "expect": "unsupported-diagram-kind-falls-back",
+      "value": {
+        "format": "markdown",
+        "construct": "unsupported-diagram",
+        "source": "```mermaid\nclassDiagram\nA-->B\n```\n"
+      }
+    },
+    {
+      "id": "many-formulas-bounded-cost",
+      "expect": "many-formulas-bounded-cost",
+      "value": {
+        "format": "markdown",
+        "construct": "formula-cost",
+        "formula": "Equation $x^2 + y^2 = z^2$.\n",
+        "formulaCount": 96,
+        "stepLimit": 200000,
+        "measuredSteps": 9600
+      }
+    }
+  ]
+}
