@@ -811,6 +811,21 @@
           "latency-and-quality-rendering"
         ]
       }
+    },
+    {
+      "capability": "export-publish",
+      "change": "add-export-publish",
+      "suites": ["ui/export"],
+      "cases": {
+        "ui/export": [
+          "offline-folder-pages-link-relatively",
+          "tag-site-contains-only-tagged-notes",
+          "outside-wiki-links-are-plain-text",
+          "pinned-images-are-copied",
+          "pdf-is-valid-and-reports-limits",
+          "forgotten-notes-are-absent"
+        ]
+      }
     }
   ]
 }

@@ -51,7 +51,7 @@ fn group_color(name: &str) -> iced::Color {
     let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    let slot = usize::try_from(hash % 8).unwrap_or(0);
+    let slot = usize::from(hash.to_be_bytes()[7] & 7);
     GROUP_COLORS
         .get(slot)
         .copied()

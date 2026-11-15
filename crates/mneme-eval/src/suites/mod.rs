@@ -15,6 +15,7 @@ pub mod documents;
 pub mod editor;
 pub mod evaluation;
 pub mod evidence;
+pub mod exporting;
 pub mod folders;
 pub mod glancing;
 pub mod images;
@@ -121,6 +122,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/reach", reach::desktop),
     ("ui/rendered", rendering::parts),
     ("ui/attach", attaching::files),
+    ("ui/export", exporting::exports),
     ("ui/glance", glancing::cards),
     ("ui/remember", remembering::window),
     ("ui/lens", lensing::filters),

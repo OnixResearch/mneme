@@ -7,6 +7,7 @@
 //! `markdown` submodule into the same blocks.
 #![forbid(unsafe_code)]
 
+pub mod export;
 mod markdown;
 pub mod pointer;
 pub mod queries;

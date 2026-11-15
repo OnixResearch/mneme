@@ -382,6 +382,10 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
             label: "Open graph",
             message: Message::Structured(Structured::OpenGraph),
         },
+        Command {
+            label: "Export folder as a site…",
+            message: Message::OpenExport(ExportKind::Site),
+        },
     ]);
     commands.extend(window_commands(state));
     if state.navigation.trail.can_go_back() {
@@ -428,7 +432,7 @@ fn window_commands(state: &State) -> Vec<Command> {
 }
 
 /// The commands that act on the open note.
-fn note_commands(state: &State) -> [Command; 11] {
+fn note_commands(state: &State) -> [Command; 13] {
     [
         Command {
             label: "Save note",
@@ -471,6 +475,14 @@ fn note_commands(state: &State) -> [Command; 11] {
         Command {
             label: "Attach image…",
             message: Message::Navigation(Action::ToggleAttachForm),
+        },
+        Command {
+            label: "Export note as HTML…",
+            message: Message::OpenExport(ExportKind::NoteHtml),
+        },
+        Command {
+            label: "Export note as PDF…",
+            message: Message::OpenExport(ExportKind::NotePdf),
         },
         Command {
             label: "Find draft versions…",

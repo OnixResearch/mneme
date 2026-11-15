@@ -141,6 +141,12 @@
       "description": "Pasting and dropping: files sorted by kind, clipboard images encoded within the bound, images placed after the caret's part, and a note file from elsewhere imported as a note."
     },
     {
+      "id": "ui-export",
+      "suite": "ui/export",
+      "path": "ui/export.json",
+      "description": "Committed-scope HTML folder and tag sites, relative offline links, outside-link text, pinned image copies, valid WinAnsi PDF output, and forgotten-note exclusion."
+    },
+    {
       "id": "ui-glance",
       "suite": "ui/glance",
       "path": "ui/glance.json",
