@@ -3491,6 +3491,42 @@ accepted families).
 Next slice: the remaining optional proposals, `add-plugin-host` and
 `add-comment-records`, and rendered notes on the phone.
 
+## Phone reading: 2026-11-15
+
+`add-phone-reading` (#37) is archived with its baseline
+`openspec/specs/phone-reading/spec.md`; the plan has 71 changes, 60 of them
+product capabilities. The desktop's block renderer moved into the library as
+`mneme_desktop::preview::view`, generic over a `Messages` trait each shell
+implements, and the phone's note page renders through it with a Source
+toggle. Wiki links, block links and `((uuid))` open their notes there, and
+Back walks the notes the links left. The Android runner now presses on touch
+and, once the finger moves 10 logical pixels, releases with no cursor and
+scrolls by the movement, so a long note or the list scrolls without tapping
+what the drag started on. On a Pixel 9 Pro Fold a synced note rendered its
+headings, links, lists, checklist boxes, table, highlighted code, quote and
+footnote reference; a swipe scrolled it, `[[Welcome]]` opened Welcome and
+the system Back returned, a drag from a list row opened nothing and a tap
+opened its note. `ui/reading` adds one acceptance case.
+
+Formulas and Mermaid diagrams do not draw at a scale factor other than 1:
+they are iced canvases, and the pinned renderer places canvas geometry
+wrongly there, on the phone and equally on a desktop run with
+`WINIT_X11_SCALE_FACTOR=2`. Neither the frame's clip nor the order of the
+renderer's group transform fixed it, so it is recorded as an open item for
+both capabilities. Canvas text now uses the detected body face.
+
+The controller run
+`.mneme-loop/verification/2026-11-16T01-40-52-773Z-63fa78d1/` passed all ten
+gates and recorded `complete` at `2026-11-16T02:05:58.259Z`, bound to source
+fingerprint
+`66affd8da06e4a644d5312f7e51f5f71b5afae7d2a98c84ddb3db9c858713a77`: 613 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 434 cases, the Nix package and the flake checks with both
+Octet profiles (full-catalog baseline 3,295 identities, all in the accepted
+families).
+
+Next slice: `add-plugin-host` and `add-comment-records`.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
