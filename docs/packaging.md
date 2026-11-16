@@ -42,8 +42,26 @@ What is verified and what is not:
   application package type and the identifier; on macOS it also runs the
   bundle's executable. The `ui/reach` acceptance suite checks the bundle's
   executable against the desktop crate's binary name.
-- The macOS package derivation evaluates. It has not been built or run on Mac
-  hardware in this repository's verification, which runs on x86_64 Linux.
+- On 2026-11-15 the package was built and run on an Apple Silicon Mac (macOS
+  26.5.2, Determinate Nix 2.34.8) from `main` at `f2adc85`: `nix build
+  .#desktop` built `Applications/Mneme.app` (the release build took 1 minute
+  49 seconds), `open result/Applications/Mneme.app` started the shell as a
+  foreground ARM64 application with bundle identifier `org.onixresearch.mneme`
+  and one 1360 × 888 window on screen, and the standard quit event closed it.
+  The first start created its default workspace in `~/.local/share/mneme`.
+- `nix flake check` on that Mac found one Darwin failure, now worked around:
+  the pinned Octet flake names nixpkgs' removed `darwin.apple_sdk` frameworks,
+  so its checks, its app and the development shell's Octet tool could not
+  evaluate on macOS. Mneme's flake now provides `checks.octet`,
+  `checks.octet-all`, `apps.octet` and the shell's `cargo-octet` on Linux
+  only; the Octet gates run on Linux, and Octet itself still needs the fix.
+  `nix flake check --no-build --all-systems` evaluates every output for
+  every system. The loop-control check passed on the Mac; the Rust test
+  check compiled but ran out of disk there (the Mac had about 6 GB free), so
+  the Rust suite is verified on Linux only. `rust-checks` now builds without
+  incremental caches and with line tables only, which cuts its disk use.
+- This repository's verification runs on x86_64 Linux; macOS is checked by
+  hand as above, not on every change.
 - The bundle is not signed or notarized. A bundle built on the Mac that runs
   it is not quarantined; giving a built bundle to someone else needs a
   Developer ID signature and notarization, which this package does not do.

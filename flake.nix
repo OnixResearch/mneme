@@ -93,11 +93,14 @@
                 fd
                 just
                 nixfmt
-                octet.packages.${system}.cargo-octet
                 # The pinned engine for the optional bounded Prolog profile.
                 scryer-prolog
               ])
+              # The pinned Octet flake names nixpkgs' removed
+              # `darwin.apple_sdk` frameworks and does not evaluate on macOS,
+              # so its tool and gates are Linux-only (see docs/packaging.md).
               ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+                octet.packages.${system}.cargo-octet
                 pkgs.xorg-server
                 pkgs.xvfb-run
               ];
@@ -227,6 +230,9 @@
             program = "${package}/bin/mneme";
             meta.description = "Mneme command line, MCP, and evaluation harness";
           };
+        }
+        # Octet's pinned flake does not evaluate on macOS (see the dev shell).
+        // nixpkgs.lib.optionalAttrs (nixpkgs.lib.hasSuffix "linux" system) {
           octet = {
             type = "app";
             program = "${octet.packages.${system}.cargo-octet}/bin/cargo-octet";
@@ -306,8 +312,6 @@
               '';
         in
         {
-          octet = octetWorkspace;
-          octet-all = octetAll;
           documentation =
             pkgs.runCommand "mneme-documentation-check" { nativeBuildInputs = [ pkgs.nodejs_22 ]; }
               ''
@@ -421,6 +425,11 @@
                 ]
                 ++ nativeUiLibraries;
                 MNEME_SCRYER_PROLOG = "${pkgs.scryer-prolog}/bin/scryer-prolog";
+                # A one-shot sandbox build gains nothing from incremental
+                # caches, and line tables keep panic locations: together they
+                # cut the build's disk use several-fold.
+                CARGO_INCREMENTAL = "0";
+                CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
               }
               ''
                 cp -R ${self} source
@@ -439,6 +448,11 @@
                 cargo test --offline --locked --workspace --doc --all-features
                 touch "$out"
               '';
+        }
+        # Octet's pinned flake does not evaluate on macOS (see the dev shell).
+        // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          octet = octetWorkspace;
+          octet-all = octetAll;
         }
       );
     };
