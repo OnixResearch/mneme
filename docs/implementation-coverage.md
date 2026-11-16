@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-two changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-three changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1351,11 +1351,27 @@ The change is app-only, adds the wasmi 2.0 interpreter, and implements
 | Plugin views show the plugin's layout | `Layout::Plugin` in `listing::query`; the shell's `due` and `laid_view` | `ui/plugins` case `a-layout-returns-markdown`; under Xvfb a `layout: plugin` view showed the plugin's table and link | passed |
 | Imports pass names and text | the shell's `picked` and `import_input` | `a_picked_file_that_is_not_text_is_left_out_and_named` | passed |
 
+## Comment records (`add-comment-records`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-comment-records`; the baseline is
+[`openspec/specs/comment-records/spec.md`](../openspec/specs/comment-records/spec.md).
+The engine change is mneme-core `cfd7c548` (comment records, pinned sources,
+the agent API's review rule and the scoped exchange), and the change
+implements [#47](https://github.com/OnixResearch/mneme/issues/47).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Comments are records that never edit notes | engine `build_comment`/`CommentView` with a pinned `source-revision`; `linking::comments::{threads, is_resolved}`; `Vault::{add_comment, resolve_comment, comments}` | engine `build_comment_round_trips_through_comment_view`, `forget_removes_comment_with_its_note`; `replies_and_resolutions_fold_into_their_threads`, `a_reply_cycle_does_not_hang_or_show`, `mentions_name_each_actor_once_and_skip_mail_addresses`; `ui/comments` cases `a-comment-never-edits-the-note`, `a-reply-and-a-resolution-are-later-records`, `a-comment-about-an-earlier-text-is-marked`; under Xvfb a comment, a reply and a resolution left the note unchanged and an edit marked the comment as about an earlier version | passed |
+| Comment text is bounded | `linking::comments::check_text`; the engine's comment domain check | `a_comment_needs_bounded_text`, engine `empty_text_is_refused`, `oversized_text_is_refused`; `ui/comments` case `blank-or-oversized-text-is-refused` | passed |
+| Comments from others are reviewed first | the exchange's proposed comments; the agent API's `refuse_unreviewed_comment`; `Status::decided`; `Vault::decide_comment` and the Inbox's waiting comments | engine `signed_import_turns_open_comment_into_proposed`, `record_admits_only_proposed_comments_by_the_caller`; `only_an_accepted_resolution_resolves`; `ui/comments` cases `an-imported-comment-waits-for-the-reader`, `an-agent-comment-waits-for-the-reader`, `an-imported-resolution-resolves-only-when-accepted`; under Xvfb a comment written in an independent vault and carried by `mneme exchange` waited in the Inbox marked as mentioning the reader, and **Accept** showed it beside the receiving vault's copy of the note | passed |
+| Scopes decide what is shared | engine `export_workspace` with scopes, `Peer::scopes` and `Error::ScopeNotAccepted`; `mneme exchange export --scope`, `trust --scope` and the version-two trust file | engine `a_bundle_in_a_scope_the_peer_is_not_trusted_for_is_refused_by_name`, `records_in_unshared_scopes_stay_on_the_device`; `ui/comments` case `a-bundle-from-an-unaccepted-scope-is-refused`; `mneme exchange import` refused a peer trusted only for `project:other` with the scope `user:default` named, and a version-one trust file with the instruction to trust peers again | passed |
+
 ## Open items and limits
 
-All sixty-one product capabilities in
+All sixty-two product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-two changes are implemented and
+have a registered required suite set. All seventy-three changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1438,6 +1454,10 @@ Open rows in this file, with the reason each is not a pass:
 | plugin-host | Plugins on the phone | The Android companion does not load plugins |
 | plugin-host | A wall-clock deadline | Fuel bounds a call's time because no host function blocks; wasmi 2.0 has no epoch interruption, so there is no separate timer |
 | plugin-host | Claims from plugins | Plugins propose note edits; proposing claims stays with the agent API |
+| comment-records | Comments in the margin | Comments are listed in a tab beside the note; they are not drawn next to the text they are about |
+| comment-records | Commenting on a block or range from the desktop | Records can name a block or range, but the desktop comments on the whole note |
+| comment-records | Comments on the phone | The Android companion does not show or write comments |
+| comment-records | Exchange from the desktop | Records travel with `mneme exchange` on the command line; the desktop has no exchange controls |
 
 ## Verification log (2026-11-11)
 

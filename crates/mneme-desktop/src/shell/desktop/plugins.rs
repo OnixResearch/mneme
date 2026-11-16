@@ -538,9 +538,9 @@ fn accept(state: &mut State, position: usize) -> iced::Task<Message> {
     };
     commands::begin_command(
         state,
-        commands::CommandInstruction::Note(commands::NoteInstruction::AcceptPluginEdit(Box::new(
-            proposed,
-        ))),
+        commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+            commands::ReviewInstruction::AcceptPluginEdit(Box::new(proposed)),
+        )),
     )
 }
 
@@ -668,10 +668,12 @@ fn confirm_import(state: &mut State) -> iced::Task<Message> {
     );
     commands::begin_command(
         state,
-        commands::CommandInstruction::Note(commands::NoteInstruction::ImportCreated {
-            title: review.title,
-            created: review.created,
-        }),
+        commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+            commands::ReviewInstruction::ImportCreated {
+                title: review.title,
+                created: review.created,
+            },
+        )),
     )
 }
 

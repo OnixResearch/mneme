@@ -2,7 +2,7 @@
 
 use super::*;
 
-const TRUST_SCHEMA: &str = "mneme-record-exchange-trust-v1";
+const TRUST_SCHEMA: &str = "mneme-record-exchange-trust-v2";
 const MAX_TRUST_BYTES: u64 = 64 * 1024;
 const MAX_EXCHANGE_FILES: usize = 4_096;
 const MAX_EXCHANGE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
@@ -19,6 +19,10 @@ pub(crate) enum Command {
         /// Stable device identity used for the exchange directory.
         #[arg(long)]
         device: String,
+        /// A scope to share, as class:local; repeat for several. Records in
+        /// other scopes stay on this device.
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
     },
     /// Import every trusted peer bundle, applying deletion barriers first.
     Import {
@@ -41,6 +45,10 @@ pub(crate) enum Command {
         /// 32-byte Ed25519 public key as 64 hexadecimal digits.
         #[arg(long)]
         public_key: String,
+        /// A scope accepted from this peer, as class:local; repeat for
+        /// several. A bundle carrying any other scope is refused.
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
     },
 }
 
@@ -49,10 +57,18 @@ pub(crate) enum Command {
 struct TrustDocument {
     schema: String,
     #[serde(default = "empty_peer_map")]
-    peers: std::collections::BTreeMap<String, String>,
+    peers: std::collections::BTreeMap<String, TrustedPeer>,
 }
 
-fn empty_peer_map() -> std::collections::BTreeMap<String, String> {
+/// One trusted peer: its key and the scopes accepted from it.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TrustedPeer {
+    public_key: String,
+    scopes: std::collections::BTreeSet<String>,
+}
+
+fn empty_peer_map() -> std::collections::BTreeMap<String, TrustedPeer> {
     std::collections::BTreeMap::new()
 }
 
@@ -69,28 +85,44 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             root,
             folder,
             device,
-        } => export(&root, &folder, &device),
+            scopes,
+        } => export(&root, &folder, &device, &parse_scopes(&scopes)?),
         Command::Import {
             root,
             folder,
             device,
             actor,
         } => import(&root, &folder, &device, &actor),
-        Command::Trust { issuer, public_key } => trust(&issuer, &public_key),
+        Command::Trust {
+            issuer,
+            public_key,
+            scopes,
+        } => trust(&issuer, &public_key, parse_scopes(&scopes)?),
     }
+}
+
+/// The scopes named on the command line, each as class:local.
+fn parse_scopes(
+    texts: &[String],
+) -> Result<std::collections::BTreeSet<mneme_core::ScopeId>, crate::CliError> {
+    texts
+        .iter()
+        .map(|text| crate::parse_scope_id(text))
+        .collect()
 }
 
 fn export(
     root: &std::path::Path,
     folder: &std::path::Path,
     device: &str,
+    scopes: &std::collections::BTreeSet<mneme_core::ScopeId>,
 ) -> Result<std::process::ExitCode, crate::CliError> {
     validate_device(device)?;
     let config = exchange_config_directory()?;
     create_private_directory(&config)?;
     let secret = read_or_create_secret(&config.join("devices").join(format!("{device}.key")))?;
     let workspace = crate::open_workspace(root)?;
-    let document = mneme_memory::exchange::export_workspace(&workspace, device, &secret)
+    let document = mneme_memory::exchange::export_workspace(&workspace, device, &secret, scopes)
         .map_err(exchange_error)?;
     let device_directory = folder.join(device);
     std::fs::create_dir_all(&device_directory).map_err(|error| {
@@ -117,6 +149,7 @@ fn export(
     crate::print_json(&serde_json::json!({
         "issuer": device,
         "publicKey": hex_bytes(&public_key),
+        "scopes": scopes.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "bundle": output,
         "bytes": document.len(),
     }))?;
@@ -139,13 +172,19 @@ fn import(
     let peers = trust
         .peers
         .iter()
-        .map(|(issuer, encoded)| {
-            let public_key = decode_public_key(encoded).ok_or_else(|| {
+        .map(|(issuer, peer)| {
+            let public_key = decode_public_key(&peer.public_key).ok_or_else(|| {
                 crate::CliError::Message(format!("trusted key for {issuer:?} is invalid"))
             })?;
+            let scopes = peer
+                .scopes
+                .iter()
+                .map(|text| crate::parse_scope_id(text))
+                .collect::<Result<_, _>>()?;
             Ok(mneme_memory::exchange::Peer {
                 issuer: issuer.clone(),
                 public_key,
+                scopes,
             })
         })
         .collect::<Result<Vec<_>, crate::CliError>>()?;
@@ -187,14 +226,21 @@ fn import(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-fn trust(issuer: &str, public_key: &str) -> Result<std::process::ExitCode, crate::CliError> {
+fn trust(
+    issuer: &str,
+    public_key: &str,
+    scopes: std::collections::BTreeSet<mneme_core::ScopeId>,
+) -> Result<std::process::ExitCode, crate::CliError> {
     validate_device(issuer)?;
     let key = decode_public_key(public_key).ok_or_else(|| {
         crate::CliError::Message("public key must be 32-byte hexadecimal text".to_owned())
     })?;
+    let accepted: std::collections::BTreeSet<String> =
+        scopes.iter().map(ToString::to_string).collect();
     let _policy = mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
         issuer: issuer.to_owned(),
         public_key: key,
+        scopes,
     }])
     .map_err(exchange_error)?;
     let path = exchange_config_directory()?.join("trust.json");
@@ -202,11 +248,18 @@ fn trust(issuer: &str, public_key: &str) -> Result<std::process::ExitCode, crate
         crate::CliError::Message("exchange trust file has no parent directory".to_owned())
     })?)?;
     let mut document = read_trust(&path)?;
-    document.peers.insert(issuer.to_owned(), hex_bytes(&key));
+    document.peers.insert(
+        issuer.to_owned(),
+        TrustedPeer {
+            public_key: hex_bytes(&key),
+            scopes: accepted.clone(),
+        },
+    );
     write_trust(&path, &document)?;
     crate::print_json(&serde_json::json!({
         "trustedIssuer": issuer,
         "publicKey": hex_bytes(&key),
+        "scopes": accepted,
         "trustFile": path,
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
@@ -345,20 +398,32 @@ fn read_trust(path: &std::path::Path) -> Result<TrustDocument, crate::CliError> 
             )));
         }
     };
-    let document = serde_json::from_slice::<TrustDocument>(&bytes).map_err(|error| {
+    let generic = serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|error| {
         crate::CliError::Message(format!("invalid exchange trust file: {error}"))
     })?;
-    if document.schema != TRUST_SCHEMA {
-        return Err(crate::CliError::Message(
-            "unsupported exchange trust file schema".to_owned(),
-        ));
+    if generic.get("schema").and_then(serde_json::Value::as_str) != Some(TRUST_SCHEMA) {
+        return Err(crate::CliError::Message(format!(
+            "unsupported exchange trust file schema; this version reads {TRUST_SCHEMA}, which \
+             records the scopes accepted from each peer: trust each peer again with --scope"
+        )));
     }
-    for (issuer, public_key) in &document.peers {
+    let document = serde_json::from_value::<TrustDocument>(generic).map_err(|error| {
+        crate::CliError::Message(format!("invalid exchange trust file: {error}"))
+    })?;
+    for (issuer, peer) in &document.peers {
         validate_device(issuer)?;
-        if decode_public_key(public_key).is_none() {
+        if decode_public_key(&peer.public_key).is_none() {
             return Err(crate::CliError::Message(format!(
                 "trusted public key for {issuer:?} is malformed"
             )));
+        }
+        if peer.scopes.is_empty() {
+            return Err(crate::CliError::Message(format!(
+                "no scope is accepted from {issuer:?}"
+            )));
+        }
+        for scope in &peer.scopes {
+            crate::parse_scope_id(scope)?;
         }
     }
     Ok(document)

@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-two changes (sixty-one product
+The admitted plan is complete: all seventy-three changes (sixty-two product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -91,6 +91,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-block-references](../openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | `block-references` | `add-rendered-editing`, `add-vault-index` | 14 |
 | [add-phone-reading](../openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | `phone-reading` | `add-android-companion`, `add-rendered-editing`, `add-rich-rendering` | 14 |
 | [add-plugin-host](../openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | `plugin-host` | `add-workspace-ui`, `add-note-navigation`, `add-structured-views` | 14 |
+| [add-comment-records](../openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | `comment-records` | `add-authenticated-import`, `add-vault-sync`, `add-record-exchange`, `add-workspace-ui`, `add-agent-memory-api` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -381,6 +382,14 @@ with fuel and memory limits and three host functions. The reader grants its
 capabilities per vault in the Plugins panel, and changed code asks again.
 Granted plugins add palette commands, lay out views and convert picked files;
 their note edits wait in the Inbox and their imports wait for confirmation.
+
+`add-comment-records` (#47) adds comments as records. A comment names its
+note, the text revision it was written about and the actors it mentions;
+replies and resolutions are later records, and an edited note marks older
+comments. The Comments tab writes, replies and resolves; comments from other
+devices or agents wait in the Inbox until accepted or dismissed. The record
+exchange exports only the scopes a device names and refuses bundles in scopes
+a peer is not trusted for. Mneme stays single-writer: no live co-editing.
 
 ## Deferred decisions
 

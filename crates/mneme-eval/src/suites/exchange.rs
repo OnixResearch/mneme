@@ -315,8 +315,13 @@ fn export_bundle(
     issuer: &str,
     secret: &[u8; 32],
 ) -> Result<std::path::PathBuf, String> {
-    let document = mneme_memory::exchange::export_workspace(workspace, issuer, secret)
-        .map_err(|error| error.to_string())?;
+    let document = mneme_memory::exchange::export_workspace(
+        workspace,
+        issuer,
+        secret,
+        &std::collections::BTreeSet::from([scope()?]),
+    )
+    .map_err(|error| error.to_string())?;
     let directory = shared.join(issuer);
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let digest = mneme_core::ContentDigest::of_source_bytes(document.as_bytes()).to_hex();
@@ -333,6 +338,7 @@ fn authenticated(
     let policy = mneme_memory::exchange::Policy::new([mneme_memory::exchange::Peer {
         issuer: issuer.to_owned(),
         public_key: mneme_memory::exchange::public_key(secret),
+        scopes: std::collections::BTreeSet::from([scope()?]),
     }])
     .map_err(|error| error.to_string())?;
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;

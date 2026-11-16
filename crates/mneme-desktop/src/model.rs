@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod canvas;
+pub mod comments;
 mod drafts;
 pub use drafts::{Draft, DraftArtifact, DraftCandidate, DraftInventory};
 pub(crate) mod opening;

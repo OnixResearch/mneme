@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-two implemented and archived changes: sixty-one product
+lists seventy-three implemented and archived changes: sixty-two product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-two archived baselines are under
+and an implementation task list. The seventy-three archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -193,6 +193,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-block-references](openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | Linking, embedding and naming blocks by id, and editing Markdown lists as outlines |
 | [add-phone-reading](openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | Rendering notes, following links and scrolling by dragging on the Android companion |
 | [add-plugin-host](openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | Sandboxed WebAssembly plugins with per-vault grants: palette commands, view layouts and importers |
+| [add-comment-records](openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | Comments and mentions as records beside a note, reviewed in the Inbox and shared by scope |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -266,6 +267,7 @@ and
 [`openspec/specs/block-references/spec.md`](openspec/specs/block-references/spec.md),
 [`openspec/specs/phone-reading/spec.md`](openspec/specs/phone-reading/spec.md),
 [`openspec/specs/plugin-host/spec.md`](openspec/specs/plugin-host/spec.md),
+[`openspec/specs/comment-records/spec.md`](openspec/specs/comment-records/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -349,6 +351,32 @@ run on the desktop only. The
 [design](openspec/changes/archive/2026-11-15-add-plugin-host/design.md) and
 [baseline](openspec/specs/plugin-host/spec.md) give the requests, answers and
 limits.
+
+## Comments
+
+The **Comments** tab beside a note lists its threads: write a comment (`@name`
+mentions someone), reply under it and **Resolve** it. Comments are records,
+so writing, replying and resolving never change the note; each comment pins
+the text it was written about, and after an edit it says it is about an
+earlier version. Comments from another device or from an agent wait in the
+Inbox, marked when they mention you, until **Accept** shows them beside the
+note or **Dismiss** keeps them out of sight; an accepted resolution resolves
+the comment it names. An agent comments through the agent API's `record`
+command, which takes only a proposed comment naming the agent itself.
+
+Records travel between devices by scope with `mneme exchange`: a device exports
+the scopes it names, and imports from a peer only the scopes it trusts that
+peer for, refusing a bundle that carries any other scope and naming it.
+
+```bash
+mneme exchange trust --issuer laptop --public-key <hex> --scope user:default
+mneme exchange export <workspace> <shared-folder> --device phone --scope user:default
+mneme exchange import <workspace> <shared-folder> --device phone
+```
+
+The [design](openspec/changes/archive/2026-11-15-add-comment-records/design.md)
+and [baseline](openspec/specs/comment-records/spec.md) give the records, the
+review and the sharing rules.
 
 ## Measure retrieval
 

@@ -1126,6 +1126,23 @@
           "an-import-waits-for-confirmation"
         ]
       }
+    },
+    {
+      "capability": "comment-records",
+      "change": "add-comment-records",
+      "suites": ["ui/comments"],
+      "cases": {
+        "ui/comments": [
+          "a-comment-never-edits-the-note",
+          "a-reply-and-a-resolution-are-later-records",
+          "blank-or-oversized-text-is-refused",
+          "a-comment-about-an-earlier-text-is-marked",
+          "an-imported-comment-waits-for-the-reader",
+          "an-agent-comment-waits-for-the-reader",
+          "a-bundle-from-an-unaccepted-scope-is-refused",
+          "an-imported-resolution-resolves-only-when-accepted"
+        ]
+      }
     }
   ]
 }

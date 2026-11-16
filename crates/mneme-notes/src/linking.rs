@@ -7,6 +7,7 @@
 //! [`blocks`] reads the block ids a note names and its references to blocks.
 
 pub mod blocks;
+pub mod comments;
 pub mod mentions;
 pub mod rewrite;
 pub mod tags;

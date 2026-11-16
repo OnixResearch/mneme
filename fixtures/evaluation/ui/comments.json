@@ -1,0 +1,106 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/comments",
+  "cases": [
+    {
+      "id": "a-comment-never-edits-the-note",
+      "expect": "a-comment-never-edits-the-note",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "Sow a second row in June? @agent-a"
+      }
+    },
+    {
+      "id": "a-reply-and-a-resolution-are-later-records",
+      "expect": "a-reply-and-a-resolution-are-later-records",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "Too early for May?",
+        "reply": "May is fine after the frost."
+      }
+    },
+    {
+      "id": "blank-or-oversized-text-is-refused",
+      "expect": "blank-or-oversized-text-is-refused",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "blank": "   ",
+        "oversizedBytes": 16385
+      }
+    },
+    {
+      "id": "a-comment-about-an-earlier-text-is-marked",
+      "expect": "a-comment-about-an-earlier-text-is-marked",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "Which variety?",
+        "edit": "# Beans\n\nSow runner beans in May.\n"
+      }
+    },
+    {
+      "id": "an-imported-comment-waits-for-the-reader",
+      "expect": "an-imported-comment-waits-for-the-reader",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "Check the stakes before sowing."
+      }
+    },
+    {
+      "id": "an-agent-comment-waits-for-the-reader",
+      "expect": "an-agent-comment-waits-for-the-reader",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "The frost date moved; sow a week later?"
+      }
+    },
+    {
+      "id": "a-bundle-from-an-unaccepted-scope-is-refused",
+      "expect": "a-bundle-from-an-unaccepted-scope-is-refused",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "Shared from the allotment laptop."
+      }
+    },
+    {
+      "id": "an-imported-resolution-resolves-only-when-accepted",
+      "expect": "an-imported-resolution-resolves-only-when-accepted",
+      "value": {
+        "note": {
+          "title": "Beans",
+          "path": "Beans.md",
+          "source": "# Beans\n\nSow in May.\n"
+        },
+        "comment": "Which variety did we pick?"
+      }
+    }
+  ]
+}

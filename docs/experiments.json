@@ -13,15 +13,6 @@
         "add-memory-evaluation"
       ],
       "status": "planned"
-    },
-    {
-      "id": "add-comment-records",
-      "capability": "comment-records",
-      "dependencies": [
-        "add-authenticated-import",
-        "add-vault-sync"
-      ],
-      "status": "planned"
     }
   ]
 }

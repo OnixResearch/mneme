@@ -626,6 +626,11 @@ impl Vault {
         &self.scope
     }
 
+    /// The actor this vault commits as.
+    pub fn actor(&self) -> &str {
+        &self.actor
+    }
+
     /// Open a workspace handle that shares this vault's verified-record cache.
     /// Image import and preview reads use the same custody path as note reads.
     pub fn open_workspace_handle(&self) -> Result<mneme_store::Workspace, crate::model::UiError> {

@@ -94,6 +94,7 @@ enum ContextTab {
     Engine,
     Assistant,
     History,
+    Comments,
 }
 
 enum PreviewImage {
@@ -593,6 +594,12 @@ struct State {
     history_selected_sequence: Option<u64>,
     history_comparison: Option<mneme_desktop::notes::NoteHistoryComparison>,
     history_message: String,
+    /// The open note's comments, when the Comments tab read them.
+    comments: Option<mneme_desktop::model::comments::Discussion>,
+    comments_message: String,
+    /// The comment being written, and the comment it replies to.
+    comment_draft: String,
+    comment_reply: Option<mneme_core::RecordId>,
     history_comparison_message: String,
     property_name: String,
     property_value: String,
@@ -1111,6 +1118,8 @@ enum Message {
     Edit(iced::widget::text_editor::Action),
     Editor(editing::EditorMessage),
     Canvas(CanvasAction),
+    /// Write, reply to, resolve and decide on comments.
+    Comment(editing::comments::Action),
     /// Grant, run and review plugins.
     Plugin(plugins::Action),
     Navigation(navigation::Action),
@@ -1911,9 +1920,12 @@ fn refresh_after_mutation(state: &mut State) -> iced::Task<Message> {
     iced::Task::batch([notes, panels, images, history])
 }
 
+/// Reread the History or Comments tab, whichever is shown, after a change.
 fn reload_visible_history(state: &mut State) -> iced::Task<Message> {
     if state.context_tab == ContextTab::History && state.controller.is_some() {
         reads::begin_history_page(state, None, true)
+    } else if state.context_tab == ContextTab::Comments && state.controller.is_some() {
+        reads::begin_comments(state)
     } else {
         iced::Task::none()
     }
@@ -2214,10 +2226,13 @@ fn finish_note_load(
     }
 }
 
-/// Read the open note's first history page when the History tab is shown.
+/// Read the open note's first history page, or its comments, when the History
+/// or Comments tab is shown.
 fn begin_history_if_shown(state: &mut State) -> iced::Task<Message> {
     if state.context_tab == ContextTab::History {
         reads::begin_history_page(state, None, true)
+    } else if state.context_tab == ContextTab::Comments {
+        reads::begin_comments(state)
     } else {
         iced::Task::none()
     }
@@ -2225,6 +2240,8 @@ fn begin_history_if_shown(state: &mut State) -> iced::Task<Message> {
 
 /// Clear the panels that belong to the previously open note.
 fn reset_note_panels(state: &mut State) {
+    state.comments = None;
+    state.comment_reply = None;
     state.table = None;
     state.table_selection = None;
     state.table_message.clear();
@@ -2806,6 +2823,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::OpenLink(target) => open_link(state, target),
         Message::Canvas(action) => editing::spatial::update_canvas(state, action),
         Message::Plugin(action) => plugins::update(state, action),
+        Message::Comment(action) => editing::comments::update(state, action),
         Message::FootnoteJump { source } => jump_footnote(state, source.as_deref()),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
@@ -2960,6 +2978,9 @@ fn handle_context_tab(state: &mut State, tab: ContextTab) -> iced::Task<Message>
     state.context_tab = tab;
     if tab == ContextTab::Engine && !state.panels_loaded && state.controller.is_some() {
         return begin_panel_load(state, PanelScope::All);
+    }
+    if tab == ContextTab::Comments && state.controller.is_some() {
+        return reads::begin_comments(state);
     }
     if tab == ContextTab::History
         && state.history_pages.is_empty()
@@ -3431,7 +3452,7 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         .as_ref()
         .is_some_and(|controller| controller.state().unavailable.is_none());
     match state.context_tab {
-        ContextTab::Links | ContextTab::Outline | ContextTab::History => {
+        ContextTab::Links | ContextTab::Outline | ContextTab::History | ContextTab::Comments => {
             if has_note {
                 targets.insert(0, FocusTarget::Editor);
             }

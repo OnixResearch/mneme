@@ -26,6 +26,7 @@ pub(super) enum ReadKind {
     Images,
     Inbox,
     Mentions,
+    Comments,
     History,
     HistoryComparison,
     HistoryRestore,
@@ -43,6 +44,7 @@ impl ReadKind {
             ReadKind::Images => "loading pinned images …",
             ReadKind::Inbox => "reading the inbox …",
             ReadKind::Mentions => "finding unlinked mentions …",
+            ReadKind::Comments => "loading comments …",
             ReadKind::History => "loading note history …",
             ReadKind::HistoryComparison => "comparing the selected version …",
             ReadKind::HistoryRestore => "checking the selected version …",
@@ -61,6 +63,7 @@ impl ReadKind {
             ReadKind::Images => format!("image preview unavailable: {reason}"),
             ReadKind::Inbox => format!("inbox unavailable: {reason}"),
             ReadKind::Mentions => format!("unlinked mentions unavailable: {reason}"),
+            ReadKind::Comments => format!("comments unavailable: {reason}"),
             ReadKind::History => format!("note history unavailable: {reason}"),
             ReadKind::HistoryComparison => format!("history comparison unavailable: {reason}"),
             ReadKind::HistoryRestore => format!("history restore unavailable: {reason}"),
@@ -76,7 +79,8 @@ impl ReadKind {
             | ReadKind::Evidence
             | ReadKind::Checkpoint
             | ReadKind::Images
-            | ReadKind::Mentions => true,
+            | ReadKind::Mentions
+            | ReadKind::Comments => true,
             ReadKind::History | ReadKind::HistoryComparison | ReadKind::HistoryRestore => true,
         }
     }
@@ -94,6 +98,7 @@ pub(super) struct ReadGens {
     images: u64,
     inbox: u64,
     mentions: u64,
+    comments: u64,
     history: u64,
     history_comparison: u64,
     history_restore: u64,
@@ -109,6 +114,7 @@ impl ReadGens {
             ReadKind::Images => &mut self.images,
             ReadKind::Inbox => &mut self.inbox,
             ReadKind::Mentions => &mut self.mentions,
+            ReadKind::Comments => &mut self.comments,
             ReadKind::History => &mut self.history,
             ReadKind::HistoryComparison => &mut self.history_comparison,
             ReadKind::HistoryRestore => &mut self.history_restore,
@@ -137,6 +143,7 @@ impl ReadGens {
             ReadKind::Images => self.images,
             ReadKind::Inbox => self.inbox,
             ReadKind::Mentions => self.mentions,
+            ReadKind::Comments => self.comments,
             ReadKind::History => self.history,
             ReadKind::HistoryComparison => self.history_comparison,
             ReadKind::HistoryRestore => self.history_restore,
@@ -151,6 +158,7 @@ impl ReadGens {
         self.checkpoint = self.checkpoint.saturating_add(1);
         self.images = self.images.saturating_add(1);
         self.mentions = self.mentions.saturating_add(1);
+        self.comments = self.comments.saturating_add(1);
         self.history = self.history.saturating_add(1);
         self.history_comparison = self.history_comparison.saturating_add(1);
         self.history_restore = self.history_restore.saturating_add(1);
@@ -250,6 +258,7 @@ pub(super) enum ReadOutcome {
         action: Option<HistoryAction>,
     },
     Mentions(Result<MentionRead, String>),
+    Comments(Result<mneme_desktop::model::comments::Discussion, String>),
 }
 
 /// One mention report bound to the selected note and index revision.
@@ -403,6 +412,13 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
         ReadKind::Inbox => {
             ReadOutcome::Inbox(request.vault.inbox().map_err(|error| error.to_string()))
         }
+        ReadKind::Comments => ReadOutcome::Comments(match request.target {
+            Some(document) => request
+                .vault
+                .comments(document)
+                .map_err(|error| error.to_string()),
+            None => Err("no note is open".to_owned()),
+        }),
         ReadKind::History => history_page_read(&request),
         ReadKind::HistoryComparison => history_comparison_read(&request),
         ReadKind::HistoryRestore => history_restore_read(&request),
@@ -501,6 +517,7 @@ fn show_pending(state: &mut State, kind: ReadKind) {
         // The inbox keeps showing its last read while the next one runs.
         ReadKind::Images | ReadKind::Inbox => {}
         ReadKind::Mentions => state.links_message = pending,
+        ReadKind::Comments => state.comments_message = pending,
         ReadKind::History => state.history_message = pending,
         ReadKind::HistoryComparison => state.history_comparison_message = pending,
         ReadKind::HistoryRestore => state.history_comparison_message = pending,
@@ -523,6 +540,10 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
         ReadKind::Images => state.attachments.message = message,
         ReadKind::Inbox => state.inbox_message = message,
         ReadKind::Mentions => state.links_message = message,
+        ReadKind::Comments => {
+            state.comments = None;
+            state.comments_message = message;
+        }
         ReadKind::History => state.history_message = message,
         ReadKind::HistoryComparison => {
             state.history_comparison = None;
@@ -721,6 +742,10 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
                 }
                 Err(error) => state.inbox_message = error,
             }
+            iced::Task::none()
+        }
+        ReadOutcome::Comments(outcome) => {
+            apply_comments(state, outcome);
             iced::Task::none()
         }
         ReadOutcome::Mentions(outcome) => {
@@ -1247,6 +1272,45 @@ pub(super) fn begin_mentions(state: &mut State) -> iced::Task<Message> {
         return iced::Task::none();
     }
     begin_read(state, ReadKind::Mentions, Some(document))
+}
+
+/// Read the open note's comments, for the Comments tab.
+pub(super) fn begin_comments(state: &mut State) -> iced::Task<Message> {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document)
+    else {
+        return iced::Task::none();
+    };
+    begin_read(state, ReadKind::Comments, Some(document))
+}
+
+/// Install a note's comments when they belong to the note still open.
+fn apply_comments(
+    state: &mut State,
+    outcome: Result<mneme_desktop::model::comments::Discussion, String>,
+) {
+    match outcome {
+        Ok(comments) => {
+            let is_current_note = state
+                .controller
+                .as_ref()
+                .is_some_and(|controller| controller.state().document == comments.document);
+            if is_current_note {
+                state.comments_message = if comments.threads.is_empty() {
+                    "No comments on this note yet.".to_owned()
+                } else {
+                    String::new()
+                };
+                state.comments = Some(comments);
+            }
+        }
+        Err(error) => {
+            state.comments = None;
+            state.comments_message = format!("comments unavailable: {error}");
+        }
+    }
 }
 
 /// Install a mention scan only when its note and index revision are current.

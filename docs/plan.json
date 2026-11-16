@@ -825,6 +825,20 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-plugin-host"
+    },
+    {
+      "id": "add-comment-records",
+      "capability": "comment-records",
+      "phase": 14,
+      "dependencies": [
+        "add-authenticated-import",
+        "add-vault-sync",
+        "add-record-exchange",
+        "add-workspace-ui",
+        "add-agent-memory-api"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-comment-records"
     }
   ]
 }

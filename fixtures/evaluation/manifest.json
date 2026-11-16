@@ -577,6 +577,12 @@
       "suite": "ui/plugins",
       "path": "ui/plugins.json",
       "description": "Sandboxed plugins: limits, refused reads, edits that wait for the reader, grants tied to code, layouts and confirmed imports."
+    },
+    {
+      "id": "ui-comments",
+      "suite": "ui/comments",
+      "path": "ui/comments.json",
+      "description": "Comment records: notes left unedited, replies and resolutions as later records, refused text, comments about earlier text, exchanged and agent comments waiting in the Inbox, scopes a device does not accept, and resolutions that resolve only when accepted."
     }
   ]
 }

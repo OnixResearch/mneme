@@ -14,7 +14,7 @@ structured views, vault sync, desktop reach, rendered editing, paste and
 drop, visual system and launcher).
 All eleven tooling capabilities, including versioned work projection,
 candidate-slice verification, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the sixty-one product capabilities. The
+measurement, are archived alongside the sixty-two product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17

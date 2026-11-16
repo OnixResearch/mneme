@@ -8,6 +8,8 @@ pub struct Inbox {
     pub metadata: super::ViewMetadata,
     pub proposals: mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Proposal>,
     pub activity: mneme_notes::listing::inbox::Bounded<mneme_notes::listing::inbox::Event>,
+    /// Comments from other devices or agents that wait for the reader.
+    pub comments: Vec<super::comments::Waiting>,
 }
 
 /// What an inbox read collects from the records of the scope.
@@ -46,6 +48,7 @@ impl super::ViewReader {
             metadata,
             proposals: mneme_notes::listing::inbox::pending(collected.proposals),
             activity: mneme_notes::listing::inbox::feed(collected.events, own_actor),
+            comments: super::comments::waiting_of(&records),
         })
     }
 }

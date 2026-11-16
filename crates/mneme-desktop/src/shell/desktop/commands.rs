@@ -520,6 +520,13 @@ pub(super) enum NoteInstruction {
     },
     /// Commit a reviewed replacement as one batch revision.
     CommitReplace(std::sync::Arc<mneme_desktop::notes::ReplacementPreview>),
+    /// A change the reader decided on: a plugin's edit or import, or a comment.
+    Review(ReviewInstruction),
+}
+
+/// What the reader decided to commit after reviewing it.
+#[derive(Clone, Debug)]
+pub(super) enum ReviewInstruction {
     /// Commit an edit a plugin proposed, which the reader accepted.
     AcceptPluginEdit(Box<mneme_desktop::notes::workers::plugins::Proposed>),
     /// Create the notes a plugin import converted, which the reader confirmed.
@@ -527,6 +534,31 @@ pub(super) enum NoteInstruction {
         title: String,
         created: Vec<mneme_notes::vault::plugins::Created>,
     },
+    /// Comment on a note, or reply to one of its open comments.
+    Comment {
+        document: mneme_core::RecordId,
+        text: String,
+        reply_to: Option<mneme_core::RecordId>,
+    },
+    /// Resolve an open comment.
+    ResolveComment(mneme_core::RecordId),
+    /// Accept or dismiss a comment that waits in the Inbox.
+    DecideComment {
+        comment: mneme_core::RecordId,
+        decision: mneme_notes::linking::comments::Decision,
+    },
+}
+
+impl ReviewInstruction {
+    fn label(&self) -> &'static str {
+        match self {
+            ReviewInstruction::AcceptPluginEdit(_) => "accepting the plugin edit",
+            ReviewInstruction::ImportCreated { .. } => "creating the imported notes",
+            ReviewInstruction::Comment { .. } => "saving the comment",
+            ReviewInstruction::ResolveComment(_) => "resolving the comment",
+            ReviewInstruction::DecideComment { .. } => "deciding on the comment",
+        }
+    }
 }
 
 impl NoteInstruction {
@@ -549,8 +581,7 @@ impl NoteInstruction {
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
             NoteInstruction::PreviewReplace { .. } => "preparing replacement review",
             NoteInstruction::CommitReplace(_) => "replacing notes",
-            NoteInstruction::AcceptPluginEdit(_) => "accepting the plugin edit",
-            NoteInstruction::ImportCreated { .. } => "creating the imported notes",
+            NoteInstruction::Review(review) => review.label(),
         }
     }
 
@@ -570,8 +601,7 @@ impl NoteInstruction {
             | NoteInstruction::ImportGraph { .. }
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace
-            | NoteInstruction::AcceptPluginEdit(_)
-            | NoteInstruction::ImportCreated { .. } => Panel::Header,
+            | NoteInstruction::Review(_) => Panel::Header,
             NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_) => {
                 Panel::Search
             }
@@ -1354,9 +1384,35 @@ fn run_note_command(
             replacement,
         } => preview_replace_command(vault, query, find, replacement),
         NoteInstruction::CommitReplace(preview) => commit_replace_command(vault, preview),
-        NoteInstruction::AcceptPluginEdit(proposed) => accept_plugin_edit(vault, &proposed),
-        NoteInstruction::ImportCreated { title, created } => imported(vault, &title, &created),
+        NoteInstruction::Review(review) => review_command(vault, review),
     }
+}
+
+/// Commit what the reader decided on.
+fn review_command(
+    vault: &mneme_desktop::notes::Vault,
+    review: ReviewInstruction,
+) -> Result<CommandOutcome, CommandFailure> {
+    let committed = match review {
+        ReviewInstruction::AcceptPluginEdit(proposed) => {
+            return accept_plugin_edit(vault, &proposed);
+        }
+        ReviewInstruction::ImportCreated { title, created } => {
+            return imported(vault, &title, &created);
+        }
+        ReviewInstruction::Comment {
+            document,
+            text,
+            reply_to,
+        } => vault.add_comment(document, &text, reply_to),
+        ReviewInstruction::ResolveComment(comment) => vault.resolve_comment(comment),
+        ReviewInstruction::DecideComment { comment, decision } => {
+            vault.decide_comment(comment, decision)
+        }
+    };
+    committed
+        .map(CommandOutcome::NoteUpdated)
+        .map_err(|error| failure(error.to_string(), false))
 }
 
 /// Commit an edit a plugin proposed, which the reader accepted.

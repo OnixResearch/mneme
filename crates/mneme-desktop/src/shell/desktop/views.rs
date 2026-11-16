@@ -5,6 +5,7 @@
 
 use super::*;
 
+mod comments;
 pub(super) mod engine;
 mod layouts;
 mod spatial;
@@ -1146,7 +1147,8 @@ fn inbox_pane(state: &State) -> iced::Element<'_, Message> {
     content = content
         .extend(inbox_conflicts(state))
         .extend(inbox_unmerged(state))
-        .extend(plugins::inbox_edits(state));
+        .extend(plugins::inbox_edits(state))
+        .extend(comments::inbox_waiting(state));
     match state.inbox.as_ref() {
         Some(inbox) => {
             content = content.push(inbox_proposals(&inbox.proposals, now));
@@ -1352,6 +1354,11 @@ fn inbox_heading(state: &State) -> iced::Element<'_, Message> {
             0 => None,
             1 => Some("one plugin edit waits for your review".to_owned()),
             count => Some(format!("{count} plugin edits wait for your review")),
+        },
+        match state.inbox.as_ref().map_or(0, |inbox| inbox.comments.len()) {
+            0 => None,
+            1 => Some("one comment waits for your review".to_owned()),
+            count => Some(format!("{count} comments wait for your review")),
         },
     ]
     .into_iter()
@@ -2522,6 +2529,7 @@ pub(super) fn context_pane(
         ContextTab::Engine => memory_hint(state),
         ContextTab::Assistant => assistant_section(state),
         ContextTab::History => history_section(state),
+        ContextTab::Comments => comments::section(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -2532,8 +2540,10 @@ pub(super) fn context_pane(
                 tab_button("Memory", ContextTab::Engine, state.context_tab),
                 tab_button("Assistant", ContextTab::Assistant, state.context_tab),
                 tab_button("History", ContextTab::History, state.context_tab),
+                tab_button("Comments", ContextTab::Comments, state.context_tab),
             ]
-            .spacing(4),
+            .spacing(4)
+            .wrap(),
             iced::widget::scrollable(content)
                 .style(mneme_desktop::design::scrollable_style)
                 .height(iced::Length::Fill),
