@@ -881,7 +881,7 @@ pub(super) fn admonition_block(
 }
 
 /// Inline spans, interleaving widgets for formulas and numbered footnotes.
-pub(super) fn render_spans<'a>(
+pub(in crate::shell::desktop) fn render_spans<'a>(
     spans: &'a [mneme_desktop::preview::Span],
 ) -> iced::Element<'a, Message> {
     if !spans.iter().any(|span| {

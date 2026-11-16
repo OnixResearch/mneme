@@ -38,12 +38,14 @@ pub struct NoteSummary {
 /// What the index derived from one note's committed source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Body {
-    /// The source was parsed: its text, a lowercase copy for search, and its
-    /// outgoing wiki links.
+    /// The source was parsed: its text, a lowercase copy for search, its
+    /// outgoing wiki links, the block ids it names and its block references.
     Indexed {
         text: String,
         lower: String,
         links: Vec<crate::linking::WikiLink>,
+        markers: crate::linking::blocks::Markers,
+        references: Vec<crate::linking::blocks::Reference>,
     },
     /// The source was not parsed, for the stated reason.
     Skipped(String),
@@ -81,6 +83,8 @@ pub struct LinkReport {
     pub outgoing_unavailable: Option<String>,
     /// Notes linking here, in title order.
     pub backlinks: Vec<NoteSummary>,
+    /// This note's references to blocks and where each leads at this revision.
+    pub blocks: Vec<crate::linking::blocks::Checked>,
     /// Other notes whose source was parsed for links.
     pub scanned: usize,
     /// Notes in the authorized scope at the indexed revision.
@@ -102,6 +106,9 @@ pub struct NoteIndex {
     resolver: crate::linking::Resolver,
     /// Positions of the notes linking to each target, in backlink order.
     backlinks: std::collections::BTreeMap<mneme_core::RecordId, Vec<usize>>,
+    /// The notes holding each block id, by the id in ASCII lowercase, for
+    /// references such as `((id))` that name no note.
+    block_owners: std::collections::BTreeMap<String, Vec<mneme_core::RecordId>>,
     /// Notes in the catalog beyond [`INDEX_NOTE_LIMIT`].
     omitted: usize,
 }
@@ -285,18 +292,89 @@ impl NoteIndex {
         self.resolver.resolve(target)
     }
 
+    /// The block ids one indexed note names, when its source was parsed.
+    pub fn markers(
+        &self,
+        document: mneme_core::RecordId,
+    ) -> Option<&crate::linking::blocks::Markers> {
+        match &self.entry(document)?.body {
+            Body::Indexed { markers, .. } => Some(markers),
+            Body::Skipped(_) => None,
+        }
+    }
+
+    /// Where a block reference made by the note `from` leads: `[[#^id]]`
+    /// names `from` itself, `[[Note#^id]]` resolves the note as links do, and
+    /// `((id))` leads to a block only when exactly one note holds the id.
+    pub fn find_block(
+        &self,
+        from: mneme_core::RecordId,
+        reference: &crate::linking::blocks::Reference,
+    ) -> crate::linking::blocks::Found {
+        let document = match reference.kind {
+            crate::linking::blocks::ReferenceKind::Uuid => {
+                match self
+                    .block_owners
+                    .get(&reference.id.to_ascii_lowercase())
+                    .map(Vec::as_slice)
+                {
+                    Some([only]) => *only,
+                    Some([]) | None => return crate::linking::blocks::Found::Missing,
+                    Some(_) => return crate::linking::blocks::Found::Ambiguous,
+                }
+            }
+            crate::linking::blocks::ReferenceKind::Link
+            | crate::linking::blocks::ReferenceKind::Embed => {
+                if reference.note.is_empty() {
+                    from
+                } else {
+                    match self.resolver.resolve(&reference.note) {
+                        crate::linking::Resolution::Resolved(document) => document,
+                        crate::linking::Resolution::Unresolved => {
+                            return crate::linking::blocks::Found::Note(
+                                crate::linking::LinkProblem::Unresolved,
+                            );
+                        }
+                        crate::linking::Resolution::Ambiguous => {
+                            return crate::linking::blocks::Found::Note(
+                                crate::linking::LinkProblem::Ambiguous,
+                            );
+                        }
+                    }
+                }
+            }
+        };
+        self.markers(document)
+            .and_then(|markers| markers.find(&reference.id))
+            .map_or(crate::linking::blocks::Found::Missing, |marker| {
+                crate::linking::blocks::Found::Block {
+                    document,
+                    lines: marker.lines.clone(),
+                }
+            })
+    }
+
     /// The outgoing links and backlinks of one indexed note.
     pub fn links(&self, document: mneme_core::RecordId) -> Option<LinkReport> {
         let entry = self.entry(document)?;
-        let (outgoing, outgoing_unavailable) = match &entry.body {
-            Body::Indexed { links, .. } => (
+        let (outgoing, outgoing_unavailable, blocks) = match &entry.body {
+            Body::Indexed {
+                links, references, ..
+            } => (
                 links
                     .iter()
                     .map(|link| crate::linking::NoteLink::resolve(link, &self.resolver))
                     .collect(),
                 None,
+                references
+                    .iter()
+                    .map(|reference| crate::linking::blocks::Checked {
+                        found: self.find_block(document, reference),
+                        reference: reference.clone(),
+                    })
+                    .collect(),
             ),
-            Body::Skipped(reason) => (Vec::new(), Some(reason.clone())),
+            Body::Skipped(reason) => (Vec::new(), Some(reason.clone()), Vec::new()),
         };
         let backlinks = self
             .backlinks
@@ -333,6 +411,7 @@ impl NoteIndex {
             outgoing,
             outgoing_unavailable,
             backlinks,
+            blocks,
             scanned: others.saturating_sub(skipped.len()),
             total_in_scope,
             exhaustive: skipped.is_empty() && !is_truncated,
@@ -450,12 +529,14 @@ impl NoteIndex {
                 )
             }));
         let backlinks = backlinks(&entries, &resolver);
+        let block_owners = block_owners(&entries);
         NoteIndex {
             key,
             entries,
             positions,
             resolver,
             backlinks,
+            block_owners,
             omitted,
         }
     }
@@ -497,6 +578,8 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         crate::ports::NoteText::Text(text) => Body::Indexed {
             lower: text.to_lowercase(),
             links: crate::linking::wiki_links(&text, format),
+            markers: crate::linking::blocks::markers(&text, format),
+            references: crate::linking::blocks::references(&text, format),
             text,
         },
         crate::ports::NoteText::Unavailable(reason) => Body::Skipped(reason),
@@ -548,6 +631,26 @@ fn aliases(properties: &[properties::Property]) -> Vec<String> {
         }
     };
     values
+}
+
+/// The notes holding each block id, by the id in ASCII lowercase.
+fn block_owners(
+    entries: &[Entry],
+) -> std::collections::BTreeMap<String, Vec<mneme_core::RecordId>> {
+    let mut owners: std::collections::BTreeMap<String, Vec<mneme_core::RecordId>> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        let Body::Indexed { markers, .. } = &entry.body else {
+            continue;
+        };
+        for marker in &markers.found {
+            owners
+                .entry(marker.id.to_ascii_lowercase())
+                .or_default()
+                .push(entry.summary.document);
+        }
+    }
+    owners
 }
 
 /// The vault listing order: normalized title, then path, then identity.
@@ -869,6 +972,87 @@ pub(crate) mod tests {
         assert_eq!(
             index.links(id(3)).expect("source").outgoing[0].problem,
             Some(crate::linking::LinkProblem::Ambiguous)
+        );
+    }
+
+    fn markdown(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {
+        crate::ports::CatalogNote {
+            path: Some(format!("{}.md", crate::linking::slug(title))),
+            ..note(byte, title, text)
+        }
+    }
+
+    fn found(index: &NoteIndex, from: u8) -> Vec<(String, crate::linking::blocks::Found)> {
+        index
+            .links(id(from))
+            .expect("indexed")
+            .blocks
+            .into_iter()
+            .map(|checked| (checked.reference.text, checked.found))
+            .collect()
+    }
+
+    #[test]
+    fn block_references_resolve_per_revision_and_report_what_is_missing() {
+        let garden = "Beans need sun. ^beans\n\n- Beds ^beds\n  - Tomatoes\n";
+        let journal = "See [[Garden#^beans]] and ![[Garden#^beds]].\n[[Garden#^gone]] [[Nowhere#^x]] [[#^here]]\n((only-1)) ((twice))\n\nMine. ^here\n";
+        let other = "Elsewhere. ^only-1\n\nAgain. ^twice\n";
+        let third = "Third. ^TWICE\n";
+        let index = |garden: &str| {
+            super::tests::index(vec![
+                markdown(1, "Garden", garden),
+                markdown(2, "Journal", journal),
+                markdown(3, "Other", other),
+                markdown(4, "Third", third),
+            ])
+        };
+        let block =
+            |document: u8, lines: std::ops::Range<usize>| crate::linking::blocks::Found::Block {
+                document: id(document),
+                lines,
+            };
+        let first = index(garden);
+        assert_eq!(
+            found(&first, 2),
+            vec![
+                ("Garden#^beans".to_owned(), block(1, 0..1)),
+                ("Garden#^beds".to_owned(), block(1, 2..4)),
+                (
+                    "Garden#^gone".to_owned(),
+                    crate::linking::blocks::Found::Missing
+                ),
+                (
+                    "Nowhere#^x".to_owned(),
+                    crate::linking::blocks::Found::Note(crate::linking::LinkProblem::Unresolved)
+                ),
+                ("#^here".to_owned(), block(2, 4..5)),
+                ("((only-1))".to_owned(), block(3, 0..1)),
+                (
+                    "((twice))".to_owned(),
+                    crate::linking::blocks::Found::Ambiguous
+                ),
+            ]
+        );
+        // The marker travels with its text: a later revision finds the moved block.
+        let moved = index("# Garden\n\nIntro.\n\nBeans need sun. ^beans\n");
+        assert_eq!(
+            found(&moved, 2).first(),
+            Some(&("Garden#^beans".to_owned(), block(1, 4..5)))
+        );
+        let missing = first
+            .links(id(2))
+            .expect("journal")
+            .blocks
+            .iter()
+            .filter_map(|checked| checked.found.problem(&checked.reference))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            missing,
+            vec![
+                "no block ^gone in that note",
+                "no note is named \"Nowhere\"",
+                "more than one note holds ^twice",
+            ]
         );
     }
 }

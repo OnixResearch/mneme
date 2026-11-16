@@ -145,6 +145,9 @@ pub(in crate::shell::desktop) fn is_escape_key(event: &iced::keyboard::Event) ->
 }
 
 pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Message> {
+    let outline = |command: editing::outliner::Command| {
+        Message::Editor(editing::EditorMessage::Outline(command))
+    };
     match command {
         "back" => Some(Message::Navigation(navigation::Action::Back)),
         "forward" => Some(Message::Navigation(navigation::Action::Forward)),
@@ -193,6 +196,17 @@ pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Messa
         "focus_graph_filter" => Some(Message::Focus(FocusTarget::GraphFilter)),
         "focus_recall_query" => Some(Message::Focus(FocusTarget::RecallQuery)),
         "focus_assistant_query" => Some(Message::Focus(FocusTarget::AssistantQuery)),
+        "copy_block_link" => Some(outline(editing::outliner::Command::CopyLink)),
+        "move_item_up" => Some(outline(editing::outliner::Command::Shift(
+            mneme_notes::editing::outline::lists::Shift::Up,
+        ))),
+        "move_item_down" => Some(outline(editing::outliner::Command::Shift(
+            mneme_notes::editing::outline::lists::Shift::Down,
+        ))),
+        "collapse_item" => Some(outline(editing::outliner::Command::Fold(true))),
+        "expand_item" => Some(outline(editing::outliner::Command::Fold(false))),
+        "zoom_into_item" => Some(outline(editing::outliner::Command::ZoomIn)),
+        "zoom_out_of_item" => Some(outline(editing::outliner::Command::ZoomOut)),
         _ => None,
     }
 }
@@ -268,6 +282,13 @@ pub(in crate::shell::desktop) fn shortcut_legend(state: &State) -> String {
         ("commit_form", "commit form"),
         ("escape", "cancel or return"),
         ("focus_next", "next field"),
+        ("copy_block_link", "copy block link"),
+        ("move_item_up", "move list item up"),
+        ("move_item_down", "move list item down"),
+        ("collapse_item", "collapse list item"),
+        ("expand_item", "expand list item"),
+        ("zoom_into_item", "zoom into list item"),
+        ("zoom_out_of_item", "zoom out of list item"),
     ];
     let mut entries = Vec::with_capacity(ENTRIES.len().saturating_add(1));
     for (command, label) in ENTRIES {

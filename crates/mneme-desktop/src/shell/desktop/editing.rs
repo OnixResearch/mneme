@@ -14,6 +14,7 @@
 
 use super::*;
 
+pub(super) mod outliner;
 pub(super) mod spatial;
 
 /// The find field, focused when the find bar opens.
@@ -51,6 +52,8 @@ pub(super) enum EditorMessage {
     EditPart(usize),
     /// Open the end of the note for editing.
     EditEnd,
+    /// Open the part holding a source line, with the caret at the line's end.
+    EditLine(usize),
     /// One action of the open part's editor.
     PartAction(iced::widget::text_editor::Action),
     /// A key in the optional Vim command subset.
@@ -71,6 +74,8 @@ pub(super) enum EditorMessage {
     Paste,
     /// The clipboard's text, read through the window.
     PasteText(Option<String>),
+    /// An outliner or block-link command.
+    Outline(outliner::Command),
 }
 
 /// How the open note is shown and edited.
@@ -108,6 +113,12 @@ pub(super) struct EditorState {
     pub(super) vim_register: String,
     pub(super) vim_anchor: Option<usize>,
     pub(super) is_editor_focused: bool,
+    /// The marker line of the list item the rendered view is zoomed into.
+    pub(super) zoom: Option<usize>,
+    /// Per note, the texts of list items whose collapsed state the reader
+    /// turned from what the note says; kept in the vault's settings.
+    pub(super) toggled:
+        std::collections::BTreeMap<mneme_core::RecordId, std::collections::BTreeSet<String>>,
 }
 
 /// A misspelled word at the source caret, captured before opening the palette.
@@ -194,6 +205,7 @@ pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Me
         EditorMessage::ReplaceAll => replace_all(state),
         EditorMessage::EditPart(index) => edit_part(state, index),
         EditorMessage::EditEnd => edit_end(state),
+        EditorMessage::EditLine(line) => edit_line(state, line),
         EditorMessage::PartAction(action) => part_action(state, action),
         EditorMessage::Paste => {
             let held = mneme_desktop::notes::intake::transfer::read_clipboard();
@@ -208,6 +220,7 @@ pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Me
             replacement,
         } => replace_spelling(state, target, &replacement),
         EditorMessage::AddDictionaryWord(target) => add_dictionary_word(state, target),
+        EditorMessage::Outline(command) => outliner::update(state, command),
         _ => update_completion(state, message),
     }
 }
@@ -1317,6 +1330,15 @@ fn edit_part(state: &mut State, index: usize) -> iced::Task<Message> {
     open_part_at(state, last, column)
 }
 
+/// Open the part holding source line `line` with the caret at its end.
+fn edit_line(state: &mut State, line: usize) -> iced::Task<Message> {
+    if !has_editable_note(state) {
+        return iced::Task::none();
+    }
+    let column = line_length(state, line);
+    open_part_at(state, line, column)
+}
+
 /// Open the note's last line for editing. When that line is empty and the
 /// line above it is not, the first edit there adds a blank line first, so
 /// what is written below the last part becomes a part of its own.
@@ -1644,6 +1666,23 @@ pub(super) fn key_binding(
         {
             return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
                 message,
+            )));
+        }
+        let is_vim_command =
+            vim.is_enabled() && vim.mode() != mneme_notes::editing::VimMode::Insert;
+        if !is_vim_command
+            && !press.modifiers.control()
+            && !press.modifiers.alt()
+            && press.key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
+        {
+            // Tab indents and Shift+Tab outdents the list item holding the caret.
+            let change = if press.modifiers.shift() {
+                mneme_notes::editing::outline::lists::Shift::Outdent
+            } else {
+                mneme_notes::editing::outline::lists::Shift::Indent
+            };
+            return Some(iced::widget::text_editor::Binding::Custom(Message::Editor(
+                EditorMessage::Outline(outliner::Command::Key(change)),
             )));
         }
         if vim.is_enabled()

@@ -19,6 +19,14 @@ pub struct Spelling {
     pub words: Vec<String>,
 }
 
+/// Per-vault outliner view state: for each note, by its id, the texts of the
+/// list items whose collapsed state the reader turned.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Outline {
+    pub toggled: std::collections::BTreeMap<String, Vec<String>>,
+}
+
 /// Window-wide Vim mode preference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]

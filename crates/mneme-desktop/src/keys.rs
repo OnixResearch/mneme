@@ -61,6 +61,13 @@ pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("focus_graph_filter", "Ctrl+5"),
     ("focus_recall_query", "Ctrl+6"),
     ("focus_assistant_query", "Ctrl+7"),
+    ("copy_block_link", "Ctrl+Shift+C"),
+    ("move_item_up", "Alt+Shift+ArrowUp"),
+    ("move_item_down", "Alt+Shift+ArrowDown"),
+    ("collapse_item", "Ctrl+ArrowUp"),
+    ("expand_item", "Ctrl+ArrowDown"),
+    ("zoom_into_item", "Ctrl+."),
+    ("zoom_out_of_item", "Ctrl+,"),
 ];
 
 /// Chords reserved for editing text in the Iced text widgets.

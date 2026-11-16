@@ -1,0 +1,115 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/blocks",
+  "cases": [
+    {
+      "id": "markdown-blocks-are-named-in-their-text",
+      "expect": "markdown-blocks-are-named-in-their-text",
+      "value": {
+        "format": "markdown",
+        "source": "# Garden ^top\n\nBeans need sun.\nWater daily. ^beans\n\n- Beds ^beds\n  - Tomatoes\n- Shed\n  id:: 64f1c2aa-0b3c-4d5e-9f10-1a2b3c4d5e6f\n  - Tools\n\n| a |\n| - |\n\n^table\n\nAgain. ^BEANS\n\nBad ^has_underscore\n\n```\ncode ^in-code\n```\n",
+        "ids": [
+          ["top", 0, 1],
+          ["beans", 2, 4],
+          ["beds", 5, 7],
+          ["64f1c2aa-0b3c-4d5e-9f10-1a2b3c4d5e6f", 7, 10],
+          ["table", 11, 13]
+        ],
+        "duplicates": [["BEANS", 16]]
+      }
+    },
+    {
+      "id": "asciidoc-blocks-are-named-by-anchors",
+      "expect": "asciidoc-blocks-are-named-by-anchors",
+      "value": {
+        "format": "asciidoc",
+        "source": "= Title\n\n[#intro]\nFirst paragraph\ngoes on.\n\n[[second]]Second paragraph.\n\n* [[item-1]]Item one\n* Item two\n\n[[Not An Anchor]] stays a link.\n\n----\n[#in-listing]\n----\n",
+        "ids": [
+          ["intro", 3, 5],
+          ["second", 6, 7],
+          ["item-1", 8, 9]
+        ],
+        "duplicates": []
+      }
+    },
+    {
+      "id": "block-links-resolve-through-the-index",
+      "expect": "block-links-resolve-through-the-index",
+      "value": {
+        "notes": [
+          {"title": "Garden", "path": "garden.md", "source": "Beans need sun. ^beans\n\n- Beds ^beds\n  - Tomatoes\n"},
+          {"title": "Journal", "path": "journal.md", "source": "See [[Garden#^beans]] and ![[Garden#^beds]].\n[[Garden#^gone]] [[Nowhere#^x]] [[#^here]]\n((only-1)) ((twice))\n\nMine. ^here\n"},
+          {"title": "Other", "path": "other.md", "source": "Elsewhere. ^only-1\n\nAgain. ^twice\n"},
+          {"title": "Third", "path": "third.md", "source": "Third. ^TWICE\n"}
+        ],
+        "from": "Journal",
+        "found": [
+          ["Garden#^beans", "Garden:0-1"],
+          ["Garden#^beds", "Garden:2-4"],
+          ["Garden#^gone", "no block ^gone in that note"],
+          ["Nowhere#^x", "no note is named \"Nowhere\""],
+          ["#^here", "Journal:4-5"],
+          ["((only-1))", "Other:0-1"],
+          ["((twice))", "more than one note holds ^twice"]
+        ],
+        "edit": {"title": "Garden", "path": "garden.md", "source": "# Garden\n\nIntro.\n\nBeans need sun. ^beans\n"},
+        "moved": "Garden:4-5"
+      }
+    },
+    {
+      "id": "an-embedded-list-item-shows-its-children",
+      "expect": "an-embedded-list-item-shows-its-children",
+      "value": {
+        "notes": [
+          {"title": "Garden", "path": "garden.md", "source": "# Garden\n\n- Beds ^beds\n  - Tomatoes\n    - Stake them\n  - Beans\n- Shed\n"}
+        ],
+        "target": "Garden#^beds",
+        "items": [[1, "Beds"], [2, "Tomatoes"], [3, "Stake them"], [2, "Beans"]],
+        "missingTarget": "Garden#^gone",
+        "missingReason": "no block ^gone in the embedded note"
+      }
+    },
+    {
+      "id": "renaming-a-note-keeps-its-block-links",
+      "expect": "renaming-a-note-keeps-its-block-links",
+      "value": {
+        "notes": [
+          {"title": "Garden", "path": "garden.md", "source": "Beans need sun. ^beans\n"},
+          {"title": "Journal", "path": "journal.md", "source": "See [[Garden#^beans|beans]] and ![[Garden#^beans]].\n"}
+        ],
+        "target": "Garden",
+        "newTitle": "Allotment",
+        "newPath": "allotment.md",
+        "sourceNote": "Journal",
+        "expectedSource": "See [[Allotment#^beans|beans]] and ![[Allotment#^beans]].\n"
+      }
+    },
+    {
+      "id": "outliner-edits-move-items-with-their-children",
+      "expect": "outliner-edits-move-items-with-their-children",
+      "value": {
+        "source": "- Beds\n  - Tomatoes\n    - Stake them\n  - Beans\n- Paths\n",
+        "steps": [
+          ["indent", 3, 4, "- Beds\n  - Tomatoes\n    - Stake them\n    - Beans\n- Paths\n"],
+          ["outdent", 1, 4, "- Beds\n- Tomatoes\n  - Stake them\n  - Beans\n- Paths\n"],
+          ["up", 1, 2, "- Tomatoes\n  - Stake them\n  - Beans\n- Beds\n- Paths\n"],
+          ["down", 4, 2, null],
+          ["indent", 0, 2, null]
+        ]
+      }
+    },
+    {
+      "id": "copying-a-block-link-names-the-block-once",
+      "expect": "copying-a-block-link-names-the-block-once",
+      "value": {
+        "format": "markdown",
+        "source": "Beans need sun.\nWater daily.\n\n- Beds\n",
+        "line": 0,
+        "fresh": "abc123",
+        "expected": "Beans need sun.\nWater daily. ^abc123\n\n- Beds\n",
+        "secondFresh": "zzz999"
+      }
+    }
+  ]
+}

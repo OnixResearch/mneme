@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists sixty-nine implemented and archived changes: fifty-eight product
+lists seventy implemented and archived changes: fifty-nine product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The sixty-nine archived baselines are under
+and an implementation task list. The seventy archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -190,6 +190,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-richer-views](openspec/changes/archive/2026-11-15-add-richer-views/proposal.md) | Editing property cells and adding typed list, gallery, calendar, formula and relation views |
 | [add-record-exchange](openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | Exchanging signed memory records across devices with reviewable imports and forget barriers |
 | [add-android-companion](openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | A Gradle-free Android app that reads, searches, captures into and reviews a synced folder vault |
+| [add-block-references](openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | Linking, embedding and naming blocks by id, and editing Markdown lists as outlines |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -260,6 +261,7 @@ and
 [`openspec/specs/richer-views/spec.md`](openspec/specs/richer-views/spec.md),
 [`openspec/specs/record-exchange/spec.md`](openspec/specs/record-exchange/spec.md),
 [`openspec/specs/android-companion/spec.md`](openspec/specs/android-companion/spec.md),
+[`openspec/specs/block-references/spec.md`](openspec/specs/block-references/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -521,8 +523,10 @@ math and Mermaid flowcharts and sequence diagrams in the rendered view;
 spellchecking with a Hunspell dictionary, an optional Vim mode and remappable
 shortcuts; editable table cells, typed properties, formulas, rollups and list,
 gallery and calendar views; signed exchange of memory records between
-devices with `mneme exchange`; and an [Android companion](#android-companion)
-over a synced folder. Each feature's limits are listed in
+devices with `mneme exchange`; an [Android companion](#android-companion)
+over a synced folder; and block references: `[[Note#^id]]` links and embeds,
+Logseq's `((uuid))`, **Copy block link**, and Markdown lists that indent,
+move, collapse and zoom as outlines. Each feature's limits are listed in
 [the coverage record](docs/implementation-coverage.md#open-items-and-limits).
 
 Prolog is on by default in the Nix package: its `mneme` wrapper sets

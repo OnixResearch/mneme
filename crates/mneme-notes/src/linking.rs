@@ -3,8 +3,10 @@
 //! Links are derived presentation data: they are parsed from committed source
 //! text and resolved against the titles and paths of one catalog. A target that
 //! matches no note or more than one note is reported as such and never guessed.
-//! [`rewrite`] points links at a renamed note and [`tags`] reads a note's tags.
+//! [`rewrite`] points links at a renamed note and [`tags`] reads a note's tags;
+//! [`blocks`] reads the block ids a note names and its references to blocks.
 
+pub mod blocks;
 pub mod mentions;
 pub mod rewrite;
 pub mod tags;
@@ -283,7 +285,19 @@ pub(crate) fn link_spans(source: &str, format: crate::Format) -> Vec<std::ops::R
         let (next, is_text) = next_region(format, region, content.trim());
         region = next;
         if is_text {
-            spans.extend(line_spans(content, start));
+            // An AsciiDoc `[[id]]` that runs into the text it starts is that
+            // block's anchor, not a link.
+            let anchor = match format {
+                crate::Format::AsciiDoc => blocks::inline_anchor(content).map(|range| {
+                    start.saturating_add(range.start)..start.saturating_add(range.end)
+                }),
+                crate::Format::Markdown => None,
+            };
+            spans.extend(
+                line_spans(content, start)
+                    .into_iter()
+                    .filter(|span| Some(span) != anchor.as_ref()),
+            );
         }
     }
     spans

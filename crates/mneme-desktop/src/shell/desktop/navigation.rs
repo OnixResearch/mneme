@@ -443,6 +443,7 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
         commands.extend(note_commands(state));
         commands.extend(note_export_commands());
         commands.extend(view_commands());
+        commands.extend(outline_commands());
     }
     commands.extend(spelling_commands(state));
     commands.extend(bookmark_commands(state));
@@ -702,6 +703,59 @@ fn window_commands(state: &State) -> Vec<Command> {
         });
     }
     commands
+}
+
+/// Block links and outliner commands on the open note's caret.
+fn outline_commands() -> [Command; 9] {
+    let outline = |command: editing::outliner::Command| {
+        Message::Editor(editing::EditorMessage::Outline(command))
+    };
+    [
+        Command {
+            label: "Copy block link",
+            message: outline(editing::outliner::Command::CopyLink),
+        },
+        Command {
+            label: "Indent list item",
+            message: outline(editing::outliner::Command::Shift(
+                mneme_notes::editing::outline::lists::Shift::Indent,
+            )),
+        },
+        Command {
+            label: "Outdent list item",
+            message: outline(editing::outliner::Command::Shift(
+                mneme_notes::editing::outline::lists::Shift::Outdent,
+            )),
+        },
+        Command {
+            label: "Move list item up",
+            message: outline(editing::outliner::Command::Shift(
+                mneme_notes::editing::outline::lists::Shift::Up,
+            )),
+        },
+        Command {
+            label: "Move list item down",
+            message: outline(editing::outliner::Command::Shift(
+                mneme_notes::editing::outline::lists::Shift::Down,
+            )),
+        },
+        Command {
+            label: "Collapse list item",
+            message: outline(editing::outliner::Command::Fold(true)),
+        },
+        Command {
+            label: "Expand list item",
+            message: outline(editing::outliner::Command::Fold(false)),
+        },
+        Command {
+            label: "Zoom into list item",
+            message: outline(editing::outliner::Command::ZoomIn),
+        },
+        Command {
+            label: "Zoom out of list item",
+            message: outline(editing::outliner::Command::ZoomOut),
+        },
+    ]
 }
 
 /// The commands that act on the open note.
@@ -2166,6 +2220,7 @@ pub(super) fn after_note_opened(state: &mut State, document: mneme_core::RecordI
     );
     state.navigation.tabs = tabs.show(document);
     state.navigation.is_delete_armed = false;
+    state.editing.zoom = None;
     state.property_edits.clear();
     state.view_cell_edits.clear();
     if state.navigation.link_graph == Some(GraphScope::Around) {
@@ -2190,6 +2245,22 @@ pub(super) fn after_note_opened(state: &mut State, document: mneme_core::RecordI
 /// Put the caret on the heading `heading` of the open note.
 pub(super) fn jump_to_heading(state: &mut State, heading: &str) -> iced::Task<Message> {
     let source = state.editor.text();
+    // A `^id` names a block: the caret goes to its first line, outside any zoom.
+    if let Some(id) = heading.strip_prefix('^') {
+        let marker = mneme_notes::linking::blocks::markers(&source, open_note_format(state))
+            .find(id)
+            .map(|marker| marker.lines.start);
+        return match marker {
+            Some(line) => {
+                state.editing.zoom = None;
+                jump_to_line(state, line)
+            }
+            None => {
+                state.append_message(&format!("no block ^{id} in this note"));
+                iced::Task::none()
+            }
+        };
+    }
     match mneme_notes::editing::outline::find(&source, open_note_format(state), heading) {
         Some(found) => jump_to_line(state, found.line),
         None => {

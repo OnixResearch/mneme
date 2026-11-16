@@ -70,4 +70,5 @@ export const expectedCapabilities = {
   'add-version-history': 'version-history',
   'add-rich-rendering': 'rich-rendering',
   'add-android-companion': 'android-companion',
+  'add-block-references': 'block-references',
 };

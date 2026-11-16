@@ -3513,6 +3513,7 @@ fn window_renders_each_panel_content_the_acceptance_suite_credits() {
                 resolved: None,
                 problem: Some(mneme_notes::linking::LinkProblem::Unresolved),
             }],
+            blocks: Vec::new(),
             backlinks: Vec::new(),
             mentions: mneme_notes::linking::mentions::ScanReport {
                 target: state

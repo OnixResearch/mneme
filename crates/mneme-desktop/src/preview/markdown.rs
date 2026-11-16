@@ -37,6 +37,8 @@ struct PendingItem {
     depth: usize,
     task: Option<super::Task>,
     text: String,
+    /// The zero-based line of the item's marker.
+    line: usize,
 }
 
 /// Where the reader is between lines.
@@ -98,7 +100,7 @@ impl Reader {
             self.flush();
             self.blocks.push(super::Block::Heading {
                 level,
-                text: text.to_owned(),
+                text: mneme_notes::linking::blocks::without_marker(text).to_owned(),
             });
             return;
         }
@@ -198,6 +200,12 @@ impl Reader {
 
     /// A quote, table, list, lone image, list continuation or paragraph line.
     fn content_line(&mut self, index: usize, line: &str, trimmed: &str) {
+        // A lone `^id` line names the block above it and shows nothing.
+        if trimmed.starts_with('^')
+            && mneme_notes::linking::blocks::without_marker(trimmed).is_empty()
+        {
+            return;
+        }
         if let Some(quoted) = trimmed.strip_prefix('>') {
             self.flush_except_quote();
             self.quote
@@ -230,18 +238,25 @@ impl Reader {
             return;
         }
         let is_continuation = line.starts_with(' ') || line.starts_with('\t');
+        // Logseq's block id and fold properties belong to the bullet, not its text.
+        let is_property = trimmed.starts_with("id::") || trimmed.starts_with("collapsed::");
+        if is_continuation && is_property && self.list.is_some() {
+            return;
+        }
         if is_continuation
             && let Some((_, items)) = self.list.as_mut()
             && let Some(last) = items.last_mut()
         {
             last.text.push(' ');
-            last.text.push_str(trimmed);
+            last.text
+                .push_str(mneme_notes::linking::blocks::without_marker(trimmed));
             return;
         }
         self.flush_list();
         self.flush_quote();
         self.flush_table();
-        self.paragraph.push(line.trim_start().to_owned());
+        self.paragraph
+            .push(mneme_notes::linking::blocks::without_marker(line.trim_start()).to_owned());
     }
 
     /// Add one list item. Its box is a checklist task only when the editor's
@@ -262,7 +277,8 @@ impl Reader {
         let item = PendingItem {
             depth,
             task,
-            text: text.to_owned(),
+            text: mneme_notes::linking::blocks::without_marker(text).to_owned(),
+            line: index,
         };
         if let Some((current, items)) = self.list.as_mut()
             && *current == kind
@@ -305,6 +321,7 @@ impl Reader {
                 depth: item.depth,
                 spans: inline(&item.text, &mut self.steps),
                 task: item.task,
+                line: item.line,
             });
         }
         self.blocks.push(super::Block::List { kind, items });
@@ -696,6 +713,20 @@ impl Scan {
         }
         if let Some((consumed, span)) = footnote_reference(rest, &mut self.steps) {
             return Some((consumed, span));
+        }
+        if let Some(inner) = rest.strip_prefix("((")
+            && let Some(close) = self.closer(inner, "))")
+            && mneme_notes::linking::blocks::is_id(&inner[..close])
+        {
+            // Logseq's block reference: its label becomes the block's text once
+            // the note index resolves it.
+            let reference = format!("(({}))", &inner[..close]);
+            let span = super::Span::Link {
+                label: reference.clone(),
+                target: reference,
+                wiki: true,
+            };
+            return Some((close.saturating_add(4), span));
         }
         if let Some(inner) = rest.strip_prefix("[[") {
             let close = self.closer(inner, "]]")?;

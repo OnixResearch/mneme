@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All sixty-nine changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1305,11 +1305,25 @@ The change needs engine `b6d5cc4` (external working trees), adds the
 | The phone reads, searches and captures | `mobile::State` list, note, search and capture routes | `ui/companion` cases `capture-writes-a-note-file-into-the-synced-folder` and `search-and-inbox-work-in-the-phone-layout`; on the phone, a search for "Pixel" found the capture, and the capture reached the desktop's `~/Sync/Mneme` through Syncthing and the desktop app's note list | passed |
 | The Inbox keeps its review decisions | `mobile::State::open_inbox`, `open_proposal`, `decide_proposal` | `inbox_proposal_uses_first_note_as_workspace_controller`; `ui/companion` case `search-and-inbox-work-in-the-phone-layout`; on the phone, the Inbox showed proposals, activity and conflict copies | passed |
 
+## Block references and outliner editing (`add-block-references`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-block-references`; the baseline is
+[`openspec/specs/block-references/spec.md`](../openspec/specs/block-references/spec.md).
+The change is app-only, adds no crates, and closes
+[#46](https://github.com/OnixResearch/mneme/issues/46).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Blocks are named in the note's own text | `mneme_notes::linking::blocks::{markers, name}`; Copy block link in the shell's `editing::outliner` | `markdown_ids_name_paragraphs_items_headings_and_logseq_bullets`, `asciidoc_ids_come_from_attribute_lines_and_leading_anchors`, `duplicates_keep_the_first_and_malformed_or_coded_markers_are_text`, `naming_adds_one_marker_only_where_none_names_the_block`, `copying_a_block_link_names_the_block_once_as_one_undo_step`; `ui/blocks` cases `markdown-blocks-are-named-in-their-text`, `asciidoc-blocks-are-named-by-anchors` and `copying-a-block-link-names-the-block-once`; under Xvfb Ctrl+Shift+C added `^b18d21` and the X clipboard held `[[Garden#^b18d21]]` | passed |
+| Block links and embeds resolve through the index | `NoteIndex::{markers, find_block}`, `LinkReport::blocks`, `preview::transclusion::{resolve, labelled}`, `navigation::jump_to_heading` | `block_references_resolve_per_revision_and_report_what_is_missing`, `block_links_and_embeds_keep_their_block_id`, `block_links_open_their_note_at_the_block_and_uuids_show_its_text`; `ui/blocks` cases `block-links-resolve-through-the-index`, `an-embedded-list-item-shows-its-children` and `renaming-a-note-keeps-its-block-links`; under Xvfb a block link opened its note at the block, a `((uuid))` showed its block's text, an embed showed an item with its children and the Links tab listed a broken block link | passed |
+| Markdown lists edit as outlines | `mneme_notes::editing::outline::lists::{shift, item_at, ancestors}`; `editing::outliner::{list, zoomed, breadcrumb}`; the vault settings section `outline` | `indenting_takes_the_children_along_and_needs_a_sibling_before`, `outdenting_and_moving_keep_every_other_byte`, `tab_indents_and_moves_carry_children_as_one_undo_step_each`, `collapsed_items_are_kept_per_vault_and_never_written_to_the_note`, `zoom_follows_the_caret_item_and_steps_out_through_its_parents`; `ui/blocks` case `outliner-edits-move-items-with-their-children`; under Xvfb Tab, Alt+Shift+Up, Ctrl+. and a collapse toggle | passed |
+
 ## Open items and limits
 
-All fifty-eight product capabilities in
+All fifty-nine product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All sixty-nine changes are implemented and
+have a registered required suite set. All seventy changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1384,6 +1398,8 @@ Open rows in this file, with the reason each is not a pass:
 | record-exchange | Transport and bundle bounds | Transport uses a user-managed shared folder only; import is capped at 4,096 files and 64 MiB total, with 2 MiB per bundle and 1 MiB per source blob. |
 | android-companion | Phone scope | A note opens as its source text, not rendered; only arm64 is built and the APK is debug-signed; folder access uses all-files access rather than a Storage Access Framework tree, because the workspace's SQLite ledger needs a real path. |
 | android-companion | Sync setup | The app never configures the sync tool; the owner shares the folder and ignores nothing else, since the workspace lives in app storage. |
+| block-references | Evidence anchors on blocks, editing an embedded block in place, outlines in AsciiDoc | Evidence still cites a revision and byte range; embeds are read-only; only Markdown lists edit as outlines |
+| block-references | Collapsed state keyed by item text | Two items with the same text in one note fold together; `[[Note#^id]]` shows its target as written |
 
 ## Verification log (2026-11-11)
 

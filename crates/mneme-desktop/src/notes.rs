@@ -165,6 +165,8 @@ pub struct NoteLinks {
     pub metadata: crate::model::ViewMetadata,
     pub outgoing: Vec<mneme_notes::linking::NoteLink>,
     pub backlinks: Vec<mneme_notes::vault::NoteSummary>,
+    /// The note's references to blocks and where each leads.
+    pub blocks: Vec<mneme_notes::linking::blocks::Checked>,
     pub mentions: mneme_notes::linking::mentions::ScanReport,
     /// Why this note's own source produced no outgoing links, when it has none.
     ///
@@ -194,6 +196,7 @@ impl NoteLinks {
             metadata: catalog_metadata(index.key()),
             outgoing: report.outgoing,
             backlinks: report.backlinks,
+            blocks: report.blocks,
             mentions: pending_mentions(index, document),
             outgoing_unavailable: report.outgoing_unavailable,
             scanned: report.scanned,

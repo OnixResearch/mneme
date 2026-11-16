@@ -559,6 +559,12 @@
       "suite": "ui/companion",
       "path": "ui/companion.json",
       "description": "The Android companion's phone routes, capture into a synced folder, a workspace kept outside it, search and Inbox."
+    },
+    {
+      "id": "ui-blocks",
+      "suite": "ui/blocks",
+      "path": "ui/blocks.json",
+      "description": "Block ids in Markdown and AsciiDoc, block links, embeds and uuids resolved through a vault's index, renames, outliner edits and naming a block once."
     }
   ]
 }

@@ -8,6 +8,7 @@ pub mod attaching;
 pub mod authimport;
 pub mod auxiliary;
 pub mod baselines;
+pub mod blocks;
 pub mod bookmarks;
 pub mod branching;
 pub mod canvas;
@@ -133,6 +134,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/bookmarks", bookmarks::run),
     ("ui/canvas", canvas::run),
     ("ui/companion", companion::run),
+    ("ui/blocks", blocks::run),
     ("ui/markdown", markdown::notes),
     ("ui/mentions", mentions::run),
     ("ui/folder-vault", folders::vaults),

@@ -84,6 +84,20 @@ mod tests {
             rename(source, crate::Format::AsciiDoc).as_deref(),
             Some("[[old note,Old note]]\nSee [[New Note]].\n----\n[[Old Note]]\n----\n")
         );
+        let anchored = "[[intro]]Old Note starts here.\nSee [[Old Note]].\n";
+        assert_eq!(
+            rename(anchored, crate::Format::AsciiDoc).as_deref(),
+            Some("[[intro]]Old Note starts here.\nSee [[New Note]].\n")
+        );
+    }
+
+    #[test]
+    fn block_links_and_embeds_keep_their_block_id() {
+        let source = "[[Old Note#^beans|beans]] and ![[notes/old#^beds]] but not ((beds)).\n";
+        assert_eq!(
+            rename(source, crate::Format::Markdown).as_deref(),
+            Some("[[New Note#^beans|beans]] and ![[New Note#^beds]] but not ((beds)).\n")
+        );
     }
 
     #[test]

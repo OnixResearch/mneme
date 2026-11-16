@@ -167,6 +167,8 @@ pub struct ListItem {
     pub spans: Vec<Span>,
     /// The checklist box, when the item is a checklist item.
     pub task: Option<Task>,
+    /// The zero-based source line of the item's marker.
+    pub line: usize,
 }
 
 /// A checklist box and the source line that toggles it.
@@ -351,6 +353,7 @@ fn shifted(block: Block, by: usize) -> Block {
             }),
             depth: item.depth,
             spans: item.spans,
+            line: item.line.saturating_add(by),
         })
         .collect();
     Block::List { kind, items }
@@ -728,11 +731,15 @@ impl Parser {
             || self.parse_quote_line(line, trimmed, steps)
             || self.parse_comment_line(trimmed)
             || self.parse_directive_line(trimmed, steps)
-            || self.parse_heading_list_line(line, trimmed, steps)
         {
             return;
         }
-        self.parse_paragraph_line(trimmed, steps);
+        // An inline `[[id]]` anchor names the block; only its text shows.
+        let shown = mneme_notes::linking::blocks::without_anchor(line);
+        if self.parse_heading_list_line(&shown, shown.trim(), steps) {
+            return;
+        }
+        self.parse_paragraph_line(shown.trim(), steps);
     }
 
     fn parse_math_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
@@ -945,6 +952,7 @@ impl Parser {
             depth,
             spans: parse_inline_counted(text, steps),
             task,
+            line: self.line,
         };
         match self.list.as_mut() {
             Some((current, items)) if *current == kind => {

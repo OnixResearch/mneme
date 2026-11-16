@@ -8,7 +8,7 @@ embedded and zoomed into; Notion pages are blocks; Obsidian links blocks with
 paragraph or list item, embed it elsewhere, or edit a list as an outline
 ([#46](https://github.com/OnixResearch/mneme/issues/46)). This proposal decides
 how blocks are identified and referenced before any of it is built; it is
-registered as an optional proposal in [experiments.json](../../../docs/experiments.json)
+registered as an optional proposal in [experiments.json](../../../../docs/experiments.json)
 and changes nothing until it is implemented.
 
 ## What Changes
@@ -44,7 +44,7 @@ is unchanged; evidence anchors at block level are a later engine change.
 
 ## Dependencies
 
-- [add-rendered-editing](../archive/2026-11-14-add-rendered-editing/proposal.md)
+- [add-rendered-editing](../2026-11-14-add-rendered-editing/proposal.md)
   supplies the parts a block is.
-- [add-vault-index](../archive/2026-11-14-add-vault-index/proposal.md) supplies
+- [add-vault-index](../2026-11-14-add-vault-index/proposal.md) supplies
   the per-revision index that resolves references.

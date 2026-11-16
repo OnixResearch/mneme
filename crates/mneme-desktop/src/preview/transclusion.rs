@@ -1,5 +1,7 @@
 //! What a `![[Note]]` embed in a Markdown preview shows: the note it names,
-//! or the section under one of its headings, parsed for the preview.
+//! the section under one of its headings, or one block named by its `^id`,
+//! parsed for the preview. [`labelled`] gives Logseq's `((id))` references
+//! the text of the block they name.
 //!
 //! Embeds are resolved through the note index, so they show committed text,
 //! and only one level deep: an embed inside an embedded note stays a link.
@@ -59,6 +61,7 @@ enum Gap<'a> {
     NotFound,
     Unreadable,
     NoHeading(&'a str),
+    NoBlock(&'a str),
 }
 
 /// What the embed `target` shows: the note it names, or the section under
@@ -72,6 +75,7 @@ pub fn resolve(index: &mneme_notes::vault::NoteIndex, target: &str) -> Embedded 
             Gap::NotFound => "embedded note not found".to_owned(),
             Gap::Unreadable => "embedded note is not readable".to_owned(),
             Gap::NoHeading(heading) => format!("no heading \"{heading}\" in the embedded note"),
+            Gap::NoBlock(id) => format!("no block ^{id} in the embedded note"),
         })
     })
 }
@@ -101,6 +105,7 @@ fn card_gap(gap: Gap<'_>) -> String {
         Gap::NotFound => "No note has this name yet.".to_owned(),
         Gap::Unreadable => "This note's committed text is not readable.".to_owned(),
         Gap::NoHeading(heading) => format!("The note has no heading \"{heading}\"."),
+        Gap::NoBlock(id) => format!("The note has no block ^{id}."),
     }
 }
 
@@ -117,8 +122,9 @@ fn named<'a>(
     }
 }
 
-/// The committed blocks of `document`, or of its section under `heading`
-/// when that is not empty, at most `limit` of them.
+/// The committed blocks of `document`, of its section under `heading` when
+/// that is not empty, or of the block a `^id` heading names, at most `limit`
+/// of them.
 fn shown<'a>(
     index: &mneme_notes::vault::NoteIndex,
     document: mneme_core::RecordId,
@@ -128,16 +134,144 @@ fn shown<'a>(
     let (Some(summary), Some(source)) = (index.note(document), index.source(document)) else {
         return Err(Gap::Unreadable);
     };
-    let blocks = super::parse_in(mneme_notes::Format::of_path(&summary.path), source);
-    let blocks = if heading.is_empty() {
-        blocks
-    } else {
-        section(blocks, heading).ok_or(Gap::NoHeading(heading))?
+    let format = mneme_notes::Format::of_path(&summary.path);
+    let blocks = match heading.strip_prefix('^') {
+        Some(id) => block(index, document, id, format, source).ok_or(Gap::NoBlock(id))?,
+        None if heading.is_empty() => super::parse_in(format, source),
+        None => section(super::parse_in(format, source), heading).ok_or(Gap::NoHeading(heading))?,
     };
     Ok(Embedded::Note {
         title: summary.title.clone(),
         blocks: blocks.into_iter().take(limit).collect(),
     })
+}
+
+/// The blocks of the block `id` names in `document`: its lines, without the
+/// indent they share, parsed on their own, so a list item shows with its
+/// children.
+fn block(
+    index: &mneme_notes::vault::NoteIndex,
+    document: mneme_core::RecordId,
+    id: &str,
+    format: mneme_notes::Format,
+    source: &str,
+) -> Option<Vec<super::Block>> {
+    let marker = index.markers(document)?.find(id)?;
+    let lines: Vec<&str> = source.split('\n').collect();
+    let slice = lines.get(marker.lines.clone())?;
+    let indent = slice
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len().saturating_sub(line.trim_start().len()))
+        .min()
+        .unwrap_or(0);
+    let text = slice
+        .iter()
+        .map(|line| line.get(indent..).unwrap_or_else(|| line.trim_start()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(super::parse_in(format, &text))
+}
+
+/// Characters a `((id))` reference shows of the block it names at most.
+pub const REFERENCE_LABEL_LIMIT: usize = 80;
+
+/// `blocks` with every `((id))` reference labelled by the text of the block
+/// it names, when exactly one note in `index` holds the id; a reference that
+/// names no block, or more than one, keeps showing its id.
+pub fn labelled(
+    blocks: Vec<super::Block>,
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+) -> Vec<super::Block> {
+    let relabel = |spans: Vec<super::Span>| -> Vec<super::Span> {
+        spans
+            .into_iter()
+            .map(|span| match span {
+                super::Span::Link {
+                    target,
+                    wiki: true,
+                    label,
+                } if target.starts_with("((") => super::Span::Link {
+                    label: reference_label(index, from, &target).unwrap_or(label),
+                    target,
+                    wiki: true,
+                },
+                other => other,
+            })
+            .collect()
+    };
+    blocks
+        .into_iter()
+        .map(|block| match block {
+            super::Block::Paragraph(spans) => super::Block::Paragraph(relabel(spans)),
+            super::Block::List { kind, items } => super::Block::List {
+                kind,
+                items: items
+                    .into_iter()
+                    .map(|item| super::ListItem {
+                        spans: relabel(item.spans),
+                        ..item
+                    })
+                    .collect(),
+            },
+            super::Block::Quote(lines) => {
+                super::Block::Quote(lines.into_iter().map(&relabel).collect())
+            }
+            super::Block::Admonition { kind, spans } => super::Block::Admonition {
+                kind,
+                spans: relabel(spans),
+            },
+            super::Block::Table {
+                header,
+                rows,
+                is_truncated,
+            } => super::Block::Table {
+                header: header.map(|cells| cells.into_iter().map(&relabel).collect()),
+                rows: rows
+                    .into_iter()
+                    .map(|row| row.into_iter().map(&relabel).collect())
+                    .collect(),
+                is_truncated,
+            },
+            other @ (super::Block::Heading { .. }
+            | super::Block::Code { .. }
+            | super::Block::Math { .. }
+            | super::Block::Diagram { .. }
+            | super::Block::Footnotes { .. }
+            | super::Block::Fallback { .. }
+            | super::Block::Image { .. }
+            | super::Block::Rule
+            | super::Block::Embed { .. }
+            | super::Block::View { .. }) => other,
+        })
+        .collect()
+}
+
+/// The first line of text of the block a `((id))` target names, shortened.
+fn reference_label(
+    index: &mneme_notes::vault::NoteIndex,
+    from: mneme_core::RecordId,
+    target: &str,
+) -> Option<String> {
+    let reference = mneme_notes::linking::blocks::parse_target(target)?;
+    let mneme_notes::linking::blocks::Found::Block { document, lines } =
+        index.find_block(from, &reference)
+    else {
+        return None;
+    };
+    let line = index.source(document)?.split('\n').nth(lines.start)?;
+    let text = mneme_notes::editing::outline::lists::item_text(line).unwrap_or_else(|| {
+        mneme_notes::linking::blocks::without_marker(line.trim())
+            .trim_start_matches('#')
+            .trim()
+            .to_owned()
+    });
+    let mut shown: String = text.chars().take(REFERENCE_LABEL_LIMIT).collect();
+    if text.chars().count() > REFERENCE_LABEL_LIMIT {
+        shown.push('…');
+    }
+    (!shown.is_empty()).then_some(shown)
 }
 
 /// The level and text of a heading block.

@@ -35,6 +35,14 @@ its first occurrence and is reported. Alternatives considered: ids in a
 sidecar file (lost when another tool edits the note) and ids on every block
 (noisy files, rejected by Obsidian users).
 
+As implemented: a `[[id]]` anchor counts only when it runs straight into the
+text it starts (`[[intro]]First paragraph`), because Mneme's AsciiDoc notes
+already write `[[Note]]` for wiki links; `[[Note]] says` stays a link. Mneme
+writes `[#id]` above a paragraph or section and `[[id]]` right after the
+marker of a list item, since a `[#id]` line above an item would name the whole
+list. A lone `^id` line names the run of lines, or the fenced code, just above
+it.
+
 ### 2. Ids appear only when asked for
 
 **Copy block link** assigns a short random id when the block has none, as one
@@ -48,6 +56,11 @@ The index records each note's block ids and their source ranges per revision.
 deep like note embeds. `((uuid))` resolves vault-wide only when exactly one
 note holds that id, and is otherwise reported as ambiguous or missing. A link
 whose id is gone shows as broken in the Links tab.
+
+As implemented: `[[Note#^id]]` shows its text as written, like
+`[[Note#Heading]]`; a `((uuid))` reference shows the first line of the block
+it names, cut to 80 characters, and keeps its id when it names none or more
+than one. Markers, Logseq `id::` lines and `collapsed::` lines do not render.
 
 ### 4. Edits and renames
 
@@ -63,6 +76,18 @@ a toggle collapses its children, and **Zoom into block** shows only it and its
 subtree under a breadcrumb of its ancestors. Each command is one source edit
 and one undo step. Collapsed state is a view setting kept per vault, not
 written into the note (Logseq's `collapsed:: true` is read but not written).
+
+As implemented: Tab and Shift+Tab act in the editor on a list item line and
+do nothing elsewhere, as before. Alt+Up and Alt+Down already move to the
+previous and next note, so moving an item among its siblings takes Logseq's
+Alt+Shift+Up and Alt+Shift+Down; Ctrl+Up and Ctrl+Down collapse and expand,
+Ctrl+. and Ctrl+, zoom in and out, and Ctrl+Shift+C copies a block link. All
+of these except Tab are remappable shortcuts and palette commands. Outdenting
+is in place: siblings after the item become its children, as in Logseq
+without logical outdenting. A vault keeps, per note, the text of each item
+whose collapsed state the reader turned from what the note says, so two items
+with the same text in one note fold together. Clicking an item's bullet zooms
+into it and clicking its text opens its line for editing.
 
 ### 6. History, forgetting and evidence
 

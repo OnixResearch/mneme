@@ -870,6 +870,17 @@ impl State {
             Some(index) => {
                 self.embeds = mneme_desktop::preview::transclusion::of_blocks(index, &self.preview);
                 self.views = mneme_desktop::preview::queries::of_blocks(index, &self.preview);
+                if let Some(document) = self
+                    .controller
+                    .as_ref()
+                    .map(|controller| controller.state().document)
+                {
+                    self.preview = mneme_desktop::preview::transclusion::labelled(
+                        std::mem::take(&mut self.preview),
+                        index,
+                        document,
+                    );
+                }
             }
             None => {
                 self.embeds.clear();
@@ -1475,6 +1486,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     }
     let settings_problem = navigation::remembered::adopt_prefs(state, result.prefs);
     let spell_problem = navigation::remembered::recall_spelling(state);
+    editing::outliner::recall(state);
     state.vault = Some(vault);
     let inbox = reads::apply_notes(state, index);
     let first = state
@@ -3263,6 +3275,11 @@ pub(in crate::shell::desktop) fn open_daily_note(
 /// Open the note a link names. A `#Heading` part moves the caret to that
 /// heading once the note is open; a link of only `#Heading` stays in this note.
 fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
+    if let Some(reference) = mneme_notes::linking::blocks::parse_target(&target)
+        .filter(|reference| reference.kind == mneme_notes::linking::blocks::ReferenceKind::Uuid)
+    {
+        return open_block_reference(state, &reference);
+    }
     let (note, heading) = match target.split_once('#') {
         Some((note, heading)) => (
             note.trim().to_owned(),
@@ -3289,6 +3306,41 @@ fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
         }
         Err(message) => {
             state.message = message;
+            iced::Task::none()
+        }
+    }
+}
+
+/// Open the block a `((id))` reference names, when exactly one note holds
+/// the id.
+fn open_block_reference(
+    state: &mut State,
+    reference: &mneme_notes::linking::blocks::Reference,
+) -> iced::Task<Message> {
+    let open = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document);
+    let (Some(index), Some(from)) = (state.index.as_ref(), open) else {
+        state.message =
+            "the note index is still loading; open the link again in a moment".to_owned();
+        return iced::Task::none();
+    };
+    match index.find_block(from, reference) {
+        mneme_notes::linking::blocks::Found::Block { document, .. } if document == from => {
+            navigation::jump_to_heading(state, &format!("^{}", reference.id))
+        }
+        mneme_notes::linking::blocks::Found::Block { document, .. } => {
+            state.navigation.pending_heading = Some(navigation::PendingHeading::Link(format!(
+                "^{}",
+                reference.id
+            )));
+            open_note(state, document)
+        }
+        found @ (mneme_notes::linking::blocks::Found::Note(_)
+        | mneme_notes::linking::blocks::Found::Missing
+        | mneme_notes::linking::blocks::Found::Ambiguous) => {
+            state.message = found.problem(reference).unwrap_or_default();
             iced::Task::none()
         }
     }

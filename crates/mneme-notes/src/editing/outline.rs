@@ -4,6 +4,9 @@
 //! Markdown headings are ATX headings outside front matter and fenced code;
 //! AsciiDoc headings are `=` titles outside listing, literal and comment
 //! blocks. A heading's text is trimmed and, in Markdown, loses closing `#`s.
+//! [`lists`] edits Markdown list items as an outline.
+
+pub mod lists;
 
 /// Headings one outline lists at most.
 pub const HEADING_LIMIT: usize = 1_000;
@@ -120,7 +123,7 @@ pub fn parts(source: &str, format: crate::Format) -> Vec<std::ops::Range<usize>>
     found
 }
 
-fn is_blank(line: &str) -> bool {
+pub(crate) fn is_blank(line: &str) -> bool {
     line.trim().is_empty()
 }
 
@@ -204,14 +207,14 @@ fn markdown_fence(line: &str) -> Option<(u8, usize)> {
     (indent <= 3 && length >= 3).then_some((character, length))
 }
 
-fn is_markdown_heading(line: &str) -> bool {
+pub(crate) fn is_markdown_heading(line: &str) -> bool {
     let trimmed = line.trim_start();
     let level = trimmed.bytes().take_while(|byte| *byte == b'#').count();
     let rest = &trimmed[level..];
     (1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' '))
 }
 
-fn is_markdown_list_item(line: &str) -> bool {
+pub(crate) fn is_markdown_list_item(line: &str) -> bool {
     let trimmed = line.trim_start();
     if ["- ", "* ", "+ "]
         .iter()
@@ -285,14 +288,14 @@ fn is_asciidoc_delimiter(line: &str) -> bool {
         && bytes.iter().all(|byte| *byte == bytes[0])
 }
 
-fn is_asciidoc_title(line: &str) -> bool {
+pub(crate) fn is_asciidoc_title(line: &str) -> bool {
     let level = line.bytes().take_while(|byte| *byte == b'=').count();
     (1..=6).contains(&level) && line[level..].starts_with(' ')
 }
 
 /// A line that belongs to the block after it: a block attribute list, an
 /// anchor or a block title.
-fn is_asciidoc_lead(line: &str) -> bool {
+pub(crate) fn is_asciidoc_lead(line: &str) -> bool {
     let trimmed = line.trim_end();
     let is_attribute = trimmed.starts_with('[') && trimmed.ends_with(']');
     let is_title = trimmed
@@ -302,7 +305,7 @@ fn is_asciidoc_lead(line: &str) -> bool {
     is_attribute || is_title
 }
 
-fn is_asciidoc_list_item(line: &str) -> bool {
+pub(crate) fn is_asciidoc_list_item(line: &str) -> bool {
     let trimmed = line.trim_start();
     let markers = trimmed
         .bytes()

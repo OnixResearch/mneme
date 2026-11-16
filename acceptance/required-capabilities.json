@@ -1087,6 +1087,22 @@
           "search-and-inbox-work-in-the-phone-layout"
         ]
       }
+    },
+    {
+      "capability": "block-references",
+      "change": "add-block-references",
+      "suites": ["ui/blocks"],
+      "cases": {
+        "ui/blocks": [
+          "markdown-blocks-are-named-in-their-text",
+          "asciidoc-blocks-are-named-by-anchors",
+          "block-links-resolve-through-the-index",
+          "an-embedded-list-item-shows-its-children",
+          "renaming-a-note-keeps-its-block-links",
+          "outliner-edits-move-items-with-their-children",
+          "copying-a-block-link-names-the-block-once"
+        ]
+      }
     }
   ]
 }

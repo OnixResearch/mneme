@@ -7,7 +7,7 @@ use super::*;
 
 pub(super) mod engine;
 mod layouts;
-mod rich;
+pub(in crate::shell::desktop) mod rich;
 mod spatial;
 
 pub(super) fn canvas_pane(state: &State) -> iced::Element<'_, Message> {
@@ -81,7 +81,7 @@ pub(super) fn header_bar(
         .into()
 }
 
-fn bold_font() -> iced::Font {
+pub(in crate::shell::desktop) fn bold_font() -> iced::Font {
     mneme_desktop::design::typeface::support().bold()
 }
 
@@ -2155,6 +2155,9 @@ fn is_title_part(state: &State, index: usize, part: &mneme_desktop::preview::Par
 /// open part as its source editor. Parts touch, so a click between two parts
 /// opens one of them.
 pub(in crate::shell::desktop) fn rendered_parts(state: &State) -> iced::Element<'_, Message> {
+    if let Some(zoomed) = zoomed_parts(state) {
+        return iced::widget::column![zoomed, end_of_note(state)].into();
+    }
     let open = state.editing.active_part.as_ref();
     let mut column = iced::widget::column![];
     let mut is_open_shown = false;
@@ -2180,6 +2183,39 @@ pub(in crate::shell::desktop) fn rendered_parts(state: &State) -> iced::Element<
     column.push(end_of_note(state)).into()
 }
 
+/// The zoomed view of the open note: the zoomed item's trail and the item
+/// with its children, or the open part's editor under the trail; `None`
+/// when no zoom names an item of the note.
+fn zoomed_parts(state: &State) -> Option<iced::Element<'_, Message>> {
+    let line = state.editing.zoom?;
+    let is_item = mneme_notes::editing::outline::lists::item_at(&state.preview_source, line)
+        .is_some_and(|item| item.line == line);
+    if !is_item {
+        return None;
+    }
+    if state.editing.active_part.is_some() {
+        return Some(
+            iced::widget::column![
+                editing::outliner::breadcrumb(state, &state.preview_source, line),
+                part_editor(state)
+            ]
+            .spacing(mneme_desktop::design::SPACE_SM)
+            .into(),
+        );
+    }
+    let part = state
+        .preview_parts
+        .iter()
+        .position(|part| part.lines.contains(&line))?;
+    let zoomed = editing::outliner::zoomed(state, line)?;
+    Some(
+        iced::widget::mouse_area(zoomed)
+            .on_press(Message::Editor(editing::EditorMessage::EditPart(part)))
+            .interaction(iced::mouse::Interaction::Text)
+            .into(),
+    )
+}
+
 /// One rendered part; a click opens its source. A part that renders nothing,
 /// such as front matter or a comment, shows its source faintly.
 fn rendered_part<'a>(
@@ -2201,7 +2237,7 @@ fn rendered_part<'a>(
     } else {
         let mut rendered = iced::widget::column![].spacing(10);
         for block in blocks {
-            rendered = rendered.push(preview_block(state, block));
+            rendered = rendered.push(note_block(state, block));
         }
         rendered.into()
     };
@@ -3046,6 +3082,33 @@ fn outgoing_links<'a>(
     for link in &links.outgoing {
         content = content.push(link_row(state, link));
     }
+    // A block link whose block is gone, or whose `((id))` names no single
+    // block, is listed with the reason.
+    let broken: Vec<(&str, String)> = links
+        .blocks
+        .iter()
+        .filter_map(|checked| {
+            checked
+                .found
+                .problem(&checked.reference)
+                .map(|problem| (checked.reference.text.as_str(), problem))
+        })
+        .collect();
+    if !broken.is_empty() {
+        content = content
+            .push(iced::widget::text(format!("Broken block links · {}", broken.len())).size(14));
+    }
+    for (text, problem) in broken {
+        content = content.push(
+            iced::widget::column![
+                iced::widget::text(text.to_owned()).size(mneme_desktop::design::TEXT_BODY),
+                iced::widget::text(problem)
+                    .size(mneme_desktop::design::TEXT_XS)
+                    .style(mneme_desktop::design::danger_text),
+            ]
+            .spacing(1),
+        );
+    }
     content.into()
 }
 
@@ -3754,7 +3817,34 @@ fn preview_block<'a>(
     state: &'a State,
     block: &'a mneme_desktop::preview::Block,
 ) -> iced::Element<'a, Message> {
-    let element = block_element(state, block);
+    with_glance(state, block, block_element(state, block))
+}
+
+/// One block of the open note: a Markdown list edits as an outline, every
+/// other block renders as its preview.
+fn note_block<'a>(
+    state: &'a State,
+    block: &'a mneme_desktop::preview::Block,
+) -> iced::Element<'a, Message> {
+    if let mneme_desktop::preview::Block::List { kind, items } = block
+        && open_note_format(state) == mneme_notes::Format::Markdown
+    {
+        return with_glance(
+            state,
+            block,
+            editing::outliner::list(state, *kind, items, 0),
+        );
+    }
+    preview_block(state, block)
+}
+
+/// `element` for `block`, with the hover card of a link in it once the
+/// pointer has rested on that link.
+fn with_glance<'a>(
+    state: &'a State,
+    block: &'a mneme_desktop::preview::Block,
+    element: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
     if !block.has_wiki_link() {
         return element;
     }
@@ -4193,26 +4283,10 @@ fn preview_list<'a>(
 ) -> iced::Element<'a, Message> {
     let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
     for (index, item) in items.iter().enumerate() {
-        let marker: iced::Element<'static, Message> = match (item.task, kind) {
-            (Some(task), _) => iced::widget::checkbox(task.is_done)
-                .on_toggle(move |_| Message::Editor(editing::EditorMessage::ToggleTask(task.line)))
-                .size(14)
-                .into(),
-            (None, mneme_desktop::preview::ListKind::Bullets) => iced::widget::text("•")
-                .size(mneme_desktop::design::TEXT_BODY)
-                .style(mneme_desktop::design::muted_text)
-                .into(),
-            (None, mneme_desktop::preview::ListKind::Ordered) => {
-                iced::widget::text(format!("{}.", index + 1))
-                    .size(mneme_desktop::design::TEXT_BODY)
-                    .style(mneme_desktop::design::muted_text)
-                    .into()
-            }
-        };
         list = list.push(
             iced::widget::row![
                 iced::widget::space().width(iced::Length::Fixed(item.depth as f32 * 18.0)),
-                marker,
+                list_marker(kind, index, item),
                 rich::render_spans(&item.spans),
             ]
             .spacing(mneme_desktop::design::SPACE_XS + 2.0)
@@ -4220,6 +4294,30 @@ fn preview_list<'a>(
         );
     }
     list.into()
+}
+
+/// A list item's checklist box, bullet or number.
+pub(in crate::shell::desktop) fn list_marker<'a>(
+    kind: mneme_desktop::preview::ListKind,
+    index: usize,
+    item: &mneme_desktop::preview::ListItem,
+) -> iced::Element<'a, Message> {
+    match (item.task, kind) {
+        (Some(task), _) => iced::widget::checkbox(task.is_done)
+            .on_toggle(move |_| Message::Editor(editing::EditorMessage::ToggleTask(task.line)))
+            .size(14)
+            .into(),
+        (None, mneme_desktop::preview::ListKind::Bullets) => iced::widget::text("•")
+            .size(mneme_desktop::design::TEXT_BODY)
+            .style(mneme_desktop::design::muted_text)
+            .into(),
+        (None, mneme_desktop::preview::ListKind::Ordered) => {
+            iced::widget::text(format!("{}.", index.saturating_add(1)))
+                .size(mneme_desktop::design::TEXT_BODY)
+                .style(mneme_desktop::design::muted_text)
+                .into()
+        }
+    }
 }
 
 /// A table: a bold header row when the source marks one, then body rows, each

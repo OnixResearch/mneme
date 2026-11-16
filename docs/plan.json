@@ -790,6 +790,17 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-android-companion"
+    },
+    {
+      "id": "add-block-references",
+      "capability": "block-references",
+      "phase": 14,
+      "dependencies": [
+        "add-rendered-editing",
+        "add-vault-index"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-block-references"
     }
   ]
 }
