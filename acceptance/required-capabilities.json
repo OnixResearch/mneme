@@ -1111,6 +1111,21 @@
       "cases": {
         "ui/reading": ["a-rendered-link-opens-its-note-and-back-returns"]
       }
+    },
+    {
+      "capability": "plugin-host",
+      "change": "add-plugin-host",
+      "suites": ["ui/plugins"],
+      "cases": {
+        "ui/plugins": [
+          "a-refused-read-learns-nothing",
+          "limits-stop-a-plugin",
+          "an-edit-waits-until-the-reader-accepts",
+          "changed-code-asks-again",
+          "a-layout-returns-markdown",
+          "an-import-waits-for-confirmation"
+        ]
+      }
     }
   ]
 }

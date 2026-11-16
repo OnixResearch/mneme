@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-one changes (sixty product
+The admitted plan is complete: all seventy-two changes (sixty-one product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -90,6 +90,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-android-companion](../openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | `android-companion` | `add-folder-vaults`, `add-vault-sync`, `add-notes-first-surface` | 14 |
 | [add-block-references](../openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | `block-references` | `add-rendered-editing`, `add-vault-index` | 14 |
 | [add-phone-reading](../openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | `phone-reading` | `add-android-companion`, `add-rendered-editing`, `add-rich-rendering` | 14 |
+| [add-plugin-host](../openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | `plugin-host` | `add-workspace-ui`, `add-note-navigation`, `add-structured-views` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -372,6 +373,14 @@ quotes and footnotes) through the desktop's renderer, now in the library.
 Tapping a link opens that note and Back returns through the notes the links
 left; dragging scrolls a long note or the list without tapping what it
 started on.
+
+`add-plugin-host` (#40) runs sandboxed plugins in the desktop window. A
+plugin is a core WebAssembly module with a manifest, kept in the plugins
+folder of Mneme's configuration directory and run by the wasmi interpreter
+with fuel and memory limits and three host functions. The reader grants its
+capabilities per vault in the Plugins panel, and changed code asks again.
+Granted plugins add palette commands, lay out views and convert picked files;
+their note edits wait in the Inbox and their imports wait for confirmation.
 
 ## Deferred decisions
 

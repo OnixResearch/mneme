@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-one changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-two changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1333,11 +1333,29 @@ The change is app-only, adds no crates, and follows up
 | Links open notes on the phone | the phone shell's `follow_link`, its note trail and Back | the same test and case; on the Pixel `[[Welcome]]` opened Welcome and the system Back returned | passed |
 | Dragging scrolls on Android | the Android runner's `Gesture` in `crates/mneme-android/src/render.rs` | on the Pixel a swipe scrolled a long note, a drag that started on a list row opened nothing, and a tap on a row opened its note | passed on the device; no automated test |
 
+## Plugin host (`add-plugin-host`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-plugin-host`; the baseline is
+[`openspec/specs/plugin-host/spec.md`](../openspec/specs/plugin-host/spec.md).
+The change is app-only, adds the wasmi 2.0 interpreter, and implements
+[#40](https://github.com/OnixResearch/mneme/issues/40).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Plugins run sandboxed | `notes::workers::plugins::{load, run}`: wasmi with fuel and memory limits on a thread of its own, and only the three `mneme` imports | `a_looping_growing_or_trapping_plugin_is_stopped_and_reported`, which also traps an endlessly recursing plugin, `a_module_that_imports_anything_but_the_host_is_not_loaded`; `ui/plugins` case `limits-stop-a-plugin`; under Xvfb a module importing WASI was listed as not loaded | passed |
+| Plugins reach only what the reader grants | `read_note` behind `notes.read`; `vault::plugins::Standing::is_allowed` | `a_refused_read_cannot_tell_a_missing_note_from_a_hidden_one`; `ui/plugins` case `a-refused-read-learns-nothing` | passed |
+| Manifests and answers are checked | `vault::plugins::{check, answer}` | `a_manifest_lists_its_capabilities_in_order_and_ties_extensions_to_them`, `an_answer_carries_only_what_its_call_and_grant_allow` | passed |
+| Plugin changes are proposals | `proposals`, `keep_pending`, `Vault::accept_proposed`, `Vault::commit_created`; the Inbox's plugin edits and the import review | `a_plugin_edit_waits_in_the_inbox_until_accepted_and_changed_code_asks_again`; `ui/plugins` cases `an-edit-waits-until-the-reader-accepts` and `an-import-waits-for-confirmation`; under Xvfb an edit waited in the Inbox until Accept and an import until "Create these notes" | passed |
+| Grants follow the vault and the plugin's code | `vault::plugins::{grant, standing}`; `grants` and `keep_grant` in the vault's settings | `a_grant_holds_only_for_its_digest_and_only_what_was_asked`, `changed_code_does_not_run_on_its_old_grant`; `ui/plugins` case `changed-code-asks-again` | passed |
+| Plugin views show the plugin's layout | `Layout::Plugin` in `listing::query`; the shell's `due` and `laid_view` | `ui/plugins` case `a-layout-returns-markdown`; under Xvfb a `layout: plugin` view showed the plugin's table and link | passed |
+| Imports pass names and text | the shell's `picked` and `import_input` | `a_picked_file_that_is_not_text_is_left_out_and_named` | passed |
+
 ## Open items and limits
 
-All sixty product capabilities in
+All sixty-one product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-one changes are implemented and
+have a registered required suite set. All seventy-two changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1417,6 +1435,9 @@ Open rows in this file, with the reason each is not a pass:
 | phone-reading | Formulas and diagrams on the phone | The pinned iced renderer places canvas geometry wrongly at a scale factor other than 1, so on the phone their boxes stay empty; the Source toggle shows them |
 | rich-rendering | Formulas and diagrams on scaled displays | The same renderer defect empties them on a desktop at scale factor 2; scale factor 1 draws them; canvas boards draw through the same canvas and were not checked |
 | phone-reading | Phone limits | Notes are read-only apart from capture; images and view blocks are named, footnote numbers do not jump, checklist boxes do not tick, web links do not open |
+| plugin-host | Plugins on the phone | The Android companion does not load plugins |
+| plugin-host | A wall-clock deadline | Fuel bounds a call's time because no host function blocks; wasmi 2.0 has no epoch interruption, so there is no separate timer |
+| plugin-host | Claims from plugins | Plugins propose note edits; proposing claims stays with the agent API |
 
 ## Verification log (2026-11-11)
 

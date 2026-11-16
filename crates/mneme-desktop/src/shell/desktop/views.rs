@@ -921,6 +921,9 @@ pub(super) fn main_pane(
     if state.navigation.link_graph.is_some() {
         return graph_pane(state);
     }
+    if state.plugins.is_panel_open {
+        return plugins::panel(state);
+    }
     if state.navigation.is_inbox_open {
         return inbox_pane(state);
     }
@@ -1142,7 +1145,8 @@ fn inbox_pane(state: &State) -> iced::Element<'_, Message> {
         iced::widget::column![inbox_heading(state)].spacing(mneme_desktop::design::SPACE_MD);
     content = content
         .extend(inbox_conflicts(state))
-        .extend(inbox_unmerged(state));
+        .extend(inbox_unmerged(state))
+        .extend(plugins::inbox_edits(state));
     match state.inbox.as_ref() {
         Some(inbox) => {
             content = content.push(inbox_proposals(&inbox.proposals, now));
@@ -1343,6 +1347,11 @@ fn inbox_heading(state: &State) -> iced::Element<'_, Message> {
             0 => None,
             1 => Some("one merge is unfinished".to_owned()),
             count => Some(format!("{count} merges are unfinished")),
+        },
+        match state.plugins.pending.len() {
+            0 => None,
+            1 => Some("one plugin edit waits for your review".to_owned()),
+            count => Some(format!("{count} plugin edits wait for your review")),
         },
     ]
     .into_iter()
@@ -3852,7 +3861,7 @@ fn with_glance<'a>(
     hover_card(element, card)
 }
 
-fn block_element<'a>(
+pub(super) fn block_element<'a>(
     state: &'a State,
     block: &'a mneme_desktop::preview::Block,
 ) -> iced::Element<'a, Message> {
@@ -3889,6 +3898,9 @@ fn view_block<'a>(state: &'a State, definition: &'a str) -> iced::Element<'a, Me
                 }
                 mneme_notes::listing::query::Layout::Calendar => {
                     layouts::calendar(shown, view.month.unwrap_or_default())
+                }
+                mneme_notes::listing::query::Layout::Plugin => {
+                    plugins::laid_view(state, definition)
                 }
             },
             Err(error) => iced::widget::text(format!("This view cannot be read: {error}"))

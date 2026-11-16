@@ -18,7 +18,7 @@ restyle the window ([#40](https://github.com/OnixResearch/mneme/issues/40)).
 - Fonts and spacing stay Mneme's: the layout's sizes are fixed tokens that the
   zoom scales, and the window's typeface is set when it starts.
 - The plugin half of #40 is the separate proposal
-  [add-plugin-host](../../add-plugin-host/proposal.md).
+  [add-plugin-host](../2026-11-15-add-plugin-host/proposal.md).
 
 ## Capabilities
 

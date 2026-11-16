@@ -520,6 +520,13 @@ pub(super) enum NoteInstruction {
     },
     /// Commit a reviewed replacement as one batch revision.
     CommitReplace(std::sync::Arc<mneme_desktop::notes::ReplacementPreview>),
+    /// Commit an edit a plugin proposed, which the reader accepted.
+    AcceptPluginEdit(Box<mneme_desktop::notes::workers::plugins::Proposed>),
+    /// Create the notes a plugin import converted, which the reader confirmed.
+    ImportCreated {
+        title: String,
+        created: Vec<mneme_notes::vault::plugins::Created>,
+    },
 }
 
 impl NoteInstruction {
@@ -542,6 +549,8 @@ impl NoteInstruction {
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
             NoteInstruction::PreviewReplace { .. } => "preparing replacement review",
             NoteInstruction::CommitReplace(_) => "replacing notes",
+            NoteInstruction::AcceptPluginEdit(_) => "accepting the plugin edit",
+            NoteInstruction::ImportCreated { .. } => "creating the imported notes",
         }
     }
 
@@ -560,7 +569,9 @@ impl NoteInstruction {
             | NoteInstruction::ImportFile(_)
             | NoteInstruction::ImportGraph { .. }
             | NoteInstruction::Settle { .. }
-            | NoteInstruction::IgnoreWorkspace => Panel::Header,
+            | NoteInstruction::IgnoreWorkspace
+            | NoteInstruction::AcceptPluginEdit(_)
+            | NoteInstruction::ImportCreated { .. } => Panel::Header,
             NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_) => {
                 Panel::Search
             }
@@ -1343,7 +1354,46 @@ fn run_note_command(
             replacement,
         } => preview_replace_command(vault, query, find, replacement),
         NoteInstruction::CommitReplace(preview) => commit_replace_command(vault, preview),
+        NoteInstruction::AcceptPluginEdit(proposed) => accept_plugin_edit(vault, &proposed),
+        NoteInstruction::ImportCreated { title, created } => imported(vault, &title, &created),
     }
+}
+
+/// Commit an edit a plugin proposed, which the reader accepted.
+fn accept_plugin_edit(
+    vault: &mneme_desktop::notes::Vault,
+    proposed: &mneme_desktop::notes::workers::plugins::Proposed,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .accept_proposed(proposed)
+        .map(CommandOutcome::NoteUpdated)
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+/// Create the confirmed notes of a plugin import and say what happened.
+fn imported(
+    vault: &mneme_desktop::notes::Vault,
+    title: &str,
+    created: &[mneme_notes::vault::plugins::Created],
+) -> Result<CommandOutcome, CommandFailure> {
+    let (committed, failed) = vault.commit_created(created);
+    let failures: Vec<String> = failed
+        .iter()
+        .map(|(path, reason)| format!("{path}: {reason}"))
+        .collect();
+    Ok(CommandOutcome::NoteUpdated(if failures.is_empty() {
+        format!(
+            "{title} imported {}",
+            plugins::counted(committed.len(), "note", "notes")
+        )
+    } else {
+        format!(
+            "{title} imported {}; {} failed: {}",
+            plugins::counted(committed.len(), "note", "notes"),
+            failures.len(),
+            failures.join("; ")
+        )
+    }))
 }
 
 fn rename_note_command(

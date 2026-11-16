@@ -32,12 +32,14 @@ ratcore = { path = "../../vendor/rats/ratcore" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+wasmi.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 arboard.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+wat.workspace = true
 
 [lints]
 workspace = true

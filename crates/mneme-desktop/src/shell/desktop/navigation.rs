@@ -1080,6 +1080,7 @@ fn palette_rows(state: &State, query: &str) -> Vec<(String, String, Message)> {
         .collect();
     entries.extend(pointer_commands(state));
     entries.extend(theme_commands(state));
+    entries.extend(plugins::palette(state));
     let order = {
         let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
         mneme_notes::listing::ranking::labels(&labels, query)
@@ -1870,6 +1871,7 @@ fn view_template(
             let month = month?;
             format!("```mneme-view\nlayout: calendar\nfrom: all\ndate: due\nmonth: {month}\ncolumns: status\n```\n")
         }
+        mneme_notes::listing::query::Layout::Plugin => return None,
     })
 }
 
@@ -1879,6 +1881,20 @@ fn insert_view(
     layout: mneme_notes::listing::query::Layout,
     group: Option<&str>,
 ) -> iced::Task<Message> {
+    let month = state
+        .local_today
+        .as_deref()
+        .and_then(|today| today.get(..7));
+    let Some(template) = view_template(layout, group, month) else {
+        state.message = "calendar needs the system's local date".to_owned();
+        return iced::Task::none();
+    };
+    insert_view_block(state, &template)
+}
+
+/// Insert the view block `template` before the caret's line of the open
+/// Markdown note.
+pub(super) fn insert_view_block(state: &mut State, template: &str) -> iced::Task<Message> {
     if state.controller.is_none() || open_note_format(state) != mneme_notes::Format::Markdown {
         state.message = "views are written in Markdown notes".to_owned();
         return iced::Task::none();
@@ -1898,14 +1914,6 @@ fn insert_view(
         "\n"
     } else {
         "\n\n"
-    };
-    let month = state
-        .local_today
-        .as_deref()
-        .and_then(|today| today.get(..7));
-    let Some(template) = view_template(layout, group, month) else {
-        state.message = "calendar needs the system's local date".to_owned();
-        return iced::Task::none();
     };
     let updated = format!("{before}{separator}{template}{after}");
     let caret = mneme_notes::editing::Caret { line, column: 0 };

@@ -22,15 +22,6 @@
         "add-vault-sync"
       ],
       "status": "planned"
-    },
-    {
-      "id": "add-plugin-host",
-      "capability": "plugin-host",
-      "dependencies": [
-        "add-agent-memory-api",
-        "add-workspace-ui"
-      ],
-      "status": "planned"
     }
   ]
 }

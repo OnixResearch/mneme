@@ -571,6 +571,12 @@
       "suite": "ui/reading",
       "path": "ui/reading.json",
       "description": "The phone's rendered note, a wiki link followed from it and Back through the trail."
+    },
+    {
+      "id": "ui-plugins",
+      "suite": "ui/plugins",
+      "path": "ui/plugins.json",
+      "description": "Sandboxed plugins: limits, refused reads, edits that wait for the reader, grants tied to code, layouts and confirmed imports."
     }
   ]
 }

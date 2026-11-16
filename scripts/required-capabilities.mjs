@@ -72,4 +72,5 @@ export const expectedCapabilities = {
   'add-android-companion': 'android-companion',
   'add-block-references': 'block-references',
   'add-phone-reading': 'phone-reading',
+  'add-plugin-host': 'plugin-host',
 };

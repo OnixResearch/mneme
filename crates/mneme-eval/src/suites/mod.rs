@@ -36,6 +36,7 @@ pub mod markdown;
 pub mod mentions;
 pub mod modelconsolidation;
 pub mod navigation;
+pub mod plugins;
 pub mod prolog;
 pub mod ranking;
 pub mod reach;
@@ -137,6 +138,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/companion", companion::run),
     ("ui/blocks", blocks::run),
     ("ui/reading", reading::run),
+    ("ui/plugins", plugins::run),
     ("ui/markdown", markdown::notes),
     ("ui/mentions", mentions::run),
     ("ui/folder-vault", folders::vaults),

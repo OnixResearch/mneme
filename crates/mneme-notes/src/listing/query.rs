@@ -13,6 +13,9 @@
 //! lanes: todo, doing, done
 //! sort: -due
 //! ```
+//!
+//! `layout: plugin` with `plugin: <name>` hands the view's rows to an installed
+//! plugin, which returns the Markdown the window shows in its place.
 
 pub mod formula;
 
@@ -36,6 +39,8 @@ pub enum Layout {
     List,
     Gallery,
     Calendar,
+    /// Rows laid out by the plugin the view names.
+    Plugin,
 }
 
 /// A compiled formula column.
@@ -123,6 +128,8 @@ pub struct View {
     pub date: Option<String>,
     /// Calendar month in `YYYY-MM` form.
     pub month: Option<String>,
+    /// The plugin that lays the rows out, by name.
+    pub plugin: Option<String>,
 }
 
 /// One note in a view, with its column values.
@@ -225,6 +232,7 @@ pub fn parse(text: &str) -> Result<View, String> {
         cover: None,
         date: None,
         month: None,
+        plugin: None,
     };
     for (number, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -255,6 +263,11 @@ pub fn parse(text: &str) -> Result<View, String> {
     }
     if view.layout == Layout::Calendar && view.month.is_none() {
         return Err("a calendar needs `month: YYYY-MM`".to_owned());
+    }
+    if (view.layout == Layout::Plugin) != view.plugin.is_some() {
+        return Err(
+            "a plugin layout needs `plugin:`, and `plugin:` needs `layout: plugin`".to_owned(),
+        );
     }
     if view.layout == Layout::Tasks
         && view
@@ -314,6 +327,10 @@ fn apply_line(view: View, name: &str, value: &str) -> Result<View, String> {
             date: Some(value.to_owned()).filter(|name| !name.is_empty()),
             ..view
         }),
+        "plugin" => Ok(View {
+            plugin: Some(value.to_owned()).filter(|name| !name.is_empty()),
+            ..view
+        }),
         "month" => {
             if !is_valid_month(value) {
                 return Err("month must be a real month in YYYY-MM form".to_owned());
@@ -341,6 +358,7 @@ fn apply_layout(view: View, value: &str) -> Result<View, String> {
         "list" => Layout::List,
         "gallery" => Layout::Gallery,
         "calendar" => Layout::Calendar,
+        "plugin" => Layout::Plugin,
         other => return Err(format!("unknown layout `{other}`")),
     };
     Ok(View { layout, ..view })
@@ -657,7 +675,7 @@ pub fn run(index: &crate::vault::NoteIndex, view: &View) -> Shown {
     match view.layout {
         Layout::Tasks => task_rows(index, &matched, view, reasons),
         Layout::Calendar => calendar(index, &matched, view, reasons),
-        Layout::Table | Layout::Board | Layout::List | Layout::Gallery => {
+        Layout::Table | Layout::Board | Layout::List | Layout::Gallery | Layout::Plugin => {
             row_layout(index, matched, view, reasons)
         }
     }
@@ -741,7 +759,8 @@ fn row_layout(
         | (Layout::Tasks, _)
         | (Layout::List, _)
         | (Layout::Gallery, _)
-        | (Layout::Calendar, _) => Shown {
+        | (Layout::Calendar, _)
+        | (Layout::Plugin, _) => Shown {
             columns: view.columns.clone(),
             rows,
             lanes: Vec::new(),

@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-one implemented and archived changes: sixty product
+lists seventy-two implemented and archived changes: sixty-one product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-one archived baselines are under
+and an implementation task list. The seventy-two archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -192,6 +192,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-android-companion](openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | A Gradle-free Android app that reads, searches, captures into and reviews a synced folder vault |
 | [add-block-references](openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | Linking, embedding and naming blocks by id, and editing Markdown lists as outlines |
 | [add-phone-reading](openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | Rendering notes, following links and scrolling by dragging on the Android companion |
+| [add-plugin-host](openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | Sandboxed WebAssembly plugins with per-vault grants: palette commands, view layouts and importers |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -264,6 +265,7 @@ and
 [`openspec/specs/android-companion/spec.md`](openspec/specs/android-companion/spec.md),
 [`openspec/specs/block-references/spec.md`](openspec/specs/block-references/spec.md),
 [`openspec/specs/phone-reading/spec.md`](openspec/specs/phone-reading/spec.md),
+[`openspec/specs/plugin-host/spec.md`](openspec/specs/plugin-host/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -328,6 +330,25 @@ ANDROID_HOME=... ANDROID_NDK_HOME=... JAVA_HOME=... \
 
 The [mobile assessment](docs/mobile.md) records what the phone build reuses
 and what it does not do yet.
+
+## Plugins
+
+A plugin is a folder `<configuration directory>/plugins/<name>/` (by default
+`~/.config/mneme/plugins/<name>/`) holding `manifest.json` and `plugin.wasm`, a
+core WebAssembly module that imports only `input`, `output` and `read_note` from
+module `mneme` and exports its `memory` and `mneme_run`. The manifest names the
+plugin and asks for capabilities: `notes.read`, `proposals.write`,
+`palette.command` with its commands, `view.layout` with a layout title, and
+`import.files` with an importer title. Palette → **Plugins…** lists what is
+installed and what each asks for; ticking capabilities and pressing **Grant**
+lets a plugin run in this vault, with those capabilities, for its current code
+only. A plugin's note edits wait in the Inbox and its imports wait for
+**Create these notes**; nothing it returns commits by itself. Each call runs in
+the wasmi interpreter with limited fuel and memory, off the UI thread; plugins
+run on the desktop only. The
+[design](openspec/changes/archive/2026-11-15-add-plugin-host/design.md) and
+[baseline](openspec/specs/plugin-host/spec.md) give the requests, answers and
+limits.
 
 ## Measure retrieval
 

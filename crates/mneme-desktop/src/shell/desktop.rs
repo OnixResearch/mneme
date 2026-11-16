@@ -7,6 +7,7 @@
 mod commands;
 mod editing;
 mod navigation;
+mod plugins;
 mod reads;
 mod views;
 
@@ -670,6 +671,10 @@ struct State {
     canvas: CanvasPane,
     /// What each view block of the preview shows, by its definition.
     views: std::collections::BTreeMap<String, mneme_desktop::preview::queries::Shown>,
+    /// Counts the times `views` was recomputed, so plugin layouts rerun only then.
+    views_revision: u64,
+    /// Installed plugins, this vault's grants, layouts, imports and waiting edits.
+    plugins: plugins::Hosting,
     /// The system's local date for task agenda groups.
     local_today: Option<String>,
     /// Revalidation ticks since the agenda date was last checked.
@@ -870,6 +875,7 @@ impl State {
             Some(index) => {
                 self.embeds = mneme_desktop::preview::transclusion::of_blocks(index, &self.preview);
                 self.views = mneme_desktop::preview::queries::of_blocks(index, &self.preview);
+                self.views_revision = self.views_revision.wrapping_add(1);
                 if let Some(document) = self
                     .controller
                     .as_ref()
@@ -885,6 +891,7 @@ impl State {
             None => {
                 self.embeds.clear();
                 self.views.clear();
+                self.views_revision = self.views_revision.wrapping_add(1);
             }
         }
     }
@@ -1104,6 +1111,8 @@ enum Message {
     Edit(iced::widget::text_editor::Action),
     Editor(editing::EditorMessage),
     Canvas(CanvasAction),
+    /// Grant, run and review plugins.
+    Plugin(plugins::Action),
     Navigation(navigation::Action),
     Structured(navigation::Structured),
     Syncing(navigation::Syncing),
@@ -1507,6 +1516,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         state.folder_status = summary.clone();
     }
     let settings_problem = navigation::remembered::adopt_prefs(state, result.prefs);
+    plugins::load(state);
     let spell_problem = navigation::remembered::recall_spelling(state);
     editing::outliner::recall(state);
     state.vault = Some(vault);
@@ -2665,6 +2675,14 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) -> iced::T
 }
 
 fn update(state: &mut State, message: Message) -> iced::Task<Message> {
+    let task = update_message(state, message);
+    match plugins::due(state) {
+        Some(layouts) => iced::Task::batch([task, layouts]),
+        None => task,
+    }
+}
+
+fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
     if let Message::ExportFinished(result) = message {
         commands::finish_export(state, result);
         return iced::Task::none();
@@ -2787,6 +2805,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::OpenNote(document) => open_note(state, document),
         Message::OpenLink(target) => open_link(state, target),
         Message::Canvas(action) => editing::spatial::update_canvas(state, action),
+        Message::Plugin(action) => plugins::update(state, action),
         Message::FootnoteJump { source } => jump_footnote(state, source.as_deref()),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
@@ -3498,6 +3517,10 @@ fn handle_focus_next(state: &mut State, forward: bool) -> Option<iced::Task<Mess
 /// Escape cancels a running recall, closes an inspector, or does nothing.
 fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     if state.export_form.take().is_some() {
+        return Some(iced::Task::none());
+    }
+    if state.plugins.is_panel_open {
+        state.plugins.is_panel_open = false;
         return Some(iced::Task::none());
     }
     if state.navigation.picker.take().is_some() {

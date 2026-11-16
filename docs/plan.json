@@ -813,6 +813,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-phone-reading"
+    },
+    {
+      "id": "add-plugin-host",
+      "capability": "plugin-host",
+      "phase": 14,
+      "dependencies": [
+        "add-workspace-ui",
+        "add-note-navigation",
+        "add-structured-views"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-plugin-host"
     }
   ]
 }

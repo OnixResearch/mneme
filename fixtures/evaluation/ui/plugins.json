@@ -1,0 +1,102 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/plugins",
+  "cases": [
+    {
+      "id": "a-refused-read-learns-nothing",
+      "expect": "a-refused-read-learns-nothing",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden",
+            "path": "Garden.md",
+            "source": "# Garden\n\nTomatoes \"red\"\n"
+          }
+        ],
+        "reads": "Garden",
+        "missing": "Shed",
+        "refused": "refused",
+        "text": "# Garden\n\nTomatoes \"red\"\n\n- added by a plugin"
+      }
+    },
+    {
+      "id": "limits-stop-a-plugin",
+      "expect": "limits-stop-a-plugin",
+      "value": {
+        "stops": [
+          "fuel",
+          "memory",
+          "memory",
+          "trap",
+          "trap"
+        ]
+      }
+    },
+    {
+      "id": "an-edit-waits-until-the-reader-accepts",
+      "expect": "an-edit-waits-until-the-reader-accepts",
+      "value": {
+        "notes": [
+          {
+            "title": "Garden",
+            "path": "Garden.md",
+            "source": "# Garden\n\nTomatoes\n"
+          }
+        ],
+        "reads": "Garden",
+        "text": "# Garden\n\nTomatoes\n\n- added by a plugin",
+        "conflict": "changed after"
+      }
+    },
+    {
+      "id": "changed-code-asks-again",
+      "expect": "changed-code-asks-again",
+      "value": {
+        "standings": [
+          "granted",
+          "changed",
+          "granted"
+        ]
+      }
+    },
+    {
+      "id": "a-layout-returns-markdown",
+      "expect": "a-layout-returns-markdown",
+      "value": {
+        "notes": [
+          {
+            "title": "Tomatoes",
+            "path": "Tomatoes.md",
+            "source": "---\nstatus: todo\n---\n# Tomatoes\n"
+          },
+          {
+            "title": "Beans",
+            "path": "Beans.md",
+            "source": "---\nstatus: done\n---\n# Beans\n"
+          }
+        ],
+        "definition": "layout: plugin\nplugin: beds\nfrom: all\ncolumns: status",
+        "rows": 2,
+        "markdown": "# Beds\n\n- Tomatoes\n- Beans",
+        "blocks": [
+          "Heading",
+          "List"
+        ]
+      }
+    },
+    {
+      "id": "an-import-waits-for-confirmation",
+      "expect": "an-import-waits-for-confirmation",
+      "value": {
+        "created": [
+          {
+            "path": "Imported/Beans.md",
+            "title": "Beans",
+            "text": "# Beans\n\nSow in May.\n"
+          }
+        ]
+      }
+    }
+  ]
+}

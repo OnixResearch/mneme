@@ -32,7 +32,7 @@ pub fn run(
     super::ui::load_and_run(fixtures, "ui/reading", "phone-reading", run_case)
 }
 
-fn kind(block: &mneme_desktop::preview::Block) -> &'static str {
+pub(super) fn kind(block: &mneme_desktop::preview::Block) -> &'static str {
     match block {
         mneme_desktop::preview::Block::Heading { .. } => "Heading",
         mneme_desktop::preview::Block::Paragraph(_) => "Paragraph",

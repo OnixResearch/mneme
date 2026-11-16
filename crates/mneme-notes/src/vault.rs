@@ -11,6 +11,7 @@
 
 pub mod calendar;
 pub mod imports;
+pub mod plugins;
 pub mod properties;
 pub mod scan;
 pub mod sync;
