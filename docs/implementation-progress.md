@@ -3566,6 +3566,58 @@ families).
 Next slice: `add-comment-records`; the engine's comment record kind is on
 engine main at `4d05199`.
 
+## Comment records: 2026-11-15
+
+`add-comment-records` ([#47](https://github.com/OnixResearch/mneme/issues/47))
+is implemented, verified and archived with the baseline
+`openspec/specs/comment-records/spec.md`; the application moves to engine
+`cfd7c548`. A comment is an engine record naming its note, the text revision
+it was written about (a pinned source reference), an optional block or range,
+the actors it mentions, an optional reply-to and a status: `proposed`,
+`open`, `resolved` or `dismissed`. The notes core
+(`mneme_notes::linking::comments`) folds replies and resolutions into
+threads, marks a comment whose pinned revision is not the note's current one,
+lists waiting comments, reads mentions, bounds the text and decides the status
+the reader's Accept or Dismiss gives; an accepted resolution resolves its
+comment and a dismissed one resolves nothing. The desktop's Comments tab
+writes, replies and resolves without editing the note, and the Inbox lists
+waiting comments, marked when they mention the reader.
+
+Comments from elsewhere wait for the reader: the exchange imports every
+comment as a proposal, and the engine's agent API now admits a comment only
+when it is proposed and names the calling agent; before this, `record`
+accepted any comment, so an agent could have shown one directly or resolved
+another's. Sharing follows scopes: `mneme exchange export` and `trust` take
+`--scope`, the trust file is version two with each peer's accepted scopes, a
+bundle carrying any other scope is refused with the scope named, and a bundle
+may carry no records, so an empty shared scope or one holding only forget
+barriers still exchanges. Under Xvfb a new comment was marked as about an
+earlier version after its note changed on disk, a reply and a resolution left
+the note unchanged, and a comment written in an independent vault and carried
+by `mneme exchange` waited in the Inbox until Accept showed it beside the
+note; the CLI refused a peer trusted only for another scope and a version-one
+trust file. `ui/comments` adds eight acceptance cases.
+
+Two engine defects were fixed on the way: the recall test of non-JSON worker
+output raced its worker, which exited before reading the request, and failed
+on a busy builder; and the exchange parser refused bundles without records
+that its own exporter could write. The free-model herdr workers were out of
+quota for this slice, so it was done directly.
+
+The controller run
+`.mneme-loop/verification/2026-11-16T04-16-37-116Z-e2387a2e/` passed all ten
+gates and recorded `complete` at `2026-11-16T04:38:25.714Z`, bound to source
+fingerprint
+`f066b96b61fe6992a319873b760519cc5d2256d77026ce5961374709dbdd682e`: 627 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 448 cases, the Nix package and the flake checks with both
+Octet profiles (full-catalog baseline 3,404 identities, all in the accepted
+families).
+
+Next slice: none of the gap review's issues remain open except
+[#38](https://github.com/OnixResearch/mneme/issues/38), which needs a Mac with
+enough free disk for the Darwin flake check.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
