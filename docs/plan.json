@@ -801,6 +801,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-block-references"
+    },
+    {
+      "id": "add-phone-reading",
+      "capability": "phone-reading",
+      "phase": 14,
+      "dependencies": [
+        "add-android-companion",
+        "add-rendered-editing",
+        "add-rich-rendering"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-15-add-phone-reading"
     }
   ]
 }

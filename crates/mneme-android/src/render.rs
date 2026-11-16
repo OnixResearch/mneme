@@ -134,7 +134,82 @@ struct Runner {
     state: AppState,
     cursor: mouse::Cursor,
     modifiers: ModifiersState,
+    gesture: Gesture,
     android_app: AndroidApp,
+}
+
+/// Logical pixels a finger moves before a touch is a drag rather than a tap.
+const DRAG_THRESHOLD: f32 = 10.0;
+
+/// One touch turned into pointer events: a tap presses and releases where it
+/// started, and a drag cancels that press and scrolls what is under the
+/// finger by the distance it moves.
+#[derive(Default)]
+struct Gesture {
+    start: Option<iced_winit::core::Point>,
+    last: iced_winit::core::Point,
+    is_dragging: bool,
+}
+
+impl Gesture {
+    fn events(&mut self, event: touch::Event, cursor: &mut mouse::Cursor) -> Vec<Event> {
+        match event {
+            touch::Event::FingerPressed { position, .. } => {
+                *self = Gesture {
+                    start: Some(position),
+                    last: position,
+                    is_dragging: false,
+                };
+                *cursor = mouse::Cursor::Available(position);
+                vec![
+                    Event::Mouse(mouse::Event::CursorMoved { position }),
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                ]
+            }
+            touch::Event::FingerMoved { position, .. } => self.moved(position, cursor),
+            touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. } => {
+                let was_dragging = self.is_dragging;
+                *self = Gesture::default();
+                if was_dragging {
+                    Vec::new()
+                } else {
+                    vec![Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))]
+                }
+            }
+        }
+    }
+
+    fn moved(
+        &mut self,
+        position: iced_winit::core::Point,
+        cursor: &mut mouse::Cursor,
+    ) -> Vec<Event> {
+        let Some(start) = self.start else {
+            return Vec::new();
+        };
+        if !self.is_dragging {
+            if start.distance(position) < DRAG_THRESHOLD {
+                return Vec::new();
+            }
+            // Release the press away from every widget, so nothing clicks.
+            self.is_dragging = true;
+            self.last = position;
+            *cursor = mouse::Cursor::Unavailable;
+            return vec![Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))];
+        }
+        let delta = position - self.last;
+        self.last = position;
+        *cursor = mouse::Cursor::Available(position);
+        vec![
+            Event::Mouse(mouse::Event::CursorMoved { position }),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels {
+                    x: delta.x,
+                    y: delta.y,
+                },
+            }),
+        ]
+    }
 }
 
 impl Runner {
@@ -144,6 +219,7 @@ impl Runner {
             state,
             cursor: mouse::Cursor::Unavailable,
             modifiers: ModifiersState::default(),
+            gesture: Gesture::default(),
             android_app,
         }
     }
@@ -166,6 +242,7 @@ impl Runner {
             state,
             cursor,
             modifiers,
+            gesture,
             android_app,
         } = self;
         let Some(data) = data.as_mut() else {
@@ -175,12 +252,11 @@ impl Runner {
         if let WindowEvent::ModifiersChanged(changed) = &event {
             *modifiers = changed.state();
         }
-        if let WindowEvent::Touch(touch_event) = &event {
-            add_touch_cursor_event(touch_event, data, cursor, &mut events);
-        }
         let scale_factor = data.window.scale_factor() as f32;
-        if let Some(event) = conversion::window_event(event, scale_factor, *modifiers) {
-            events.push(as_mouse_event(event));
+        match conversion::window_event(event, scale_factor, *modifiers) {
+            Some(Event::Touch(touch_event)) => events.extend(gesture.events(touch_event, cursor)),
+            Some(other) => events.push(other),
+            None => {}
         }
         if events.is_empty() {
             return;
@@ -315,39 +391,6 @@ fn apply_effect(state: &mut AppState, android_app: &AndroidApp, effect: Effect) 
     }
 }
 
-fn add_touch_cursor_event(
-    touch_event: &winit::event::Touch,
-    data: &AppData,
-    cursor: &mut mouse::Cursor,
-    events: &mut Vec<Event>,
-) {
-    if matches!(
-        touch_event.phase,
-        winit::event::TouchPhase::Started | winit::event::TouchPhase::Moved
-    ) {
-        let position =
-            conversion::cursor_position(touch_event.location, data.viewport.scale_factor());
-        *cursor = mouse::Cursor::Available(position);
-        if touch_event.phase == winit::event::TouchPhase::Started {
-            events.push(Event::Mouse(mouse::Event::CursorMoved { position }));
-        }
-    }
-}
-
-fn as_mouse_event(event: Event) -> Event {
-    match event {
-        Event::Touch(touch::Event::FingerPressed { .. }) => {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-        }
-        Event::Touch(touch::Event::FingerLifted { .. } | touch::Event::FingerLost { .. }) => {
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-        }
-        Event::Touch(touch::Event::FingerMoved { position, .. }) => {
-            Event::Mouse(mouse::Event::CursorMoved { position })
-        }
-        event => event,
-    }
-}
 
 fn is_system_back(event: &WindowEvent) -> bool {
     matches!(

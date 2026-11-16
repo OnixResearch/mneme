@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-one changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1319,11 +1319,25 @@ The change is app-only, adds no crates, and closes
 | Block links and embeds resolve through the index | `NoteIndex::{markers, find_block}`, `LinkReport::blocks`, `preview::transclusion::{resolve, labelled}`, `navigation::jump_to_heading` | `block_references_resolve_per_revision_and_report_what_is_missing`, `block_links_and_embeds_keep_their_block_id`, `block_links_open_their_note_at_the_block_and_uuids_show_its_text`; `ui/blocks` cases `block-links-resolve-through-the-index`, `an-embedded-list-item-shows-its-children` and `renaming-a-note-keeps-its-block-links`; under Xvfb a block link opened its note at the block, a `((uuid))` showed its block's text, an embed showed an item with its children and the Links tab listed a broken block link | passed |
 | Markdown lists edit as outlines | `mneme_notes::editing::outline::lists::{shift, item_at, ancestors}`; `editing::outliner::{list, zoomed, breadcrumb}`; the vault settings section `outline` | `indenting_takes_the_children_along_and_needs_a_sibling_before`, `outdenting_and_moving_keep_every_other_byte`, `tab_indents_and_moves_carry_children_as_one_undo_step_each`, `collapsed_items_are_kept_per_vault_and_never_written_to_the_note`, `zoom_follows_the_caret_item_and_steps_out_through_its_parents`; `ui/blocks` case `outliner-edits-move-items-with-their-children`; under Xvfb Tab, Alt+Shift+Up, Ctrl+. and a collapse toggle | passed |
 
+## Phone reading (`add-phone-reading`, archived)
+
+Archived 2026-11-15 as
+`openspec/changes/archive/2026-11-15-add-phone-reading`; the baseline is
+[`openspec/specs/phone-reading/spec.md`](../openspec/specs/phone-reading/spec.md).
+The change is app-only, adds no crates, and follows up
+[#37](https://github.com/OnixResearch/mneme/issues/37).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| The phone renders notes | `preview::view::{block, Messages, ShellBlock}`; the phone shell's `rendered_view` and Source toggle | `a_rendered_link_opens_its_note_and_back_returns_through_the_trail`; `ui/reading` case `a-rendered-link-opens-its-note-and-back-returns`; on a Pixel 9 Pro Fold a synced note rendered headings, links, nested and numbered lists, checklist boxes, a table, highlighted code, a quote and a footnote reference | passed; formulas and diagrams do not draw at the phone's scale factor |
+| Links open notes on the phone | the phone shell's `follow_link`, its note trail and Back | the same test and case; on the Pixel `[[Welcome]]` opened Welcome and the system Back returned | passed |
+| Dragging scrolls on Android | the Android runner's `Gesture` in `crates/mneme-android/src/render.rs` | on the Pixel a swipe scrolled a long note, a drag that started on a list row opened nothing, and a tap on a row opened its note | passed on the device; no automated test |
+
 ## Open items and limits
 
-All fifty-nine product capabilities in
+All sixty product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy changes are implemented and
+have a registered required suite set. All seventy-one changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1400,6 +1414,9 @@ Open rows in this file, with the reason each is not a pass:
 | android-companion | Sync setup | The app never configures the sync tool; the owner shares the folder and ignores nothing else, since the workspace lives in app storage. |
 | block-references | Evidence anchors on blocks, editing an embedded block in place, outlines in AsciiDoc | Evidence still cites a revision and byte range; embeds are read-only; only Markdown lists edit as outlines |
 | block-references | Collapsed state keyed by item text | Two items with the same text in one note fold together; `[[Note#^id]]` shows its target as written |
+| phone-reading | Formulas and diagrams on the phone | The pinned iced renderer places canvas geometry wrongly at a scale factor other than 1, so on the phone their boxes stay empty; the Source toggle shows them |
+| rich-rendering | Formulas and diagrams on scaled displays | The same renderer defect empties them on a desktop at scale factor 2; scale factor 1 draws them; canvas boards draw through the same canvas and were not checked |
+| phone-reading | Phone limits | Notes are read-only apart from capture; images and view blocks are named, footnote numbers do not jump, checklist boxes do not tick, web links do not open |
 
 ## Verification log (2026-11-11)
 

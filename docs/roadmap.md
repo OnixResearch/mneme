@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy changes (fifty-nine product
+The admitted plan is complete: all seventy-one changes (sixty product
 capabilities and eleven tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -89,6 +89,7 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-record-exchange](../openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | `record-exchange` | `add-vault-sync`, `add-authenticated-import` | 14 |
 | [add-android-companion](../openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | `android-companion` | `add-folder-vaults`, `add-vault-sync`, `add-notes-first-surface` | 14 |
 | [add-block-references](../openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | `block-references` | `add-rendered-editing`, `add-vault-index` | 14 |
+| [add-phone-reading](../openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | `phone-reading` | `add-android-companion`, `add-rendered-editing`, `add-rich-rendering` | 14 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -364,6 +365,13 @@ note index. **Copy block link** adds an id only when the block has none. In the
 rendered view Markdown lists edit as outlines: Tab and Shift+Tab indent and
 outdent an item with its children, Alt+Shift+Up and Down move it, a toggle
 collapses it and Ctrl+. zooms into it.
+
+`add-phone-reading` (#37) makes the Android companion show a note rendered
+rather than as source (headings, links, lists, tables, highlighted code,
+quotes and footnotes) through the desktop's renderer, now in the library.
+Tapping a link opens that note and Back returns through the notes the links
+left; dragging scrolls a long note or the list without tapping what it
+started on.
 
 ## Deferred decisions
 

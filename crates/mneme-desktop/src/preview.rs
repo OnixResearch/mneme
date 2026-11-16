@@ -13,6 +13,7 @@ pub mod pointer;
 pub mod queries;
 pub mod rich;
 pub mod transclusion;
+pub mod view;
 
 /// Sources above this bound are not previewed; the editor still shows them.
 pub const PREVIEW_SOURCE_LIMIT: usize = 512 * 1024;

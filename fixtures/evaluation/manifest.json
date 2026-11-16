@@ -565,6 +565,12 @@
       "suite": "ui/blocks",
       "path": "ui/blocks.json",
       "description": "Block ids in Markdown and AsciiDoc, block links, embeds and uuids resolved through a vault's index, renames, outliner edits and naming a block once."
+    },
+    {
+      "id": "ui-reading",
+      "suite": "ui/reading",
+      "path": "ui/reading.json",
+      "description": "The phone's rendered note, a wiki link followed from it and Back through the trail."
     }
   ]
 }

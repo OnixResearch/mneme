@@ -7,7 +7,6 @@ use super::*;
 
 pub(super) mod engine;
 mod layouts;
-pub(in crate::shell::desktop) mod rich;
 mod spatial;
 
 pub(super) fn canvas_pane(state: &State) -> iced::Element<'_, Message> {
@@ -106,10 +105,6 @@ fn metadata_label(metadata: &mneme_desktop::model::ViewMetadata, state: &State) 
         ));
     }
     label
-}
-
-fn italic_font() -> iced::Font {
-    mneme_desktop::design::typeface::support().italic()
 }
 
 fn monospace_font() -> iced::Font {
@@ -3861,67 +3856,17 @@ fn block_element<'a>(
     state: &'a State,
     block: &'a mneme_desktop::preview::Block,
 ) -> iced::Element<'a, Message> {
-    match block {
-        mneme_desktop::preview::Block::Heading {
-            level,
-            text: heading,
-        } => iced::widget::text(heading.clone())
-            // Every heading stays bold and no smaller than body text, so the
-            // hierarchy is never inverted below h3 (DesktopAudit-19).
-            .size(match level {
-                1 => mneme_desktop::design::TEXT_XL,
-                2 => mneme_desktop::design::TEXT_LG,
-                3 => mneme_desktop::design::TEXT_MD,
-                _ => mneme_desktop::design::TEXT_BODY + 1.0,
-            })
-            .font(bold_font())
-            .into(),
-        mneme_desktop::preview::Block::Paragraph(spans) => rich::render_spans(spans),
-        mneme_desktop::preview::Block::List { kind, items } => preview_list(*kind, items),
-        mneme_desktop::preview::Block::Table {
-            header,
-            rows,
-            is_truncated,
-        } => preview_table(header.as_deref(), rows, *is_truncated),
-        mneme_desktop::preview::Block::Code {
-            language,
-            lines,
-            highlighted,
-            highlight_error,
-        } => rich::code_block(
-            language.as_ref(),
-            lines,
-            highlighted.as_deref(),
-            highlight_error.as_deref(),
-        ),
-        mneme_desktop::preview::Block::Math {
-            source,
-            layout,
-            is_display,
-        } => rich::math_block(source, layout.as_ref(), *is_display),
-        mneme_desktop::preview::Block::Diagram { source, drawing } => {
-            rich::diagram_block(source, drawing.as_ref())
-        }
-        mneme_desktop::preview::Block::Footnotes { entries } => rich::footnotes_block(entries),
-        mneme_desktop::preview::Block::Fallback { source, reason } => {
-            rich::fallback_block(source, reason)
-        }
-        mneme_desktop::preview::Block::Quote(lines) => rich::quote_block(lines),
-        mneme_desktop::preview::Block::Admonition { kind, spans } => {
-            rich::admonition_block(*kind, spans)
-        }
-        mneme_desktop::preview::Block::Image {
+    match mneme_desktop::preview::view::block(block) {
+        Ok(element) => element,
+        Err(mneme_desktop::preview::view::ShellBlock::Image {
             target,
-            pin,
+            is_pinned,
             caption,
-        } => preview_image(state, target, pin.is_some(), caption),
-        mneme_desktop::preview::Block::Rule => iced::widget::container(iced::widget::space())
-            .height(iced::Length::Fixed(1.0))
-            .width(iced::Length::Fill)
-            .style(mneme_desktop::design::rule)
-            .into(),
-        mneme_desktop::preview::Block::Embed { target } => embed_block(state, target),
-        mneme_desktop::preview::Block::View { definition } => view_block(state, definition),
+        }) => preview_image(state, target, is_pinned, caption),
+        Err(mneme_desktop::preview::view::ShellBlock::Embed(target)) => embed_block(state, target),
+        Err(mneme_desktop::preview::view::ShellBlock::View(definition)) => {
+            view_block(state, definition)
+        }
     }
 }
 
@@ -4273,116 +4218,6 @@ fn embed_link<'a>(target: &'a str, reason: &str) -> iced::Element<'a, Message> {
     .style(mneme_desktop::design::ghost_button)
     .on_press(Message::OpenLink(target.to_owned()))
     .into()
-}
-
-/// A bulleted or numbered list; a checklist item shows a box that toggles its
-/// source line.
-fn preview_list<'a>(
-    kind: mneme_desktop::preview::ListKind,
-    items: &'a [mneme_desktop::preview::ListItem],
-) -> iced::Element<'a, Message> {
-    let mut list = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
-    for (index, item) in items.iter().enumerate() {
-        list = list.push(
-            iced::widget::row![
-                iced::widget::space().width(iced::Length::Fixed(item.depth as f32 * 18.0)),
-                list_marker(kind, index, item),
-                rich::render_spans(&item.spans),
-            ]
-            .spacing(mneme_desktop::design::SPACE_XS + 2.0)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    list.into()
-}
-
-/// A list item's checklist box, bullet or number.
-pub(in crate::shell::desktop) fn list_marker<'a>(
-    kind: mneme_desktop::preview::ListKind,
-    index: usize,
-    item: &mneme_desktop::preview::ListItem,
-) -> iced::Element<'a, Message> {
-    match (item.task, kind) {
-        (Some(task), _) => iced::widget::checkbox(task.is_done)
-            .on_toggle(move |_| Message::Editor(editing::EditorMessage::ToggleTask(task.line)))
-            .size(14)
-            .into(),
-        (None, mneme_desktop::preview::ListKind::Bullets) => iced::widget::text("•")
-            .size(mneme_desktop::design::TEXT_BODY)
-            .style(mneme_desktop::design::muted_text)
-            .into(),
-        (None, mneme_desktop::preview::ListKind::Ordered) => {
-            iced::widget::text(format!("{}.", index.saturating_add(1)))
-                .size(mneme_desktop::design::TEXT_BODY)
-                .style(mneme_desktop::design::muted_text)
-                .into()
-        }
-    }
-}
-
-/// A table: a bold header row when the source marks one, then body rows, each
-/// cell an equal share of the width.
-fn preview_table<'a>(
-    header: Option<&'a [Vec<mneme_desktop::preview::Span>]>,
-    rows: &'a [Vec<Vec<mneme_desktop::preview::Span>>],
-    is_truncated: bool,
-) -> iced::Element<'a, Message> {
-    let mut table = iced::widget::column![].spacing(0);
-    if let Some(header) = header {
-        table = table.push(preview_table_row(header, true));
-    }
-    for row in rows {
-        table = table.push(preview_table_row(row, false));
-    }
-    if is_truncated {
-        table = table.push(
-            iced::widget::text(format!(
-                "Table shortened to its first {} cells",
-                mneme_desktop::preview::TABLE_CELL_LIMIT
-            ))
-            .size(mneme_desktop::design::TEXT_SM)
-            .style(mneme_desktop::design::faint_text),
-        );
-    }
-    table.into()
-}
-
-fn preview_table_row<'a>(
-    cells: &'a [Vec<mneme_desktop::preview::Span>],
-    is_header: bool,
-) -> iced::Element<'a, Message> {
-    let mut row = iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
-    for cell in cells {
-        let content: iced::Element<'a, Message> = if is_header {
-            let text: String = cell.iter().map(span_text).collect();
-            iced::widget::text(text)
-                .size(mneme_desktop::design::TEXT_BODY)
-                .font(bold_font())
-                .into()
-        } else {
-            rich::render_spans(cell)
-        };
-        row = row.push(iced::widget::container(content).width(iced::Length::FillPortion(1)));
-    }
-    iced::widget::container(row)
-        .padding([4, 6])
-        .width(iced::Length::Fill)
-        .style(mneme_desktop::design::table_cell)
-        .into()
-}
-
-/// The plain text of one inline span.
-fn span_text(span: &mneme_desktop::preview::Span) -> String {
-    match span {
-        mneme_desktop::preview::Span::Text(text)
-        | mneme_desktop::preview::Span::Strong(text)
-        | mneme_desktop::preview::Span::Emphasis(text)
-        | mneme_desktop::preview::Span::Code(text) => text.clone(),
-        mneme_desktop::preview::Span::Link { label, .. } => label.clone(),
-        mneme_desktop::preview::Span::Math { source, .. }
-        | mneme_desktop::preview::Span::FootnoteReference { source, .. } => source.clone(),
-        mneme_desktop::preview::Span::LineBreak => " ".to_owned(),
-    }
 }
 
 fn preview_image<'a>(

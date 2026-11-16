@@ -17,8 +17,11 @@ phone appeared on the desktop.
 One finding changed the design: Android's shared storage refuses file locks
 (`ENOSYS`), so a workspace cannot live in the folder there. The phone keeps
 each folder's workspace in its own storage through the engine's external
-working tree, and the sync tool sees only note files. Still open: notes open
-as source text, there are no touch selection handles, only arm64 is built, and
+working tree, and the sync tool sees only note files. Since `add-phone-reading`
+a note opens rendered, links open notes and dragging scrolls. Still open:
+formulas and diagrams do not draw at the phone's scale factor, notes are
+read-only apart from capture, there are no touch selection handles, only
+arm64 is built, and
 iOS is untouched.
 
 ## Conclusion

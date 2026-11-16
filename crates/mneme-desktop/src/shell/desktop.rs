@@ -997,6 +997,28 @@ enum CanvasAction {
     TextEdit(iced::widget::text_editor::Action),
 }
 
+/// The desktop's meaning for clicks in rendered previews.
+impl mneme_desktop::preview::view::Messages for Message {
+    fn open_link(target: String) -> Self {
+        Message::OpenLink(target)
+    }
+
+    fn footnote(source: Option<String>) -> Option<Self> {
+        Some(Message::FootnoteJump { source })
+    }
+
+    fn toggle_task(line: usize) -> Option<Self> {
+        Some(Message::Editor(editing::EditorMessage::ToggleTask(line)))
+    }
+
+    fn glance() -> Option<mneme_desktop::preview::view::Glance<Self>> {
+        Some(|left, entered| Message::Glance {
+            left: left.map(navigation::Glance::Link),
+            entered: entered.map(navigation::Glance::Link),
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     NoteFilter(String),

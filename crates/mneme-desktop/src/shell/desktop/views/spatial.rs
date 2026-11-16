@@ -494,7 +494,7 @@ impl CanvasProgram<'_> {
                     width: start.distance(end).max(40.0),
                     size: 11.0,
                     color: ink,
-                    font: iced::Font::DEFAULT,
+                    font: mneme_desktop::design::typeface::support().body(),
                 },
             );
         }
@@ -579,7 +579,7 @@ impl CanvasProgram<'_> {
                 width: (rect.width - 24.0).max(16.0),
                 size: 12.0,
                 color: iced::Color { a: 0.82, ..ink },
-                font: iced::Font::DEFAULT,
+                font: mneme_desktop::design::typeface::support().body(),
             },
         );
     }
@@ -884,7 +884,7 @@ fn draw_text_node(
             width: (rect.width - 20.0).max(16.0),
             size: 13.0,
             color: ink,
-            font: iced::Font::DEFAULT,
+            font: mneme_desktop::design::typeface::support().body(),
         },
     );
 }

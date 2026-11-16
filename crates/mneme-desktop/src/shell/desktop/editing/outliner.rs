@@ -374,7 +374,7 @@ pub(in crate::shell::desktop) fn list<'a>(
                     iced::widget::space().width(iced::Length::Fixed(indent)),
                     toggle,
                     zooming_marker(kind, index, item),
-                    views::rich::render_spans(&item.spans),
+                    mneme_desktop::preview::view::render_spans(&item.spans),
                 ]
                 .spacing(mneme_desktop::design::SPACE_XS + 2.0)
                 .align_y(iced::Alignment::Center),
@@ -394,9 +394,9 @@ fn zooming_marker<'a>(
     item: &mneme_desktop::preview::ListItem,
 ) -> iced::Element<'a, Message> {
     if item.task.is_some() {
-        return views::list_marker(kind, index, item);
+        return mneme_desktop::preview::view::list_marker(kind, index, item);
     }
-    iced::widget::button(views::list_marker(kind, index, item))
+    iced::widget::button(mneme_desktop::preview::view::list_marker(kind, index, item))
         .padding(0)
         .style(mneme_desktop::design::ghost_button)
         .on_press(Message::Editor(EditorMessage::Outline(Command::Zoom(

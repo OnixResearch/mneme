@@ -48,6 +48,30 @@ pub enum Message {
         copy_path: String,
         resolution: crate::notes::folder::Resolution,
     },
+    /// Show the open note's source instead of its rendered blocks, or back.
+    ToggleSource,
+    /// Follow a link in the rendered note.
+    OpenLink(String),
+}
+
+/// What a tap in a rendered note means on the phone: links open notes;
+/// footnotes, checklist boxes and hover cards are desktop-only.
+impl crate::preview::view::Messages for Message {
+    fn open_link(target: String) -> Self {
+        Message::OpenLink(target)
+    }
+
+    fn footnote(_source: Option<String>) -> Option<Self> {
+        None
+    }
+
+    fn toggle_task(_line: usize) -> Option<Self> {
+        None
+    }
+
+    fn glance() -> Option<crate::preview::view::Glance<Self>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +101,11 @@ pub struct State {
     capture_source: iced::widget::text_editor::Content,
     inbox: Option<crate::model::review::Inbox>,
     proposal: Option<crate::model::ClaimInspector>,
+    /// The open note's blocks as the rendered view shows them.
+    rendered: Vec<crate::preview::Block>,
+    is_source_shown: bool,
+    /// The notes a followed link left, newest last, for Back.
+    trail: Vec<mneme_core::RecordId>,
 }
 
 impl State {
@@ -111,6 +140,9 @@ impl State {
             capture_source: iced::widget::text_editor::Content::new(),
             inbox: None,
             proposal: None,
+            rendered: Vec::new(),
+            is_source_shown: false,
+            trail: Vec::new(),
         };
         state.open_selected_folder();
         state
@@ -148,6 +180,23 @@ impl State {
         self.status.as_deref()
     }
 
+    /// The title of the open note.
+    pub fn open_title(&self) -> Option<&str> {
+        self.controller
+            .as_ref()
+            .map(|controller| controller.state().title.as_str())
+    }
+
+    /// The open note's rendered blocks.
+    pub fn rendered(&self) -> &[crate::preview::Block] {
+        &self.rendered
+    }
+
+    /// Whether the note shows its source rather than its rendered blocks.
+    pub fn is_source_shown(&self) -> bool {
+        self.is_source_shown
+    }
+
     pub fn update(&mut self, message: Message) -> Effect {
         match message {
             Message::Back => self.back(),
@@ -181,6 +230,8 @@ impl State {
                 copy_path,
                 resolution,
             } => self.settle_conflict(&copy_path, resolution),
+            Message::ToggleSource => self.is_source_shown = !self.is_source_shown,
+            Message::OpenLink(target) => self.follow_link(&target),
         }
         Effect::None
     }
@@ -343,7 +394,14 @@ impl State {
         }
     }
 
+    /// Open a note from the list, search or Inbox: a new trail of links.
     fn open_note(&mut self, document: mneme_core::RecordId) {
+        self.trail.clear();
+        self.show_note(document);
+    }
+
+    /// Open a note and render it.
+    fn show_note(&mut self, document: mneme_core::RecordId) {
         let result = self
             .vault
             .as_ref()
@@ -351,10 +409,50 @@ impl State {
             .and_then(|vault| vault.open_note(document).map_err(|error| error.to_string()));
         match result {
             Ok(controller) => {
+                let format = mneme_notes::Format::of_path(&controller.state().path);
+                let blocks = crate::preview::parse_in(format, controller.draft_source());
+                self.rendered = match self.vault.as_ref().map(crate::notes::Vault::index) {
+                    Some(Ok(index)) => {
+                        crate::preview::transclusion::labelled(blocks, &index, document)
+                    }
+                    Some(Err(_)) | None => blocks,
+                };
                 self.controller = Some(controller);
                 self.push_route(Route::Note);
             }
             Err(error) => self.status = Some(format!("Cannot open note: {error}")),
+        }
+    }
+
+    /// Open the note, or the note holding the block, a link names; Back
+    /// returns to the note the link was in.
+    fn follow_link(&mut self, target: &str) {
+        if target.starts_with("https://") || target.starts_with("http://") {
+            self.status = Some(format!("Web links do not open on the phone yet: {target}"));
+            return;
+        }
+        let Some(current) = self
+            .controller
+            .as_ref()
+            .map(|controller| controller.state().document)
+        else {
+            return;
+        };
+        let index = match self.vault.as_ref().map(crate::notes::Vault::index) {
+            Some(Ok(index)) => index,
+            Some(Err(error)) => {
+                self.status = Some(format!("Cannot follow the link: {error}"));
+                return;
+            }
+            None => return,
+        };
+        match linked_document(&index, current, target) {
+            Ok(document) if document == current => {}
+            Ok(document) => {
+                self.trail.push(current);
+                self.show_note(document);
+            }
+            Err(reason) => self.status = Some(reason),
         }
     }
 
@@ -484,6 +582,12 @@ impl State {
     }
 
     fn back(&mut self) {
+        if self.route == Route::Note
+            && let Some(previous) = self.trail.pop()
+        {
+            self.show_note(previous);
+            return;
+        }
         if let Some(route) = self.routes.pop() {
             self.route = route;
         }
@@ -609,18 +713,61 @@ impl State {
             iced::widget::text(&document.path)
                 .size(crate::design::TEXT_SM)
                 .style(crate::design::muted_text),
-            iced::widget::button("Details")
+            iced::widget::row![
+                iced::widget::button("Details")
+                    .style(crate::design::secondary_button)
+                    .on_press(Message::ShowDetails),
+                iced::widget::button(if self.is_source_shown {
+                    "Rendered"
+                } else {
+                    "Source"
+                })
                 .style(crate::design::secondary_button)
-                .on_press(Message::ShowDetails),
-            iced::widget::scrollable(
+                .on_press(Message::ToggleSource),
+            ]
+            .spacing(crate::design::SPACE_SM),
+            iced::widget::scrollable(if self.is_source_shown {
                 iced::widget::text(controller.draft_source())
                     .size(crate::design::TEXT_BODY)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            )
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .into()
+            } else {
+                self.rendered_view()
+            })
             .height(iced::Length::Fill),
         ]
         .spacing(crate::design::SPACE_SM)
         .into()
+    }
+
+    /// The open note's blocks; images, embeds and views the phone cannot show
+    /// are named instead.
+    fn rendered_view(&self) -> iced::Element<'_, Message> {
+        let mut column = iced::widget::column![].spacing(crate::design::SPACE_SM);
+        for block in &self.rendered {
+            column = column.push(match crate::preview::view::block(block) {
+                Ok(element) => element,
+                Err(crate::preview::view::ShellBlock::Image { caption, .. }) => {
+                    iced::widget::text(format!("Image: {caption}"))
+                        .size(crate::design::TEXT_SM)
+                        .style(crate::design::muted_text)
+                        .into()
+                }
+                Err(crate::preview::view::ShellBlock::Embed(target)) => {
+                    iced::widget::button(iced::widget::text(format!("↳ {target}")))
+                        .style(crate::design::secondary_button)
+                        .on_press(Message::OpenLink(target.to_owned()))
+                        .into()
+                }
+                Err(crate::preview::view::ShellBlock::View(_)) => {
+                    iced::widget::text("Table and board views show on the desktop.")
+                        .size(crate::design::TEXT_SM)
+                        .style(crate::design::muted_text)
+                        .into()
+                }
+            });
+        }
+        column.into()
     }
 
     fn details_view(&self) -> iced::Element<'_, Message> {
@@ -978,6 +1125,37 @@ fn conflict_action(
         .into()
 }
 
+/// The note a link target names, or the note holding the block it names.
+fn linked_document(
+    index: &mneme_notes::vault::NoteIndex,
+    current: mneme_core::RecordId,
+    target: &str,
+) -> Result<mneme_core::RecordId, String> {
+    if let Some(reference) = mneme_notes::linking::blocks::parse_target(target) {
+        return match index.find_block(current, &reference) {
+            mneme_notes::linking::blocks::Found::Block { document, .. } => Ok(document),
+            found @ (mneme_notes::linking::blocks::Found::Note(_)
+            | mneme_notes::linking::blocks::Found::Missing
+            | mneme_notes::linking::blocks::Found::Ambiguous) => {
+                Err(found.problem(&reference).unwrap_or_default())
+            }
+        };
+    }
+    let note = target.split('#').next().unwrap_or_default().trim();
+    if note.is_empty() {
+        return Ok(current);
+    }
+    match index.resolve(note) {
+        mneme_notes::linking::Resolution::Resolved(document) => Ok(document),
+        mneme_notes::linking::Resolution::Unresolved => {
+            Err(format!("No note is named \"{note}\"."))
+        }
+        mneme_notes::linking::Resolution::Ambiguous => {
+            Err(format!("More than one note is named \"{note}\"."))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,6 +1171,53 @@ mod tests {
         assert!(state.controller.is_none());
         assert!(state.ensure_review_controller().is_ok());
         assert!(state.controller.is_some());
+    }
+
+    #[test]
+    fn a_rendered_link_opens_its_note_and_back_returns_through_the_trail() {
+        let folder = tempfile::tempdir().expect("folder vault");
+        std::fs::write(
+            folder.path().join("Garden.md"),
+            "# Garden\n\nSee [[Seeds]] and [[Missing]].\n\n- Beds\n- Paths\n",
+        )
+        .expect("garden");
+        std::fs::write(
+            folder.path().join("Seeds.md"),
+            "# Seeds\n\nBack to [[Garden]].\n",
+        )
+        .expect("seeds");
+        let workspaces = tempfile::tempdir().expect("workspaces");
+        let mut state = State::open_folder(folder.path(), workspaces.path());
+        let garden = state
+            .listing()
+            .and_then(|listing| listing.notes.iter().find(|note| note.title == "Garden"))
+            .map(|note| note.document)
+            .expect("garden listed");
+        state.update(Message::OpenNote(garden));
+        assert!(
+            state
+                .rendered()
+                .iter()
+                .any(|block| matches!(block, crate::preview::Block::List { .. })),
+            "the note renders its blocks"
+        );
+        state.update(Message::ToggleSource);
+        assert!(state.is_source_shown());
+        state.update(Message::ToggleSource);
+        state.update(Message::OpenLink("Seeds".to_owned()));
+        assert_eq!(state.open_title(), Some("Seeds"));
+        state.update(Message::OpenLink("Garden".to_owned()));
+        state.update(Message::OpenLink("Missing".to_owned()));
+        assert_eq!(state.status(), Some("No note is named \"Missing\"."));
+        state.update(Message::Back);
+        assert_eq!(state.open_title(), Some("Seeds"));
+        state.update(Message::Back);
+        assert_eq!(
+            (state.open_title(), state.route()),
+            (Some("Garden"), Route::Note)
+        );
+        state.update(Message::Back);
+        assert_eq!(state.route(), Route::List);
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub mod navigation;
 pub mod prolog;
 pub mod ranking;
 pub mod reach;
+pub mod reading;
 pub mod recall;
 pub mod remembering;
 pub mod rendering;
@@ -135,6 +136,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/canvas", canvas::run),
     ("ui/companion", companion::run),
     ("ui/blocks", blocks::run),
+    ("ui/reading", reading::run),
     ("ui/markdown", markdown::notes),
     ("ui/mentions", mentions::run),
     ("ui/folder-vault", folders::vaults),

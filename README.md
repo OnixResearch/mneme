@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy implemented and archived changes: fifty-nine product
+lists seventy-one implemented and archived changes: sixty product
 capabilities and eleven tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy archived baselines are under
+and an implementation task list. The seventy-one archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -191,6 +191,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-record-exchange](openspec/changes/archive/2026-11-15-add-record-exchange/proposal.md) | Exchanging signed memory records across devices with reviewable imports and forget barriers |
 | [add-android-companion](openspec/changes/archive/2026-11-15-add-android-companion/proposal.md) | A Gradle-free Android app that reads, searches, captures into and reviews a synced folder vault |
 | [add-block-references](openspec/changes/archive/2026-11-15-add-block-references/proposal.md) | Linking, embedding and naming blocks by id, and editing Markdown lists as outlines |
+| [add-phone-reading](openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | Rendering notes, following links and scrolling by dragging on the Android companion |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -262,6 +263,7 @@ and
 [`openspec/specs/record-exchange/spec.md`](openspec/specs/record-exchange/spec.md),
 [`openspec/specs/android-companion/spec.md`](openspec/specs/android-companion/spec.md),
 [`openspec/specs/block-references/spec.md`](openspec/specs/block-references/spec.md),
+[`openspec/specs/phone-reading/spec.md`](openspec/specs/phone-reading/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);
@@ -311,7 +313,9 @@ far as the window still holds that layout.
 `crates/mneme-android` is a NativeActivity app on the same `mneme-desktop`
 library (`shell::mobile`): it opens a folder vault on shared storage, by
 default `/sdcard/Sync/Mneme`, and lists, opens, searches and captures notes in
-one pane with Back, and opens the Inbox. It needs Android's all-files access
+one pane with Back, and opens the Inbox. A note opens rendered by the
+desktop's renderer, its links open the notes they name, and dragging scrolls;
+formulas and diagrams do not draw on the phone yet. It needs Android's all-files access
 for that folder and keeps the folder's workspace in its own storage, so a sync
 tool such as Syncthing carries only the note files. Build, sign and install it
 without Gradle, with the Android SDK (build-tools 35), NDK r29 and the

@@ -1,0 +1,22 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/reading",
+  "cases": [
+    {
+      "id": "a-rendered-link-opens-its-note-and-back-returns",
+      "expect": "a-rendered-link-opens-its-note-and-back-returns",
+      "value": {
+        "notes": [
+          {"path": "Garden.md", "text": "# Garden\n\nSee [[Seeds]] before planting.\n\n| Crop | Weeks |\n| --- | --- |\n| Bean | 9 |\n\n- Beds\n  - Tomatoes\n\n```rust\nfn sow() {}\n```\n"},
+          {"path": "Seeds.md", "text": "# Seeds\n\nSow in spring.\n"}
+        ],
+        "open": "Garden",
+        "blocks": ["Heading", "Paragraph", "Table", "List", "Code"],
+        "link": "Seeds",
+        "titles": ["Seeds", "Garden"],
+        "routes": ["Note", "Note", "List"]
+      }
+    }
+  ]
+}

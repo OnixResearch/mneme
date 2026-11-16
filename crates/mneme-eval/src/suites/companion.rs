@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SyncedNote {
+pub(super) struct SyncedNote {
     path: String,
     text: String,
 }
@@ -61,13 +61,13 @@ pub fn run(
 
 /// A synced folder holding `notes`, a separate directory for workspaces, and
 /// the phone shell opened over them.
-struct Opened {
+pub(super) struct Opened {
     folder: tempfile::TempDir,
     workspaces: tempfile::TempDir,
-    shell: mneme_desktop::shell::mobile::State,
+    pub(super) shell: mneme_desktop::shell::mobile::State,
 }
 
-fn open(notes: &[SyncedNote]) -> Result<Opened, String> {
+pub(super) fn open(notes: &[SyncedNote]) -> Result<Opened, String> {
     let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
     let workspaces = tempfile::tempdir().map_err(|error| error.to_string())?;
     for note in notes {
@@ -90,7 +90,7 @@ fn open(notes: &[SyncedNote]) -> Result<Opened, String> {
     })
 }
 
-fn route_name(route: mneme_desktop::shell::mobile::Route) -> &'static str {
+pub(super) fn route_name(route: mneme_desktop::shell::mobile::Route) -> &'static str {
     match route {
         mneme_desktop::shell::mobile::Route::Access => "Access",
         mneme_desktop::shell::mobile::Route::List => "List",

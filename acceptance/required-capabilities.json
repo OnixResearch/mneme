@@ -1103,6 +1103,14 @@
           "copying-a-block-link-names-the-block-once"
         ]
       }
+    },
+    {
+      "capability": "phone-reading",
+      "change": "add-phone-reading",
+      "suites": ["ui/reading"],
+      "cases": {
+        "ui/reading": ["a-rendered-link-opens-its-note-and-back-returns"]
+      }
     }
   ]
 }

@@ -1,38 +1,86 @@
-use super::*;
+//! Preview blocks as iced widgets, shared by the desktop and phone shells.
+//!
+//! Every function here renders committed or draft blocks without reading a
+//! shell's state; what a click means is the shell's choice, through
+//! [`Messages`]. Images, embeds and view blocks need a shell's caches, so
+//! [`block`] hands them back as a [`ShellBlock`].
 
-pub(super) fn code_block(
+/// Reports the wiki link the pointer left and the one it entered.
+pub type Glance<M> = fn(Option<String>, Option<String>) -> M;
+
+/// The messages a rendered preview publishes; each shell names its own.
+pub trait Messages: Clone + 'static {
+    /// A click on a link to `target`.
+    fn open_link(target: String) -> Self;
+    /// A click on a footnote number (`None`) or on a footnote's back link;
+    /// `None` when the shell does not jump to footnotes.
+    fn footnote(source: Option<String>) -> Option<Self>;
+    /// A click on the checklist box on zero-based source line `line`;
+    /// `None` when the shell's boxes cannot be ticked.
+    #[allow(unknown_lints, usize_in_public_api)] // line indexes mirror the editor's line positions
+    fn toggle_task(line: usize) -> Option<Self>;
+    /// The message reporting the wiki link the pointer left and entered, for
+    /// hover cards; `None` when the shell shows none.
+    fn glance() -> Option<Glance<Self>>;
+}
+
+/// A block the shell renders itself, because it needs the shell's state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellBlock<'a> {
+    Image {
+        target: &'a str,
+        is_pinned: bool,
+        caption: &'a str,
+    },
+    Embed(&'a str),
+    View(&'a str),
+}
+
+fn bold_font() -> iced::Font {
+    crate::design::typeface::support().bold()
+}
+
+fn italic_font() -> iced::Font {
+    crate::design::typeface::support().italic()
+}
+
+fn monospace_font() -> iced::Font {
+    crate::design::typeface::support().monospace()
+}
+
+fn code_block<M: Messages>(
     language: Option<&String>,
     lines: &[String],
-    highlighted: Option<&[Vec<mneme_desktop::preview::rich::code::Span>]>,
+    highlighted: Option<&[Vec<crate::preview::rich::code::Span>]>,
     highlight_error: Option<&str>,
-) -> iced::Element<'static, Message> {
+) -> iced::Element<'static, M> {
     let mut body = iced::widget::column![].spacing(2);
     if let Some(language) = language {
         body = body.push(
             iced::widget::text(language.clone())
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::faint_text),
         );
     }
     if let Some(error) = highlight_error {
         body = body.push(
             iced::widget::text(format!("Code highlighting unavailable: {error}"))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::danger_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::danger_text),
         );
     }
     body = body.push(code_text(lines, highlighted));
     iced::widget::container(body)
-        .padding(mneme_desktop::design::SPACE_SM)
+        .padding(crate::design::SPACE_SM)
         .width(iced::Length::Fill)
-        .style(mneme_desktop::design::raised_surface)
+        .style(crate::design::raised_surface)
         .into()
 }
 
-fn code_text(
+fn code_text<M: Messages>(
     lines: &[String],
-    highlighted: Option<&[Vec<mneme_desktop::preview::rich::code::Span>]>,
-) -> iced::Element<'static, Message> {
+    highlighted: Option<&[Vec<crate::preview::rich::code::Span>]>,
+) -> iced::Element<'static, M> {
     let span_capacity = lines
         .iter()
         .enumerate()
@@ -81,28 +129,24 @@ fn code_text(
         }
     }
     iced::widget::rich_text(spans)
-        .size(mneme_desktop::design::TEXT_BODY)
+        .size(crate::design::TEXT_BODY)
         .font(monospace_font())
         .width(iced::Length::Fill)
         .into()
 }
 
-fn code_color(kind: mneme_desktop::preview::rich::code::Kind) -> iced::Color {
+fn code_color(kind: crate::preview::rich::code::Kind) -> iced::Color {
     match kind {
-        mneme_desktop::preview::rich::code::Kind::Keyword => {
-            iced::Color::from_rgb(0.45, 0.60, 0.98)
-        }
-        mneme_desktop::preview::rich::code::Kind::String => iced::Color::from_rgb(0.34, 0.72, 0.49),
-        mneme_desktop::preview::rich::code::Kind::Comment => {
-            iced::Color::from_rgb(0.55, 0.59, 0.64)
-        }
-        mneme_desktop::preview::rich::code::Kind::Number => iced::Color::from_rgb(0.91, 0.62, 0.30),
+        crate::preview::rich::code::Kind::Keyword => iced::Color::from_rgb(0.45, 0.60, 0.98),
+        crate::preview::rich::code::Kind::String => iced::Color::from_rgb(0.34, 0.72, 0.49),
+        crate::preview::rich::code::Kind::Comment => iced::Color::from_rgb(0.55, 0.59, 0.64),
+        crate::preview::rich::code::Kind::Number => iced::Color::from_rgb(0.91, 0.62, 0.30),
     }
 }
 
-fn formula_canvas<'a>(
-    layout: &'a mneme_desktop::preview::rich::math::Layout,
-) -> iced::Element<'a, Message> {
+fn formula_canvas<'a, M: Messages>(
+    layout: &'a crate::preview::rich::math::Layout,
+) -> iced::Element<'a, M> {
     let width = layout.width.max(1) as f32;
     let height = layout.height.max(1) as f32;
     iced::widget::canvas(FormulaCanvas { layout })
@@ -111,11 +155,11 @@ fn formula_canvas<'a>(
         .into()
 }
 
-pub(super) fn math_block<'a>(
+fn math_block<'a, M: Messages>(
     source: &'a str,
-    layout: Result<&'a mneme_desktop::preview::rich::math::Layout, &'a String>,
+    layout: Result<&'a crate::preview::rich::math::Layout, &'a String>,
     display: bool,
-) -> iced::Element<'a, Message> {
+) -> iced::Element<'a, M> {
     let content = match layout {
         Ok(layout) => formula_canvas(layout),
         Err(reason) => math_fallback(source, reason),
@@ -124,22 +168,22 @@ pub(super) fn math_block<'a>(
     if display {
         column = column.push(
             iced::widget::text("Display math")
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::faint_text),
         );
     }
     iced::widget::container(column)
-        .padding(mneme_desktop::design::SPACE_SM)
+        .padding(crate::design::SPACE_SM)
         .width(iced::Length::Fill)
         .center_x(iced::Length::Fill)
-        .style(mneme_desktop::design::raised_surface)
+        .style(crate::design::raised_surface)
         .into()
 }
 
-pub(super) fn diagram_block<'a>(
+fn diagram_block<'a, M: Messages>(
     source: &'a str,
-    drawing: Result<&'a mneme_desktop::preview::rich::diagram::Drawing, &'a String>,
-) -> iced::Element<'a, Message> {
+    drawing: Result<&'a crate::preview::rich::diagram::Drawing, &'a String>,
+) -> iced::Element<'a, M> {
     let content = match drawing {
         Ok(drawing) => diagram_canvas(drawing),
         Err(reason) => fallback_block(source, reason),
@@ -147,96 +191,89 @@ pub(super) fn diagram_block<'a>(
     iced::widget::container(
         iced::widget::column![
             iced::widget::text("Mermaid")
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::faint_text),
             content,
         ]
-        .spacing(mneme_desktop::design::SPACE_XS),
+        .spacing(crate::design::SPACE_XS),
     )
-    .padding(mneme_desktop::design::SPACE_SM)
+    .padding(crate::design::SPACE_SM)
     .width(iced::Length::Fill)
-    .style(mneme_desktop::design::raised_surface)
+    .style(crate::design::raised_surface)
     .into()
 }
 
-fn diagram_canvas<'a>(
-    drawing: &'a mneme_desktop::preview::rich::diagram::Drawing,
-) -> iced::Element<'a, Message> {
+fn diagram_canvas<'a, M: Messages>(
+    drawing: &'a crate::preview::rich::diagram::Drawing,
+) -> iced::Element<'a, M> {
     iced::widget::canvas(DiagramCanvas { drawing })
         .width(iced::Length::Fixed(drawing.width.max(1) as f32))
         .height(iced::Length::Fixed(drawing.height.max(1) as f32))
         .into()
 }
 
-pub(super) fn footnotes_block(
-    entries: &[mneme_desktop::preview::FootnoteEntry],
-) -> iced::Element<'static, Message> {
+fn footnotes_block<M: Messages>(
+    entries: &[crate::preview::FootnoteEntry],
+) -> iced::Element<'static, M> {
     let mut list = iced::widget::column![
         iced::widget::text("Footnotes")
-            .size(mneme_desktop::design::TEXT_MD)
+            .size(crate::design::TEXT_MD)
             .font(bold_font())
     ]
-    .spacing(mneme_desktop::design::SPACE_XS);
+    .spacing(crate::design::SPACE_XS);
     for entry in entries {
         let anchor = iced::widget::button(iced::widget::text(superscript(entry.number)))
             .padding([2, 4])
-            .style(mneme_desktop::design::ghost_button)
-            .on_press(Message::FootnoteJump {
-                source: Some(entry.source.clone()),
-            });
+            .style(crate::design::ghost_button)
+            .on_press_maybe(M::footnote(Some(entry.source.clone())));
         list = list.push(
             iced::widget::row![anchor, iced::widget::text(entry.text.clone())]
-                .spacing(mneme_desktop::design::SPACE_XS)
+                .spacing(crate::design::SPACE_XS)
                 .align_y(iced::Alignment::Center),
         );
     }
     iced::widget::container(list)
-        .padding(mneme_desktop::design::SPACE_SM)
+        .padding(crate::design::SPACE_SM)
         .width(iced::Length::Fill)
-        .style(mneme_desktop::design::raised_surface)
+        .style(crate::design::raised_surface)
         .into()
 }
 
-pub(super) fn fallback_block(source: &str, reason: &str) -> iced::Element<'static, Message> {
+fn fallback_block<M: Messages>(source: &str, reason: &str) -> iced::Element<'static, M> {
     iced::widget::container(
         iced::widget::column![
             iced::widget::text(format!("Not rendered: {reason}"))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::danger_text),
+                .size(crate::design::TEXT_XS)
+                .style(crate::design::danger_text),
             iced::widget::text(source.to_owned())
-                .size(mneme_desktop::design::TEXT_BODY)
+                .size(crate::design::TEXT_BODY)
                 .font(monospace_font()),
         ]
         .spacing(2),
     )
-    .padding(mneme_desktop::design::SPACE_SM)
+    .padding(crate::design::SPACE_SM)
     .width(iced::Length::Fill)
-    .style(mneme_desktop::design::raised_surface)
+    .style(crate::design::raised_surface)
     .into()
 }
 
-pub(super) fn quote_block<'a>(
-    lines: &'a [Vec<mneme_desktop::preview::Span>],
-) -> iced::Element<'a, Message> {
+fn quote_block<'a, M: Messages>(lines: &'a [Vec<crate::preview::Span>]) -> iced::Element<'a, M> {
     let mut body = iced::widget::column![].spacing(4);
     for line in lines {
         body = body.push(render_spans(line));
     }
     iced::widget::container(body)
-        .padding([
-            mneme_desktop::design::SPACE_XS,
-            mneme_desktop::design::SPACE_MD,
-        ])
+        .padding([crate::design::SPACE_XS, crate::design::SPACE_MD])
         .width(iced::Length::Fill)
-        .style(mneme_desktop::design::quote)
+        .style(crate::design::quote)
         .into()
 }
 
 struct FormulaCanvas<'a> {
-    layout: &'a mneme_desktop::preview::rich::math::Layout,
+    layout: &'a crate::preview::rich::math::Layout,
 }
 
-impl iced::widget::canvas::Program<Message> for FormulaCanvas<'_> {
+impl<M: Messages> iced::widget::canvas::Program<M> for FormulaCanvas<'_> {
     type State = ();
 
     fn draw(
@@ -278,10 +315,10 @@ impl iced::widget::canvas::Program<Message> for FormulaCanvas<'_> {
 }
 
 struct DiagramCanvas<'a> {
-    drawing: &'a mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &'a crate::preview::rich::diagram::Drawing,
 }
 
-impl iced::widget::canvas::Program<Message> for DiagramCanvas<'_> {
+impl<M: Messages> iced::widget::canvas::Program<M> for DiagramCanvas<'_> {
     type State = ();
 
     fn draw(
@@ -339,7 +376,7 @@ fn canvas_text_with_width(
         color: iced::Color::BLACK,
         size: iced::Pixels(size),
         line_height: iced::widget::text::LineHeight::Relative(1.2),
-        font: iced::Font::DEFAULT,
+        font: crate::design::typeface::support().body(),
         align_x,
         align_y: iced::alignment::Vertical::Top,
         shaping: iced::widget::text::Shaping::Advanced,
@@ -381,7 +418,7 @@ fn canvas_stroke(
 
 fn draw_flowchart(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &crate::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -394,29 +431,29 @@ fn draw_flowchart(
 
 fn draw_flowchart_edges(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &crate::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
 ) {
     for edge in &drawing.edges {
         let (start, end) = clipped_edge(drawing, edge);
         let style = match edge.kind {
-            mneme_desktop::preview::rich::diagram::EdgeKind::Arrow => ArrowStyle {
+            crate::preview::rich::diagram::EdgeKind::Arrow => ArrowStyle {
                 width: 1.8,
                 is_dashed: false,
                 has_head: true,
             },
-            mneme_desktop::preview::rich::diagram::EdgeKind::Plain => ArrowStyle {
+            crate::preview::rich::diagram::EdgeKind::Plain => ArrowStyle {
                 width: 1.4,
                 is_dashed: false,
                 has_head: false,
             },
-            mneme_desktop::preview::rich::diagram::EdgeKind::DashedArrow => ArrowStyle {
+            crate::preview::rich::diagram::EdgeKind::DashedArrow => ArrowStyle {
                 width: 1.7,
                 is_dashed: true,
                 has_head: true,
             },
-            mneme_desktop::preview::rich::diagram::EdgeKind::ThickArrow => ArrowStyle {
+            crate::preview::rich::diagram::EdgeKind::ThickArrow => ArrowStyle {
                 width: 3.0,
                 is_dashed: false,
                 has_head: true,
@@ -440,7 +477,7 @@ fn draw_flowchart_edges(
 
 fn draw_flowchart_node(
     frame: &mut iced::widget::canvas::Frame,
-    node: &mneme_desktop::preview::rich::diagram::PlacedNode,
+    node: &crate::preview::rich::diagram::PlacedNode,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -449,7 +486,7 @@ fn draw_flowchart_node(
     let y = node.y as f32;
     let width = node.width as f32;
     let height = node.height as f32;
-    if node.shape == mneme_desktop::preview::rich::diagram::Shape::Box {
+    if node.shape == crate::preview::rich::diagram::Shape::Box {
         frame.fill_rectangle(
             iced::Point::new(x, y),
             iced::Size::new(width, height),
@@ -461,7 +498,7 @@ fn draw_flowchart_node(
     let right = x + width;
     let bottom = y + height;
     match node.shape {
-        mneme_desktop::preview::rich::diagram::Shape::Box => draw_polygon(
+        crate::preview::rich::diagram::Shape::Box => draw_polygon(
             frame,
             &[
                 iced::Point::new(left, top),
@@ -472,7 +509,7 @@ fn draw_flowchart_node(
             accent,
             1.8,
         ),
-        mneme_desktop::preview::rich::diagram::Shape::Rounded => {
+        crate::preview::rich::diagram::Shape::Rounded => {
             let radius = 12.0_f32.min(width / 4.0).min(height / 3.0);
             draw_polygon(
                 frame,
@@ -490,7 +527,7 @@ fn draw_flowchart_node(
                 1.8,
             );
         }
-        mneme_desktop::preview::rich::diagram::Shape::Diamond => draw_polygon(
+        crate::preview::rich::diagram::Shape::Diamond => draw_polygon(
             frame,
             &[
                 iced::Point::new(x + width / 2.0, top),
@@ -516,12 +553,12 @@ fn draw_flowchart_node(
 }
 
 fn clipped_edge(
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
-    edge: &mneme_desktop::preview::rich::diagram::PlacedEdge,
+    drawing: &crate::preview::rich::diagram::Drawing,
+    edge: &crate::preview::rich::diagram::PlacedEdge,
 ) -> (iced::Point, iced::Point) {
     let start = iced::Point::new(edge.from.0 as f32, edge.from.1 as f32);
     let end = iced::Point::new(edge.to.0 as f32, edge.to.1 as f32);
-    let center = |node: &mneme_desktop::preview::rich::diagram::PlacedNode| {
+    let center = |node: &crate::preview::rich::diagram::PlacedNode| {
         (node.x + node.width / 2, node.y + node.height / 2)
     };
     let from = drawing.nodes.iter().find(|node| center(node) == edge.from);
@@ -534,7 +571,7 @@ fn clipped_edge(
 fn node_edge(
     center: iced::Point,
     toward: iced::Point,
-    node: &mneme_desktop::preview::rich::diagram::PlacedNode,
+    node: &crate::preview::rich::diagram::PlacedNode,
 ) -> iced::Point {
     let dx = toward.x - center.x;
     let dy = toward.y - center.y;
@@ -612,7 +649,7 @@ fn stroke_polygon_edge(
 
 fn draw_sequence(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &crate::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -620,7 +657,7 @@ fn draw_sequence(
     draw_sequence_lifelines(frame, drawing, accent);
     for event in &drawing.events {
         match event {
-            mneme_desktop::preview::rich::diagram::PlacedEvent::Message {
+            crate::preview::rich::diagram::PlacedEvent::Message {
                 from,
                 to,
                 y,
@@ -637,7 +674,7 @@ fn draw_sequence(
                 },
                 SequenceColors { ink, accent },
             ),
-            mneme_desktop::preview::rich::diagram::PlacedEvent::Note { from, to, y, text } => {
+            crate::preview::rich::diagram::PlacedEvent::Note { from, to, y, text } => {
                 draw_sequence_note(
                     frame,
                     drawing,
@@ -657,7 +694,7 @@ fn draw_sequence(
 
 fn draw_sequence_lifelines(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &crate::preview::rich::diagram::Drawing,
     accent: iced::Color,
 ) {
     for participant in &drawing.participants {
@@ -735,7 +772,7 @@ fn draw_sequence_message(
 
 fn draw_sequence_note(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &crate::preview::rich::diagram::Drawing,
     note: SequenceNote<'_>,
     colors: SequenceColors,
 ) {
@@ -779,7 +816,7 @@ fn draw_sequence_note(
 
 fn draw_sequence_participants(
     frame: &mut iced::widget::canvas::Frame,
-    drawing: &mneme_desktop::preview::rich::diagram::Drawing,
+    drawing: &crate::preview::rich::diagram::Drawing,
     ink: iced::Color,
     accent: iced::Color,
     background: iced::Color,
@@ -856,39 +893,36 @@ fn draw_arrow(
     }
 }
 
-fn admonition_label(kind: mneme_desktop::preview::AdmonitionKind) -> &'static str {
+fn admonition_label(kind: crate::preview::AdmonitionKind) -> &'static str {
     kind.label()
 }
 
-pub(super) fn admonition_block(
-    kind: mneme_desktop::preview::AdmonitionKind,
-    spans: &[mneme_desktop::preview::Span],
-) -> iced::Element<'_, Message> {
+fn admonition_block<M: Messages>(
+    kind: crate::preview::AdmonitionKind,
+    spans: &[crate::preview::Span],
+) -> iced::Element<'_, M> {
     iced::widget::container(
         iced::widget::column![
             iced::widget::text(admonition_label(kind))
-                .size(mneme_desktop::design::TEXT_SM)
+                .size(crate::design::TEXT_SM)
                 .font(bold_font())
-                .style(mneme_desktop::design::accent_text),
+                .style(crate::design::accent_text),
             render_spans(spans),
         ]
         .spacing(2),
     )
-    .padding(mneme_desktop::design::SPACE_SM)
+    .padding(crate::design::SPACE_SM)
     .width(iced::Length::Fill)
-    .style(mneme_desktop::design::admonition)
+    .style(crate::design::admonition)
     .into()
 }
 
 /// Inline spans, interleaving widgets for formulas and numbered footnotes.
-pub(in crate::shell::desktop) fn render_spans<'a>(
-    spans: &'a [mneme_desktop::preview::Span],
-) -> iced::Element<'a, Message> {
+pub fn render_spans<'a, M: Messages>(spans: &'a [crate::preview::Span]) -> iced::Element<'a, M> {
     if !spans.iter().any(|span| {
         matches!(
             span,
-            mneme_desktop::preview::Span::Math { .. }
-                | mneme_desktop::preview::Span::FootnoteReference { .. }
+            crate::preview::Span::Math { .. } | crate::preview::Span::FootnoteReference { .. }
         )
     }) {
         return render_text(spans);
@@ -899,14 +933,14 @@ pub(in crate::shell::desktop) fn render_spans<'a>(
     let mut plain = Vec::with_capacity(spans.len());
     for span in spans {
         match span {
-            mneme_desktop::preview::Span::Math { source, layout } => {
+            crate::preview::Span::Math { source, layout } => {
                 push_text(&mut row, &mut plain);
                 row = row.push(match layout {
                     Ok(layout) => formula_canvas(layout),
                     Err(reason) => math_fallback(source, reason),
                 });
             }
-            mneme_desktop::preview::Span::FootnoteReference {
+            crate::preview::Span::FootnoteReference {
                 number: Some(number),
                 ..
             } => {
@@ -914,11 +948,11 @@ pub(in crate::shell::desktop) fn render_spans<'a>(
                 row = row.push(
                     iced::widget::button(iced::widget::text(superscript(*number)))
                         .padding(0)
-                        .style(mneme_desktop::design::ghost_button)
-                        .on_press(Message::FootnoteJump { source: None }),
+                        .style(crate::design::ghost_button)
+                        .on_press_maybe(M::footnote(None)),
                 );
             }
-            mneme_desktop::preview::Span::FootnoteReference { source, reason, .. } => {
+            crate::preview::Span::FootnoteReference { source, reason, .. } => {
                 push_text(&mut row, &mut plain);
                 let reason = reason.as_deref().unwrap_or("footnote is unavailable");
                 row = row.push(math_fallback(source, reason));
@@ -930,46 +964,38 @@ pub(in crate::shell::desktop) fn render_spans<'a>(
     row.width(iced::Length::Fill).wrap().into()
 }
 
-fn push_text<'a>(
-    row: &mut iced::widget::Row<'a, Message>,
-    spans: &mut Vec<mneme_desktop::preview::Span>,
+fn push_text<'a, M: Messages>(
+    row: &mut iced::widget::Row<'a, M>,
+    spans: &mut Vec<crate::preview::Span>,
 ) {
     for span in spans.iter() {
         let text = match span {
-            mneme_desktop::preview::Span::Text(text)
-            | mneme_desktop::preview::Span::Strong(text)
-            | mneme_desktop::preview::Span::Emphasis(text)
-            | mneme_desktop::preview::Span::Code(text) => text.as_str(),
-            mneme_desktop::preview::Span::Link { label, .. } => label.as_str(),
-            mneme_desktop::preview::Span::LineBreak => "\n",
-            mneme_desktop::preview::Span::Math { source, .. }
-            | mneme_desktop::preview::Span::FootnoteReference { source, .. } => source.as_str(),
+            crate::preview::Span::Text(text)
+            | crate::preview::Span::Strong(text)
+            | crate::preview::Span::Emphasis(text)
+            | crate::preview::Span::Code(text) => text.as_str(),
+            crate::preview::Span::Link { label, .. } => label.as_str(),
+            crate::preview::Span::LineBreak => "\n",
+            crate::preview::Span::Math { source, .. }
+            | crate::preview::Span::FootnoteReference { source, .. } => source.as_str(),
         };
         for piece in text.split_inclusive(char::is_whitespace) {
             let part = match span {
-                mneme_desktop::preview::Span::Text(_) => {
-                    mneme_desktop::preview::Span::Text(piece.to_owned())
+                crate::preview::Span::Text(_) => crate::preview::Span::Text(piece.to_owned()),
+                crate::preview::Span::Strong(_) => crate::preview::Span::Strong(piece.to_owned()),
+                crate::preview::Span::Emphasis(_) => {
+                    crate::preview::Span::Emphasis(piece.to_owned())
                 }
-                mneme_desktop::preview::Span::Strong(_) => {
-                    mneme_desktop::preview::Span::Strong(piece.to_owned())
-                }
-                mneme_desktop::preview::Span::Emphasis(_) => {
-                    mneme_desktop::preview::Span::Emphasis(piece.to_owned())
-                }
-                mneme_desktop::preview::Span::Code(_) => {
-                    mneme_desktop::preview::Span::Code(piece.to_owned())
-                }
-                mneme_desktop::preview::Span::Link { target, wiki, .. } => {
-                    mneme_desktop::preview::Span::Link {
-                        label: piece.to_owned(),
-                        target: target.clone(),
-                        wiki: *wiki,
-                    }
-                }
-                mneme_desktop::preview::Span::LineBreak => mneme_desktop::preview::Span::LineBreak,
-                mneme_desktop::preview::Span::Math { source, .. }
-                | mneme_desktop::preview::Span::FootnoteReference { source, .. } => {
-                    mneme_desktop::preview::Span::Text(source.clone())
+                crate::preview::Span::Code(_) => crate::preview::Span::Code(piece.to_owned()),
+                crate::preview::Span::Link { target, wiki, .. } => crate::preview::Span::Link {
+                    label: piece.to_owned(),
+                    target: target.clone(),
+                    wiki: *wiki,
+                },
+                crate::preview::Span::LineBreak => crate::preview::Span::LineBreak,
+                crate::preview::Span::Math { source, .. }
+                | crate::preview::Span::FootnoteReference { source, .. } => {
+                    crate::preview::Span::Text(source.clone())
                 }
             };
             *row = std::mem::replace(row, iced::widget::row![])
@@ -979,10 +1005,10 @@ fn push_text<'a>(
     spans.clear();
 }
 
-fn math_fallback(source: &str, reason: &str) -> iced::Element<'static, Message> {
+fn math_fallback<M: Messages>(source: &str, reason: &str) -> iced::Element<'static, M> {
     iced::widget::text(format!("{source} [not rendered: {reason}]"))
-        .size(mneme_desktop::design::TEXT_BODY)
-        .style(mneme_desktop::design::danger_text)
+        .size(crate::design::TEXT_BODY)
+        .style(crate::design::danger_text)
         .into()
 }
 
@@ -997,45 +1023,41 @@ fn superscript(number: u32) -> String {
 
 /// Inline rich text whose links open on click; a text with wiki links also
 /// reports the one under the pointer for its hover card.
-pub(super) fn render_text(
-    spans: &[mneme_desktop::preview::Span],
-) -> iced::Element<'static, Message> {
+fn render_text<M: Messages>(spans: &[crate::preview::Span]) -> iced::Element<'static, M> {
     sized_text(spans, iced::Length::Fill)
 }
 
-fn sized_text(
-    spans: &[mneme_desktop::preview::Span],
+fn sized_text<M: Messages>(
+    spans: &[crate::preview::Span],
     width: iced::Length,
-) -> iced::Element<'static, Message> {
+) -> iced::Element<'static, M> {
     let mut shown: Vec<iced::widget::text::Span<'static, String>> = Vec::with_capacity(spans.len());
     let mut watched: Vec<iced::widget::text::Span<'static, String>> =
         Vec::with_capacity(spans.len());
     let mut has_wiki_link = false;
     for span in spans {
         let plain = match span {
-            mneme_desktop::preview::Span::Text(value) => {
-                iced::widget::text::Span::new(value.clone())
-            }
-            mneme_desktop::preview::Span::Strong(value) => {
+            crate::preview::Span::Text(value) => iced::widget::text::Span::new(value.clone()),
+            crate::preview::Span::Strong(value) => {
                 iced::widget::text::Span::new(value.clone()).font(bold_font())
             }
-            mneme_desktop::preview::Span::Emphasis(value) => {
+            crate::preview::Span::Emphasis(value) => {
                 iced::widget::text::Span::new(value.clone()).font(italic_font())
             }
-            mneme_desktop::preview::Span::Code(value) => {
+            crate::preview::Span::Code(value) => {
                 iced::widget::text::Span::new(value.clone()).font(monospace_font())
             }
-            mneme_desktop::preview::Span::Link { label, .. } => {
+            crate::preview::Span::Link { label, .. } => {
                 iced::widget::text::Span::new(label.clone()).underline(true)
             }
-            mneme_desktop::preview::Span::LineBreak => iced::widget::text::Span::new("\n"),
-            mneme_desktop::preview::Span::Math { source, .. }
-            | mneme_desktop::preview::Span::FootnoteReference { source, .. } => {
+            crate::preview::Span::LineBreak => iced::widget::text::Span::new("\n"),
+            crate::preview::Span::Math { source, .. }
+            | crate::preview::Span::FootnoteReference { source, .. } => {
                 iced::widget::text::Span::new(source.clone())
             }
         };
         let (linked, reported) = match span {
-            mneme_desktop::preview::Span::Link { target, wiki, .. } => {
+            crate::preview::Span::Link { target, wiki, .. } => {
                 has_wiki_link |= *wiki;
                 let reported = if *wiki {
                     plain.clone().link(target.clone())
@@ -1044,33 +1066,210 @@ fn sized_text(
                 };
                 (plain.link(target.clone()), reported)
             }
-            mneme_desktop::preview::Span::Text(_)
-            | mneme_desktop::preview::Span::Strong(_)
-            | mneme_desktop::preview::Span::Emphasis(_)
-            | mneme_desktop::preview::Span::Code(_)
-            | mneme_desktop::preview::Span::LineBreak
-            | mneme_desktop::preview::Span::Math { .. }
-            | mneme_desktop::preview::Span::FootnoteReference { .. } => (plain.clone(), plain),
+            crate::preview::Span::Text(_)
+            | crate::preview::Span::Strong(_)
+            | crate::preview::Span::Emphasis(_)
+            | crate::preview::Span::Code(_)
+            | crate::preview::Span::LineBreak
+            | crate::preview::Span::Math { .. }
+            | crate::preview::Span::FootnoteReference { .. } => (plain.clone(), plain),
         };
         shown.push(linked);
         watched.push(reported);
     }
     let text = iced::widget::rich_text(shown)
-        .size(mneme_desktop::design::TEXT_BODY)
+        .size(crate::design::TEXT_BODY)
         .width(width)
-        .on_link_click(Message::OpenLink);
-    if !has_wiki_link {
+        .on_link_click(M::open_link);
+    let Some(report) = M::glance().filter(|_| has_wiki_link) else {
         return text.into();
+    };
+    crate::preview::pointer::Watch::new(text, watched, crate::design::TEXT_BODY, width, report)
+        .into()
+}
+
+/// One block as a widget, or the block the shell renders from its own state.
+pub fn block<'a, M: Messages>(
+    block: &'a crate::preview::Block,
+) -> Result<iced::Element<'a, M>, ShellBlock<'a>> {
+    Ok(match block {
+        crate::preview::Block::Heading { level, text } => heading(*level, text),
+        crate::preview::Block::Paragraph(spans) => render_spans(spans),
+        crate::preview::Block::List { kind, items } => list(*kind, items),
+        crate::preview::Block::Table {
+            header,
+            rows,
+            is_truncated,
+        } => table(header.as_deref(), rows, *is_truncated),
+        crate::preview::Block::Code {
+            language,
+            lines,
+            highlighted,
+            highlight_error,
+        } => code_block(
+            language.as_ref(),
+            lines,
+            highlighted.as_deref(),
+            highlight_error.as_deref(),
+        ),
+        crate::preview::Block::Math {
+            source,
+            layout,
+            is_display,
+        } => math_block(source, layout.as_ref(), *is_display),
+        crate::preview::Block::Diagram { source, drawing } => {
+            diagram_block(source, drawing.as_ref())
+        }
+        crate::preview::Block::Footnotes { entries } => footnotes_block(entries),
+        crate::preview::Block::Fallback { source, reason } => fallback_block(source, reason),
+        crate::preview::Block::Quote(lines) => quote_block(lines),
+        crate::preview::Block::Admonition { kind, spans } => admonition_block(*kind, spans),
+        crate::preview::Block::Rule => rule(),
+        crate::preview::Block::Image {
+            target,
+            pin,
+            caption,
+        } => {
+            return Err(ShellBlock::Image {
+                target,
+                is_pinned: pin.is_some(),
+                caption,
+            });
+        }
+        crate::preview::Block::Embed { target } => return Err(ShellBlock::Embed(target)),
+        crate::preview::Block::View { definition } => return Err(ShellBlock::View(definition)),
+    })
+}
+
+/// A heading: bold, and never smaller than body text below level three, so
+/// the hierarchy is not inverted.
+fn heading<'a, M: Messages>(level: u8, text: &str) -> iced::Element<'a, M> {
+    iced::widget::text(text.to_owned())
+        .size(match level {
+            1 => crate::design::TEXT_XL,
+            2 => crate::design::TEXT_LG,
+            3 => crate::design::TEXT_MD,
+            _ => crate::design::TEXT_BODY + 1.0,
+        })
+        .font(bold_font())
+        .into()
+}
+
+/// A horizontal rule.
+fn rule<'a, M: Messages>() -> iced::Element<'a, M> {
+    iced::widget::container(iced::widget::space())
+        .height(iced::Length::Fixed(1.0))
+        .width(iced::Length::Fill)
+        .style(crate::design::rule)
+        .into()
+}
+
+/// A list, each item indented by its depth after its marker.
+fn list<'a, M: Messages>(
+    kind: crate::preview::ListKind,
+    items: &'a [crate::preview::ListItem],
+) -> iced::Element<'a, M> {
+    let mut column = iced::widget::column![].spacing(crate::design::SPACE_XS);
+    for (index, item) in items.iter().enumerate() {
+        column = column.push(
+            iced::widget::row![
+                iced::widget::space().width(iced::Length::Fixed(item.depth as f32 * 18.0)),
+                list_marker(kind, index, item),
+                render_spans(&item.spans),
+            ]
+            .spacing(crate::design::SPACE_XS + 2.0)
+            .align_y(iced::Alignment::Center),
+        );
     }
-    mneme_desktop::preview::pointer::Watch::new(
-        text,
-        watched,
-        mneme_desktop::design::TEXT_BODY,
-        width,
-        |left, entered| Message::Glance {
-            left: left.map(navigation::Glance::Link),
-            entered: entered.map(navigation::Glance::Link),
-        },
-    )
-    .into()
+    column.into()
+}
+
+/// A list item's checklist box, bullet or number; `index` numbers ordered items.
+#[allow(unknown_lints, usize_in_public_api)] // the item's position in its list, as `enumerate` gives it
+pub fn list_marker<'a, M: Messages>(
+    kind: crate::preview::ListKind,
+    index: usize,
+    item: &crate::preview::ListItem,
+) -> iced::Element<'a, M> {
+    match (item.task, kind) {
+        (Some(task), _) => iced::widget::checkbox(task.is_done)
+            .on_toggle_maybe(M::toggle_task(task.line).map(|message| move |_| message.clone()))
+            .size(14)
+            .into(),
+        (None, crate::preview::ListKind::Bullets) => iced::widget::text("•")
+            .size(crate::design::TEXT_BODY)
+            .style(crate::design::muted_text)
+            .into(),
+        (None, crate::preview::ListKind::Ordered) => {
+            iced::widget::text(format!("{}.", index.saturating_add(1)))
+                .size(crate::design::TEXT_BODY)
+                .style(crate::design::muted_text)
+                .into()
+        }
+    }
+}
+
+/// A table: a bold header row when the source marks one, then body rows, each
+/// cell an equal share of the width.
+fn table<'a, M: Messages>(
+    header: Option<&'a [Vec<crate::preview::Span>]>,
+    rows: &'a [Vec<Vec<crate::preview::Span>>],
+    is_truncated: bool,
+) -> iced::Element<'a, M> {
+    let mut column = iced::widget::column![].spacing(0);
+    if let Some(header) = header {
+        column = column.push(table_row(header, true));
+    }
+    for row in rows {
+        column = column.push(table_row(row, false));
+    }
+    if is_truncated {
+        column = column.push(
+            iced::widget::text(format!(
+                "Table shortened to its first {} cells",
+                crate::preview::TABLE_CELL_LIMIT
+            ))
+            .size(crate::design::TEXT_SM)
+            .style(crate::design::faint_text),
+        );
+    }
+    column.into()
+}
+
+fn table_row<'a, M: Messages>(
+    cells: &'a [Vec<crate::preview::Span>],
+    is_header: bool,
+) -> iced::Element<'a, M> {
+    let mut row = iced::widget::row![].spacing(crate::design::SPACE_SM);
+    for cell in cells {
+        let content: iced::Element<'a, M> = if is_header {
+            let text: String = cell.iter().map(plain_text).collect();
+            iced::widget::text(text)
+                .size(crate::design::TEXT_BODY)
+                .font(bold_font())
+                .into()
+        } else {
+            render_spans(cell)
+        };
+        row = row.push(iced::widget::container(content).width(iced::Length::FillPortion(1)));
+    }
+    iced::widget::container(row)
+        .padding([4, 6])
+        .width(iced::Length::Fill)
+        .style(crate::design::table_cell)
+        .into()
+}
+
+/// The plain text of one inline span.
+fn plain_text(span: &crate::preview::Span) -> String {
+    match span {
+        crate::preview::Span::Text(text)
+        | crate::preview::Span::Strong(text)
+        | crate::preview::Span::Emphasis(text)
+        | crate::preview::Span::Code(text) => text.clone(),
+        crate::preview::Span::Link { label, .. } => label.clone(),
+        crate::preview::Span::Math { source, .. }
+        | crate::preview::Span::FootnoteReference { source, .. } => source.clone(),
+        crate::preview::Span::LineBreak => " ".to_owned(),
+    }
 }
