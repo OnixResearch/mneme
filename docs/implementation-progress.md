@@ -3452,6 +3452,45 @@ outside the gates, by `tools/build-mneme-android.sh`.
 
 Next slice: #38, the macOS bundle on Mac hardware.
 
+## Block references, macOS and three fixes: 2026-11-15
+
+Archived `add-block-references` (capability `block-references`, #46), moved
+from the optional inventory into the plan (70 changes, 59 product). Block ids
+live in the note text (`^id`, Logseq `id::`, AsciiDoc `[#id]` and leading
+`[[id]]`); the note index keeps them per revision with each note's block
+references, resolves `[[Note#^id]]`, `![[Note#^id]]` and `((uuid))`, and the
+Links tab lists broken ones. Copy block link names a block once as one undo
+step, and Markdown lists edit as outlines in the rendered view (Tab, Alt+Shift
+arrows, collapse kept per vault, zoom with a breadcrumb). Checked under Xvfb,
+including the X clipboard after Copy block link.
+
+Three defects found in the previous round were fixed: a folder file whose
+import failed is now reported by every sync until its bytes change (the
+`ui/folders` refusal case checks the second sync), a missing Hunspell
+dictionary no longer prints at every start (the editor's status line still
+says it), and the sidebar's third mode reads Results beside the Search button.
+
+#38: on an Apple Silicon Mac (macOS 26.5.2) `nix build .#desktop` built
+Mneme.app and `open` started it with one window on screen. The Octet outputs
+did not evaluate on macOS, because the pinned Octet flake names nixpkgs'
+removed `darwin.apple_sdk` frameworks; they are now Linux-only, and
+`nix flake check --no-build --all-systems` evaluates every output. The Rust
+check ran out of disk on that Mac, so #38 stays open for a full Darwin
+`nix flake check`.
+
+The controller run
+`.mneme-loop/verification/2026-11-16T00-51-48-569Z-8cae1dbd/` passed all ten
+gates and recorded `complete` at `2026-11-16T01:13:33.514Z`, bound to source
+fingerprint
+`0ccbe2a67a5246d91ab8328bb20947aa9d20de31a7b7b20236a7ccac86a96f2d`: 612 Rust
+tests, the pinned engine's checks at `b6d5cc4` and 128 kernel-proof theorems,
+strict acceptance with 433 cases, the Nix package and the flake checks with
+both Octet profiles (full-catalog baseline 3,287 identities, all in the
+accepted families).
+
+Next slice: the remaining optional proposals, `add-plugin-host` and
+`add-comment-records`, and rendered notes on the phone.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
