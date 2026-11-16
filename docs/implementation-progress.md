@@ -3527,6 +3527,45 @@ families).
 
 Next slice: `add-plugin-host` and `add-comment-records`.
 
+## Plugin host: 2026-11-15
+
+`add-plugin-host` (#40) is archived with its baseline
+`openspec/specs/plugin-host/spec.md` and left the optional inventory; the plan
+has 72 changes, 61 of them product capabilities. Plugins are core
+WebAssembly modules with a manifest in the plugins folder of the
+configuration directory, run by the wasmi 2.0 interpreter on a thread of
+their own with fuel, memory and table limits, and reaching the host only
+through `input`, `output` and `read_note`. The reader grants capabilities per
+vault in the Plugins panel, tied to the digest of manifest and module.
+Granted plugins add palette commands, lay out `layout: plugin` views and
+convert picked files; their edits wait in the Inbox and their imports wait
+for confirmation. Under Xvfb over a folder vault the panel granted three
+plugins and named one importing WASI as not loaded, a command's edit waited in
+the Inbox until Accept committed it, a plugin view showed its table, and an
+import created its note only after confirmation. The Android build gained the
+interpreter and still installs and starts on the Pixel. `ui/plugins` adds six
+acceptance cases.
+
+Parts of this slice ran as herdr workers on free models: the change's
+documents, a security review of the host, the Android build check and a plan
+for comment records. The review's accepted findings were fixed (bounded
+regular-file reads, a 4 MiB limit on `read_note`, one `output` per call);
+its claim that deep recursion could crash the window was disproved by a test
+in which the interpreter traps.
+
+The controller run
+`.mneme-loop/verification/2026-11-16T02-55-46-785Z-1220f052/` passed all ten
+gates and recorded `complete` at `2026-11-16T03:17:42.553Z`, bound to source
+fingerprint
+`70cccc9c3aa5a48e5cbbd5cf6fb2fcfa221c4c870f4d45b1167f688589f31250`: 622 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 440 cases, the Nix package and the flake checks with both
+Octet profiles (full-catalog baseline 3,372 identities, all in the accepted
+families).
+
+Next slice: `add-comment-records`; the engine's comment record kind is on
+engine main at `4d05199`.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
