@@ -783,6 +783,28 @@ mod tests {
     }
 
     #[test]
+    fn omitted_uncertainty_is_valid_but_unknown_context_citations_are_refused() {
+        let event = event(SOURCE);
+        let context = context(&event, SOURCE);
+        let output = serde_json::from_str::<Output>(
+            r#"{"answer":"SQLite","citations":[{"contextId":"context-0","quote":"SQLite"}]}"#,
+        )
+        .expect("uncertainty is optional in the existing output schema");
+        assert!(output.uncertainty.is_none());
+        assert!(resolve_output("private-claim-storage", output, &context, 32).is_ok());
+
+        let unsupported = Output {
+            answer: serde_json::Value::String("SQLite".to_owned()),
+            citations: vec![Citation {
+                context_id: "not-in-visible-context".to_owned(),
+                quote: "SQLite".to_owned(),
+            }],
+            uncertainty: None,
+        };
+        assert!(resolve_output("private-claim-storage", unsupported, &context, 32).is_err());
+    }
+
+    #[test]
     fn truncated_and_multi_choice_chat_completions_are_not_accepted() {
         let missing_finish_reason = serde_json::json!({
             "choices": [{

@@ -476,6 +476,45 @@ development data, followed by a fresh held-out run. Deterministic consolidation
 did not change downstream answers relative to source-only recall on these
 fixtures.
 
+### Qwen3.8-27B candidate qualification (2026-11-16)
+
+Issue #19's owner did not authorize a live model run. The device-free candidate
+profile is `fixtures/evaluation/evaluation/qwen38-profile.json` (bundle
+`mneme-qwen3.8-27b-requalification/v1`, digest
+`sha256:897cd7718c71ebd85f1884e7745d1dd890feee7fb0e680396ab7175680b0f626`).
+It binds Unsloth's Qwen3.8-27B UD-Q4_K_M GGUF at revision
+`4af51b3542f775b0a8e4b310bfb3f17e01c306c9`, SHA-256
+`1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529`, size
+16,564,259,744 bytes, its embedded tokenizer, the loaded GGUF chat-template
+digest, and llama.cpp `cd959bae99ff4bed22bef2604f45241c09bbb8c8` plus the exact
+server/worker argument templates. Reader and extractor profiles separately
+bind the existing prompt/schema/settings digests and resource limits. The
+reader control remains separately identified at temperature 0, top-p 1, seed
+42, 256 output tokens, JSON-object output.
+
+The selected runtime's pinned [`common/arg.cpp`](https://github.com/ggml-org/llama.cpp/blob/cd959bae99ff4bed22bef2604f45241c09bbb8c8/common/arg.cpp#L3685-L3701)
+supports `--reasoning off` and sets `enable_thinking=false`; this option
+support is source-verified, not a claim about observed model behavior. The
+artifact was not loaded. The native extractor profile uses strict prompted
+JSON and does not claim constrained output. Generate the retained profile-only
+report without invoking a worker:
+
+```sh
+mneme eval qualify-qwen-candidate \
+  --profile fixtures/evaluation/evaluation/qwen38-profile.json \
+  --report /tmp/qwen38-qualification-run.json
+```
+
+The retained report is `INCONCLUSIVE`: it carries the historical source-only
+and deterministic development/held-out outcomes and observed reader costs as
+Ornith controls, not matched Qwen arms; it also preserves the 28-call Ornith
+malformed-output failure. The Qwen live arm is blocked with reason
+`live run not authorized by the owner`; no Qwen usage, latency, schema/citation
+outcome, semantic support, accepted proposal or cost was observed. No fresh
+held-out task family exists; conflicting same-shape distractors, unrelated or
+revoked scopes, and unsupported claims have no Qwen evaluation. No usefulness
+claim is made, and deterministic consolidation remains the default.
+
 ## Measurement limits
 
 - Ranking only. Answer accuracy needs a reader and a judge, which these runs

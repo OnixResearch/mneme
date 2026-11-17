@@ -70,6 +70,28 @@ pub(crate) struct ConsolidationArgs {
     recall_time_ms: u64,
 }
 
+#[derive(clap::Args)]
+pub(crate) struct QualificationArgs {
+    /// Device-free pinned profile input.
+    #[arg(
+        long,
+        default_value = "fixtures/evaluation/evaluation/qwen38-profile.json"
+    )]
+    profile: std::path::PathBuf,
+    /// New destination for the retained blocked-arm report.
+    #[arg(long)]
+    report: std::path::PathBuf,
+}
+
+pub(crate) fn qualify_qwen(
+    args: QualificationArgs,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let report = mneme_eval::reader::experiment::qualification::retained_report(&args.profile)
+        .map_err(crate::CliError::Message)?;
+    emit(&args.report, &report)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 pub(crate) fn consolidation(
     args: ConsolidationArgs,
 ) -> Result<std::process::ExitCode, crate::CliError> {

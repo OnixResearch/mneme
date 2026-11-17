@@ -839,6 +839,17 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-15-add-comment-records"
+    },
+    {
+      "id": "qualify-qwen-reader-candidate",
+      "capability": "reader-candidate-qualification",
+      "kind": "tooling",
+      "phase": 15,
+      "dependencies": [
+        "evaluate-hidden-answer-models",
+        "connect-bounded-model-extractor"
+      ],
+      "status": "in_progress"
     }
   ]
 }
