@@ -16,7 +16,7 @@ The CLI and the desktop SHALL import WAV, FLAC, MP3 and Ogg Vorbis files as audi
 
 ### Requirement: An import retains the original before any transcription
 
-An import SHALL commit the original's exact bytes, recorded as imported, and a note that embeds it, before and independently of any transcription. A note SHALL take its title or the first free numbered variant of it, chosen before the original is committed.
+An import SHALL commit the original's exact bytes, recorded as imported, and a note that embeds it, before and independently of any transcription, also while a transcription commits. A note SHALL take its title or the first free numbered variant of it, chosen before the original is committed. An admitted original SHALL be playable and transcribable.
 
 #### Scenario: An imported memo
 

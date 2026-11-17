@@ -30,9 +30,9 @@ a surface that drives jobs.
 
 The engine runs workers as executables with a header line and the capture on
 stdin and a bounded answer on stdout. `mneme audio whisper` is that worker:
-it decodes the capture with the same decoder as intake, writes the unit's
-slice as a 16-bit WAV at the original's rate and channels, and pipes it to
-`whisper-cli`, which resamples to 16 kHz mono. Rust keeps the protocol, the
+it decodes the capture with the same decoder as intake, mixes the unit to
+16-bit mono at the original's rate, and writes each speech region as a WAV
+file for `whisper-cli`, which resamples to 16 kHz. Rust keeps the protocol, the
 time mapping and the grouping; whisper.cpp stays an external pinned
 executable rather than a linked library, so a crash, a hang or a model that
 exhausts memory ends one unit's process.
@@ -54,8 +54,9 @@ audio is heard by two units.
   (mneme-core `98d533c`) takes the ends, so the plan is part of the job.
 - **Regions.** The worker decodes exactly its unit and finds its speech with
   whisper.cpp's `whisper-vad-speech-segments` (Silero). Speech closer than a
-  second joins one region while it stays within 28 s, which whisper decodes
-  at once; whisper's own `--vad` is not used, since its remapping placed
+  second joins one region while the joined region stays within 28 s, which
+  whisper decodes at once, and a single longer stretch is a region of its
+  own; whisper's own `--vad` is not used, since its remapping placed
   words after a pause in the silence before it. All regions go to one
   `whisper-cli` call, and each word is placed by its region's offset.
 - **Silence and invention.** A unit without speech never reaches whisper. A

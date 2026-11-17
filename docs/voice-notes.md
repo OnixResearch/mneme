@@ -48,7 +48,7 @@ transcription as the same job: either can continue what the other started.
 | Bound | Value |
 | --- | --- |
 | Formats | WAV (PCM), FLAC, MP3, Ogg Vorbis, told apart by their leading bytes |
-| Original size | 256 MiB, checked on the file's length before it is read |
+| Original size | 256 MiB, checked on the file's length before it is read; an admitted original is played and planned whole in memory |
 | Duration | 4 hours, measured by decoding the whole original |
 | Channels | at most 8 |
 | Recording format | 16-bit PCM WAV; the input is asked for mono at 16 kHz, then 48 or 44.1 kHz, and its own configuration is kept when it supports none (16 kHz mono is 115 MB an hour) |
@@ -110,10 +110,15 @@ says why with its recognizer's last diagnostic line.
   shorter than a second.
 - **Speech, not silence.** The worker decodes exactly its unit, mixed to
   16-bit mono at the original's rate, and finds its speech with Silero VAD.
-  Speech separated by less than a second is one region, widened by 200 ms,
-  while the region stays within 28 s, which whisper decodes at once.
+  Speech separated by less than a second joins one region, widened by
+  200 ms, while the joined region stays within 28 s, which whisper decodes
+  at once; a single longer stretch of speech is a region of its own.
   A unit without speech never reaches the recognizer and publishes no text,
   so silence and noise cannot become a transcript.
+  The unit's audio and whisper's output stay in a directory of the
+  temporary directory's `mneme-whisper/`, which only its owner can enter,
+  and are removed with the unit; a worker killed mid-unit leaves its
+  directory for the next worker to remove after an hour.
 - **Words where they were said.** All of a unit's regions go to one
   `whisper-cli` call, which resamples each to 16 kHz and reports word
   timestamps (`--max-len 1 --split-on-word`). Each word is placed on the
@@ -127,8 +132,9 @@ says why with its recognizer's last diagnostic line.
   speech. Locations name channel 0, the mix of every channel.
 
 The desktop shows each original's state: not transcribed, transcribing (with
-**Stop**), transcribed, no speech recognized, stopped (with **Continue**) or
-failed (with the reason and **Retry**). A stopped job continues where it
+**Stop**), transcribed, no speech recognized, stopped (with **Continue**),
+failed (with the reason and **Retry**), or transcribed with an earlier
+recognizer (with **Transcribe again**) once the recognizer changed. A stopped job continues where it
 stopped; a job that ran no unit stays queued. Plans are kept per original,
 so the tab decodes each original once.
 
