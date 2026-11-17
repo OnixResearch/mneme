@@ -3718,6 +3718,39 @@ Octet profiles.
 Next slice: the media review surface
 ([#50](https://github.com/OnixResearch/mneme/issues/50)).
 
+## Recognized text review: 2026-11-17
+
+`add-recognized-text-review` (#50) is the sixty-third product capability.
+Vault search finds a phrase in the recognized text of a note's media and
+returns the passage with its original location: an audio interval that
+plays exactly that interval, or a page region outlined on the page. The
+Media tab shows each referenced original with its selected text in located
+passages, labels machine output, takes a correction that becomes the
+searched text while older citations stay pinned, compares other recognitions
+of the same part and chooses one only on request, and reports invalidated
+alignment, unavailable originals, forgetting and partial recognition
+explicitly. Selection stays in the engine: the application reads one fenced,
+full-history view and treats a revision change as a conflict. A kept
+correction follows its passage across re-reads by location, then span, and
+is shown read-only once its passage is gone. Passages a line holds but no
+single unit does are found in one linear walk over lines, units and matches
+(0.45 ms for a 6,000-line transcript). Three independent review rounds'
+findings are fixed; the media-still-transferring criterion waits for the
+engine's large-asset exchange (mneme-core #5).
+
+The controller run
+`.mneme-loop/verification/2026-11-17T09-58-24-733Z-d27febcb/` passed all ten
+gates and recorded `complete` at `2026-11-17T10:14:55.018Z`, bound to source
+fingerprint
+`7919df7060770e42472f2b32db4d5b0457a5ae0c7181aea2093849ba0bed6114`: 697 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 455 cases, the Nix package and the flake checks with both
+Octet profiles. The gates ran inside `nix develop`: audio playback links
+ALSA, which only the development shell supplies.
+
+Next slice: voice notes
+([#51](https://github.com/OnixResearch/mneme/issues/51)).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
