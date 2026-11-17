@@ -207,6 +207,9 @@ fn transcript(
     passages.sort_by(|(left, _), (right, _)| left.total_cmp(right));
     let original = match &medium.original {
         mneme_desktop::model::media::Original::Retained => "retained".to_owned(),
+        mneme_desktop::model::media::Original::Arriving { received, total } => {
+            format!("arriving: {received} of {total} parts")
+        }
         mneme_desktop::model::media::Original::Unavailable(reason) => reason.clone(),
     };
     crate::print_json(&serde_json::json!({

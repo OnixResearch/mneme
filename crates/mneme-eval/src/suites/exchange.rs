@@ -321,7 +321,8 @@ fn export_bundle(
         secret,
         &std::collections::BTreeSet::from([scope()?]),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())?
+    .bundle;
     let directory = shared.join(issuer);
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let digest = mneme_core::ContentDigest::of_source_bytes(document.as_bytes()).to_hex();

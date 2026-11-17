@@ -245,7 +245,8 @@ fn authenticated(
         &SECRET,
         &std::collections::BTreeSet::from([from.scope().clone()]),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())?
+    .bundle;
     std::fs::create_dir_all(shared).map_err(|error| error.to_string())?;
     let path = shared.join("bundle.json");
     std::fs::write(&path, document).map_err(|error| error.to_string())?;

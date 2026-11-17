@@ -6,6 +6,11 @@ const TRUST_SCHEMA: &str = "mneme-record-exchange-trust-v2";
 const MAX_TRUST_BYTES: u64 = 64 * 1024;
 const MAX_EXCHANGE_FILES: usize = 4_096;
 const MAX_EXCHANGE_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Where a device's directory keeps the chunks of large sources its bundles
+/// name: `assets/<digest>/<index>.chunk`.
+const ASSET_DIRECTORY: &str = "assets";
+/// The most rejected chunks one import reports for one bundle.
+const MAX_REPORTED_REJECTIONS: usize = 4_096;
 
 /// Commands for a device's signed exchange directory.
 #[derive(Subcommand)]
@@ -122,7 +127,7 @@ fn export(
     create_private_directory(&config)?;
     let secret = read_or_create_secret(&config.join("devices").join(format!("{device}.key")))?;
     let workspace = crate::open_workspace(root)?;
-    let document = mneme_memory::exchange::export_workspace(&workspace, device, &secret, scopes)
+    let export = mneme_memory::exchange::export_workspace(&workspace, device, &secret, scopes)
         .map_err(exchange_error)?;
     let device_directory = folder.join(device);
     std::fs::create_dir_all(&device_directory).map_err(|error| {
@@ -142,16 +147,20 @@ fn export(
             "device exchange path must be a real directory".to_owned(),
         ));
     }
-    let digest = mneme_core::ContentDigest::of_source_bytes(document.as_bytes()).to_hex();
+    let assets = write_assets(&workspace, &device_directory, &export.assets)?;
+    let digest = mneme_core::ContentDigest::of_source_bytes(export.bundle.as_bytes()).to_hex();
     let output = device_directory.join(format!("{digest}.json"));
-    write_immutable(&output, document.as_bytes())?;
+    // The bundle is written after its chunks, so a peer that sees the bundle
+    // finds whatever chunks were ready.
+    write_immutable(&output, export.bundle.as_bytes())?;
     let public_key = mneme_memory::exchange::public_key(&secret);
     crate::print_json(&serde_json::json!({
         "issuer": device,
         "publicKey": hex_bytes(&public_key),
         "scopes": scopes.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "bundle": output,
-        "bytes": document.len(),
+        "bytes": export.bundle.len(),
+        "assets": assets,
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -168,27 +177,9 @@ fn import(
             "exchange actor must be non-empty and at most 128 bytes".to_owned(),
         ));
     }
-    let trust = read_trust(&exchange_config_directory()?.join("trust.json"))?;
-    let peers = trust
-        .peers
-        .iter()
-        .map(|(issuer, peer)| {
-            let public_key = decode_public_key(&peer.public_key).ok_or_else(|| {
-                crate::CliError::Message(format!("trusted key for {issuer:?} is invalid"))
-            })?;
-            let scopes = peer
-                .scopes
-                .iter()
-                .map(|text| crate::parse_scope_id(text))
-                .collect::<Result<_, _>>()?;
-            Ok(mneme_memory::exchange::Peer {
-                issuer: issuer.clone(),
-                public_key,
-                scopes,
-            })
-        })
-        .collect::<Result<Vec<_>, crate::CliError>>()?;
-    let policy = mneme_memory::exchange::Policy::new(peers).map_err(exchange_error)?;
+    let policy = trusted_policy(&read_trust(
+        &exchange_config_directory()?.join("trust.json"),
+    )?)?;
     let files = collect_bundle_files(folder, device)?;
     let mut bundles = authenticate_files(files, &policy)?;
     bundles.sort_by(|left, right| {
@@ -209,6 +200,7 @@ fn import(
     }
     let mut outcomes = Vec::with_capacity(bundles.len());
     for file in bundles {
+        let chunks = receive_assets(&workspace, folder, &file)?;
         let outcome = mneme_memory::exchange::import_records(&mut workspace, file.bundle, actor)
             .map_err(exchange_error)?;
         outcomes.push(serde_json::json!({
@@ -217,13 +209,175 @@ fn import(
             "imported": outcome.imported.len(),
             "alreadyPresent": outcome.already_present.len(),
             "decisionsRetained": outcome.decisions.len(),
+            "waitingForAssets": outcome.deferred.len(),
+            "refusedAssets": outcome.refused.iter().map(|digest| digest.to_hex()).collect::<Vec<_>>(),
+            "chunks": chunks,
         }));
     }
+    let pending = mneme_memory::exchange::pending_assets(&workspace).map_err(exchange_error)?;
     crate::print_json(&serde_json::json!({
         "barriersAppliedBeforeRecords": true,
         "bundles": outcomes,
+        "pendingAssets": pending.iter().map(|asset| serde_json::json!({
+            "issuer": asset.issuer,
+            "source": asset.source.to_hex(),
+            "digest": asset.digest.to_hex(),
+            "bytes": asset.byte_length,
+            "receivedChunks": asset.received,
+            "chunks": asset.total,
+        })).collect::<Vec<_>>(),
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Write each asset's chunks into the device directory. A chunk already
+/// there at its length is kept; anything else there is replaced, since the
+/// workspace's bytes are the asset's.
+fn write_assets(
+    workspace: &mneme_store::Workspace,
+    device_directory: &std::path::Path,
+    assets: &[mneme_memory::exchange::Asset],
+) -> Result<Vec<serde_json::Value>, crate::CliError> {
+    let mut written = Vec::with_capacity(assets.len());
+    for asset in assets {
+        let directory = device_directory
+            .join(ASSET_DIRECTORY)
+            .join(asset.digest.to_hex());
+        std::fs::create_dir_all(&directory).map_err(|error| {
+            crate::CliError::Message(format!(
+                "cannot create asset directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        let mut fresh = 0_u32;
+        for index in 0..asset.chunk_count() {
+            let path = directory.join(chunk_file_name(index));
+            let chunk = mneme_memory::exchange::asset_chunk(workspace, asset, index)
+                .map_err(exchange_error)?;
+            let is_whole = std::fs::symlink_metadata(&path).is_ok_and(|metadata| {
+                metadata.file_type().is_file()
+                    && u64::try_from(chunk.len()).ok() == Some(metadata.len())
+            });
+            if !is_whole {
+                write_atomic(&path, &chunk)?;
+                fresh = fresh.saturating_add(1);
+            }
+        }
+        written.push(serde_json::json!({
+            "source": asset.source.to_hex(),
+            "digest": asset.digest.to_hex(),
+            "bytes": asset.byte_length,
+            "chunks": asset.chunk_count(),
+            "writtenChunks": fresh,
+        }));
+    }
+    Ok(written)
+}
+
+/// Offer every chunk the peer's directory holds for the bundle's assets; the
+/// workspace keeps those that match the signed manifest. A chunk that does
+/// not is reported and left for the peer to replace; a chunk not there yet
+/// is waited for.
+fn receive_assets(
+    workspace: &mneme_store::Workspace,
+    folder: &std::path::Path,
+    file: &BundleFile,
+) -> Result<serde_json::Value, crate::CliError> {
+    let mut received = 0_u32;
+    let mut rejected = Vec::new();
+    for asset in file.bundle.assets() {
+        let directory = folder
+            .join(&file.issuer)
+            .join(ASSET_DIRECTORY)
+            .join(asset.digest.to_hex());
+        for index in 0..asset.chunk_count() {
+            let path = directory.join(chunk_file_name(index));
+            let Some(bytes) = read_chunk_file(&path, asset.chunk_bytes)? else {
+                continue;
+            };
+            match mneme_memory::exchange::receive_chunk(
+                workspace,
+                &file.bundle,
+                asset.digest,
+                index,
+                &bytes,
+            ) {
+                Ok(receipt) => {
+                    if receipt.is_new {
+                        received = received.saturating_add(1);
+                    }
+                }
+                Err(mneme_memory::exchange::Error::CorruptChunk)
+                    if rejected.len() >= MAX_REPORTED_REJECTIONS => {}
+                Err(mneme_memory::exchange::Error::CorruptChunk) => {
+                    rejected.push(serde_json::json!({
+                        "asset": asset.digest.to_hex(),
+                        "chunk": index,
+                        "reason": "does not match its signed manifest",
+                    }));
+                }
+                // The import that follows reports the asset refused.
+                Err(mneme_memory::exchange::Error::AssetForgotten) => break,
+                Err(error) => return Err(exchange_error(error)),
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "received": received,
+        "rejected": rejected,
+    }))
+}
+
+/// A chunk file's bytes, or nothing when it has not arrived. A file longer
+/// than its asset's chunks is read only to its bound, and refused as corrupt.
+fn read_chunk_file(
+    path: &std::path::Path,
+    chunk_bytes: u32,
+) -> Result<Option<Vec<u8>>, crate::CliError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            read_bounded_file(path, u64::from(chunk_bytes)).map(Some)
+        }
+        Ok(_) => Err(crate::CliError::Message(format!(
+            "asset chunk {} is not a regular file",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(crate::CliError::Message(format!(
+            "cannot inspect asset chunk {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn chunk_file_name(index: u32) -> String {
+    format!("{index}.chunk")
+}
+
+/// The exchange policy of the peers this device trusts.
+fn trusted_policy(
+    trust: &TrustDocument,
+) -> Result<mneme_memory::exchange::Policy, crate::CliError> {
+    let peers = trust
+        .peers
+        .iter()
+        .map(|(issuer, peer)| {
+            let public_key = decode_public_key(&peer.public_key).ok_or_else(|| {
+                crate::CliError::Message(format!("trusted key for {issuer:?} is invalid"))
+            })?;
+            let scopes = peer
+                .scopes
+                .iter()
+                .map(|text| crate::parse_scope_id(text))
+                .collect::<Result<_, _>>()?;
+            Ok(mneme_memory::exchange::Peer {
+                issuer: issuer.clone(),
+                public_key,
+                scopes,
+            })
+        })
+        .collect::<Result<Vec<_>, crate::CliError>>()?;
+    mneme_memory::exchange::Policy::new(peers).map_err(exchange_error)
 }
 
 fn trust(

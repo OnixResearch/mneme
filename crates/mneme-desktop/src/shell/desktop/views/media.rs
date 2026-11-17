@@ -120,6 +120,9 @@ fn header(medium: &mneme_desktop::model::media::Medium) -> iced::Element<'_, Mes
     };
     let original = match &medium.original {
         mneme_desktop::model::media::Original::Retained => "original retained".to_owned(),
+        mneme_desktop::model::media::Original::Arriving { received, total } => {
+            arriving(*received, *total)
+        }
         mneme_desktop::model::media::Original::Unavailable(reason) => reason.clone(),
     };
     iced::widget::column![
@@ -137,13 +140,29 @@ fn original<'a>(
     state: &'a State,
     medium: &'a mneme_desktop::model::media::Medium,
 ) -> iced::Element<'a, Message> {
-    if let mneme_desktop::model::media::Original::Unavailable(reason) = &medium.original {
-        return muted(reason.as_str());
+    match &medium.original {
+        mneme_desktop::model::media::Original::Unavailable(reason) => {
+            return muted(reason.as_str());
+        }
+        // Nothing plays until every chunk is here and the whole original
+        // checks out.
+        mneme_desktop::model::media::Original::Arriving { received, total } => {
+            return iced::widget::text(arriving(*received, *total))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::muted_text)
+                .into();
+        }
+        mneme_desktop::model::media::Original::Retained => {}
     }
     match medium.kind {
         mneme_notes::linking::media::Medium::Audio => transport(state, medium),
         mneme_notes::linking::media::Medium::Image => image_original(state, medium),
     }
+}
+
+/// How much of an original arriving from another device is here.
+fn arriving(received: u32, total: u32) -> String {
+    format!("arriving from another device: {received} of {total} parts")
 }
 
 /// Play or stop the focused passage, with the playback position.

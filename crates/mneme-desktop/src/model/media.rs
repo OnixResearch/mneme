@@ -49,9 +49,19 @@ pub struct Text {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Original {
     Retained,
+    /// The original's bytes are arriving from another device: chunks held of
+    /// the chunks it has. Its texts arrive with it.
+    Arriving {
+        received: u32,
+        total: u32,
+    },
     /// The original is pruned, erased, outside the vault's scope or missing.
     Unavailable(String),
 }
+
+/// The originals of a scope whose bytes are arriving from another device,
+/// with the chunks held of the chunks each has.
+type Arrivals = std::collections::BTreeMap<mneme_core::SourcePin, (u32, u32)>;
 
 /// One medium a note references.
 #[derive(Clone, Debug, PartialEq)]
@@ -137,10 +147,11 @@ impl crate::notes::Vault {
         let media = if references.is_empty() {
             Vec::new()
         } else {
+            let arrivals = arrivals(&workspace, self.scope())?;
             let view = recognition_view(&mut workspace, &reads)?;
             references
                 .into_iter()
-                .map(|reference| medium(&view, self.scope(), reference))
+                .map(|reference| medium(&view, self.scope(), &arrivals, reference))
                 .collect()
         };
         Ok(Review {
@@ -156,10 +167,12 @@ impl crate::notes::Vault {
     pub fn capture_review(&self, capture: mneme_core::SourcePin) -> Result<Medium, super::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        let arrivals = arrivals(&workspace, self.scope())?;
         let view = recognition_view(&mut workspace, &reads)?;
         Ok(medium(
             &view,
             self.scope(),
+            &arrivals,
             mneme_notes::linking::media::Reference {
                 medium: mneme_notes::linking::media::Medium::Audio,
                 source: capture.source(),
@@ -456,9 +469,31 @@ fn shown_text(
     Ok(Shown { content, segments })
 }
 
+/// The originals of `scope` arriving from other devices. Another scope's
+/// transfers are never named.
+fn arrivals(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+) -> Result<Arrivals, super::UiError> {
+    let pending = mneme_memory::exchange::pending_assets(workspace).map_err(|error| {
+        super::UiError::State(format!("the arriving originals cannot be read: {error}"))
+    })?;
+    Ok(pending
+        .into_iter()
+        .filter(|asset| asset.scope == *scope)
+        .map(|asset| {
+            (
+                mneme_core::SourcePin::new(asset.source, asset.revision),
+                (asset.received, asset.total),
+            )
+        })
+        .collect())
+}
+
 fn medium(
     view: &mneme_memory::View,
     scope: &mneme_core::ScopeId,
+    arrivals: &Arrivals,
     reference: mneme_notes::linking::media::Reference,
 ) -> Medium {
     let pin = mneme_core::SourcePin::new(reference.source, reference.revision);
@@ -467,12 +502,21 @@ fn medium(
         .ok()
         .filter(|source| source.record.scope == *scope);
     let Some(source) = source else {
+        let original = arrivals.get(&pin).map_or_else(
+            || {
+                Original::Unavailable(
+                    "the original is not in this vault's scope or no longer exists".to_owned(),
+                )
+            },
+            |(received, total)| Original::Arriving {
+                received: *received,
+                total: *total,
+            },
+        );
         return Medium {
             kind: reference.medium,
             pin,
-            original: Original::Unavailable(
-                "the original is not in this vault's scope or no longer exists".to_owned(),
-            ),
+            original,
             media_type: None,
             extent: None,
             frame: None,
