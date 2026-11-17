@@ -10,7 +10,7 @@
     "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:dc0f67435f0affdfbfda5418e2f3b60a5d2b074b8d1e4d51044bf9431f37438c",
+  "baseline_hash": "b3:c17f4b756c8f461a110cc91fcb671ae089e8fd52dad5e7ff133f9b23ac10f517",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -2256,7 +2256,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 350,
+      "line": 365,
       "column": 59,
       "message": "function `correction_case` has 0 assertion(s) in 46 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -2701,6 +2701,19 @@
       "line": 153,
       "column": 30,
       "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:0e13a6bb776c3cb0",
+      "semantic_id": "b3:0e13a6bb776c3cb0",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 244,
+      "column": 54,
+      "message": "function `later_case` has 0 assertion(s) in 42 lines (need 2+)",
       "crate_name": "mneme_eval"
     },
     {
@@ -7241,6 +7254,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:2660db2d8aa74443",
+      "semantic_id": "b3:2660db2d8aa74443",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 598,
+      "column": 5,
+      "message": "2 `usize` parameters are easy to swap by accident",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:2662e33aa9d2b3b5",
       "semantic_id": "b3:2662e33aa9d2b3b5",
       "identity_status": "computed",
@@ -8600,7 +8626,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 178,
+      "line": 180,
       "column": 49,
       "message": "function `wav` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -10134,7 +10160,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 399,
+      "line": 414,
       "column": 57,
       "message": "function `truthful_case` has 0 assertion(s) in 61 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -20690,7 +20716,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 469,
+      "line": 484,
       "column": 63,
       "message": "function `stopped_while_recognizing` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -22432,7 +22458,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 318,
+      "line": 333,
       "column": 56,
       "message": "function `silence_case` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -23654,7 +23680,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 204,
+      "line": 206,
       "column": 57,
       "message": "function `retained_case` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -28962,19 +28988,6 @@
       "column": 51,
       "message": "function `spellcheck_line` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme_notes"
-    },
-    {
-      "stable_id": "b3:993a59441a92a447",
-      "semantic_id": "b3:993a59441a92a447",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 242,
-      "column": 54,
-      "message": "function `later_case` has 0 assertion(s) in 30 lines (need 2+)",
-      "crate_name": "mneme_eval"
     },
     {
       "stable_id": "b3:99411385cf3aa793",
@@ -40274,6 +40287,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:d63a71d570f149f0",
+      "semantic_id": "b3:d63a71d570f149f0",
+      "identity_status": "computed",
+      "lint": "unjustified_allow",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 591,
+      "column": 1,
+      "message": "`#[allow(...)]` without justification comment",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:d654dee0ad92cd3b",
       "semantic_id": "b3:d654dee0ad92cd3b",
       "identity_status": "computed",
@@ -41308,7 +41334,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 152,
+      "line": 154,
       "column": 72,
       "message": "function `passages` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_eval"
@@ -42985,7 +43011,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-eval/src/suites/voicenotes.rs",
-      "line": 274,
+      "line": 289,
       "column": 56,
       "message": "function `chunked_case` has 0 assertion(s) in 41 lines (need 2+)",
       "crate_name": "mneme_eval"

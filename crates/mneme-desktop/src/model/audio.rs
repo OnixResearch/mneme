@@ -628,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_formats_are_told_apart_by_their_first_bytes() {
+    fn formats_are_told_apart_by_their_first_bytes() {
         assert_eq!(sniff(&wav_header(1, 8000, 0)), Some("audio/wav"));
         assert_eq!(sniff(b"fLaC\0\0\0\x22"), Some("audio/flac"));
         assert_eq!(sniff(b"OggS\0\x02"), Some("audio/ogg"));
