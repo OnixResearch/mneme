@@ -516,6 +516,11 @@ fn entity_payload(label: &str) -> mneme_core::Payload {
 ///
 /// `exec` keeps the recorded pid valid, so a case can prove that the process the
 /// worker started has exited rather than only that the direct child is gone.
+///
+/// The script runs once with `--warm` before any timed case uses it: macOS
+/// assesses a newly written executable on its first exec (127 to 219 ms
+/// measured on an Apple Silicon Mac, about 5 ms afterwards), which would
+/// otherwise let a 100 ms wall limit stop the stub before it records its pid.
 struct StubEngine {
     _temp: tempfile::TempDir,
     engine: std::path::PathBuf,
@@ -529,7 +534,7 @@ fn stub_engine(command: &str) -> Result<StubEngine, String> {
     std::fs::write(
         &engine,
         format!(
-            "#!/bin/sh\necho $$ > \"{}\"\nexec {command}\n",
+            "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\necho $$ > \"{}\"\nexec {command}\n",
             pid_file.display()
         ),
     )
@@ -537,6 +542,16 @@ fn stub_engine(command: &str) -> Result<StubEngine, String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755))
         .map_err(|error| error.to_string())?;
+    let warmed = std::process::Command::new(&engine)
+        .arg("--warm")
+        .status()
+        .map_err(|error| format!("cannot warm the stub engine: {error}"))?;
+    if !warmed.success() {
+        return Err(format!("the stub engine's warm-up run failed: {warmed}"));
+    }
+    if pid_file.exists() {
+        return Err("the stub engine's warm-up run recorded a pid".to_owned());
+    }
     Ok(StubEngine {
         _temp: temp,
         engine,

@@ -153,8 +153,8 @@ fn eval_reports_typed_records_and_complete_plan() {
         "2026-11-10T00:00:00Z",
         "--allow-incomplete",
     ]);
-    assert!(output.status.success(), "{}", stderr(&output));
     let rendered = stdout(&output);
+    assert!(output.status.success(), "{}\n{rendered}", stderr(&output));
     assert!(rendered.contains("typed-records (add-preserves-record-model): passed"));
     assert!(rendered.contains("result: satisfied"));
     let report_json: serde_json::Value =
