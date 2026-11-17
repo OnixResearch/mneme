@@ -561,6 +561,9 @@ fn parse_exclusions(
 /// first.
 struct UniqueExclusionMap(std::collections::BTreeMap<String, Vec<String>>);
 
+/// Queries one exclusion file may name: far beyond any OBLIQ task.
+const MAX_EXCLUDED_QUERIES: usize = 1 << 20;
+
 impl<'de> serde::Deserialize<'de> for UniqueExclusionMap {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(UniqueExclusionMapVisitor)
@@ -583,6 +586,11 @@ impl<'de> serde::de::Visitor<'de> for UniqueExclusionMapVisitor {
         let mut map = std::collections::BTreeMap::new();
         while let Some(query) = entries.next_key::<String>()? {
             let documents = entries.next_value::<Vec<String>>()?;
+            if map.len() >= MAX_EXCLUDED_QUERIES {
+                return Err(serde::de::Error::custom(format!(
+                    "the exclusion file names more than {MAX_EXCLUDED_QUERIES} queries"
+                )));
+            }
             if map.contains_key(&query) {
                 return Err(serde::de::Error::custom(format!(
                     "query {query:?} is listed twice"
