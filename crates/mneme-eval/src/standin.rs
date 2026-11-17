@@ -96,7 +96,23 @@ pub fn recognize(arguments: &[String]) -> Result<(), String> {
     }
     for file in values(arguments, "--file") {
         let path = std::path::Path::new(file);
-        let heard = bursts(&read_wav(path)?)?;
+        let audio = read_wav(path)?;
+        let heard = bursts(&audio)?;
+        // Like whisper, which hears "You" in silence: a file without a tone
+        // is not a file without words.
+        if heard.is_empty() {
+            let length_ms = u64::try_from(audio.0.len())
+                .ok()
+                .and_then(|samples| samples.checked_mul(1000))
+                .and_then(|scaled| scaled.checked_div(u64::from(audio.1)))
+                .ok_or("the WAV has no rate")?;
+            let output = serde_json::json!({"transcription": [{
+                "offsets": {"from": 0, "to": length_ms},
+                "text": " You",
+            }]});
+            write_answer(path, &output)?;
+            continue;
+        }
         let words: Vec<serde_json::Value> = heard
             .iter()
             .zip(COMMAND.iter().cycle())
@@ -112,13 +128,17 @@ pub fn recognize(arguments: &[String]) -> Result<(), String> {
                 })
             })
             .collect();
-        let output = serde_json::json!({"transcription": words}).to_string();
-        let mut name = path.as_os_str().to_owned();
-        name.push(".json");
-        std::fs::write(std::path::PathBuf::from(name), output)
-            .map_err(|error| error.to_string())?;
+        write_answer(path, &serde_json::json!({"transcription": words}))?;
     }
     Ok(())
+}
+
+/// Write `whisper-cli`'s answer for one file beside it, as `<file>.json`.
+fn write_answer(path: &std::path::Path, answer: &serde_json::Value) -> Result<(), String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".json");
+    std::fs::write(std::path::PathBuf::from(name), answer.to_string())
+        .map_err(|error| error.to_string())
 }
 
 #[allow(unknown_lints, ambient_clock)] // the stand-in waits a bounded time to be released
@@ -182,14 +202,30 @@ fn read_wav(path: &std::path::Path) -> Result<(Vec<f64>, u32), String> {
 
 /// The tone bursts of a recording.
 fn bursts((samples, rate): &(Vec<f64>, u32)) -> Result<Vec<Burst>, String> {
-    let frame = usize::try_from(rate.checked_div(100).ok_or("the WAV has no rate")?)
-        .map_err(|error| error.to_string())?
-        .max(1);
+    if *rate < 100 {
+        return Err("the WAV has no rate".to_owned());
+    }
+    // Frame `k` holds the samples from `k` × 10 ms, also where 10 ms is not a
+    // whole number of samples.
+    let frame_start = |index: u64| {
+        index
+            .checked_mul(u64::from(*rate))
+            .and_then(|scaled| scaled.checked_div(100))
+            .and_then(|start| usize::try_from(start).ok())
+            .map(|start| start.min(samples.len()))
+            .ok_or("the recording is too long")
+    };
     let mut found = Vec::new();
     let mut current: Option<(u64, u64)> = None;
     let mut quiet = 0_u64;
     let mut at_ms = 0_u64;
-    for chunk in samples.chunks(frame) {
+    let mut index = 0_u64;
+    loop {
+        let (start, end) = (frame_start(index)?, frame_start(index.saturating_add(1))?);
+        let Some(chunk) = samples.get(start..end).filter(|chunk| !chunk.is_empty()) else {
+            break;
+        };
+        index = index.saturating_add(1);
         if found.len() >= MAX_BURSTS {
             return Err("the recording holds too many bursts".to_owned());
         }

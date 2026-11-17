@@ -48,8 +48,9 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) interrupted: Vec<std::path::PathBuf>,
     /// The recording asked to be discarded, until it is confirmed.
     pub(in crate::shell::desktop) pending_discard: Option<std::path::PathBuf>,
-    /// A stopped recording is being finished and committed.
-    pub(in crate::shell::desktop) is_stopping: bool,
+    /// The recording being finished and committed, stopped or recovered,
+    /// until its import settles; it is never offered for recovery meanwhile.
+    pub(in crate::shell::desktop) finishing: Option<std::path::PathBuf>,
     /// Each original's unit ends under the configured recognizer.
     plans: std::collections::BTreeMap<mneme_core::SourcePin, Vec<u64>>,
     pub(in crate::shell::desktop) message: String,
@@ -154,8 +155,12 @@ pub(in crate::shell::desktop) enum Event {
     Discard(std::path::PathBuf),
     ConfirmDiscard(std::path::PathBuf),
     KeepRecording,
-    /// A recording or file became a note, with what the reader should know.
-    Imported(Result<(mneme_core::RecordId, String), String>),
+    /// A recording or file became a note, with what the reader should know;
+    /// `finished` names the recording file the import finished, if any.
+    Imported {
+        outcome: Result<(mneme_core::RecordId, String), String>,
+        finished: Option<std::path::PathBuf>,
+    },
 }
 
 /// Read the recognizer configuration and the recordings left behind.
@@ -180,6 +185,16 @@ fn scan_interrupted(state: &mut State) {
         .vault
         .as_ref()
         .and_then(|vault| mneme_desktop::model::audio::recordings_directory(vault.root()));
+    // The recording being made and the one being finished are not left
+    // behind; offering either would delete or commit it half-written.
+    let busy = [
+        state
+            .voice
+            .recording
+            .as_ref()
+            .map(|recording| recording.path().to_path_buf()),
+        state.voice.finishing.clone(),
+    ];
     state.voice.interrupted = directory
         .and_then(|directory| std::fs::read_dir(directory).ok())
         .map(|entries| {
@@ -187,6 +202,7 @@ fn scan_interrupted(state: &mut State) {
                 .flatten()
                 .map(|entry| entry.path())
                 .filter(|path| path.extension().is_some_and(|extension| extension == "wav"))
+                .filter(|path| !busy.iter().flatten().any(|busy| busy == path))
                 .take(MAX_INTERRUPTED)
                 .collect()
         })
@@ -236,7 +252,7 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
         | Event::Discard(_)
         | Event::ConfirmDiscard(_)
         | Event::KeepRecording
-        | Event::Imported(_)) => intake(state, event),
+        | Event::Imported { .. }) => intake(state, event),
     }
 }
 
@@ -615,7 +631,7 @@ fn intake(state: &mut State, event: Event) -> iced::Task<Message> {
             }
             iced::Task::none()
         }
-        Event::Imported(outcome) => imported(state, outcome),
+        Event::Imported { outcome, finished } => imported(state, outcome, finished),
         Event::Statuses { .. }
         | Event::Transcribe(_)
         | Event::Prepared { .. }
@@ -627,7 +643,7 @@ fn intake(state: &mut State, event: Event) -> iced::Task<Message> {
 }
 
 fn start_recording(state: &mut State) {
-    if state.voice.recording.is_some() || state.voice.is_stopping {
+    if state.voice.recording.is_some() || state.voice.finishing.is_some() {
         return;
     }
     let directory = state
@@ -678,7 +694,8 @@ fn stop_recording(state: &mut State) -> iced::Task<Message> {
     let (Some(recording), Some(vault)) = (state.voice.recording.take(), state.vault.clone()) else {
         return iced::Task::none();
     };
-    state.voice.is_stopping = true;
+    let path = recording.path().to_path_buf();
+    state.voice.finishing = Some(path.clone());
     state.voice.message = "finishing the recording".to_owned();
     let title = recording_title();
     iced::Task::perform(
@@ -693,7 +710,12 @@ fn stop_recording(state: &mut State) -> iced::Task<Message> {
             )
             .map(|document| (document, notice))
         },
-        |outcome| Message::Voice(Event::Imported(outcome)),
+        move |outcome| {
+            Message::Voice(Event::Imported {
+                outcome,
+                finished: Some(path),
+            })
+        },
     )
 }
 
@@ -783,7 +805,12 @@ fn import(state: &mut State) -> iced::Task<Message> {
             )
             .map(|document| (document, "imported the audio as a note".to_owned()))
         },
-        |outcome| Message::Voice(Event::Imported(outcome)),
+        |outcome| {
+            Message::Voice(Event::Imported {
+                outcome,
+                finished: None,
+            })
+        },
     )
 }
 
@@ -791,7 +818,14 @@ fn recover(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
     let Some(vault) = state.vault.clone() else {
         return iced::Task::none();
     };
+    if state.voice.finishing.is_some() {
+        state.voice.message =
+            "another recording is being finished; recover this one after it".to_owned();
+        return iced::Task::none();
+    }
     state.voice.interrupted.retain(|known| *known != path);
+    state.voice.finishing = Some(path.clone());
+    let finished = path.clone();
     iced::Task::perform(
         async move {
             import_file(
@@ -808,7 +842,12 @@ fn recover(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
                 )
             })
         },
-        |outcome| Message::Voice(Event::Imported(outcome)),
+        move |outcome| {
+            Message::Voice(Event::Imported {
+                outcome,
+                finished: Some(finished),
+            })
+        },
     )
 }
 
@@ -816,8 +855,11 @@ fn recover(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
 fn imported(
     state: &mut State,
     outcome: Result<(mneme_core::RecordId, String), String>,
+    finished: Option<std::path::PathBuf>,
 ) -> iced::Task<Message> {
-    state.voice.is_stopping = false;
+    if finished.is_some() && finished == state.voice.finishing {
+        state.voice.finishing = None;
+    }
     match outcome {
         Ok((document, notice)) => {
             state.voice.message = notice;

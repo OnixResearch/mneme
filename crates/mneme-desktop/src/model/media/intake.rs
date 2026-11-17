@@ -13,14 +13,18 @@ pub enum AudioOrigin {
 
 /// The most numbered variants of a title an import tries.
 const MAX_TITLE_VARIANTS: u32 = 99;
-/// Attempts at the note when other commits keep moving the workspace on.
-const MAX_NOTE_ATTEMPTS: u32 = 8;
+/// Attempts at the original, and then at its note, while other commits,
+/// such as a running transcription's, keep moving the workspace on.
+const MAX_COMMIT_ATTEMPTS: u32 = 8;
 
-/// Whether a note's commit failed only because another commit came first.
+/// Whether a commit failed only because another commit came first, so
+/// nothing was committed and a fresh attempt may succeed.
 const fn is_stale_base(error: &crate::model::UiError) -> bool {
     matches!(
         error,
         crate::model::UiError::Document(mneme_doc::DocumentError::Store(
+            mneme_store::Failure::StaleBase { .. }
+        )) | crate::model::UiError::Engine(mneme_memory::EvidenceError::Store(
             mneme_store::Failure::StaleBase { .. }
         )) | crate::model::UiError::Store(mneme_store::Failure::StaleBase { .. })
     )
@@ -51,7 +55,14 @@ impl crate::notes::Vault {
     ) -> Result<ImportedAudio, crate::model::UiError> {
         let title = self.free_title(&crate::notes::validate_title(title)?)?;
         let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
-        let capture = self.commit_audio(bytes, &title, origin, probe)?;
+        let mut attempts = 0_u32;
+        let capture = loop {
+            attempts = attempts.saturating_add(1);
+            match self.commit_audio(bytes, &title, origin, probe) {
+                Err(error) if is_stale_base(&error) && attempts < MAX_COMMIT_ATTEMPTS => {}
+                committed => break committed?,
+            }
+        };
         let target = mneme_notes::linking::media::target(
             mneme_notes::linking::media::Medium::Audio,
             capture,
@@ -61,7 +72,7 @@ impl crate::notes::Vault {
         let document = loop {
             attempts = attempts.saturating_add(1);
             match self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source) {
-                Err(error) if is_stale_base(&error) && attempts < MAX_NOTE_ATTEMPTS => {}
+                Err(error) if is_stale_base(&error) && attempts < MAX_COMMIT_ATTEMPTS => {}
                 created => break created?,
             }
         };
@@ -103,7 +114,8 @@ impl crate::notes::Vault {
     }
 
     /// Commit the original as one source at the workspace's current
-    /// revision.
+    /// revision. A commit that lands first leaves the base stale and nothing
+    /// committed; the caller tries again from the new revision.
     fn commit_audio(
         &self,
         bytes: &[u8],
@@ -159,9 +171,6 @@ impl crate::notes::Vault {
                 extent,
             )?,
         };
-        // The original depends on nothing already committed, so it commits at
-        // whatever revision is current: a transcription committing meanwhile
-        // never refuses it.
         mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
             mneme_memory::Batch {
                 actor: self.actor().to_owned(),

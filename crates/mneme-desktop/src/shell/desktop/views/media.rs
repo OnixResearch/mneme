@@ -74,7 +74,7 @@ fn medium_card<'a>(
     let mut card = iced::widget::column![header(medium), original(state, medium)]
         .spacing(mneme_desktop::design::SPACE_SM);
     if medium.kind == mneme_notes::linking::media::Medium::Audio {
-        card = card.push(super::voice::transcription(state, medium.pin));
+        card = card.push(super::voice::transcription(state, medium));
     }
     if medium.selected.is_empty() {
         card = card.push(muted("No recognized text yet."));

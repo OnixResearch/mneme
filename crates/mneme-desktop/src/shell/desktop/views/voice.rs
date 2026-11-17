@@ -6,8 +6,10 @@ use super::*;
 /// Where an audio original's transcription stands, with what can be done.
 pub(super) fn transcription<'a>(
     state: &'a State,
-    capture: mneme_core::SourcePin,
+    medium: &mneme_desktop::model::media::Medium,
 ) -> iced::Element<'a, Message> {
+    let capture = medium.pin;
+    let has_text = !medium.selected.is_empty();
     let (status, action) = match &state.voice.recognizer {
         editing::voice::Recognizer::NotConfigured => (
             "Not transcribed. Configure a recognizer in recognizer.json to transcribe it."
@@ -17,7 +19,7 @@ pub(super) fn transcription<'a>(
         editing::voice::Recognizer::Unusable(reason) => {
             (format!("The recognizer cannot run: {reason}"), None)
         }
-        editing::voice::Recognizer::Configured { .. } => configured(state, capture),
+        editing::voice::Recognizer::Configured { .. } => configured(state, capture, has_text),
     };
     let mut line = iced::widget::row![
         iced::widget::text(status)
@@ -42,10 +44,20 @@ pub(super) fn transcription<'a>(
 fn configured(
     state: &State,
     capture: mneme_core::SourcePin,
+    has_text: bool,
 ) -> (String, Option<(&'static str, editing::voice::Event)>) {
     let transcribe = Some(("Transcribe", editing::voice::Event::Transcribe(capture)));
     match state.voice.transcriptions.get(&capture) {
         None => ("Reading the transcription status…".to_owned(), None),
+        // A job is named by its recognizer, so text from before the
+        // recognizer changed belongs to no current job.
+        Some(editing::voice::Transcription::NotQueued) if has_text => (
+            "Transcribed with an earlier recognizer.".to_owned(),
+            Some((
+                "Transcribe again",
+                editing::voice::Event::Transcribe(capture),
+            )),
+        ),
         Some(editing::voice::Transcription::NotQueued) => {
             ("Not transcribed.".to_owned(), transcribe)
         }
@@ -134,7 +146,7 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
         .style(mneme_desktop::design::secondary_button)
         .on_press(Message::Voice(editing::voice::Event::StopRecording))
         .into(),
-        None if state.voice.is_stopping => iced::widget::button(
+        None if state.voice.finishing.is_some() => iced::widget::button(
             iced::widget::text("Finishing the recording…").size(mneme_desktop::design::TEXT_SM),
         )
         .padding([4, 9])

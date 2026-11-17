@@ -8,7 +8,11 @@ const MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024 + 64 * 1024;
 /// Most bytes of whisper's diagnostics quoted when it fails.
 const MAX_QUOTED_DIAGNOSTIC_BYTES: usize = 2048;
 /// Name prefix of a unit's scratch directory.
-const SCRATCH_PREFIX: &str = "mneme-whisper-";
+/// The private directory, in the system's temporary directory, that holds
+/// the workers' scratch and nothing else.
+const SCRATCH_PARENT: &str = "mneme-whisper";
+/// How a worker's scratch directory's name begins.
+const SCRATCH_PREFIX: &str = "unit-";
 /// Age past which a scratch directory belongs to no running worker: longer
 /// than any unit may run.
 const STALE_SCRATCH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -495,16 +499,46 @@ fn diagnostic_tail(stderr: &[u8]) -> String {
 
 /// A private directory for the unit's audio and whisper's output, removed
 /// when dropped. Directories that workers killed mid-unit left behind are
-/// removed once they are older than any unit may run.
+/// removed once they are older than any unit may run; only the workers'
+/// own parent directory is ever swept.
 fn scratch_directory() -> Result<tempfile::TempDir, crate::CliError> {
-    let temporary = temporary_directory();
-    sweep_scratch(&temporary);
+    let parent = scratch_parent()?;
+    sweep_scratch(&parent);
     tempfile::Builder::new()
         .prefix(SCRATCH_PREFIX)
-        .tempdir_in(&temporary)
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in(&parent)
         .map_err(|error| {
             crate::CliError::Message(format!("cannot create a scratch directory: {error}"))
         })
+}
+
+/// The workers' scratch parent, created private when absent. An existing one
+/// that is not a directory only its owner can enter is refused: another user
+/// could otherwise read the audio.
+fn scratch_parent() -> Result<std::path::PathBuf, crate::CliError> {
+    let parent = temporary_directory().join(SCRATCH_PARENT);
+    let created = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&parent);
+    if let Err(error) = created
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(crate::CliError::Message(format!(
+            "cannot create {}: {error}",
+            parent.display()
+        )));
+    }
+    let metadata = std::fs::symlink_metadata(&parent).map_err(|error| {
+        crate::CliError::Message(format!("cannot inspect {}: {error}", parent.display()))
+    })?;
+    let mode = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions());
+    if !metadata.file_type().is_dir() || mode & 0o077 != 0 {
+        return Err(crate::CliError::Message(format!(
+            "{} is not a private directory",
+            parent.display()
+        )));
+    }
+    Ok(parent)
 }
 
 #[allow(unknown_lints, ambient_env)] // the worker's scratch space is the system's temporary directory
@@ -513,8 +547,8 @@ fn temporary_directory() -> std::path::PathBuf {
 }
 
 #[allow(unknown_lints, ambient_clock)] // a scratch directory's age decides whether it is abandoned
-fn sweep_scratch(temporary: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(temporary) else {
+fn sweep_scratch(parent: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {

@@ -634,7 +634,7 @@ fn play(state: &mut State) -> iced::Task<Message> {
     let generation = state.media.playback_generation;
     let read = move || {
         vault
-            .medium_bytes(interval.capture)
+            .audio_bytes(interval.capture)
             .map_err(|error| error.to_string())
     };
     match state.work.dispatch {

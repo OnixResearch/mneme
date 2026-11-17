@@ -5,8 +5,9 @@
 //! configured and it is transcribed.
 //!
 //! A capture is planned as units that end in pauses: about every
-//! `chunk-seconds`, each end moved to the quietest moment within a second of
-//! it, so no unit cuts a word another unit hears. Jobs run under one actor,
+//! `chunk-seconds`, each end moved to the nearest 150 ms pause up to half a
+//! unit away, else to the quietest 150 ms within a second of it, so no unit
+//! cuts a word another unit hears. Jobs run under one actor,
 //! whichever front end starts them, so the CLI and the desktop name the same
 //! job for the same capture.
 //!
@@ -169,12 +170,12 @@ impl Settings {
             runtime,
             adapter: format!("{ADAPTER}; worker sha256:{}", file_digest(&worker)?),
             preprocessing: format!(
-                "each unit decoded and mixed to 16-bit mono at its own rate; speech found by Silero VAD {} sha256:{} (threshold 0.5, speech of 250 ms, silences of 100 ms, 30 ms padding), merged across gaps under 1 s and widened by 200 ms; whisper-cli resamples each region to 16 kHz",
+                "each unit decoded and mixed to 16-bit mono at its own rate; speech found by Silero VAD {} sha256:{} (threshold 0.5, speech of 250 ms, silences of 100 ms, 30 ms padding), merged across gaps under 1 s while a merged region stays within 28 s, and widened by 200 ms; whisper-cli resamples each region to 16 kHz",
                 file_name(&self.vad_model),
                 file_digest(&self.vad_model)?
             ),
             configuration: format!(
-                "language={}; prompt={:?}; threads={}; units of about {} s ending in the quietest 50 ms within 1 s; word timestamps (max-len 1, split on word)",
+                "language={}; prompt={:?}; threads={}; units of about {} s ending in the nearest 150 ms pause up to half a unit away, else the quietest 150 ms within 1 s; word timestamps (max-len 1, split on word)",
                 self.language, self.prompt, self.threads, self.chunk_seconds
             ),
         })
@@ -371,7 +372,7 @@ impl crate::notes::Vault {
                 "only an audio capture can be transcribed".to_owned(),
             ));
         };
-        let original = self.medium_bytes(capture)?;
+        let original = self.audio_bytes(capture)?;
         plan(settings, capture, original, (duration_ticks, time_base))
             .map_err(crate::model::UiError::State)
     }

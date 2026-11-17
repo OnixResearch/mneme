@@ -186,8 +186,24 @@ impl crate::notes::Vault {
         }))
     }
 
-    /// The original bytes of a retained medium in the vault's scope.
+    /// The original bytes of a retained medium in the vault's scope, within
+    /// the bound for displaying one.
     pub fn medium_bytes(&self, capture: mneme_core::SourcePin) -> Result<Vec<u8>, super::UiError> {
+        self.original_bytes(capture, MAX_MEDIA_BYTES)
+    }
+
+    /// The original bytes of a retained audio original in the vault's scope,
+    /// within the bound an audio import admits, for planning its
+    /// transcription and playing it.
+    pub fn audio_bytes(&self, capture: mneme_core::SourcePin) -> Result<Vec<u8>, super::UiError> {
+        self.original_bytes(capture, super::audio::MAX_AUDIO_BYTES)
+    }
+
+    fn original_bytes(
+        &self,
+        capture: mneme_core::SourcePin,
+        bound: usize,
+    ) -> Result<Vec<u8>, super::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         let view =
             mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
@@ -196,11 +212,9 @@ impl crate::notes::Vault {
             return Err(super::UiError::Denied);
         }
         match view.source_status_for(&source)? {
-            mneme_memory::SourceStatus::Retained(bytes) if bytes.len() <= MAX_MEDIA_BYTES => {
-                Ok(bytes)
-            }
+            mneme_memory::SourceStatus::Retained(bytes) if bytes.len() <= bound => Ok(bytes),
             mneme_memory::SourceStatus::Retained(_) => Err(super::UiError::State(format!(
-                "the original exceeds the {MAX_MEDIA_BYTES}-byte playback bound"
+                "the original exceeds the {bound}-byte bound for reading it"
             ))),
             status @ (mneme_memory::SourceStatus::Pruned
             | mneme_memory::SourceStatus::Erased

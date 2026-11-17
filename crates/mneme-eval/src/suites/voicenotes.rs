@@ -205,7 +205,12 @@ fn said(seconds: u32) -> Vec<&'static str> {
 
 /// A 16-bit mono WAV of silence with tone `bursts`, `seconds` long.
 fn wav(bursts: &[(u64, u64, f64)], seconds: u32) -> Result<Vec<u8>, String> {
-    let samples = SAMPLE_RATE.checked_mul(seconds).ok_or("too long")?;
+    wav_at(SAMPLE_RATE, bursts, seconds)
+}
+
+/// [`wav`] at `rate` samples a second.
+fn wav_at(rate: u32, bursts: &[(u64, u64, f64)], seconds: u32) -> Result<Vec<u8>, String> {
+    let samples = rate.checked_mul(seconds).ok_or("too long")?;
     let data_bytes = samples.checked_mul(2).ok_or("too long")?;
     let mut bytes =
         Vec::with_capacity(usize::try_from(data_bytes).map_err(err)?.saturating_add(44));
@@ -215,22 +220,23 @@ fn wav(bursts: &[(u64, u64, f64)], seconds: u32) -> Result<Vec<u8>, String> {
     bytes.extend_from_slice(&16_u32.to_le_bytes());
     bytes.extend_from_slice(&1_u16.to_le_bytes());
     bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    bytes.extend_from_slice(&SAMPLE_RATE.saturating_mul(2).to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&rate.saturating_mul(2).to_le_bytes());
     bytes.extend_from_slice(&2_u16.to_le_bytes());
     bytes.extend_from_slice(&16_u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_bytes.to_le_bytes());
-    let per_ms = SAMPLE_RATE.checked_div(1000).ok_or("no sample rate")?;
     for index in 0..samples {
-        let ms = u64::from(index.checked_div(per_ms).ok_or("no sample rate")?);
+        let ms = u64::from(index)
+            .checked_mul(1000)
+            .and_then(|scaled| scaled.checked_div(u64::from(rate)))
+            .ok_or("no sample rate")?;
         let hertz = bursts
             .iter()
             .find(|(from_ms, to_ms, _)| (*from_ms..*to_ms).contains(&ms))
             .map(|(_, _, hertz)| *hertz);
         let sample = hertz.map_or(0.0, |hertz| {
-            (f64::from(index) * hertz * std::f64::consts::TAU / f64::from(SAMPLE_RATE)).sin()
-                * 16_000.0
+            (f64::from(index) * hertz * std::f64::consts::TAU / f64::from(rate)).sin() * 16_000.0
         });
         #[allow(unknown_lints, lossy_cast)] // a bounded synthetic sample
         let pcm = sample as i16;
@@ -370,6 +376,35 @@ fn chunked_case(memo: &MemoCase) -> Result<(), String> {
         (interval.start_seconds - 4.95).abs() < 1e-9 && (interval.end_seconds - 5.85).abs() < 1e-9;
     if !is_interval {
         return Err(format!("the passage plays {interval:?}"));
+    }
+    same_at_another_rate(&space, memo)
+}
+
+/// The memo at 22.05 kHz, where 10 ms is not a whole number of samples, is
+/// planned, heard and placed exactly as at 16 kHz.
+fn same_at_another_rate(space: &Space, memo: &MemoCase) -> Result<(), String> {
+    let imported = space.import_wav(
+        &wav_at(22_050, &spoken(memo.seconds), memo.seconds)?,
+        &format!("{} at 22 kHz", memo.title),
+    )?;
+    let report = space.transcribe("words", imported.capture)?;
+    if report.state != mneme_consolidation::recognition::JobState::Complete {
+        return Err(format!(
+            "the 22.05 kHz memo was not transcribed: {report:?}"
+        ));
+    }
+    let passages = space.passages(&imported)?;
+    let heard = words_of(&passages);
+    if heard != said(memo.seconds) {
+        return Err(format!(
+            "at 22.05 kHz words were lost or repeated: {heard:?}"
+        ));
+    }
+    let is_placed = passages
+        .iter()
+        .any(|(text, interval)| text.starts_with("delta") && *interval == (4950, 5850));
+    if !is_placed {
+        return Err(format!("at 22.05 kHz a passage moved: {passages:?}"));
     }
     Ok(())
 }

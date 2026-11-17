@@ -344,6 +344,11 @@ impl std::fmt::Debug for Recording {
 }
 
 impl Recording {
+    /// The file the recording is written to.
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     /// Record the default input into a new WAV file at `path`.
     pub fn start(path: std::path::PathBuf) -> Result<Recording, String> {
         imp::start_recording(path)
@@ -738,29 +743,43 @@ mod imp {
     }
 
     /// The mean square of every `frame_ms` of an original, all channels
-    /// together.
+    /// together. Frame `k` holds the samples from `k · frame_ms` to the next
+    /// frame's start, so it begins at its time even when a frame is not a
+    /// whole number of samples, as at 22.05 kHz.
     pub(super) fn loudness(original: Vec<u8>, frame_ms: u64) -> Result<Vec<f32>, String> {
         let decoder = rodio::Decoder::new(std::io::Cursor::new(original))
             .map_err(|error| format!("the audio cannot be decoded: {error}"))?;
         let channels = u64::from(rodio::Source::channels(&decoder).get());
         let rate = u64::from(rodio::Source::sample_rate(&decoder).get());
-        let frame = rate
-            .saturating_mul(channels)
-            .saturating_mul(frame_ms)
-            .checked_div(1000)
-            .and_then(|samples| usize::try_from(samples).ok())
-            .filter(|samples| *samples > 0)
-            .ok_or("the audio declares no sample rate")?;
+        if rate.saturating_mul(frame_ms) < 1000 {
+            return Err("the audio declares no sample rate".to_owned());
+        }
+        // The first interleaved sample of frame `index`.
+        let frame_start = |index: u64| {
+            index
+                .saturating_mul(rate)
+                .saturating_mul(frame_ms)
+                .checked_div(1000)
+                .map(|frames| frames.saturating_mul(channels))
+                .ok_or("the frame length is zero")
+        };
         let max_frames = super::MAX_AUDIO_MS
             .checked_div(frame_ms)
             .and_then(|frames| usize::try_from(frames).ok())
             .ok_or("the frame length is zero")?;
         let mut loudness = Vec::new();
         let mut decoded = decoder.peekable();
+        let mut start = 0_u64;
         while decoded.peek().is_some() {
             if loudness.len() > max_frames {
                 return Err("the audio is longer than four hours".to_owned());
             }
+            let next = u64::try_from(loudness.len())
+                .map_err(|error| error.to_string())
+                .and_then(|index| frame_start(index.saturating_add(1)).map_err(str::to_owned))?;
+            let frame =
+                usize::try_from(next.saturating_sub(start)).map_err(|error| error.to_string())?;
+            start = next;
             let (sum, count) = decoded
                 .by_ref()
                 .take(frame)
@@ -927,6 +946,24 @@ mod tests {
                 if is_quiet { 0.0 } else { 0.25 }
             })
             .collect()
+    }
+
+    #[test]
+    fn loudness_frames_keep_their_time_at_any_sample_rate() {
+        // Silence, then sound from 29.5 s: the first loud frame is the one at
+        // 29.5 s, also where a 10 ms frame is not a whole number of samples.
+        for rate in [16_000_u32, 22_050, 11_025] {
+            let total = rate * 30;
+            let start = rate * 59 / 2;
+            let mut wav = wav_header(1, rate, total * 2);
+            for index in 0..total {
+                let sample: i16 = if index >= start { 8_000 } else { 0 };
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+            let loudness = imp::loudness(wav, PLAN_FRAME_MS).expect("loudness");
+            let first = loudness.iter().position(|level| *level > 0.0);
+            assert_eq!(first, Some(2_950), "at {rate} Hz");
+        }
     }
 
     #[test]
