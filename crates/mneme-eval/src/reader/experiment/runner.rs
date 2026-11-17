@@ -2963,6 +2963,7 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
                 relation_exhaustive: None,
                 reason: Some("embedding query timed out".to_owned()),
                 semantic_observation: Some(semantic),
+                structured_work: None,
             }],
             candidates: Vec::new(),
             exhaustive: false,
