@@ -3663,6 +3663,31 @@ Next slice: move the engine pin to mneme-core `9276ec3` (media recognition
 foundation, durable codec admission, job ownership), then the OBLIQ benchmark
 ([#48](https://github.com/OnixResearch/mneme/issues/48)).
 
+## Engine pin mneme-core 9276ec3: 2026-11-17
+
+The application consumes mneme-core `9276ec3`, which closes engine issues #1,
+#2 and #3: schema v5 media recognition (captured, machine-recognized and
+corrected sources, typed audio, page-region and ink locations checked against
+the capture's frame and stroke inventory, recognition runs and segments,
+`recognition.read` with original locations), records refused at commit when
+the durable reader could not decode them, and one owner per
+model-consolidation job. The evaluation suites name the new job-claim
+failures; no application behavior changes.
+
+The controller run
+`.mneme-loop/verification/2026-11-17T05-03-36-617Z-538c341f/` passed all ten
+gates and recorded `complete` at `2026-11-17T05:24:06.695Z`, bound to source
+fingerprint
+`c1c8b13e645a982147b3a840fa2f4faf204b5468fa88acdc63c56fdca729d61f`: 656 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 448 cases, the Nix package and the flake checks with both
+Octet profiles.
+
+Next slice: the OBLIQ benchmark
+([#48](https://github.com/OnixResearch/mneme/issues/48)), then the media
+review surface ([#50](https://github.com/OnixResearch/mneme/issues/50)) over
+durable recognition jobs (mneme-core #4).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
