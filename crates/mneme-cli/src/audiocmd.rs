@@ -1,5 +1,5 @@
-//! Voice notes: the whisper.cpp worker that recognition jobs run for audio
-//! captures.
+//! Voice notes: importing audio originals, transcribing them with the
+//! configured recognizer, and the whisper.cpp worker recognition jobs run.
 
 mod whisper;
 
@@ -10,15 +10,208 @@ const MAX_QUOTED_DIAGNOSTIC_BYTES: usize = 2048;
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
+    /// Import a WAV, FLAC, MP3 or Ogg Vorbis file as an audio original with a
+    /// note that embeds it. The original is retained before any
+    /// transcription.
+    Import {
+        root: std::path::PathBuf,
+        file: std::path::PathBuf,
+        #[arg(long)]
+        scope: String,
+        #[arg(long, default_value = "cli")]
+        actor: String,
+        /// The note's title; the file's name by default.
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Transcribe an audio original with the configured recognizer, resuming
+    /// its job and retrying units that ended retryably.
+    Transcribe(Transcription),
+    /// Report where an audio original's transcription stands without running
+    /// it.
+    Status(Transcription),
     /// Answer one unit of an audio capture with whisper.cpp. A recognition
     /// job runs this with the unit's header and the capture on stdin.
     Whisper(whisper::Args),
 }
 
+/// An audio original and the recognizer that transcribes it.
+#[derive(clap::Args)]
+pub(crate) struct Transcription {
+    root: std::path::PathBuf,
+    /// The original, as `mneme-audio:SOURCE/REVISION` or `SOURCE/REVISION`.
+    capture: String,
+    #[arg(long)]
+    scope: String,
+    #[arg(long, default_value = "cli")]
+    actor: String,
+    /// A recognizer configuration file; by default `recognizer.json` in
+    /// Mneme's configuration directory.
+    #[arg(long)]
+    recognizer: Option<std::path::PathBuf>,
+}
+
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
     match command {
+        Command::Import {
+            root,
+            file,
+            scope,
+            actor,
+            title,
+        } => import(&root, &file, (&scope, &actor), title.as_deref()),
+        Command::Transcribe(transcription) => transcribe(&transcription, true),
+        Command::Status(transcription) => transcribe(&transcription, false),
         Command::Whisper(args) => answer_unit(&args),
     }
+}
+
+/// Import one audio file and print the original and its note.
+fn import(
+    root: &std::path::Path,
+    file: &std::path::Path,
+    (scope, actor): (&str, &str),
+    title: Option<&str>,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let message = |error: &dyn std::fmt::Display| crate::CliError::Message(error.to_string());
+    let length = std::fs::metadata(file)
+        .map_err(|error| message(&error))?
+        .len();
+    let bound = u64::try_from(mneme_desktop::model::audio::MAX_AUDIO_BYTES).unwrap_or(u64::MAX);
+    if length > bound {
+        return Err(crate::CliError::Message(format!(
+            "{} is larger than the {bound}-byte audio bound",
+            file.display()
+        )));
+    }
+    let bytes = std::fs::read(file).map_err(|error| message(&error))?;
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let title = title.map_or_else(
+        || {
+            file.file_stem()
+                .map_or_else(|| name.clone(), |stem| stem.to_string_lossy().into_owned())
+        },
+        str::to_owned,
+    );
+    let vault = mneme_desktop::notes::Vault::open(root, actor, crate::parse_scope_id(scope)?);
+    let imported = vault
+        .import_audio(
+            &bytes,
+            &title,
+            &mneme_desktop::model::media::intake::AudioOrigin::File { name },
+        )
+        .map_err(|error| message(&error))?;
+    crate::print_json(&serde_json::json!({
+        "document": imported.document.to_hex(),
+        "capture": mneme_notes::linking::media::target(
+            mneme_notes::linking::media::Medium::Audio,
+            imported.capture,
+        ),
+        "media-type": imported.probe.media_type,
+        "duration-ms": imported.probe.duration_ms,
+        "channels": imported.probe.channels,
+        "sample-rate": imported.probe.sample_rate,
+    }))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Transcribe a capture, or only report its job when `is_running` is false.
+fn transcribe(
+    transcription: &Transcription,
+    is_running: bool,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let message = |error: &dyn std::fmt::Display| crate::CliError::Message(error.to_string());
+    let settings = recognizer_settings(transcription.recognizer.as_deref())?;
+    let target = if transcription.capture.starts_with("mneme-audio:") {
+        transcription.capture.clone()
+    } else {
+        format!("mneme-audio:{}", transcription.capture)
+    };
+    let reference = mneme_notes::linking::media::parse_target(&target).ok_or_else(|| {
+        crate::CliError::Message(format!("{} names no audio original", transcription.capture))
+    })?;
+    let capture = mneme_core::SourcePin::new(reference.source, reference.revision);
+    let vault = mneme_desktop::notes::Vault::open(
+        &transcription.root,
+        transcription.actor.as_str(),
+        crate::parse_scope_id(&transcription.scope)?,
+    );
+    let report = if is_running {
+        let control = crate::modelconfig::interruptible_control()?;
+        Some(
+            vault
+                .transcribe(&settings, capture, &control)
+                .map_err(|error| message(&error))?,
+        )
+    } else {
+        vault
+            .transcription_status(&settings, capture)
+            .map_err(|error| message(&error))?
+    };
+    crate::print_json(
+        &report
+            .as_ref()
+            .map_or(serde_json::json!({"state": "not-queued"}), report_json),
+    )?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// The recognizer from an explicit file or the configuration directory.
+fn recognizer_settings(
+    file: Option<&std::path::Path>,
+) -> Result<mneme_desktop::notes::workers::recognizer::Settings, crate::CliError> {
+    if let Some(file) = file {
+        let json = std::fs::read_to_string(file).map_err(|error| {
+            crate::CliError::Message(format!("cannot read {}: {error}", file.display()))
+        })?;
+        return mneme_desktop::notes::workers::recognizer::Settings::from_json(&json)
+            .map_err(crate::CliError::Message);
+    }
+    let directory = mneme_desktop::notes::prefs::Store::directory();
+    mneme_desktop::notes::workers::recognizer::Settings::load(directory.as_deref())
+        .map_err(crate::CliError::Message)?
+        .ok_or_else(|| {
+            crate::CliError::Message(
+                "no recognizer is configured: write recognizer.json in Mneme's configuration directory or pass --recognizer".to_owned(),
+            )
+        })
+}
+
+/// A job's report as JSON.
+fn report_json(report: &mneme_consolidation::recognition::Report) -> serde_json::Value {
+    let units: Vec<serde_json::Value> = report
+        .units
+        .iter()
+        .map(|unit| {
+            let interval = match unit.selector {
+                mneme_consolidation::recognition::UnitSelector::Audio {
+                    start_tick,
+                    end_tick,
+                } => serde_json::json!([start_tick, end_tick]),
+                mneme_consolidation::recognition::UnitSelector::Whole
+                | mneme_consolidation::recognition::UnitSelector::Page { .. } => {
+                    serde_json::Value::Null
+                }
+            };
+            serde_json::json!({
+                "ticks": interval,
+                "state": format!("{:?}", unit.state).to_lowercase(),
+                "attempts": unit.attempts,
+                "run": unit.run.map(|run| run.to_hex()),
+                "detail": unit.detail,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "state": format!("{:?}", report.state).to_lowercase(),
+        "published": report.published,
+        "total": report.total,
+        "elapsed-ms": report.charged.elapsed_ms,
+        "units": units,
+    })
 }
 
 /// Read one unit from stdin, transcribe it and print the answer on stdout.
@@ -31,7 +224,7 @@ fn answer_unit(args: &whisper::Args) -> Result<std::process::ExitCode, crate::Cl
     .map_err(|error| crate::CliError::Message(format!("cannot read the unit: {error}")))?;
     let (header, media) = whisper::read_input(&input).map_err(crate::CliError::Message)?;
     let answer = match unit_of(&header) {
-        Some(unit) => transcribe(args, header.unit, media, unit)?,
+        Some(unit) => transcribe_unit(args, header.unit, media, unit)?,
         None => whisper::unsupported(),
     };
     let rendered = serde_json::to_string(&answer)
@@ -70,7 +263,7 @@ fn unit_of(header: &whisper::Header) -> Option<Unit> {
 }
 
 /// Transcribe one unit: an original that cannot be decoded is unsupported.
-fn transcribe(
+fn transcribe_unit(
     args: &whisper::Args,
     unit_index: u64,
     media: &[u8],

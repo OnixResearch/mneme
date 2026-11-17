@@ -12,6 +12,8 @@
 pub const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 const TEXT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
+pub mod intake;
+
 /// One aligned segment of a recognized text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Segment {

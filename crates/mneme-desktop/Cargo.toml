@@ -10,6 +10,7 @@ name = "mneme-desktop"
 path = "src/main.rs"
 
 [dependencies]
+mneme-consolidation.workspace = true
 mneme-core.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
@@ -31,6 +32,7 @@ iced-widgets = { path = "../../vendor/rats/iced/crates/iced-widgets" }
 ratcore = { path = "../../vendor/rats/ratcore" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 wasmi.workspace = true
 

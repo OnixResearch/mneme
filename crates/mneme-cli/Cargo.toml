@@ -14,6 +14,7 @@ mneme-core.workspace = true
 mneme-store.workspace = true
 mneme-memory.workspace = true
 mneme-retention.workspace = true
+mneme-desktop.workspace = true
 mneme-doc.workspace = true
 mneme-eval.workspace = true
 mneme-api.workspace = true
@@ -21,6 +22,7 @@ mneme-kernel.workspace = true
 mneme-recall.workspace = true
 mneme-datalog.workspace = true
 mneme-consolidation.workspace = true
+mneme-notes.workspace = true
 mneme-prolog.workspace = true
 clap.workspace = true
 ctrlc = { version = "=3.5.2", features = ["termination"] }

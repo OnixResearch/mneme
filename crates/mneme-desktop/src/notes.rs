@@ -2513,7 +2513,7 @@ fn validate_note_path(path: &str) -> Result<String, crate::model::UiError> {
     Ok(path.to_owned())
 }
 
-fn validate_title(title: &str) -> Result<String, crate::model::UiError> {
+pub(crate) fn validate_title(title: &str) -> Result<String, crate::model::UiError> {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
         return Err(crate::model::UiError::State(

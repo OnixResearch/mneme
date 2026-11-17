@@ -71,7 +71,7 @@ enum Command {
         #[command(subcommand)]
         command: DocumentCmd,
     },
-    /// Voice notes: the whisper.cpp worker recognition jobs run.
+    /// Voice notes: audio import, transcription and the whisper.cpp worker.
     Audio {
         #[command(subcommand)]
         command: audiocmd::Command,
