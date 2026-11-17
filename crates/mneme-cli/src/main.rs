@@ -490,6 +490,8 @@ enum RecordCommand {
 enum EvalCommand {
     /// Run matched model-reader arms; report status, not exit zero, determines availability.
     Reader(readercmd::ReaderArgs),
+    /// Validate a pinned Qwen profile and retain its explicitly blocked live arm without model execution.
+    QualifyQwenCandidate(readercmd::QualificationArgs),
     /// Evaluate source-only model extraction against hidden labels after invocation.
     Extractor(readercmd::ExtractorArgs),
     /// Compare raw, deterministic and model-consolidated memory with one frozen reader.
@@ -877,6 +879,7 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         EvalCommand::Reader(args) => readercmd::reader(args),
+        EvalCommand::QualifyQwenCandidate(args) => readercmd::qualify_qwen(args),
         EvalCommand::Extractor(args) => readercmd::extractor(args),
         EvalCommand::ConsolidationExperiment(args) => readercmd::consolidation(args),
         EvalCommand::List => {

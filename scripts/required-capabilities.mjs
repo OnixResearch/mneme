@@ -74,4 +74,5 @@ export const expectedCapabilities = {
   'add-phone-reading': 'phone-reading',
   'add-plugin-host': 'plugin-host',
   'add-comment-records': 'comment-records',
+  'qualify-qwen-reader-candidate': 'reader-candidate-qualification',
 };
