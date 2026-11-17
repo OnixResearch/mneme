@@ -12,7 +12,7 @@
     "spec:validate": "node scripts/openspec.mjs validate --all --strict --no-interactive",
     "check:docs": "node scripts/check-docs.mjs",
     "check": "npm run spec:validate && npm run check:docs && npm run check:tooling",
-    "check:tooling": "node --test scripts/test-check-docs.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs"
+    "check:tooling": "node --test scripts/test-check-docs.mjs scripts/test-loop-state.mjs scripts/test-core-dependency.mjs scripts/test-candidate-gates.mjs"
   },
   "devDependencies": {
     "@fission-ai/openspec": "1.17.0"

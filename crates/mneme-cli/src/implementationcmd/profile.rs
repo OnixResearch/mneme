@@ -2,18 +2,24 @@ use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
-pub(super) const MAX_GATE_COUNT: usize = 10;
+pub(super) const MAX_GATE_COUNT: usize = 12;
 const GATE_TIMEOUT_MS: u64 = 1_800_000;
 const MAX_GATE_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+const CONTROLLER_GATE_COUNT: usize = 10;
+const CANDIDATE_GATE_COUNT: usize = 2;
 const PROFILE_SOURCE_PATHS: &[&str] = &[
     "Cargo.lock",
     "Cargo.toml",
     "docs/rats-integration.md",
     "flake.lock",
     "flake.nix",
+    "package.json",
     "rust-toolchain.toml",
     "scripts/loop-state.mjs",
+    "scripts/test-candidate-gates.mjs",
     "scripts/verify-core-dependency.mjs",
+    "scripts/verify-installed-package.mjs",
+    "scripts/verify-native-ui.mjs",
 ];
 
 const ADMITTED_GATES: &[(&str, &[&str])] = &[
@@ -85,6 +91,11 @@ const ADMITTED_GATES: &[(&str, &[&str])] = &[
         "nix-checks",
         &["nix", "flake", "check", "--no-write-lock-file"],
     ),
+    ("native-ui", &["node", "scripts/verify-native-ui.mjs"]),
+    (
+        "installed-package",
+        &["node", "scripts/verify-installed-package.mjs"],
+    ),
 ];
 
 const BOOTSTRAP_GATES: &[&str] = &["specifications", "format", "clippy", "tests", "doctests"];
@@ -96,6 +107,8 @@ const SLICE_GATES: &[&str] = &[
     "doctests",
     "headless-engine-checks",
     "kernel-proofs",
+    "native-ui",
+    "installed-package",
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
@@ -130,6 +143,8 @@ impl VerificationMode {
                 "acceptance",
                 "nix-package",
                 "nix-checks",
+                "native-ui",
+                "installed-package",
             ],
         }
     }
@@ -317,7 +332,7 @@ pub(crate) fn validate(profile: &VerificationContract) -> Result<(), String> {
         return Err("non-bootstrap profile must contain the explicit kernel-proof job".to_owned());
     }
     if profile.name == VerificationMode::FullProduct && profile.gates.len() != MAX_GATE_COUNT {
-        return Err("full-product profile must contain all ten admitted gates".to_owned());
+        return Err("full-product profile must contain all twelve admitted gates".to_owned());
     }
     if !super::source::is_hex_digest(&profile.digest, 64) || profile.digest != digest(profile)? {
         return Err("verification profile digest does not match its exact contents".to_owned());
@@ -359,20 +374,47 @@ pub(crate) fn digest(profile: &VerificationContract) -> Result<String, String> {
 }
 
 fn parse_gate_catalog(source_text: &str) -> Result<Vec<Gate>, String> {
-    let start_marker = "const gates = [";
-    if source_text.matches(start_marker).count() != 1 {
-        return Err("loop-state source must contain exactly one admitted gate array".to_owned());
-    }
-    let start = source_text
-        .find(start_marker)
-        .ok_or_else(|| "loop-state gate array is missing".to_owned())?
-        + start_marker.len();
     let format_scope = parse_workspace_packages(source_text)?
         .into_iter()
         .flat_map(|package| ["-p".to_owned(), package])
         .collect::<Vec<_>>();
+    let mut gates = parse_gate_section(
+        source_text,
+        "const gates = [",
+        CONTROLLER_GATE_COUNT,
+        &format_scope,
+    )?;
+    gates.extend(parse_gate_section(
+        source_text,
+        "const candidateGates = [",
+        CANDIDATE_GATE_COUNT,
+        &format_scope,
+    )?);
+    if gates.len() != MAX_GATE_COUNT {
+        return Err(format!(
+            "profile catalog must declare exactly {MAX_GATE_COUNT} gates"
+        ));
+    }
+    Ok(gates)
+}
+
+fn parse_gate_section(
+    source_text: &str,
+    start_marker: &str,
+    expected_count: usize,
+    format_scope: &[String],
+) -> Result<Vec<Gate>, String> {
+    if source_text.matches(start_marker).count() != 1 {
+        return Err(format!(
+            "loop-state source must declare one {start_marker:?} array"
+        ));
+    }
+    let start = source_text
+        .find(start_marker)
+        .ok_or_else(|| format!("loop-state {start_marker:?} array is missing"))?
+        + start_marker.len();
     let mut has_found_end_marker = false;
-    let mut gates = Vec::with_capacity(MAX_GATE_COUNT);
+    let mut gates = Vec::with_capacity(expected_count);
     for line in source_text[start..].lines() {
         let line = line.trim();
         if line.starts_with("].map(([id, argv])") {
@@ -390,8 +432,10 @@ fn parse_gate_catalog(source_text: &str) -> Result<Vec<Gate>, String> {
                 .ok_or_else(|| "format gate must expand the controller's formatScope".to_owned())?;
             argv.splice(spread..=spread, format_scope.iter().cloned());
         }
-        if gates.len() >= MAX_GATE_COUNT {
-            return Err(format!("loop-state gate count exceeds {MAX_GATE_COUNT}"));
+        if gates.len() >= expected_count {
+            return Err(format!(
+                "gate section exceeds its {expected_count}-gate bound"
+            ));
         }
         gates.push(Gate {
             id,
@@ -400,9 +444,9 @@ fn parse_gate_catalog(source_text: &str) -> Result<Vec<Gate>, String> {
             max_output_bytes: MAX_GATE_OUTPUT_BYTES,
         });
     }
-    if !has_found_end_marker || gates.len() != MAX_GATE_COUNT {
+    if !has_found_end_marker || gates.len() != expected_count {
         return Err(format!(
-            "loop-state source must declare exactly {MAX_GATE_COUNT} gates"
+            "gate section must declare exactly {expected_count} gates"
         ));
     }
     Ok(gates)
@@ -722,29 +766,41 @@ mod tests {
     const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
     #[test]
-    fn admitted_catalog_keeps_all_ten_gates_and_kernel_proof_job() {
+    fn admitted_catalog_keeps_all_twelve_gates_and_kernel_proof_job() {
         let source = std::fs::read_to_string(format!("{ROOT}/scripts/loop-state.mjs"));
         let source = source.expect("current controller source");
         let gates = super::parse_gate_catalog(&source).expect("gate catalog");
-        assert_eq!(gates.len(), 10);
+        assert_eq!(gates.len(), 12);
         super::validate_admitted_gate_catalog(&gates).expect("exact admitted commands");
         assert_eq!(gates[6].id, "kernel-proofs");
         assert_eq!(
             gates[6].argv,
             ["node", "scripts/verify-core-dependency.mjs", "proofs"]
         );
+        assert_eq!(gates[10].id, "native-ui");
+        assert_eq!(gates[11].id, "installed-package");
     }
 
     #[test]
     fn full_product_cannot_drop_a_gate() {
         assert_eq!(
             super::VerificationMode::FullProduct.selected_gates().len(),
-            10
+            12
         );
         assert!(
             super::VerificationMode::Slice
                 .selected_gates()
                 .contains(&"kernel-proofs")
+        );
+        assert!(
+            super::VerificationMode::Slice
+                .selected_gates()
+                .contains(&"native-ui")
+        );
+        assert!(
+            super::VerificationMode::Slice
+                .selected_gates()
+                .contains(&"installed-package")
         );
         assert!(
             !super::VerificationMode::Bootstrap

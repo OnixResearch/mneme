@@ -3,6 +3,7 @@
 export const expectedCapabilities = {
   'project-versioned-openspec-work': 'versioned-work-projection',
   'verify-candidate-work-slices': 'candidate-slice-local-verification',
+  'project-admitted-baselines-and-native-gates': 'admitted-work-assurance',
   'add-authenticated-import': 'authenticated-import',
   'add-bounded-query-modes': 'bounded-query-modes',
   'add-branching-memory-scenarios': 'branching-memory-scenarios',

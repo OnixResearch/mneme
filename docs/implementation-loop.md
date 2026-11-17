@@ -3,10 +3,9 @@
 The complete recurring prompt is
 [prompts/implement-mneme.md](../prompts/implement-mneme.md). It drove the
 admitted OpenSpec capabilities through real Rust implementation, behavior
-checks, and archival. The current baseline records twenty-six archived changes;
-new selected changes are separately registered and must not be inferred from
-historical completion. The same loop verifies the application and its exact
-pinned engine dependency.
+checks, and archival. New selected changes are separately registered and must
+not be inferred from historical completion. The same loop verifies the
+application and its exact pinned engine dependency.
 
 ## Start
 
@@ -166,13 +165,16 @@ mneme implementation profile --root . slice
 mneme implementation profile --root . full-product
 ```
 
-`project` emits `mneme.openspec-work-projection` v2. It binds the current plan,
+`project` emits `mneme.openspec-work-projection` v3. It binds the current plan,
 the shared `scripts/required-capabilities.mjs` inventory, active and archived
 OpenSpec package sources, task lines, requirement/scenario identities, slice
 maps, prerequisite work versions, and profile digests. Archived capabilities
-remain historical baseline; checked task boxes, progress files, and premature
-archives never create accepted work. Missing/ambiguous sources and dependency
-cycles fail closed. The projection's Kiln handoff remains blocked because
+remain historical baseline: `baselineHistory` binds every archived package and
+task digest/identity and every current capability baseline spec digest and its
+requirement/scenario identities. None becomes ready work; checked task boxes,
+progress files, and premature archives never create accepted work. Missing or
+ambiguous sources and dependency cycles fail closed. The projection's Kiln
+handoff remains blocked because
 Kiln's admitted `WorkSourceKind` has no OpenSpec source. The exact field-by-field
 comparison with Kiln's current `ImplementationWork`, `CandidateVerification`,
 `CiFact`, and `CiCheck` contracts—including their limits and fields Mneme
@@ -180,10 +182,28 @@ deliberately does not synthesize—is in the active
 [projection design](../openspec/changes/archive/2026-11-14-project-versioned-openspec-work/design.md#handoff-and-limits).
 
 `profile` emits the exact admitted gate commands and source pins for `bootstrap`,
-`slice`, or `full-product`. The full-product profile retains all ten current
-gates, including the separate `node scripts/verify-core-dependency.mjs proofs`
-kernel-proof job. On a host other than x86_64-linux, proof execution is reported
-as unavailable, never as passed.
+`slice`, or `full-product`. The full-product profile retains all twelve profile
+gates: the ten repository completion-controller gates, including the separate
+`node scripts/verify-core-dependency.mjs proofs` kernel-proof job, and two
+candidate-only gates. The slice profile also includes the kernel, native UI,
+and installed-package checks. The two new candidate gates are declared
+separately from the completion controller's required gate array, so they do not
+change `node scripts/loop-state.mjs verify`'s gate set. On a host other than
+x86_64-linux, proof execution is reported as unavailable, never as passed.
+
+The candidate-only `native-ui` gate builds and launches the production
+`mneme-desktop` in an Xvfb server against a synthetic folder vault. It unsets
+`WAYLAND_DISPLAY`, sends real `xdotool` keyboard input to create a note, focus
+and edit its source, observes the persisted draft, saves, and verifies the
+resulting note file. `Xvfb`, `xvfb-run`, and `xdotool` must be available on PATH;
+the profile runner records this gate as `unavailable`, never passed, when any
+tool is missing. The run is X11-only and is not a compositor/Wayland test.
+
+The candidate-only `installed-package` gate builds `.#default`, retains and
+prints its exact Nix store path, and verifies the `mneme` and `mneme-desktop`
+executables. It runs `mneme workspace init`, `mneme workspace status`, and
+`mneme-desktop --help` through `env -i`, with only an empty PATH and temporary
+HOME/TMPDIR, to avoid inheriting the development shell's runtime environment.
 
 The local runner executes the profile's fixed build/test commands on the
 invoking host with the invoking user's privileges; it is not a sandbox. Run it
