@@ -60,15 +60,19 @@ impl crate::notes::Vault {
         let title = self.free_title(&crate::notes::validate_title(title)?)?;
         let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
         let drafts = self.audio_drafts(bytes, &title, origin, probe)?;
-        let capture = patiently(|| self.commit_audio(&drafts))?;
+        let capture = patiently(
+            || self.commit_audio(&drafts),
+            "the vault kept changing for two minutes while the original was saved, most likely by a running transcription; nothing was saved, so try again when it finishes",
+        )?;
         let target = mneme_notes::linking::media::target(
             mneme_notes::linking::media::Medium::Audio,
             capture,
         );
         let source = format!("# {title}\n\n![{title}]({target})\n");
-        let document = patiently(|| {
-            self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source)
-        })?;
+        let document = patiently(
+            || self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source),
+            "the original was saved, but its note was not: the vault kept changing for two minutes, most likely by a running transcription",
+        )?;
         Ok(ImportedAudio {
             document,
             capture,
@@ -201,20 +205,19 @@ struct AudioDrafts {
 }
 
 /// Run `commit` until it is not refused for a stale base, for at most
-/// [`COMMIT_PATIENCE`]; nothing was committed by a refused attempt.
+/// [`COMMIT_PATIENCE`], then refuse with `refusal`; nothing was committed
+/// by a refused attempt.
 #[allow(unknown_lints, ambient_clock)] // waiting out other commits is measured in time
 fn patiently<T>(
     mut commit: impl FnMut() -> Result<T, crate::model::UiError>,
+    refusal: &str,
 ) -> Result<T, crate::model::UiError> {
     let started = std::time::Instant::now();
     loop {
         match commit() {
             Err(error) if is_stale_base(&error) => {
                 if started.elapsed() >= COMMIT_PATIENCE {
-                    return Err(crate::model::UiError::Conflict(
-                        "the vault kept changing for two minutes while this was saved, most likely by a running transcription; nothing was saved, so try again when it finishes"
-                            .to_owned(),
-                    ));
+                    return Err(crate::model::UiError::Conflict(refusal.to_owned()));
                 }
                 std::thread::sleep(COMMIT_PAUSE);
             }
