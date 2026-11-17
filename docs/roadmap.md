@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-eight changes (sixty-four product
+The admitted plan is complete: all seventy-nine changes (sixty-five product
 capabilities and fourteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -420,8 +420,8 @@ separate conditions. Five full-corpus runs are reported in
 a note's audio memos and pages at its time interval or page region, and the
 Media tab plays a passage, outlines a region, compares alternatives and
 corrects a passage in place, keeping the machine output it replaced. Media
-still transferring between devices waits for large media exchange
-(mneme-core #5).
+still transferring between devices is shown since phase 17's media
+exchange.
 
 ## Phase 16: voice notes
 
@@ -432,6 +432,16 @@ pinned by `packages.voice-recognizer`, transcribes it through durable
 recognition jobs into recognized text located on the original, so search,
 playback and corrections work as for any recognized text. Live dictation,
 speaker separation and accelerated backends are later capabilities.
+
+## Phase 17: media exchange
+
+`add-media-exchange` (#50, mneme-core #5): record exchange carries
+recordings and other originals too large for a signed bundle beside it, as
+chunks the receiving vault verifies against the bundle's signed manifest and
+keeps outside the vault until the whole original checks out. The Media tab
+shows such an original as arriving; its transcript and recognition records
+arrive with it, and forgetting reaches a transfer in flight. A network
+transport and requests for a single original are later capabilities.
 
 ## Deferred decisions
 

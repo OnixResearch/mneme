@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-eight changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-nine changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1375,8 +1375,8 @@ Archived 2026-11-17 as
 is [`openspec/specs/recognized-text-review/spec.md`](../openspec/specs/recognized-text-review/spec.md).
 The engine change is mneme-core `5cd68ef` (recognized-text selection and the
 part of a capture each run covers), and the change implements
-[#50](https://github.com/OnixResearch/mneme/issues/50) apart from media still
-transferring, which needs mneme-core #5.
+[#50](https://github.com/OnixResearch/mneme/issues/50); media still
+transferring is shown since [media exchange](#media-exchange-add-media-exchange-archived).
 
 | Requirement | Implemented slice | Executable evidence | Result |
 | --- | --- | --- | --- |
@@ -1434,11 +1434,31 @@ qualification is recorded separately from the fixture suite in
 | Load a local OBLIQ-Bench task at a pinned revision with duplicate, reference, malformed-qrel and repeated-exclusion refusals, binding every input by digest | `crates/mneme-eval/src/benchmark/obliq/loader.rs` | `obliq/tests.rs`: `duplicate_corpus_ids_are_refused`, `malformed_qrels_and_duplicate_judgements_are_refused`, `both_published_qrels_header_spellings_load`, `a_repeated_query_in_the_exclusion_file_is_refused`, `dataset_revision_requires_a_lowercase_commit_sha` | Implemented and archived |
 | Rank with BM25 and native arms without exposing qrels, apply exclusions before truncation and scoring, keep gold and pooled conditions separate with complete denominators | `crates/mneme-eval/src/benchmark/obliq/{mod.rs,ranking.rs}`; `mneme eval benchmark obliq` | `exclusions_are_applied_before_truncation_and_metrics_match_by_hand`, `private_labels_do_not_change_candidate_indexes_or_rankings`, `a_run_scores_each_ranking_after_its_exclusions`, `gold_pooled_revision_and_scope_have_separate_report_identities`, `query_limit_keeps_the_full_dataset_denominator`, `task_wide_exclusions_mask_every_query_and_refuse_inconsistent_files`; five retained full-corpus reports in [benchmarks.md](benchmarks.md#obliq-bench-2026-11-17) | Implemented and archived; Writing is reported incomplete for Mneme's arms |
 
+## Media exchange (`add-media-exchange`, archived)
+
+Archived 2026-11-17 as `openspec/changes/archive/2026-11-17-add-media-exchange`;
+the baseline is [`openspec/specs/media-exchange/spec.md`](../openspec/specs/media-exchange/spec.md).
+It completes [#50](https://github.com/OnixResearch/mneme/issues/50)'s
+transferring state on mneme-core `ee92849`, which implements
+[mneme-core#5](https://github.com/OnixResearch/mneme-core/issues/5): version 2
+bundles with signed asset manifests, verified chunk transfer outside the
+store, deferred publication, transfer cleanup, and barriers applied once
+however often an importer repeats them. [Media exchange](media-exchange.md)
+gives the layout, limits and states.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Large originals travel beside their signed bundle | `exchangecmd::write_assets` writing each asset's chunks before its bundle; the engine's version 2 `export_workspace` and `asset_chunk` | `ui/media-exchange` cases `a-recording-larger-than-a-bundle-arrives-and-its-passages-play` (a 40 s recording in two chunks) and `a-small-recording-travels-inside-its-bundle` (a 3 s recording inside a version 1 bundle); engine `a_recording_larger_than_a_bundle_arrives_in_chunks_and_its_passage_opens`, `small_exchanges_stay_version_one_and_a_later_version_is_refused` | passed |
+| An import receives what has arrived | `exchangecmd::receive_assets` offering every present chunk before `import_records`, reporting chunks, waiting records, refused and pending originals | `ui/media-exchange` case `an-interrupted-transfer-resumes-and-a-corrupt-chunk-is-reported` (a damaged chunk reported, a missing one waited for); engine `corrupt_substituted_and_oversized_assets_fail_explicitly` | passed |
+| An original arriving is never shown as retained | `model::media::Original::Arriving` from the engine's `pending_assets` for the vault's own scope; the Media tab's original line; `mneme audio transcript` | the arrival case: arriving with 1 of 2 parts and no text, then retained with the first device's bytes and passages; engine `a_missing_asset_stays_pending_and_is_never_retained` | passed |
+| Transfers resume without duplicates | the engine's `transfers/` directory kept across imports and restarts; import keys over the records each commit holds | the resumption case, whose repeated import imports nothing; engine `an_interrupted_transfer_resumes_after_a_restart_without_duplicates` | passed |
+| Forgetting reaches a transfer in flight | barriers applied before any chunk is offered; the engine's refusal and `asset-transfers` retention location; a barrier applied once however often it is repeated | `ui/media-exchange` case `forgetting-during-a-transfer-keeps-the-recording-and-its-text-away`; engine `forgetting_during_a_transfer_and_a_delayed_replay_suppress_the_media_and_its_text`, `forgetting_local_bytes_removes_a_pending_transfer_of_them`, `a_barrier_applied_again_after_later_commits_changes_nothing` | passed |
+
 ## Open items and limits
 
-All sixty-four product capabilities in
+All sixty-five product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-eight changes are implemented and
+have a registered required suite set. All seventy-nine changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1527,9 +1547,12 @@ Open rows in this file, with the reason each is not a pass:
 | comment-records | Exchange from the desktop | Records travel with `mneme exchange` on the command line; the desktop has no exchange controls |
 | admitted-work-assurance | External intake, trusted capture and acceptance | Kiln and Lattice own them (#1, #2); the projection and candidate gates are local observations |
 | reader-candidate-qualification | No live Qwen run | The owner did not authorize a live model run (#19); the report stays `INCONCLUSIVE` |
-| recognized-text-review | Media still transferring | Large media exchange (mneme-core #5) is not built, so no capture can be partly transferred and the tab has no transferring state |
 | recognized-text-review | Media on the phone | The Android companion names a note's audio memos and images but has no Media tab: it cannot search, play or correct recognized text |
-| recognized-text-review | Recognizers | No speech or handwriting recognizer runs in the application yet (#51, #52); recognized text comes from the engine's records |
+| recognized-text-review | Recognizers | Speech is recognized by voice notes' whisper.cpp; no handwriting or page recognizer runs in the application yet (#52) |
+| media-exchange | Damaged chunk files | A chunk damaged in the shared folder with its length intact is not rewritten by the next export; the import reports it until it is deleted |
+| media-exchange | Repeated checks | Each import reads and checks again the chunks of every original not yet published |
+| media-exchange | Memory | Publishing an original holds it in memory, up to 256 MiB, and one import publishes at most 512 MiB |
+| media-exchange | Phone and network | The Android companion neither exports nor imports, and there is no network transport or request for a single original |
 | obliq-benchmark | Writing queries over recall's query bound | 95 of the Writing task's 512 queries exceed recall's 4,096-byte query bound, so Mneme's arms fail on them and that run is reported incomplete |
 
 ## Verification log (2026-11-11)

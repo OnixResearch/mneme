@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-eight implemented and archived changes: sixty-four product
+lists seventy-nine implemented and archived changes: sixty-five product
 capabilities and fourteen tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-eight archived baselines are under
+and an implementation task list. The seventy-nine archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -196,6 +196,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-comment-records](openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | Comments and mentions as records beside a note, reviewed in the Inbox and shared by scope |
 | [add-recognized-text-review](openspec/changes/archive/2026-11-17-add-recognized-text-review/proposal.md) | Recognized text of a note's audio and pages searched at its location, played, outlined and corrected next to its original |
 | [add-voice-notes](openspec/changes/archive/2026-11-17-add-voice-notes/proposal.md) | Audio imported and recorded as notes, kept before transcription and transcribed by a pinned local whisper.cpp through durable jobs |
+| [add-media-exchange](openspec/changes/archive/2026-11-17-add-media-exchange/proposal.md) | Recordings and other originals too large for a signed bundle carried beside it as verified chunks, shown arriving until whole |
 | [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
 | [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 | [add-obliq-benchmark](openspec/changes/archive/2026-11-17-add-obliq-benchmark/proposal.md) | OBLIQ-Bench latent-attribute retrieval with per-query exclusions and separate gold and pooled judgments |
@@ -446,6 +447,20 @@ mneme audio transcribe <workspace> mneme-audio:SOURCE/REVISION --scope user:defa
 recognizer's settings and identity, measured results, licenses and known
 limitations.
 
+## Exchange media
+
+`mneme exchange` also carries recordings and other originals too large for a
+signed bundle: the export writes each original over 64 KiB, up to 256 MiB,
+beside the bundle as 1 MiB chunks in the device's directory of the shared
+folder. An import checks each chunk that has arrived against the digest the
+bundle signed for it and keeps it outside the vault; the original, its
+recognized text and their records come in together once the whole original
+checks out. Until then the Media tab shows the original as arriving, with the
+parts received. A damaged chunk is reported and waits to be replaced, and a
+recording forgotten on its device is refused and what arrived of it removed.
+[Media exchange](docs/media-exchange.md) gives the folder layout, limits,
+states and known limitations.
+
 ## Develop with Nix
 
 The [Nix flake](flake.nix) and [lockfile](flake.lock) pin Nixpkgs and the Rust
@@ -605,7 +620,8 @@ math and Mermaid flowcharts and sequence diagrams in the rendered view;
 spellchecking with a Hunspell dictionary, an optional Vim mode and remappable
 shortcuts; editable table cells, typed properties, formulas, rollups and list,
 gallery and calendar views; signed exchange of memory records between
-devices with `mneme exchange`; an [Android companion](#android-companion)
+devices with `mneme exchange`, carrying recordings and other large originals
+beside them as verified chunks; an [Android companion](#android-companion)
 over a synced folder; and block references: `[[Note#^id]]` links and embeds,
 Logseq's `((uuid))`, **Copy block link**, and Markdown lists that indent,
 move, collapse and zoom as outlines. Each feature's limits are listed in

@@ -906,6 +906,19 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-17-add-voice-notes"
+    },
+    {
+      "id": "add-media-exchange",
+      "capability": "media-exchange",
+      "phase": 17,
+      "dependencies": [
+        "add-record-exchange",
+        "add-voice-notes",
+        "add-recognized-text-review",
+        "add-retention-and-retraction"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-17-add-media-exchange"
     }
   ]
 }
