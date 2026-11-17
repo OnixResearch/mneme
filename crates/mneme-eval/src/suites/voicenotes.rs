@@ -18,7 +18,7 @@ const SAMPLE_RATE: u32 = 16_000;
 /// Seconds of audio per recognition unit.
 const CHUNK_SECONDS: u32 = 5;
 /// Passages with their intervals in milliseconds, in the order spoken.
-type Passages = Vec<(String, (u64, u64))>;
+pub(super) type Passages = Vec<(String, (u64, u64))>;
 /// The words of the stand-in's tones, by pitch.
 const WORDS: [(f64, &str); 5] = [
     (440.0, "alpha"),
@@ -58,24 +58,24 @@ pub fn execute(
     super::ui::load_and_run(fixtures, "ui/voice-notes", "voice-notes", run_case)
 }
 
-fn err(error: impl std::fmt::Display) -> String {
+pub(super) fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
 /// The running `mneme`, whose stand-ins the tool wrappers start.
 #[allow(unknown_lints, ambient_env)] // the suite's stand-in tools are the running program
-fn running_program() -> Result<std::path::PathBuf, String> {
+pub(super) fn running_program() -> Result<std::path::PathBuf, String> {
     std::env::current_exe().map_err(err)
 }
 
 /// A fresh vault and the stand-in tools beside it.
-struct Space {
-    temp: tempfile::TempDir,
-    vault: mneme_desktop::notes::Vault,
+pub(super) struct Space {
+    pub(super) temp: tempfile::TempDir,
+    pub(super) vault: mneme_desktop::notes::Vault,
 }
 
 impl Space {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let (temp, _root, vault) = super::ui::fresh_vault()?;
         let program = running_program()?;
         for (tool, role) in [
@@ -111,7 +111,7 @@ impl Space {
         mneme_desktop::notes::workers::recognizer::Settings::from_json(&json.to_string())
     }
 
-    fn import_wav(
+    pub(super) fn import_wav(
         &self,
         wav: &[u8],
         title: &str,
@@ -134,7 +134,7 @@ impl Space {
         self.import_wav(&wav(&spoken(memo.seconds), memo.seconds)?, &memo.title)
     }
 
-    fn transcribe(
+    pub(super) fn transcribe(
         &self,
         behaviour: &str,
         capture: mneme_core::SourcePin,
@@ -159,31 +159,41 @@ impl Space {
         &self,
         imported: &mneme_desktop::model::media::intake::ImportedAudio,
     ) -> Result<Passages, String> {
-        let review = self.vault.media_review(imported.document).map_err(err)?;
-        let medium = review
-            .medium(imported.capture)
-            .ok_or("the note does not embed its audio")?;
-        let mut passages: Passages = medium
-            .selected
-            .iter()
-            .flat_map(|text| &text.segments)
-            .filter_map(|segment| match segment.location.as_ref()? {
-                mneme_core::MediaLocation::Audio {
-                    start_tick,
-                    end_tick,
-                    ..
-                } => Some((segment.text.clone(), (*start_tick, *end_tick))),
-                mneme_core::MediaLocation::PageRegion { .. }
-                | mneme_core::MediaLocation::InkStrokes { .. } => None,
-            })
-            .collect();
-        passages.sort_by_key(|(_, interval)| *interval);
-        Ok(passages)
+        passages_in(&self.vault, imported.document, imported.capture)
     }
 }
 
+/// The selected passages of `capture` as `document` embeds it in `vault`,
+/// in the order they were spoken, with their intervals in milliseconds.
+pub(super) fn passages_in(
+    vault: &mneme_desktop::notes::Vault,
+    document: mneme_core::RecordId,
+    capture: mneme_core::SourcePin,
+) -> Result<Passages, String> {
+    let review = vault.media_review(document).map_err(err)?;
+    let medium = review
+        .medium(capture)
+        .ok_or("the note does not embed its audio")?;
+    let mut passages: Passages = medium
+        .selected
+        .iter()
+        .flat_map(|text| &text.segments)
+        .filter_map(|segment| match segment.location.as_ref()? {
+            mneme_core::MediaLocation::Audio {
+                start_tick,
+                end_tick,
+                ..
+            } => Some((segment.text.clone(), (*start_tick, *end_tick))),
+            mneme_core::MediaLocation::PageRegion { .. }
+            | mneme_core::MediaLocation::InkStrokes { .. } => None,
+        })
+        .collect();
+    passages.sort_by_key(|(_, interval)| *interval);
+    Ok(passages)
+}
+
 /// The tone words of `seconds` of audio: `(from_ms, to_ms, hertz)`.
-fn spoken(seconds: u32) -> Vec<(u64, u64, f64)> {
+pub(super) fn spoken(seconds: u32) -> Vec<(u64, u64, f64)> {
     let end_ms = u64::from(seconds).saturating_mul(1000);
     (0_u64..)
         .map(|index| index.saturating_mul(600).saturating_add(150))
@@ -204,7 +214,7 @@ fn said(seconds: u32) -> Vec<&'static str> {
 }
 
 /// A 16-bit mono WAV of silence with tone `bursts`, `seconds` long.
-fn wav(bursts: &[(u64, u64, f64)], seconds: u32) -> Result<Vec<u8>, String> {
+pub(super) fn wav(bursts: &[(u64, u64, f64)], seconds: u32) -> Result<Vec<u8>, String> {
     wav_at(SAMPLE_RATE, bursts, seconds)
 }
 

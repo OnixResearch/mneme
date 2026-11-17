@@ -555,6 +555,12 @@
       "description": "Audio imported and kept before transcription, transcribed later by durable whisper.cpp jobs, and searched, corrected, reprocessed, cancelled and forgotten truthfully."
     },
     {
+      "id": "ui-media-exchange",
+      "suite": "ui/media-exchange",
+      "path": "ui/media-exchange.json",
+      "description": "Recordings larger than a signed bundle carried beside it as verified chunks between two vaults, shown arriving until whole, resumed after damage and loss, and refused once forgotten."
+    },
+    {
       "id": "keys-spelling",
       "suite": "ui/keys",
       "path": "ui/keys.json",

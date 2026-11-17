@@ -79,4 +79,5 @@ export const expectedCapabilities = {
   'add-obliq-benchmark': 'obliq-benchmark',
   'add-recognized-text-review': 'recognized-text-review',
   'add-voice-notes': 'voice-notes',
+  'add-media-exchange': 'media-exchange',
 };

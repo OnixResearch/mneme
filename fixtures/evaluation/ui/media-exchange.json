@@ -1,0 +1,39 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/media-exchange",
+  "cases": [
+    {
+      "id": "a-recording-larger-than-a-bundle-arrives-and-its-passages-play",
+      "expect": "a-recording-larger-than-a-bundle-arrives-and-its-passages-play",
+      "value": {
+        "title": "Field interview",
+        "seconds": 40
+      }
+    },
+    {
+      "id": "an-interrupted-transfer-resumes-and-a-corrupt-chunk-is-reported",
+      "expect": "an-interrupted-transfer-resumes-and-a-corrupt-chunk-is-reported",
+      "value": {
+        "title": "Long interview",
+        "seconds": 70
+      }
+    },
+    {
+      "id": "forgetting-during-a-transfer-keeps-the-recording-and-its-text-away",
+      "expect": "forgetting-during-a-transfer-keeps-the-recording-and-its-text-away",
+      "value": {
+        "title": "Private interview",
+        "seconds": 40
+      }
+    },
+    {
+      "id": "a-small-recording-travels-inside-its-bundle",
+      "expect": "a-small-recording-travels-inside-its-bundle",
+      "value": {
+        "title": "Short memo",
+        "seconds": 3
+      }
+    }
+  ]
+}

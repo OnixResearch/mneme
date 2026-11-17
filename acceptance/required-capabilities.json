@@ -1174,6 +1174,19 @@
           "cancellation-forgetting-and-scope-are-reported-truthfully"
         ]
       }
+    },
+    {
+      "capability": "media-exchange",
+      "change": "add-media-exchange",
+      "suites": ["ui/media-exchange"],
+      "cases": {
+        "ui/media-exchange": [
+          "a-recording-larger-than-a-bundle-arrives-and-its-passages-play",
+          "an-interrupted-transfer-resumes-and-a-corrupt-chunk-is-reported",
+          "forgetting-during-a-transfer-keeps-the-recording-and-its-text-away",
+          "a-small-recording-travels-inside-its-bundle"
+        ]
+      }
     }
   ]
 }

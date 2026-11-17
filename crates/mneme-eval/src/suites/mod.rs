@@ -34,6 +34,7 @@ pub mod inbox;
 pub mod keys;
 pub mod lensing;
 pub mod markdown;
+pub mod mediaexchange;
 pub mod mentions;
 pub mod modelconsolidation;
 pub mod navigation;
@@ -163,6 +164,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/history", history::execute),
     ("ui/recognized-text", recognition::execute),
     ("ui/voice-notes", voicenotes::execute),
+    ("ui/media-exchange", mediaexchange::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),
     ("ui/keys", keys::run),
