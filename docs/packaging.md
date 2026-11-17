@@ -58,8 +58,21 @@ What is verified and what is not:
   `nix flake check --no-build --all-systems` evaluates every output for
   every system. The loop-control check passed on the Mac; the Rust test
   check compiled but ran out of disk there (the Mac had about 6 GB free), so
-  the Rust suite is verified on Linux only. `rust-checks` now builds without
-  incremental caches and with line tables only, which cuts its disk use.
+  the Rust suite was not verified there that day. `rust-checks` now builds
+  without incremental caches and with line tables only, which cuts its disk
+  use.
+- On 2026-11-16 the complete `nix flake check` passed on the same Mac
+  (aarch64-darwin, macOS 26.5.2, Determinate Nix 2.34.8, 17 GB free at the
+  start) for the tree of commit `9395b5a`: `rust-checks`, `macos-bundle`,
+  `documentation`, `desktop-help`, `rust-format`, `loop-control` and
+  `cli-reasoning`, plus the evaluated apps, packages, formatter and
+  development shell, in 661 seconds. The first run, on `caa0cb9`, failed one
+  acceptance case on Darwin only: macOS assesses a newly written executable on
+  its first exec (127 to 219 ms measured, about 5 ms afterwards), so the
+  Prolog worker's 100 ms timeout case stopped its stub engine before the stub
+  recorded its pid. The suite now runs each stub once before its timed case,
+  as an installed engine would have run. No Intel Mac was available, so
+  x86_64-darwin is evaluated but not built or run.
 - This repository's verification runs on x86_64 Linux; macOS is checked by
   hand as above, not on every change.
 - The bundle is not signed or notarized. A bundle built on the Mac that runs
