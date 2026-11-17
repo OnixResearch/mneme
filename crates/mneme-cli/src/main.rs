@@ -12,6 +12,7 @@ use std::io::{Read, Write};
 use clap::{Parser, Subcommand};
 
 mod agentcmd;
+mod audiocmd;
 mod authimportcmd;
 mod benchmarkcmd;
 mod consolidatecmd;
@@ -69,6 +70,11 @@ enum Command {
     Document {
         #[command(subcommand)]
         command: DocumentCmd,
+    },
+    /// Voice notes: the whisper.cpp worker recognition jobs run.
+    Audio {
+        #[command(subcommand)]
+        command: audiocmd::Command,
     },
     /// Retained local PNG/JPEG image attachments.
     Image {
@@ -784,6 +790,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Record { command } => record(command),
         Command::Eval { command } => eval(command),
         Command::Document { command } => documentcmd::run(command),
+        Command::Audio { command } => audiocmd::run(command),
         Command::Image { command } => imagecmd::run(command),
         Command::Exchange { command } => exchangecmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
