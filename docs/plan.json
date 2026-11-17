@@ -33,7 +33,8 @@
         "project-versioned-openspec-work",
         "verify-candidate-work-slices"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates"
     },
     {
       "id": "add-authenticated-import",
@@ -860,7 +861,8 @@
         "evaluate-hidden-answer-models",
         "connect-bounded-model-extractor"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate"
     }
   ]
 }

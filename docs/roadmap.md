@@ -1,7 +1,7 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-three changes (sixty-two product
-capabilities and eleven tooling capabilities) are implemented and archived.
+The admitted plan is complete: all seventy-five changes (sixty-two product
+capabilities and thirteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
 remains opt-in; all 28 bounded model-extractor calls were malformed, so
@@ -92,6 +92,8 @@ counts as planned product scope. The machine-readable dependency inventory is
 | [add-phone-reading](../openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | `phone-reading` | `add-android-companion`, `add-rendered-editing`, `add-rich-rendering` | 14 |
 | [add-plugin-host](../openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | `plugin-host` | `add-workspace-ui`, `add-note-navigation`, `add-structured-views` | 14 |
 | [add-comment-records](../openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | `comment-records` | `add-authenticated-import`, `add-vault-sync`, `add-record-exchange`, `add-workspace-ui`, `add-agent-memory-api` | 14 |
+| [project-admitted-baselines-and-native-gates](../openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | `admitted-work-assurance` (tooling) | `project-versioned-openspec-work`, `verify-candidate-work-slices` | 15 |
+| [qualify-qwen-reader-candidate](../openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | `reader-candidate-qualification` (tooling) | `evaluate-hidden-answer-models`, `connect-bounded-model-extractor` | 15 |
 
 ## Phase 0: settle contracts and establish the harness
 
@@ -390,6 +392,23 @@ comments. The Comments tab writes, replies and resolves; comments from other
 devices or agents wait in the Inbox until accepted or dismissed. The record
 exchange exports only the scopes a device names and refuses bundles in scopes
 a peer is not trusted for. Mneme stays single-writer: no live co-editing.
+
+## Phase 15: assurance follow-ups
+
+`project-admitted-baselines-and-native-gates` (#1, #2): the work projection
+records every archived change, baseline requirement and archived task as
+source-digested history without creating ready work, and candidate profiles
+gain two gates: the production desktop driven with real input in an Xvfb
+vault, and the `.#default` package run from its store path in an empty
+environment. A host without the display tools or Nix reports those gates
+unavailable. Kiln and Lattice still own intake, trusted capture and
+acceptance.
+
+`qualify-qwen-reader-candidate` (#19): a Qwen3.8-27B reader and extractor
+candidate is pinned by artifact, runtime, prompt, schema and decoding
+identity, and a device-free report records it as `INCONCLUSIVE`. The owner
+did not authorize a live run, so no Qwen outcome was observed and
+deterministic consolidation remains the default.
 
 ## Deferred decisions
 

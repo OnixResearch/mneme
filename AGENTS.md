@@ -8,12 +8,13 @@ This repository contains specifications and four application crates:
 workspace. Eleven backend libraries and the
 kernel proofs belong to private `OnixResearch/mneme-core`; the application
 consumes one exact engine revision, not a sibling checkout or local source copy.
-[`docs/plan.json`](docs/plan.json) lists seventy-three implemented and archived
-changes: sixty-two product capabilities and eleven tooling capabilities. All
-seventy-three have populated baselines, including authenticated import, bounded
+[`docs/plan.json`](docs/plan.json) lists seventy-five implemented and archived
+changes: sixty-two product capabilities and thirteen tooling capabilities. All
+seventy-five have populated baselines, including authenticated import, bounded
 query modes, branching scenarios, draft custody, typed MCP tools, optional
 semantic retrieval, bounded model extraction, versioned work projection,
-candidate-slice verification, hidden-answer evaluation and retained-workload
+candidate-slice verification, admitted-work assurance, reader-candidate
+qualification, hidden-answer evaluation and retained-workload
 scaling, the per-revision vault index, the editor essentials, note navigation, the notes-first surface, structured views, vault sync, desktop reach, rendered editing, paste and drop, hover previews, keyboard access, graph filters and groups, theme files, bookmarks, aliases and mentions, note templates, daily notes, vault-wide task views, note export and publishing, web clipping, note assistance, version history, graph import, canvas boards, search operators with vault-wide replacement, rich rendering, spellchecking, vim mode and remappable shortcuts, richer views, record exchange, an Android companion, block references with outliner editing, rendered notes on the phone, sandboxed plugins and comments shared by scope. The baselines are typed records, workspace
 transactions, evidence memory, memory retention, Datalog views,
 memory retrieval, lexical relevance and auxiliary rank fusion, document authoring

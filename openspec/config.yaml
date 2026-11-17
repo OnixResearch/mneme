@@ -19,8 +19,8 @@ context: |
   registered suite against acceptance/required-capabilities.json and requires
   every required product capability to pass; the evaluation suites are
   correctness fixtures and measured runs, not benchmark results.
-  docs/plan.json lists seventy-three implemented and archived changes: sixty-two
-  product capabilities and eleven tooling capabilities. The archived baselines
+  docs/plan.json lists seventy-five implemented and archived changes: sixty-two
+  product capabilities and thirteen tooling capabilities. The archived baselines
   include the issue-driven additions from 2026-11-14; completion does not claim
   that optional experiments improved results or that every performance target
   was met.

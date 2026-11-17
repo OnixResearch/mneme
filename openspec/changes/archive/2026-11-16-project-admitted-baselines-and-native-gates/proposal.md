@@ -28,4 +28,4 @@ Changes the `mneme implementation project` projection schema and source-history 
 
 ## Dependencies
 
-Builds on archived [`project-versioned-openspec-work`](../archive/2026-11-14-project-versioned-openspec-work/proposal.md) for stable OpenSpec work identity and [`verify-candidate-work-slices`](../archive/2026-11-14-verify-candidate-work-slices/proposal.md) for local candidate observations, bounded gate execution, and retained logs. Kiln/Lattice-owned intake, trusted capture, and acceptance remain external.
+Builds on archived [`project-versioned-openspec-work`](../2026-11-14-project-versioned-openspec-work/proposal.md) for stable OpenSpec work identity and [`verify-candidate-work-slices`](../2026-11-14-verify-candidate-work-slices/proposal.md) for local candidate observations, bounded gate execution, and retained logs. Kiln/Lattice-owned intake, trusted capture, and acceptance remain external.

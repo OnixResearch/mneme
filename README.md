@@ -8,8 +8,8 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-three implemented and archived changes: sixty-two product
-capabilities and eleven tooling capabilities. This status does not claim that
+lists seventy-five implemented and archived changes: sixty-two product
+capabilities and thirteen tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core), preserving
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-three archived baselines are under
+and an implementation task list. The seventy-five archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -194,6 +194,8 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-phone-reading](openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | Rendering notes, following links and scrolling by dragging on the Android companion |
 | [add-plugin-host](openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | Sandboxed WebAssembly plugins with per-vault grants: palette commands, view layouts and importers |
 | [add-comment-records](openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | Comments and mentions as records beside a note, reviewed in the Inbox and shared by scope |
+| [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
+| [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
@@ -268,6 +270,8 @@ and
 [`openspec/specs/phone-reading/spec.md`](openspec/specs/phone-reading/spec.md),
 [`openspec/specs/plugin-host/spec.md`](openspec/specs/plugin-host/spec.md),
 [`openspec/specs/comment-records/spec.md`](openspec/specs/comment-records/spec.md),
+[`openspec/specs/admitted-work-assurance/spec.md`](openspec/specs/admitted-work-assurance/spec.md),
+[`openspec/specs/reader-candidate-qualification/spec.md`](openspec/specs/reader-candidate-qualification/spec.md),
 [`openspec/specs/versioned-work-projection/spec.md`](openspec/specs/versioned-work-projection/spec.md),
 and
 [`openspec/specs/candidate-slice-local-verification/spec.md`](openspec/specs/candidate-slice-local-verification/spec.md);

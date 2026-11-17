@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-three changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-five changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1367,11 +1367,25 @@ implements [#47](https://github.com/OnixResearch/mneme/issues/47).
 | Comments from others are reviewed first | the exchange's proposed comments; the agent API's `refuse_unreviewed_comment`; `Status::decided`; `Vault::decide_comment` and the Inbox's waiting comments | engine `signed_import_turns_open_comment_into_proposed`, `record_admits_only_proposed_comments_by_the_caller`; `only_an_accepted_resolution_resolves`; `ui/comments` cases `an-imported-comment-waits-for-the-reader`, `an-agent-comment-waits-for-the-reader`, `an-imported-resolution-resolves-only-when-accepted`; under Xvfb a comment written in an independent vault and carried by `mneme exchange` waited in the Inbox marked as mentioning the reader, and **Accept** showed it beside the receiving vault's copy of the note | passed |
 | Scopes decide what is shared | engine `export_workspace` with scopes, `Peer::scopes` and `Error::ScopeNotAccepted`; `mneme exchange export --scope`, `trust --scope` and the version-two trust file | engine `a_bundle_in_a_scope_the_peer_is_not_trusted_for_is_refused_by_name`, `records_in_unshared_scopes_stay_on_the_device`; `ui/comments` case `a-bundle-from-an-unaccepted-scope-is-refused`; `mneme exchange import` refused a peer trusted only for `project:other` with the scope `user:default` named, and a version-one trust file with the instruction to trust peers again | passed |
 
+### Admitted work assurance (`project-admitted-baselines-and-native-gates`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Project every admitted archived change, current baseline requirement and scenario, and archived task as source-digested history without ready work; keep optional experiments outside admitted work | `crates/mneme-cli/src/implementationcmd/projection.rs` | `historical_twelve_change_fixture_retains_all_baselines_without_ready_work`, `changing_an_archived_task_invalidates_its_identity_without_ready_work`, `changing_a_baseline_spec_invalidates_its_obligation_version`, `optional_experiments_stay_outside_admitted_work_and_allow_their_own_paths`, `an_implemented_optional_change_needs_its_one_archive_and_no_active_directory`, `optional_dependency_cycles_and_reserved_names_are_refused`, `a_required_change_may_not_depend_on_an_optional_experiment` | Implemented and archived; Kiln/Lattice intake, trusted capture and acceptance are not claimed. |
+| Drive the production desktop with real input in an Xvfb vault and run the installed `.#default` package from its store path in an empty environment; report missing display tools or Nix as unavailable | `scripts/verify-native-ui.mjs`, `scripts/verify-installed-package.mjs`, `scripts/gate-process.mjs`; `crates/mneme-cli/src/implementationcmd/{profile.rs,verify.rs}` | `admitted_catalog_keeps_all_twelve_gates_and_kernel_proof_job`, `a_partial_xvfb_toolchain_names_exactly_the_missing_tools`, `only_the_reporting_gates_turn_exit_77_into_unavailable`, `missing_xvfb_toolchain_is_an_unavailable_native_ui_gate`; `scripts/test-candidate-gates.mjs` | Implemented and archived; the gates belong to candidate profiles, not the repository-completion gate set. |
+
+### Reader-candidate qualification (`qualify-qwen-reader-candidate`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Pin reader and extractor profiles to exact artifact, runtime, prompt, schema and decoding identities; refuse changed controls; emit a device-free `INCONCLUSIVE` report with historical controls and a blocked Qwen arm | `crates/mneme-eval/src/reader/experiment/qualification.rs`; `crates/mneme-cli/src/readercmd.rs`; `fixtures/evaluation/evaluation/qwen38-profile.json`, `qwen38-qualification-report.json` | `profile_fixture_binds_exact_qwen_artifact_and_supported_controls`, `changed_reasoning_or_output_controls_need_a_new_profile_identity`, `extractor_profile_controls_match_the_production_extractor`, `retained_report_is_inconclusive_and_keeps_live_arm_blocked`, `committed_report_fixture_is_what_the_generator_produces`, `private_expected_labels_never_enter_model_request_bytes` | Implemented and archived; the owner did not authorize a live run, so no Qwen outcome is claimed. |
+| Validate supervised extractor output before it becomes a proposal: strict JSON, optional uncertainty, size, UTF-8 boundaries and span ranges | `crates/mneme-eval/src/reader/experiment/qualification.rs` | `strict_extractor_fixtures_reject_bad_json_handles_uncertainty_and_size`, `omitted_uncertainty_is_valid_and_valid_claims_remain_pending`, `invalid_utf8_boundaries_and_out_of_range_spans_are_not_proposals` | Implemented and archived; valid claims remain pending proposals. |
+
 ## Open items and limits
 
 All sixty-two product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-three changes are implemented and
+have a registered required suite set. All seventy-five changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1458,6 +1472,8 @@ Open rows in this file, with the reason each is not a pass:
 | comment-records | Commenting on a block or range from the desktop | Records can name a block or range, but the desktop comments on the whole note |
 | comment-records | Comments on the phone | The Android companion does not show or write comments |
 | comment-records | Exchange from the desktop | Records travel with `mneme exchange` on the command line; the desktop has no exchange controls |
+| admitted-work-assurance | External intake, trusted capture and acceptance | Kiln and Lattice own them (#1, #2); the projection and candidate gates are local observations |
+| reader-candidate-qualification | No live Qwen run | The owner did not authorize a live model run (#19); the report stays `INCONCLUSIVE` |
 
 ## Verification log (2026-11-11)
 
@@ -1767,7 +1783,7 @@ source-bound ten-gate controller result is parent-owned and is not claimed here.
 
 | Obligation | Implementation | Evidence | Status |
 | --- | --- | --- | --- |
-| Run admitted profiles with bounds, timeout/cancel cleanup, retained logs and source-drift refusal; reports remain local observations, not external acceptance | `crates/mneme-cli/src/implementationcmd/{profile.rs,verify.rs}` | `admitted_catalog_keeps_all_ten_gates_and_kernel_proof_job`, `full_product_profile_cannot_drop_a_gate`, `timeout_kills_and_waits_for_the_gate_process_group`, `operator_cancellation_stops_the_current_gate`, `local_status_supports_partial_profiles_and_keeps_nonpass_states_distinct` | Implemented and archived; externally captured Lattice inventory and Kiln #46 executor are not claimed. |
+| Run admitted profiles with bounds, timeout/cancel cleanup, retained logs and source-drift refusal; reports remain local observations, not external acceptance | `crates/mneme-cli/src/implementationcmd/{profile.rs,verify.rs}` | `admitted_catalog_keeps_all_twelve_gates_and_kernel_proof_job`, `full_product_profile_cannot_drop_a_gate`, `timeout_kills_and_waits_for_the_gate_process_group`, `operator_cancellation_stops_the_current_gate`, `local_status_supports_partial_profiles_and_keeps_nonpass_states_distinct` | Implemented and archived; externally captured Lattice inventory and Kiln #46 executor are not claimed. |
 
 ### Authenticated import (`add-authenticated-import`)
 

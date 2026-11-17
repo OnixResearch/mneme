@@ -21,5 +21,5 @@ Rust `mneme-eval` profile validation, test coverage and retained-report generati
 
 ## Dependencies
 
-- `evaluate-hidden-answer-models`: [archived proposal](../archive/2026-11-14-evaluate-hidden-answer-models/proposal.md) provides the hidden-answer reader and privacy-separated experiment contracts.
-- `connect-bounded-model-extractor`: [archived proposal](../archive/2026-11-14-connect-bounded-model-extractor/proposal.md) owns the supervised extraction boundary and pending-proposal path.
+- `evaluate-hidden-answer-models`: [archived proposal](../2026-11-14-evaluate-hidden-answer-models/proposal.md) provides the hidden-answer reader and privacy-separated experiment contracts.
+- `connect-bounded-model-extractor`: [archived proposal](../2026-11-14-connect-bounded-model-extractor/proposal.md) owns the supervised extraction boundary and pending-proposal path.
