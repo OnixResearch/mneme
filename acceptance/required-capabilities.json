@@ -1184,7 +1184,8 @@
           "a-recording-larger-than-a-bundle-arrives-and-its-passages-play",
           "an-interrupted-transfer-resumes-and-a-corrupt-chunk-is-reported",
           "forgetting-during-a-transfer-keeps-the-recording-and-its-text-away",
-          "a-small-recording-travels-inside-its-bundle"
+          "a-small-recording-travels-inside-its-bundle",
+          "a-transfer-that-cannot-start-holds-back-no-other"
         ]
       }
     }

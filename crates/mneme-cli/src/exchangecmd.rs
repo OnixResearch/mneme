@@ -186,6 +186,7 @@ fn import(
     let Authenticated {
         mut bundles,
         unsupported,
+        skipped_devices,
     } = authenticate_files(files, &policy)?;
     bundles.sort_by(|left, right| {
         (&left.issuer, left.bundle.digest()).cmp(&(&right.issuer, right.bundle.digest()))
@@ -198,13 +199,7 @@ fn import(
     let mut is_bound_reached = false;
     let mut outcomes = Vec::with_capacity(bundles.len());
     for file in bundles {
-        // Once pending transfers reach their bound this run only imports; the
-        // next continues receiving after published originals have made room.
-        let received = if is_bound_reached {
-            Received::default()
-        } else {
-            receive_assets(&workspace, folder, &file)?
-        };
+        let received = receive_assets(&workspace, folder, &file)?;
         is_bound_reached |= received.is_bound_reached;
         let outcome = mneme_memory::exchange::import_records(&mut workspace, file.bundle, actor)
             .map_err(exchange_error)?;
@@ -215,6 +210,7 @@ fn import(
         "barriersAppliedBeforeRecords": true,
         "bundles": outcomes,
         "unsupportedBundles": unsupported,
+        "skippedDevices": skipped_devices,
         "releasedTransfers": released,
         "transferBoundReached": is_bound_reached,
         "pendingAssets": pending.iter().map(|asset| serde_json::json!({
@@ -458,8 +454,8 @@ impl Received {
 /// Offer the chunks the workspace still wants of the bundle's assets from the
 /// peer's directory; it keeps those that match the signed manifest. A chunk
 /// file that does not is reported and left for the peer to replace, one not
-/// there yet is waited for, and receiving stops when pending transfers reach
-/// their bound.
+/// there yet is waited for, and an asset whose transfer cannot start within
+/// the pending bound waits while every started transfer goes on.
 fn receive_assets(
     workspace: &mneme_store::Workspace,
     folder: &std::path::Path,
@@ -514,7 +510,7 @@ fn receive_assets(
                 Err(mneme_memory::exchange::Error::AssetForgotten) => break,
                 Err(mneme_memory::exchange::Error::TransferQuotaExceeded) => {
                     received.is_bound_reached = true;
-                    return Ok(received);
+                    break;
                 }
                 Err(error) => return Err(exchange_error(error)),
             }
@@ -629,11 +625,12 @@ fn trust(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-/// The bundles of the peers' directories this device reads, and the files of
-/// a later exchange version it skipped.
+/// The bundles of the peers' directories this device reads, the files of a
+/// later exchange version it cannot read, and the devices it skipped for them.
 struct Authenticated {
     bundles: Vec<BundleFile>,
     unsupported: Vec<std::path::PathBuf>,
+    skipped_devices: Vec<String>,
 }
 
 fn authenticate_files(
@@ -643,14 +640,16 @@ fn authenticate_files(
     let mut authenticated = Authenticated {
         bundles: Vec::with_capacity(files.len()),
         unsupported: Vec::new(),
+        skipped_devices: Vec::new(),
     };
     for (path, directory_issuer, bytes) in files {
         let bundle = match mneme_memory::exchange::authenticate_json(&bytes, policy) {
             Ok(bundle) => bundle,
-            // A peer on a later version is skipped until this device is
-            // upgraded; every other bundle still imports.
             Err(mneme_memory::exchange::Error::UnsupportedProfile) => {
                 authenticated.unsupported.push(path);
+                if !authenticated.skipped_devices.contains(&directory_issuer) {
+                    authenticated.skipped_devices.push(directory_issuer);
+                }
                 continue;
             }
             Err(error) => return Err(exchange_error(error)),
@@ -667,6 +666,13 @@ fn authenticate_files(
             bundle,
         });
     }
+    // A bundle this device cannot read may forget what the same device's
+    // older bundles carry, so none of that device's bundles is imported
+    // until this one is upgraded.
+    let skipped = &authenticated.skipped_devices;
+    authenticated
+        .bundles
+        .retain(|file| !skipped.contains(&file.issuer));
     Ok(authenticated)
 }
 

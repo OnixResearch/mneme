@@ -34,6 +34,14 @@
         "title": "Short memo",
         "seconds": 3
       }
+    },
+    {
+      "id": "a-transfer-that-cannot-start-holds-back-no-other",
+      "expect": "a-transfer-that-cannot-start-holds-back-no-other",
+      "value": {
+        "title": "Two interviews",
+        "seconds": 40
+      }
     }
   ]
 }

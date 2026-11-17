@@ -52,7 +52,7 @@ None. Record exchange keeps its behavior for bundles that carry everything.
   line; `mneme audio transcript` reports an arriving original.
 - **Evaluation:** the `ui/media-exchange` suite with four cases, run through
   the real `mneme exchange` commands between two vaults.
-- **Engine pin:** mneme-core `4596a44` (asset manifests, chunk transfer,
+- **Engine pin:** mneme-core `78cb367` (asset manifests, chunk transfer,
   deferred import, transfer cleanup). `export_workspace` now returns the
   bundle with its assets; the exchange and comment suites read the bundle.
 - **Not in this change:** a network transport, peer requests for one

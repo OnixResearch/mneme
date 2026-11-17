@@ -60,7 +60,8 @@ for the vault, every original still arriving:
 "pendingAssets": [{"issuer": "laptop", "source": "…", "digest": "…", "bytes": 2240044, "receivedChunks": 1, "chunks": 3}],
 "transferBoundReached": false,
 "releasedTransfers": 0,
-"unsupportedBundles": []
+"unsupportedBundles": [],
+"skippedDevices": []
 ```
 
 A chunk file is rejected, and left for its device to replace, when it does
@@ -75,7 +76,7 @@ chunk or cannot be read; the rest of the import goes on.
 | Source inside a version 1 bundle | 1 MiB |
 | Source inside a version 2 bundle | 64 KiB; larger sources travel as originals beside it |
 | Original | 256 MiB, in 1 MiB chunks |
-| Arriving chunks per vault | 1 GiB; reaching it stops receiving for that import, which still imports its records and reports `transferBoundReached` |
+| Arriving chunks per vault | 1 GiB. A transfer starts only when its whole original fits beside the room every started transfer holds, so a started transfer always finishes; an original that does not fit waits, the import goes on and reports `transferBoundReached` |
 | Published per import | 512 MiB of originals; the rest are published by the next import |
 | Originals per bundle | 2,048 |
 
@@ -115,9 +116,11 @@ holds for another source arrives without any chunks.
 An export whose sources all fit its bundle is a version 1 bundle, as before.
 An importer that reads only version 1 refuses a version 2 bundle as malformed
 and stops its whole import, so upgrade every device that shares a folder
-before exchanging originals beyond 1 MiB. This version skips a bundle of a
-later version, names it under `unsupportedBundles` and imports the rest; that
-bundle's barriers wait for the upgrade too. Importing a bundle imported before
+before exchanging originals beyond 1 MiB. This version names a bundle of a
+later version under `unsupportedBundles` and skips every bundle of its
+device, named under `skippedDevices`, until it is upgraded: the bundle it
+cannot read may forget what the device's older bundles carry. Other devices'
+bundles still import. Importing a bundle imported before
 upgrading finds its records already present.
 
 ## Limitations

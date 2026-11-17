@@ -2,13 +2,13 @@
 
 ## 1. Engine
 
-- [x] 1.1 Pin mneme-core `4596a44`, which signs asset manifests in version 2 bundles, receives verified chunks outside the store, defers and publishes originals with their dependents, and removes transfers on forgetting. Verify with the engine's tests and flake checks at that revision.
+- [x] 1.1 Pin mneme-core `78cb367`, which signs asset manifests in version 2 bundles, receives verified chunks outside the store, defers and publishes originals with their dependents, and removes transfers on forgetting. Verify with the engine's tests and flake checks at that revision.
 - [x] 1.2 Read the bundle from `export_workspace`'s export in the exchange and comment suites. Verify that both suites pass.
 
 ## 2. Transport
 
 - [x] 2.1 Write each exported asset's chunks under the device's directory before the bundle, keeping a chunk file with the same bytes and replacing any other, removing the chunks of forgotten originals, and report them. Verify with the suite's arrival case.
-- [x] 2.2 Offer each present chunk the workspace still wants before importing each bundle, report damaged or unusable chunk files, waiting records, refused originals and pending progress, and stop receiving, still importing, at the pending bound. Verify with the resumption and forgetting cases.
+- [x] 2.2 Offer each present chunk the workspace still wants before importing each bundle, report damaged or unusable chunk files, waiting records, refused originals and pending progress, and let an original that cannot start within the pending bound wait while every other original is received. Verify with the resumption and forgetting cases.
 
 ## 3. Desktop
 

@@ -36,12 +36,21 @@ A recording or other original whose chunks are not all held, and every record th
 
 ### Requirement: Transfers resume without duplicates
 
-Received chunks SHALL be kept across imports and restarts until their original is published, so a transfer resumes where it stopped. A chunk received again, or an import repeated after publication, SHALL change nothing. A chunk that would take pending transfers past the workspace's bound SHALL NOT be kept: receiving SHALL stop for that import, its records SHALL still be imported, and the import SHALL report that the bound was reached.
+Received chunks SHALL be kept across imports and restarts until their original is published, so a transfer resumes where it stopped. A chunk received again, or an import repeated after publication, SHALL change nothing.
 
 #### Scenario: A repeated import
 
 - **WHEN** an import is repeated after a recording arrived
 - **THEN** nothing new is imported and the recording's passages appear once
+
+### Requirement: Transfers start only within the pending bound
+
+A transfer SHALL start only when its whole original fits within the workspace's pending bound beside the room every started transfer holds, so a started transfer can always finish. An original that cannot start SHALL wait while the import receives every other original and imports its records, and the import SHALL report that the bound was reached.
+
+#### Scenario: A transfer that cannot start
+
+- **WHEN** one recording's transfer cannot start within the pending bound while another recording's transfer has started
+- **THEN** the started recording arrives in the same import, the other waits with none of its chunks kept, and the import reports the bound reached
 
 ### Requirement: Forgetting reaches a transfer in flight
 

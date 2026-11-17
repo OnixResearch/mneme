@@ -33,6 +33,7 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
             forgetting_case(&transfer)
         }
         "a-small-recording-travels-inside-its-bundle" => small_case(&transfer),
+        "a-transfer-that-cannot-start-holds-back-no-other" => bound_case(&transfer),
         other => Err(format!("unknown media exchange acceptance case {other}")),
     }
 }
@@ -183,26 +184,58 @@ impl Devices {
         })
     }
 
-    /// The chunk files of an exported asset, in order.
-    fn chunk_files(&self, export: &serde_json::Value) -> Result<Vec<std::path::PathBuf>, String> {
-        let [asset] = export["assets"]
+    /// The chunk files of each exported asset, in order, by digest: the order
+    /// in which an import offers them.
+    fn asset_chunk_files(
+        &self,
+        export: &serde_json::Value,
+    ) -> Result<Vec<(String, Vec<std::path::PathBuf>)>, String> {
+        let assets = export["assets"]
             .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        else {
-            return Err(format!("the export did not carry one asset: {export}"));
-        };
-        let digest = asset["digest"].as_str().ok_or("the asset has no digest")?;
-        let count = asset["chunks"].as_u64().ok_or("the asset has no chunks")?;
-        let directory = self
-            .folder
+            .ok_or_else(|| format!("the export carried no assets: {export}"))?;
+        let mut files = Vec::with_capacity(assets.len());
+        for asset in assets {
+            let digest = asset["digest"].as_str().ok_or("the asset has no digest")?;
+            let count = asset["chunks"].as_u64().ok_or("the asset has no chunks")?;
+            let directory = self
+                .folder
+                .path()
+                .join(DEVICE_A)
+                .join("assets")
+                .join(digest);
+            let paths = (0..count)
+                .map(|index| directory.join(format!("{index}.chunk")))
+                .collect();
+            files.push((digest.to_owned(), paths));
+        }
+        files.sort();
+        Ok(files)
+    }
+
+    /// The chunk files of the one exported asset, in order.
+    fn chunk_files(&self, export: &serde_json::Value) -> Result<Vec<std::path::PathBuf>, String> {
+        let mut assets = self.asset_chunk_files(export)?;
+        match (assets.pop(), assets.is_empty()) {
+            (Some((_, files)), true) => Ok(files),
+            _ => Err(format!("the export did not carry one asset: {export}")),
+        }
+    }
+
+    /// Let the second device trust no other device.
+    fn revoke_trust(&self) -> Result<(), String> {
+        let path = self
+            .b_config
             .path()
-            .join(DEVICE_A)
-            .join("assets")
-            .join(digest);
-        Ok((0..count)
-            .map(|index| directory.join(format!("{index}.chunk")))
-            .collect())
+            .join("mneme")
+            .join("exchange")
+            .join("trust.json");
+        std::fs::write(
+            &path,
+            r#"{"schema":"mneme-record-exchange-trust-v2","peers":{}}"#,
+        )
+        .map_err(super::voicenotes::err)?;
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .map_err(super::voicenotes::err)
     }
 
     /// Fill the second device's pending transfers to their bound with a
@@ -291,16 +324,17 @@ fn arrival_case(transfer: &TransferCase) -> Result<(), String> {
     devices.trust(&export)?;
     let chunks = devices.chunk_files(&export)?;
     let total = u32::try_from(chunks.len()).map_err(super::voicenotes::err)?;
-    let last = chunks.last().ok_or("the asset has no chunk files")?;
     if total < 2 {
         return Err(format!(
             "a {} s recording was not cut into chunks",
             transfer.seconds
         ));
     }
-    // The last chunk has not been synchronized yet.
-    let held = std::fs::read(last).map_err(super::voicenotes::err)?;
-    std::fs::remove_file(last).map_err(super::voicenotes::err)?;
+    // Nothing is synchronized yet: the import opens the transfer, empty.
+    let held = take_chunks(&chunks)?;
+    devices.import()?;
+    bound_stops_a_new_transfer(&devices, &chunks, &held)?;
+    // With room again, every part but the last arrives.
     let first = devices.import()?;
     let waiting = devices.medium_on_b(&shared)?;
     let is_arriving = waiting.original
@@ -315,23 +349,59 @@ fn arrival_case(transfer: &TransferCase) -> Result<(), String> {
             waiting.selected.len()
         ));
     }
-    // At the pending bound an import keeps nothing more, says so, and still
-    // imports; the next one continues once there is room.
-    let leftover = devices.leftover_at_bound()?;
-    std::fs::write(last, held).map_err(super::voicenotes::err)?;
-    let bounded = devices.import()?;
-    let is_bounded = bounded["transferBoundReached"].as_bool() == Some(true)
-        && pending(&bounded).contains(&(u64::from(total).saturating_sub(1), u64::from(total)));
-    if !is_bounded {
-        return Err(format!("the pending bound was not reported: {bounded}"));
-    }
-    std::fs::remove_dir_all(&leftover).map_err(super::voicenotes::err)?;
+    put_chunks(&chunks, &held)?;
     let second = devices.import()?;
     if !pending(&second).is_empty() {
         return Err(format!("the recording is still pending: {second}"));
     }
     devices.arrived(&shared)?;
     other_scope_stays_unnamed(transfer)
+}
+
+/// Read and remove chunk files, as if they were not synchronized yet.
+fn take_chunks(chunks: &[std::path::PathBuf]) -> Result<Vec<Vec<u8>>, String> {
+    chunks
+        .iter()
+        .map(|path| {
+            let bytes = std::fs::read(path).map_err(super::voicenotes::err)?;
+            std::fs::remove_file(path).map_err(super::voicenotes::err)?;
+            Ok(bytes)
+        })
+        .collect()
+}
+
+/// Synchronize chunk files again.
+fn put_chunks(chunks: &[std::path::PathBuf], held: &[Vec<u8>]) -> Result<(), String> {
+    for (path, bytes) in chunks.iter().zip(held) {
+        std::fs::write(path, bytes).map_err(super::voicenotes::err)?;
+    }
+    Ok(())
+}
+
+/// At the pending bound a transfer cannot start: the import keeps none of
+/// its chunks, says so and still imports. The bound is lifted afterwards,
+/// with every part but the last synchronized.
+fn bound_stops_a_new_transfer(
+    devices: &Devices,
+    chunks: &[std::path::PathBuf],
+    held: &[Vec<u8>],
+) -> Result<(), String> {
+    let leftover = devices.leftover_at_bound()?;
+    let count = chunks.len().saturating_sub(1);
+    put_chunks(
+        chunks.get(..count).unwrap_or_default(),
+        held.get(..count).unwrap_or_default(),
+    )?;
+    let bounded = devices.import()?;
+    let total = u64::try_from(chunks.len()).map_err(super::voicenotes::err)?;
+    let is_bounded = bounded["transferBoundReached"].as_bool() == Some(true)
+        && pending(&bounded) == [(0, total)];
+    if !is_bounded {
+        return Err(format!(
+            "the pending bound did not hold the transfer back: {bounded}"
+        ));
+    }
+    std::fs::remove_dir_all(&leftover).map_err(super::voicenotes::err)
 }
 
 /// An original of a scope the second vault does not show is never named as
@@ -362,6 +432,17 @@ fn other_scope_stays_unnamed(transfer: &TransferCase) -> Result<(), String> {
     if let Some(original @ mneme_desktop::model::media::Original::Arriving { .. }) = shown {
         return Err(format!(
             "an original of another scope was shown as {original:?}"
+        ));
+    }
+    // Once the first device is retired and no longer trusted, what it sent is
+    // released.
+    std::fs::remove_dir_all(devices.folder.path().join(DEVICE_A))
+        .map_err(super::voicenotes::err)?;
+    devices.revoke_trust()?;
+    let released = devices.import()?;
+    if released["releasedTransfers"].as_u64() != Some(1) || !pending(&released).is_empty() {
+        return Err(format!(
+            "a device no longer trusted kept its transfer: {released}"
         ));
     }
     Ok(())
@@ -515,5 +596,85 @@ fn small_case(transfer: &TransferCase) -> Result<(), String> {
     if !pending(&report).is_empty() {
         return Err(format!("a small recording waited for chunks: {report}"));
     }
-    devices.arrived(&shared)
+    devices.arrived(&shared)?;
+    later_version_skips_the_device(&devices, &export)
+}
+
+/// A bundle of a later exchange version may forget what the same device's
+/// older bundles carry: none of that device's bundles is imported until this
+/// one is upgraded.
+fn later_version_skips_the_device(
+    devices: &Devices,
+    export: &serde_json::Value,
+) -> Result<(), String> {
+    let path = export["bundle"]
+        .as_str()
+        .ok_or("the export has no bundle")?;
+    let document = std::fs::read_to_string(path).map_err(super::voicenotes::err)?;
+    let later = document
+        .replace("mneme-record-exchange-v1", "mneme-record-exchange-v9")
+        .replace("mneme-record-exchange-v2", "mneme-record-exchange-v9");
+    if later == document {
+        return Err("the bundle names no exchange version".to_owned());
+    }
+    let directory = devices.folder.path().join(DEVICE_A);
+    std::fs::write(directory.join("later-version.json"), later).map_err(super::voicenotes::err)?;
+    let report = devices.import()?;
+    let is_skipped = report["skippedDevices"] == serde_json::json!([DEVICE_A])
+        && report["unsupportedBundles"]
+            .as_array()
+            .is_some_and(|bundles| bundles.len() == 1)
+        && report["bundles"].as_array().is_some_and(Vec::is_empty);
+    if !is_skipped {
+        return Err(format!(
+            "a device on a later version was not skipped: {report}"
+        ));
+    }
+    Ok(())
+}
+
+/// A transfer that cannot start within the pending bound holds back no
+/// transfer already started: the import offers the other recording's last
+/// part after refusing the first, and that recording arrives.
+fn bound_case(transfer: &TransferCase) -> Result<(), String> {
+    let devices = Devices::new()?;
+    devices.record(transfer)?;
+    devices.record(&TransferCase {
+        title: format!("{} again", transfer.title),
+        seconds: transfer.seconds.saturating_add(1),
+    })?;
+    let export = devices.export()?;
+    devices.trust(&export)?;
+    // The import offers the assets in digest order: the first cannot start.
+    let assets = devices.asset_chunk_files(&export)?;
+    let [(_, blocked), (_, started)] = assets.as_slice() else {
+        return Err(format!("the export did not carry two assets: {export}"));
+    };
+    let blocked_held = take_chunks(blocked)?;
+    let started_held = take_chunks(started)?;
+    devices.import()?;
+    let count = started.len().saturating_sub(1);
+    put_chunks(
+        started.get(..count).unwrap_or_default(),
+        started_held.get(..count).unwrap_or_default(),
+    )?;
+    devices.import()?;
+    let leftover = devices.leftover_at_bound()?;
+    put_chunks(started, &started_held)?;
+    put_chunks(blocked, &blocked_held)?;
+    let report = devices.import()?;
+    let total = u64::try_from(blocked.len()).map_err(super::voicenotes::err)?;
+    let is_held_back_alone =
+        report["transferBoundReached"].as_bool() == Some(true) && pending(&report) == [(0, total)];
+    if !is_held_back_alone {
+        return Err(format!(
+            "a transfer that could not start held back another: {report}"
+        ));
+    }
+    std::fs::remove_dir_all(&leftover).map_err(super::voicenotes::err)?;
+    let finished = devices.import()?;
+    if !pending(&finished).is_empty() {
+        return Err(format!("a recording is still pending: {finished}"));
+    }
+    Ok(())
 }

@@ -558,7 +558,7 @@
       "id": "ui-media-exchange",
       "suite": "ui/media-exchange",
       "path": "ui/media-exchange.json",
-      "description": "Recordings larger than a signed bundle carried beside it as verified chunks between two vaults, shown arriving until whole, resumed after damage and loss, and refused once forgotten."
+      "description": "Recordings larger than a signed bundle carried beside it as verified chunks between two vaults, shown arriving until whole, resumed after damage and loss, refused once forgotten, and never held back by a transfer that cannot start within the pending bound."
     },
     {
       "id": "keys-spelling",
