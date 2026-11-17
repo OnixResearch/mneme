@@ -148,9 +148,8 @@ fn report(profiles: &Profiles) -> serde_json::Value {
         "decision": "INCONCLUSIVE",
         "decisionReason": "no live Qwen evidence was collected",
         "taskFamily": {
-            "id": "cedar-correction-and-unknown",
-            "historicalDevelopment": {"questions": 5, "scoredQuestions": 4, "sources": 4},
-            "historicalHeldOut": {"questions": 4, "scoredQuestions": 3, "sources": 3},
+            "historicalDevelopment": {"id": "cedar-correction-and-unknown", "questions": 5, "scoredQuestions": 4, "sources": 4},
+            "historicalHeldOut": {"id": "birch-artifact-correction-held-out", "questions": 4, "scoredQuestions": 3, "sources": 3},
             "freshHeldOutEvidenceExists": false
         },
         "profiles": candidate_profiles,
@@ -235,15 +234,13 @@ fn historical_arms(profiles: &Profiles) -> Vec<serde_json::Value> {
         historical_control_arm(
             "source-only-lexical",
             "same authorized source selection, lexical retrieval, reader and citation policy as the retained comparison",
-            0,
-            0,
+            RetainedArm::SOURCE_ONLY,
             profiles,
         ),
         historical_control_arm(
             "deterministic-consolidation",
             "same inputs and reader as source-only; deterministic pending proposals; no automatic acceptance",
-            18,
-            10,
+            RetainedArm::DETERMINISTIC,
             profiles,
         ),
         serde_json::json!({
@@ -266,11 +263,38 @@ fn historical_arms(profiles: &Profiles) -> Vec<serde_json::Value> {
     ]
 }
 
+/// One historical arm's own measurements in the retained 2026-11-14 runs
+/// (`consolidation-reader-experiment{,-held-out}.json`): development first,
+/// held-out second.
+struct RetainedArm {
+    full_elapsed_micros: [u64; 2],
+    lexical_reader_elapsed_micros: [u64; 2],
+    consolidation_observed_ns: [u64; 2],
+    consolidation_declared_work_ms: [Option<u64>; 2],
+    committed_proposals: [u64; 2],
+}
+
+impl RetainedArm {
+    const SOURCE_ONLY: RetainedArm = RetainedArm {
+        full_elapsed_micros: [117_127_184, 78_875_705],
+        lexical_reader_elapsed_micros: [117_107_884, 78_860_051],
+        consolidation_observed_ns: [0, 0],
+        consolidation_declared_work_ms: [None, None],
+        committed_proposals: [0, 0],
+    };
+    const DETERMINISTIC: RetainedArm = RetainedArm {
+        full_elapsed_micros: [115_932_793, 79_012_045],
+        lexical_reader_elapsed_micros: [115_895_858, 78_983_550],
+        consolidation_observed_ns: [12_309_961, 9_803_568],
+        consolidation_declared_work_ms: [Some(18), Some(10)],
+        committed_proposals: [18, 10],
+    };
+}
+
 fn historical_control_arm(
     id: &str,
     control: &str,
-    development_proposals: usize,
-    held_out_proposals: usize,
+    arm: RetainedArm,
     profiles: &Profiles,
 ) -> serde_json::Value {
     serde_json::json!({
@@ -280,17 +304,17 @@ fn historical_control_arm(
         "control": control,
         "evidence": "docs/benchmarks.md#host-pinned-model-experiments-2026-11-14",
         "matchedToQwen": false,
-        "development": retained_control_run(false, development_proposals),
-        "heldOut": retained_control_run(true, held_out_proposals),
+        "development": retained_control_run(&arm, 0),
+        "heldOut": retained_control_run(&arm, 1),
         "semanticSupport": null,
         "downstreamAcceptance": null,
         "costPerAcceptedOutcome": null
     })
 }
 
-fn retained_control_run(is_held_out: bool, pending_proposals: usize) -> serde_json::Value {
+fn retained_control_run(arm: &RetainedArm, split: usize) -> serde_json::Value {
+    let is_held_out = split == 1;
     let (
-        elapsed,
         input_bytes,
         context_bytes,
         serialized_bytes,
@@ -300,7 +324,6 @@ fn retained_control_run(is_held_out: bool, pending_proposals: usize) -> serde_js
         metrics,
     ) = if is_held_out {
         (
-            78_875_705,
             6_569,
             287,
             1_824,
@@ -317,7 +340,6 @@ fn retained_control_run(is_held_out: bool, pending_proposals: usize) -> serde_js
         )
     } else {
         (
-            117_127_184,
             9_767,
             934,
             3_726,
@@ -336,8 +358,11 @@ fn retained_control_run(is_held_out: bool, pending_proposals: usize) -> serde_js
     serde_json::json!({
         "status": "complete",
         "failureCount": 0,
-        "pendingProposalCount": pending_proposals,
-        "fullElapsedMicros": elapsed,
+        "pendingProposalCount": arm.committed_proposals[split],
+        "fullElapsedMicros": arm.full_elapsed_micros[split],
+        "lexicalReaderElapsedMicros": arm.lexical_reader_elapsed_micros[split],
+        "consolidationObservedElapsedNs": arm.consolidation_observed_ns[split],
+        "consolidationDeclaredWorkMs": arm.consolidation_declared_work_ms[split],
         "readerInputBytes": input_bytes,
         "readerContextBytes": context_bytes,
         "readerContextSerializedBytes": serialized_bytes,
@@ -359,8 +384,8 @@ fn retained_ornith_failure() -> serde_json::Value {
         "modelRevision": "3296bc7a404871a72ac3f1903f561459c09b5c17",
         "artifactSha256": "sha256:d0e4bebaa8b3450c62090df1408f2ee5ccb2094f9c610ffde564a654483d4f37",
         "allMalformedCalls": 28,
-        "development": {"calls": 18, "tokens": 8_802, "modelElapsedMs": 676_300, "parsedProposals": 0},
-        "heldOut": {"calls": 10, "tokens": 4_858, "modelElapsedMs": 347_800, "parsedProposals": 0},
+        "development": {"calls": 18, "tokens": 8_802, "modelElapsedMicros": 676_337_433, "parsedProposals": 0},
+        "heldOut": {"calls": 10, "tokens": 4_858, "modelElapsedMicros": 347_778_225, "parsedProposals": 0},
         "modelConsolidation": {
             "development": {
                 "failure": "consolidation-failed", "fullElapsedMicros": 367_565_687,
@@ -453,7 +478,8 @@ fn role_settings(role: &str) -> RoleSettings {
                 .to_owned(),
             response_format: "json_object",
             max_output_tokens: 256,
-            max_context_bytes: 20_480,
+            // The reader runner's default context bound, as in the retained runs.
+            max_context_bytes: 4_096,
         }
     } else {
         RoleSettings {
@@ -464,10 +490,12 @@ fn role_settings(role: &str) -> RoleSettings {
                 mneme_consolidation::model_extractor::ModelExtractor::output_schema_digest(),
             settings_digest: mneme_consolidation::model_extractor::ModelExtractor::settings_digest(
             ),
+            // The production extractor's decoding string and response format;
+            // its settings digest hashes exactly this string.
             decoding_settings:
-                "mneme-extractor-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=512"
+                "mneme.extractor-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=512"
                     .to_owned(),
-            response_format: "not-requested;strict-prompted-json-only",
+            response_format: "json_object",
             max_output_tokens: 512,
             max_context_bytes: 65_536,
         }
@@ -629,6 +657,10 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../fixtures/evaluation/evaluation/qwen38-profile.json"
     ));
+    const REPORT_FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/evaluation/evaluation/qwen38-qualification-report.json"
+    ));
 
     struct ExtractionCase {
         fixture: mneme_consolidation::Fixture,
@@ -686,7 +718,14 @@ mod tests {
         let profiles = validate_bytes(PROFILE_FIXTURE.as_bytes()).expect("pinned profile");
         let report = report(&profiles);
         assert_eq!(report["decision"], "INCONCLUSIVE");
-        assert_eq!(report["taskFamily"]["id"], "cedar-correction-and-unknown");
+        assert_eq!(
+            report["taskFamily"]["historicalDevelopment"]["id"],
+            "cedar-correction-and-unknown"
+        );
+        assert_eq!(
+            report["taskFamily"]["historicalHeldOut"]["id"],
+            "birch-artifact-correction-held-out"
+        );
         assert_eq!(report["freshHeldOutEvidenceExists"], false);
         assert_eq!(
             report["runtimeSupport"]["supportEvidence"],
@@ -697,11 +736,30 @@ mod tests {
             report["profiles"][0]["artifactSha256"],
             QWEN_ARTIFACT_SHA256
         );
+        // Each historical arm reports its own retained run, not its neighbour's.
+        let source_only = &report["arms"][0];
+        let deterministic = &report["arms"][1];
+        assert_eq!(source_only["development"]["fullElapsedMicros"], 117_127_184);
+        assert_eq!(source_only["heldOut"]["fullElapsedMicros"], 78_875_705);
         assert_eq!(
-            report["arms"][0]["development"]["fullElapsedMicros"],
-            117_127_184
+            source_only["development"]["consolidationObservedElapsedNs"],
+            0
         );
-        assert_eq!(report["arms"][1]["development"]["pendingProposalCount"], 18);
+        assert_eq!(
+            deterministic["development"]["fullElapsedMicros"],
+            115_932_793
+        );
+        assert_eq!(deterministic["heldOut"]["fullElapsedMicros"], 79_012_045);
+        assert_eq!(
+            deterministic["development"]["consolidationObservedElapsedNs"],
+            12_309_961
+        );
+        assert_eq!(
+            deterministic["heldOut"]["consolidationObservedElapsedNs"],
+            9_803_568
+        );
+        assert_eq!(deterministic["development"]["pendingProposalCount"], 18);
+        assert_eq!(deterministic["heldOut"]["pendingProposalCount"], 10);
         assert_eq!(report["arms"][2]["status"], "blocked");
         assert_eq!(
             report["arms"][2]["reason"],
@@ -717,35 +775,157 @@ mod tests {
 
     #[test]
     fn private_expected_labels_never_enter_model_request_bytes() {
+        // Run the production runner twice over the same visible fixture, once
+        // with a private label changed, and compare what the worker received.
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/evaluation");
-        let fixture = crate::reader::experiment::schema::Fixture::load(
-            &root,
-            "evaluation/reader-experiment.json",
-        )
-        .expect("synthetic privacy fixture");
-        let before = visible_request_bytes(&fixture);
-        let mut changed = fixture.clone();
-        changed.private.expectations[0].label = crate::receipts::ExpectedLabel::Known {
-            value: "private-label-mutation-5a2c".to_owned(),
-        };
-        let after = visible_request_bytes(&changed);
-        assert_eq!(before, after);
-        assert_eq!(
-            mneme_recall::inference::input_digest(&before),
-            mneme_recall::inference::input_digest(&after)
-        );
+        let marker = "private-label-mutation-5a2c";
+        let original = runner_requests(&root, None);
+        let mutated = runner_requests(&root, Some(marker));
         assert!(
-            !String::from_utf8(before)
-                .expect("JSON request")
-                .contains("private-label-mutation-5a2c")
+            !original.digests.is_empty(),
+            "the runner invoked the reader"
         );
+        assert_eq!(original.digests, mutated.digests);
+        assert_eq!(original.requests, mutated.requests);
+        assert!(
+            mutated
+                .requests
+                .iter()
+                .all(|request| !request.contains(marker)),
+            "a private label reached the model request"
+        );
+    }
+
+    struct ObservedRequests {
+        digests: Vec<(String, String, Option<String>)>,
+        requests: Vec<String>,
+    }
+
+    /// Run the reader experiment over the development fixture, with the first
+    /// private label replaced by `label` when given, through a scripted
+    /// worker that records every request it receives.
+    fn runner_requests(root: &std::path::Path, label: Option<&str>) -> ObservedRequests {
+        let scratch = tempfile::tempdir().expect("scratch fixtures root");
+        std::fs::create_dir_all(scratch.path().join("evaluation")).expect("evaluation directory");
+        std::fs::copy(
+            root.join("manifest.json"),
+            scratch.path().join("manifest.json"),
+        )
+        .expect("manifest copy");
+        let mut raw: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("evaluation/reader-experiment.json"))
+                .expect("fixture text"),
+        )
+        .expect("fixture JSON");
+        if let Some(label) = label {
+            raw["private"]["expectations"][0]["label"] =
+                serde_json::json!({"kind": "known", "value": label});
+        }
+        std::fs::write(
+            scratch.path().join("evaluation/reader-experiment.json"),
+            serde_json::to_vec_pretty(&raw).expect("fixture bytes"),
+        )
+        .expect("fixture copy");
+        let log = scratch.path().join("requests.log");
+        let script = format!(
+            "IFS= read -r request || true\nprintf '%s\\n' \"$request\" >> '{}'\nprintf '%s' '{{\"model\":\"fixture-reader\",\"choices\":[{{\"finish_reason\":\"stop\",\"message\":{{\"content\":\"{{\\\"answer\\\":null,\\\"citations\\\":[]}}\"}}}}]}}'\n",
+            log.display()
+        );
+        let report = crate::reader::experiment::runner::run(
+            scratch.path(),
+            "evaluation/reader-experiment.json",
+            &scripted_reader(&script),
+            &crate::reader::experiment::runner::Options {
+                limits: crate::reader::experiment::runner::Limits::default(),
+                semantic: None,
+            },
+            &mneme_recall::inference::InvocationControl::new(),
+        )
+        .expect("scripted runner");
+        let digests = report
+            .arms
+            .iter()
+            .flat_map(|arm| {
+                arm.questions.iter().map(move |question| {
+                    (
+                        format!("{:?}", arm.mode),
+                        question.question_id.clone(),
+                        question.input_digest.clone(),
+                    )
+                })
+            })
+            .collect();
+        let requests = std::fs::read_to_string(&log)
+            .expect("recorded requests")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        ObservedRequests { digests, requests }
+    }
+
+    /// A reader worker that runs `script` under /bin/sh with the production
+    /// reader contract's digests.
+    fn scripted_reader(script: &str) -> mneme_recall::inference::InvocationConfig {
+        mneme_recall::inference::InvocationConfig {
+            descriptor: mneme_recall::inference::ModelDescriptor {
+                adapter_id: "test-scripted-worker".to_owned(),
+                adapter_version: "test-only-v1".to_owned(),
+                model_id: "fixture-reader".to_owned(),
+                model_revision: "scripted-contract-test".to_owned(),
+                artifact_digest: crate::reader::experiment::runner::digest_text(script.as_bytes()),
+                tokenizer_id: "utf8-bytes-v1".to_owned(),
+                tokenizer_digest: crate::reader::experiment::runner::digest_text(
+                    b"fixture-reader-tokenizer",
+                ),
+                prompt_template_digest: crate::reader::experiment::adapter::prompt_template_digest(
+                ),
+                output_schema_digest: crate::reader::experiment::adapter::output_schema_digest(),
+                settings_digest: crate::reader::experiment::adapter::settings_digest(),
+            },
+            worker: mneme_recall::inference::WorkerCommand {
+                executable: std::path::PathBuf::from("/bin/sh"),
+                args: vec![
+                    std::ffi::OsString::from("-c"),
+                    std::ffi::OsString::from(script),
+                ],
+            },
+        }
+    }
+
+    #[test]
+    fn extractor_profile_controls_match_the_production_extractor() {
+        let extractor = candidate_profile("extractor");
+        assert_eq!(
+            mneme_recall::inference::input_digest(extractor.decoding_settings.as_bytes()),
+            extractor.settings_digest,
+            "the pinned decoding string and its production digest disagree"
+        );
+        assert_eq!(extractor.response_format, "json_object");
+        assert_eq!(candidate_profile("reader").max_context_bytes, 4_096);
+    }
+
+    #[test]
+    fn committed_report_fixture_is_what_the_generator_produces() {
+        let profiles = validate_bytes(PROFILE_FIXTURE.as_bytes()).expect("pinned profile");
+        let committed: serde_json::Value =
+            serde_json::from_str(REPORT_FIXTURE).expect("report fixture JSON");
+        assert_eq!(committed, report(&profiles));
     }
 
     #[test]
     fn strict_extractor_fixtures_reject_bad_json_handles_uncertainty_and_size() {
-        let malformed = run_extraction("```json { bad } ```", SOURCE, 16_384);
-        assert_eq!(malformed.attempt.status, status_malformed());
+        let valid = claim_content("entity-opaque-1", 23, 28, "SQLite", None);
+        assert_eq!(
+            run_extraction(&valid, SOURCE, 16_384).attempt.status,
+            status_complete()
+        );
+        let fenced = format!("```json\n{valid}\n```");
+        assert_eq!(
+            run_extraction(&fenced, SOURCE, 16_384).attempt.status,
+            status_malformed(),
+            "a Markdown-fenced valid envelope is refused, never stripped"
+        );
         let truncated = run_extraction(
             r#"{"schema":"mneme.extractor-output/v1","claims":["#,
             SOURCE,
@@ -850,29 +1030,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    fn visible_request_bytes(fixture: &crate::reader::experiment::schema::Fixture) -> Vec<u8> {
-        let question = &fixture.visible.questions[0];
-        let source_event = &fixture.visible.sources[0];
-        let bytes = mneme_core::base64::decode(&source_event.source_bytes_base64)
-            .expect("public source bytes");
-        let text = std::str::from_utf8(&bytes).expect("public UTF-8 source");
-        let end = u64::try_from(bytes.len() - 1).expect("source end");
-        let context = [crate::reader::experiment::adapter::ContextSource {
-            id: "context-0".to_owned(),
-            event_id: &source_event.id,
-            span: mneme_core::SourceSpan::new(0, end).expect("source span"),
-            bytes: &bytes,
-            text: std::borrow::Cow::Borrowed(text),
-            event: source_event,
-        }];
-        crate::reader::experiment::adapter::input_bytes(
-            "mneme-qwen38-27b-ud-q4km-v1",
-            question,
-            &context,
-        )
-        .expect("visible model request")
     }
 
     const SOURCE: &str = "The Cedar project uses SQLite.";

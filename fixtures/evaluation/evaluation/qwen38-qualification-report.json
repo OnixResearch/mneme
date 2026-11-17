@@ -4,6 +4,8 @@
       "control": "same authorized source selection, lexical retrieval, reader and citation policy as the retained comparison",
       "costPerAcceptedOutcome": null,
       "development": {
+        "consolidationDeclaredWorkMs": null,
+        "consolidationObservedElapsedNs": 0,
         "extractorUsage": {
           "available": false,
           "completionTokens": null,
@@ -12,6 +14,7 @@
         },
         "failureCount": 0,
         "fullElapsedMicros": 117127184,
+        "lexicalReaderElapsedMicros": 117107884,
         "metrics": {
           "correct": 2,
           "incorrect": 2,
@@ -42,6 +45,8 @@
       "downstreamAcceptance": null,
       "evidence": "docs/benchmarks.md#host-pinned-model-experiments-2026-11-14",
       "heldOut": {
+        "consolidationDeclaredWorkMs": null,
+        "consolidationObservedElapsedNs": 0,
         "extractorUsage": {
           "available": false,
           "completionTokens": null,
@@ -50,6 +55,7 @@
         },
         "failureCount": 0,
         "fullElapsedMicros": 78875705,
+        "lexicalReaderElapsedMicros": 78860051,
         "metrics": {
           "correct": 2,
           "incorrect": 1,
@@ -87,6 +93,8 @@
       "control": "same inputs and reader as source-only; deterministic pending proposals; no automatic acceptance",
       "costPerAcceptedOutcome": null,
       "development": {
+        "consolidationDeclaredWorkMs": 18,
+        "consolidationObservedElapsedNs": 12309961,
         "extractorUsage": {
           "available": false,
           "completionTokens": null,
@@ -94,7 +102,8 @@
           "totalTokens": null
         },
         "failureCount": 0,
-        "fullElapsedMicros": 117127184,
+        "fullElapsedMicros": 115932793,
+        "lexicalReaderElapsedMicros": 115895858,
         "metrics": {
           "correct": 2,
           "incorrect": 2,
@@ -125,6 +134,8 @@
       "downstreamAcceptance": null,
       "evidence": "docs/benchmarks.md#host-pinned-model-experiments-2026-11-14",
       "heldOut": {
+        "consolidationDeclaredWorkMs": 10,
+        "consolidationObservedElapsedNs": 9803568,
         "extractorUsage": {
           "available": false,
           "completionTokens": null,
@@ -132,7 +143,8 @@
           "totalTokens": null
         },
         "failureCount": 0,
-        "fullElapsedMicros": 78875705,
+        "fullElapsedMicros": 79012045,
+        "lexicalReaderElapsedMicros": 78983550,
         "metrics": {
           "correct": 2,
           "incorrect": 1,
@@ -184,7 +196,7 @@
       "usage": null
     }
   ],
-  "bundleDigest": "sha256:897cd7718c71ebd85f1884e7745d1dd890feee7fb0e680396ab7175680b0f626",
+  "bundleDigest": "sha256:5453aeadcdedb2f539c0ce09242c615a82ebc9ff6a6c7f2c3097dfcfcd673e14",
   "bundleId": "mneme-qwen3.8-27b-requalification/v1",
   "decision": "INCONCLUSIVE",
   "decisionReason": "no live Qwen evidence was collected",
@@ -216,7 +228,7 @@
       "decodingSettings": "mneme-reader-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=256;response_format=json_object",
       "historyPolicy": "single system+user request; no assistant history; provider-private reasoning/history is not persisted",
       "limits": {
-        "maxContextBytes": 20480,
+        "maxContextBytes": 4096,
         "maxInputBytes": 65536,
         "maxModelCalls": 128,
         "maxOutputBytes": 16384,
@@ -228,7 +240,7 @@
       "modelRepository": "unsloth/Qwen3.8-27B-GGUF",
       "modelRevision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
       "outputSchemaDigest": "sha256:5295ba949504971c271fb767ac5edb5149b05c370bb173da6e668604c9339f3e",
-      "profileDigest": "sha256:c225223ee1cf3062447da7f031ec04b281651451203548c5d075ff18ccd9ef1e",
+      "profileDigest": "sha256:91b94485731952a8c3cb46f2a4a9ec3e5834d23b9b1045a396d819902c8e4272",
       "profileId": "mneme-qwen3.8-27b-reader/v1",
       "promptTemplateDigest": "sha256:fd7169aa30d8fd43cf08e9a6591f5d25d667a5936c37598fe83f6d6bfe4ef0ea",
       "responseFormat": "json_object",
@@ -319,7 +331,7 @@
       "artifactFilename": "Qwen3.8-27B-UD-Q4_K_M.gguf",
       "artifactSha256": "sha256:1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529",
       "chatTemplateSource": "unsloth/Qwen3.8-27B-GGUF@4af51b3542f775b0a8e4b310bfb3f17e01c306c9;GGUF chat_template metadata",
-      "decodingSettings": "mneme-extractor-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=512",
+      "decodingSettings": "mneme.extractor-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=512",
       "historyPolicy": "single system+user request; no assistant history; provider-private reasoning/history is not persisted",
       "limits": {
         "maxContextBytes": 65536,
@@ -334,10 +346,10 @@
       "modelRepository": "unsloth/Qwen3.8-27B-GGUF",
       "modelRevision": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
       "outputSchemaDigest": "sha256:26c1b4495798c9f2c94a0bfb5e960702f75ae0094b18d091f15c4868150aeb22",
-      "profileDigest": "sha256:ef9e11e4d3f1f81d0f391411e8750ba155d46c610263c9fa80d1886319f8e73e",
+      "profileDigest": "sha256:65ae4463c5a3171a9a63a7e690a30ed73ea71c5b2ac548daa02ae8b07e3b6d60",
       "profileId": "mneme-qwen3.8-27b-extractor/v1",
       "promptTemplateDigest": "sha256:cb6c52611a10b88842eb95e96a28b8ebee9a5e06ac836212457e3ad75c34c062",
-      "responseFormat": "not-requested;strict-prompted-json-only",
+      "responseFormat": "json_object",
       "role": "extractor",
       "runtimeArchitecture": "qwen35",
       "runtimeArgvTemplate": [
@@ -427,14 +439,14 @@
     "costPerAcceptedOutcome": null,
     "development": {
       "calls": 18,
-      "modelElapsedMs": 676300,
+      "modelElapsedMicros": 676337433,
       "parsedProposals": 0,
       "tokens": 8802
     },
     "evidence": "docs/benchmarks.md#host-pinned-model-experiments-2026-11-14",
     "heldOut": {
       "calls": 10,
-      "modelElapsedMs": 347800,
+      "modelElapsedMicros": 347778225,
       "parsedProposals": 0,
       "tokens": 4858
     },
@@ -490,16 +502,17 @@
   "taskFamily": {
     "freshHeldOutEvidenceExists": false,
     "historicalDevelopment": {
+      "id": "cedar-correction-and-unknown",
       "questions": 5,
       "scoredQuestions": 4,
       "sources": 4
     },
     "historicalHeldOut": {
+      "id": "birch-artifact-correction-held-out",
       "questions": 4,
       "scoredQuestions": 3,
       "sources": 3
-    },
-    "id": "cedar-correction-and-unknown"
+    }
   },
   "usefulnessClaimed": false,
   "version": 1

@@ -481,23 +481,27 @@ fixtures.
 Issue #19's owner did not authorize a live model run. The device-free candidate
 profile is `fixtures/evaluation/evaluation/qwen38-profile.json` (bundle
 `mneme-qwen3.8-27b-requalification/v1`, digest
-`sha256:897cd7718c71ebd85f1884e7745d1dd890feee7fb0e680396ab7175680b0f626`).
+`sha256:5453aeadcdedb2f539c0ce09242c615a82ebc9ff6a6c7f2c3097dfcfcd673e14`).
 It binds Unsloth's Qwen3.8-27B UD-Q4_K_M GGUF at revision
 `4af51b3542f775b0a8e4b310bfb3f17e01c306c9`, SHA-256
 `1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529`, size
 16,564,259,744 bytes, its embedded tokenizer, the loaded GGUF chat-template
 digest, and llama.cpp `cd959bae99ff4bed22bef2604f45241c09bbb8c8` plus the exact
 server/worker argument templates. Reader and extractor profiles separately
-bind the existing prompt/schema/settings digests and resource limits. The
-reader control remains separately identified at temperature 0, top-p 1, seed
-42, 256 output tokens, JSON-object output.
+bind the production prompt/schema/settings digests: the reader's decoding
+string and 4,096-byte context bound are the reader runner's, and the
+extractor's are the production extractor's
+(`mneme.extractor-decoding/v1;temperature=0;top_p=1;seed=42;max_tokens=512`,
+JSON-object response format); a test checks that each string hashes to the
+digest production uses. The reader control remains separately identified at
+temperature 0, top-p 1, seed 42, 256 output tokens, JSON-object output.
 
 The selected runtime's pinned [`common/arg.cpp`](https://github.com/ggml-org/llama.cpp/blob/cd959bae99ff4bed22bef2604f45241c09bbb8c8/common/arg.cpp#L3685-L3701)
 supports `--reasoning off` and sets `enable_thinking=false`; this option
 support is source-verified, not a claim about observed model behavior. The
-artifact was not loaded. The native extractor profile uses strict prompted
-JSON and does not claim constrained output. Generate the retained profile-only
-report without invoking a worker:
+artifact was not loaded. The extractor requests JSON-object output, as
+production does; the profile does not claim schema-constrained output.
+Generate the retained profile-only report without invoking a worker:
 
 ```sh
 mneme eval qualify-qwen-candidate \
@@ -506,9 +510,16 @@ mneme eval qualify-qwen-candidate \
 ```
 
 The retained report is `INCONCLUSIVE`: it carries the historical source-only
-and deterministic development/held-out outcomes and observed reader costs as
-Ornith controls, not matched Qwen arms; it also preserves the 28-call Ornith
-malformed-output failure. The Qwen live arm is blocked with reason
+and deterministic development/held-out outcomes as Ornith controls, not
+matched Qwen arms, each with its own retained run's costs: the deterministic
+arm took 115,932,793 µs (development) and 79,012,045 µs (held-out) including
+12,309,961 ns and 9,803,568 ns of consolidation, against 117,127,184 µs and
+78,875,705 µs for source-only. The development split is task family
+`cedar-correction-and-unknown` and the held-out split
+`birch-artifact-correction-held-out`. The report also preserves the 28-call
+Ornith malformed-output failure (676,337,433 µs and 347,778,225 µs of model
+time). A test checks that the committed report is exactly what the generator
+produces. The Qwen live arm is blocked with reason
 `live run not authorized by the owner`; no Qwen usage, latency, schema/citation
 outcome, semantic support, accepted proposal or cost was observed. No fresh
 held-out task family exists; conflicting same-shape distractors, unrelated or
