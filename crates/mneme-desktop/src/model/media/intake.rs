@@ -11,10 +11,16 @@ pub enum AudioOrigin {
     Recording,
 }
 
+/// The most numbered variants of a title an import tries.
+const MAX_TITLE_VARIANTS: u32 = 99;
+
 /// An admitted audio original and the note that embeds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportedAudio {
     pub document: mneme_core::RecordId,
+    /// The note's title: the one asked for, or its first free numbered
+    /// variant.
+    pub title: String,
     pub capture: mneme_core::SourcePin,
     pub probe: crate::model::audio::Probe,
 }
@@ -31,7 +37,7 @@ impl crate::notes::Vault {
         title: &str,
         origin: &AudioOrigin,
     ) -> Result<ImportedAudio, crate::model::UiError> {
-        let title = crate::notes::validate_title(title)?;
+        let title = self.free_title(&crate::notes::validate_title(title)?)?;
         let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
         let capture = self.commit_audio(bytes, &title, origin, probe)?;
         let target = mneme_notes::linking::media::target(
@@ -46,8 +52,38 @@ impl crate::notes::Vault {
         Ok(ImportedAudio {
             document,
             capture,
+            title,
             probe,
         })
+    }
+
+    /// `title`, or the first of `title 2`, `title 3`, … whose note path is
+    /// free. Recordings are titled to the minute, and two made in one minute
+    /// are two notes; the title is chosen before anything is committed.
+    fn free_title(&self, title: &str) -> Result<String, crate::model::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let working = mneme_store::payload::working_directory(self.root())?;
+        for variant in 1..=MAX_TITLE_VARIANTS {
+            let candidate = if variant == 1 {
+                title.to_owned()
+            } else {
+                crate::notes::validate_title(&format!("{title} {variant}"))?
+            };
+            let path = format!(
+                "{}.{}",
+                mneme_notes::linking::slug(&candidate),
+                mneme_notes::Format::Markdown.extension()
+            );
+            let is_committed = mneme_doc::Documents::new(&mut workspace)
+                .document_by_path(&path)?
+                .is_some();
+            if !is_committed && !working.join(&path).exists() {
+                return Ok(candidate);
+            }
+        }
+        Err(crate::model::UiError::Conflict(format!(
+            "notes titled {title} through {title} {MAX_TITLE_VARIANTS} already exist"
+        )))
     }
 
     /// Commit the original as one source at the workspace's current

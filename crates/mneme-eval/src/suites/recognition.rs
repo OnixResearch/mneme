@@ -845,7 +845,7 @@ fn prune(
     )
 }
 
-fn retain(
+pub(super) fn retain(
     workspace: &mut mneme_store::Workspace,
     scope: &mneme_core::ScopeId,
     capture: mneme_core::SourcePin,

@@ -75,9 +75,13 @@ fn settled(
         .map_or_else(String::new, |detail| format!("; {detail}"));
     let retry = Some(("Continue", editing::voice::Event::Transcribe(capture)));
     match summary.state {
+        mneme_consolidation::recognition::JobState::Complete if summary.runs == 0 => {
+            ("No speech was recognized.".to_owned(), None)
+        }
         mneme_consolidation::recognition::JobState::Complete => (
             format!(
-                "Transcribed: {} part(s) in {:.1} s.",
+                "Transcribed: speech in {} of {} part(s), in {:.1} s.",
+                summary.runs,
                 summary.total,
                 seconds(summary.elapsed_ms)
             ),

@@ -66,6 +66,8 @@ pub(in crate::shell::desktop) struct Summary {
     pub(in crate::shell::desktop) state: mneme_consolidation::recognition::JobState,
     pub(in crate::shell::desktop) published: usize,
     pub(in crate::shell::desktop) total: usize,
+    /// Units whose answer held text: a unit with no speech publishes none.
+    pub(in crate::shell::desktop) runs: usize,
     /// Why the first unit that did not publish ended as it did.
     pub(in crate::shell::desktop) detail: Option<String>,
     pub(in crate::shell::desktop) elapsed_ms: u64,
@@ -77,6 +79,11 @@ impl Summary {
             state: report.state,
             published: report.published,
             total: report.total,
+            runs: report
+                .units
+                .iter()
+                .filter(|unit| unit.run.is_some())
+                .count(),
             detail: report.units.iter().find_map(|unit| {
                 (unit.state != mneme_consolidation::recognition::UnitState::Published)
                     .then(|| unit.detail.clone())

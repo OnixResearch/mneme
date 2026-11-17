@@ -106,6 +106,7 @@ fn import(
         .map_err(|error| message(&error))?;
     crate::print_json(&serde_json::json!({
         "document": imported.document.to_hex(),
+        "title": imported.title,
         "capture": mneme_notes::linking::media::target(
             mneme_notes::linking::media::Medium::Audio,
             imported.capture,

@@ -58,6 +58,7 @@ pub mod templates;
 pub mod theming;
 pub mod typedrecords;
 pub mod ui;
+pub mod voicenotes;
 pub mod workspace;
 
 /// A registered suite runner.
@@ -161,6 +162,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/assist", assistant::run),
     ("ui/history", history::execute),
     ("ui/recognized-text", recognition::execute),
+    ("ui/voice-notes", voicenotes::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),
     ("ui/keys", keys::run),

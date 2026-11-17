@@ -78,4 +78,5 @@ export const expectedCapabilities = {
   'qualify-qwen-reader-candidate': 'reader-candidate-qualification',
   'add-obliq-benchmark': 'obliq-benchmark',
   'add-recognized-text-review': 'recognized-text-review',
+  'add-voice-notes': 'voice-notes',
 };

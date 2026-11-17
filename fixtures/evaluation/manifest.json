@@ -549,6 +549,12 @@
       "description": "Recognized media text searched with its original location, corrected, chosen among alternatives and kept within scope and retention."
     },
     {
+      "id": "ui-voice-notes",
+      "suite": "ui/voice-notes",
+      "path": "ui/voice-notes.json",
+      "description": "Audio imported and kept before transcription, transcribed later by durable whisper.cpp jobs, and searched, corrected, reprocessed, cancelled and forgotten truthfully."
+    },
+    {
       "id": "keys-spelling",
       "suite": "ui/keys",
       "path": "ui/keys.json",

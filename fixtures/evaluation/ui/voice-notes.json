@@ -1,0 +1,55 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/voice-notes",
+  "cases": [
+    {
+      "id": "an-imported-file-is-retained-before-transcription",
+      "expect": "an-imported-file-is-retained-before-transcription",
+      "value": {
+        "title": "Commute memo",
+        "seconds": 8
+      }
+    },
+    {
+      "id": "a-capture-made-without-a-recognizer-is-transcribed-later",
+      "expect": "a-capture-made-without-a-recognizer-is-transcribed-later",
+      "value": {
+        "title": "Field memo",
+        "seconds": 8
+      }
+    },
+    {
+      "id": "chunked-passages-keep-their-original-time-and-repeat-no-words",
+      "expect": "chunked-passages-keep-their-original-time-and-repeat-no-words",
+      "value": {
+        "title": "Long memo",
+        "seconds": 8
+      }
+    },
+    {
+      "id": "silence-failure-and-malformed-input-make-no-transcript",
+      "expect": "silence-failure-and-malformed-input-make-no-transcript",
+      "value": {
+        "title": "Quiet memo",
+        "seconds": 3
+      }
+    },
+    {
+      "id": "corrections-survive-reprocessing-and-a-new-session",
+      "expect": "corrections-survive-reprocessing-and-a-new-session",
+      "value": {
+        "title": "Planning memo",
+        "seconds": 8
+      }
+    },
+    {
+      "id": "cancellation-forgetting-and-scope-are-reported-truthfully",
+      "expect": "cancellation-forgetting-and-scope-are-reported-truthfully",
+      "value": {
+        "title": "Private memo",
+        "seconds": 3
+      }
+    }
+  ]
+}

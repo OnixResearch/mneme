@@ -1159,6 +1159,21 @@
           "scope-denial-forgetting-and-partial-recognition-are-explicit"
         ]
       }
+    },
+    {
+      "capability": "voice-notes",
+      "change": "add-voice-notes",
+      "suites": ["ui/voice-notes"],
+      "cases": {
+        "ui/voice-notes": [
+          "an-imported-file-is-retained-before-transcription",
+          "a-capture-made-without-a-recognizer-is-transcribed-later",
+          "chunked-passages-keep-their-original-time-and-repeat-no-words",
+          "silence-failure-and-malformed-input-make-no-transcript",
+          "corrections-survive-reprocessing-and-a-new-session",
+          "cancellation-forgetting-and-scope-are-reported-truthfully"
+        ]
+      }
     }
   ]
 }
