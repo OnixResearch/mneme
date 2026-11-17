@@ -32,7 +32,7 @@ mneme-notes = { path = "crates/mneme-notes" }
 clap = { version = "4.5", features = ["derive"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 # Playback of retained audio originals: WAV, FLAC, MP3 and Vorbis decoding.
-rodio = { version = "0.22.2", default-features = false, features = ["playback", "wav", "flac", "mp3", "vorbis"] }
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "recording", "wav", "flac", "mp3", "vorbis"] }
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 num-bigint = "0.4"
