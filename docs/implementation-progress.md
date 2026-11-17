@@ -3618,6 +3618,51 @@ Next slice: none of the gap review's issues remain open except
 [#38](https://github.com/OnixResearch/mneme/issues/38), which needs a Mac with
 enough free disk for the Darwin flake check.
 
+## Assurance gates, Qwen qualification and the interaction-net decision: 2026-11-16
+
+[#38](https://github.com/OnixResearch/mneme/issues/38): `nix flake check`
+passed on an Apple Silicon Mac once the Prolog stub engine was warmed before
+its timed acceptance cases (`9395b5a`), whose first call had exceeded the case
+deadline on a cold machine; the packaging guide records the run (`8b61473`).
+
+`project-admitted-baselines-and-native-gates`
+([#1](https://github.com/OnixResearch/mneme/issues/1),
+[#2](https://github.com/OnixResearch/mneme/issues/2)) is archived. The work
+projection keeps every archived change, baseline requirement and archived
+task as source-digested history without ready work, and keeps optional
+experiments outside admitted work. Candidate profiles gain the native UI gate,
+which drives the production desktop with real input in an Xvfb vault and
+attributes a save to Ctrl+S only when it lands before autosave could, and the
+installed-package gate, which runs `.#default` from its store path in an empty
+environment; a host without the display tools or Nix reports them unavailable.
+Kiln/Lattice intake, trusted capture and acceptance remain external.
+
+`qualify-qwen-reader-candidate`
+([#19](https://github.com/OnixResearch/mneme/issues/19)) is archived with a
+device-free `INCONCLUSIVE` report; the owner did not authorize a live run, so
+no Qwen outcome was observed and deterministic consolidation stays the default.
+
+`add-optional-inet-compute`
+([#5](https://github.com/OnixResearch/mneme/issues/5)) is archived as an
+optional experiment with a NO-GO decision: Noble's net computes the frozen
+score exactly but costs 4.4 times its packed evaluator at 8,192 rows and four
+orders of magnitude more than direct Rust (`docs/benchmarks.md`); no backend is
+enabled.
+
+The controller run
+`.mneme-loop/verification/2026-11-17T04-32-15-061Z-791ed5ac/` passed all ten
+gates and recorded `complete` at `2026-11-17T04:58:41.442Z`, bound to source
+fingerprint
+`7d68211d0dec0cbb0f46117829689492b3091077659ff1c998b1e8375699b6e8`: 656 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 448 cases, the Nix package and the flake checks with both
+Octet profiles (full-catalog baseline 3,493 identities, all in the accepted
+families).
+
+Next slice: move the engine pin to mneme-core `9276ec3` (media recognition
+foundation, durable codec admission, job ownership), then the OBLIQ benchmark
+([#48](https://github.com/OnixResearch/mneme/issues/48)).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
