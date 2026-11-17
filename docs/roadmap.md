@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-seven changes (sixty-three product
+The admitted plan is complete: all seventy-eight changes (sixty-four product
 capabilities and fourteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -422,6 +422,16 @@ Media tab plays a passage, outlines a region, compares alternatives and
 corrects a passage in place, keeping the machine output it replaced. Media
 still transferring between devices waits for large media exchange
 (mneme-core #5).
+
+## Phase 16: voice notes
+
+`add-voice-notes` (#51): audio is imported from a file or recorded on the
+desktop as an original kept with its note before anything is recognized; an
+interrupted recording is recovered. A configured whisper.cpp recognizer,
+pinned by `packages.voice-recognizer`, transcribes it through durable
+recognition jobs into recognized text located on the original, so search,
+playback and corrections work as for any recognized text. Live dictation,
+speaker separation and accelerated backends are later capabilities.
 
 ## Deferred decisions
 

@@ -14,6 +14,12 @@ The package installs `bin/mneme`, `bin/mneme-desktop` and
 `share/applications/mneme.desktop`, so launchers list the shell. Its window's
 application id, `mneme`, matches the entry.
 
+Voice notes' recognizer is a separate output, `.#voice-recognizer`: a
+`recognizer.json` naming whisper.cpp from the flake's nixpkgs and the
+`ggml-base.en` and Silero VAD models fetched by hash, to copy into
+`~/.config/mneme/`. The default package does not include the 149 MB of
+models; see [voice notes](voice-notes.md#the-recognizer).
+
 ## macOS
 
 On an Apple Silicon or Intel Mac with Nix:

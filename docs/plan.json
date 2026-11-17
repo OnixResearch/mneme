@@ -891,6 +891,21 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-17-add-recognized-text-review"
+    },
+    {
+      "id": "add-voice-notes",
+      "capability": "voice-notes",
+      "phase": 16,
+      "dependencies": [
+        "add-recognized-text-review",
+        "add-memory-consolidation",
+        "add-evidence-memory",
+        "add-retention-and-retraction",
+        "add-notes-vault",
+        "add-workspace-ui"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-17-add-voice-notes"
     }
   ]
 }

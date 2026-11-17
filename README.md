@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-seven implemented and archived changes: sixty-three product
+lists seventy-eight implemented and archived changes: sixty-four product
 capabilities and fourteen tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-seven archived baselines are under
+and an implementation task list. The seventy-eight archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -195,6 +195,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-plugin-host](openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | Sandboxed WebAssembly plugins with per-vault grants: palette commands, view layouts and importers |
 | [add-comment-records](openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | Comments and mentions as records beside a note, reviewed in the Inbox and shared by scope |
 | [add-recognized-text-review](openspec/changes/archive/2026-11-17-add-recognized-text-review/proposal.md) | Recognized text of a note's audio and pages searched at its location, played, outlined and corrected next to its original |
+| [add-voice-notes](openspec/changes/archive/2026-11-17-add-voice-notes/proposal.md) | Audio imported and recorded as notes, kept before transcription and transcribed by a pinned local whisper.cpp through durable jobs |
 | [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
 | [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 | [add-obliq-benchmark](openspec/changes/archive/2026-11-17-add-obliq-benchmark/proposal.md) | OBLIQ-Bench latent-attribute retrieval with per-query exclusions and separate gold and pooled judgments |
@@ -423,6 +424,27 @@ content. Captions are authored searchable text, not machine interpretations:
 there is no OCR, automatic captioning or image embedding. See
 [image usage and verification](docs/ui-evaluation.md#pinned-image-attachments)
 and the [agent contract](docs/api-evaluation.md).
+
+## Voice notes
+
+The desktop's **Media** tab (Alt+7) records the default audio input or imports
+a WAV, FLAC, MP3 or Ogg Vorbis file as a voice note: the original is kept with
+its note before anything is recognized, and a recording interrupted by the
+program stopping is offered for recovery. With a recognizer configured, each
+original's **Transcribe** runs a local whisper.cpp in the background; the
+transcript is recognized text, searched and played at its interval and
+corrected in place. The flake pins a recognizer:
+
+```bash
+nix build .#voice-recognizer
+mkdir -p ~/.config/mneme && cp result/recognizer.json ~/.config/mneme/
+mneme audio import <workspace> memo.flac --scope user:default
+mneme audio transcribe <workspace> mneme-audio:SOURCE/REVISION --scope user:default
+```
+
+[Voice notes](docs/voice-notes.md) gives the formats and limits, the
+recognizer's settings and identity, measured results, licenses and known
+limitations.
 
 ## Develop with Nix
 

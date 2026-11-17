@@ -1,0 +1,125 @@
+# voice-notes Specification
+
+## Purpose
+Voice notes put spoken audio into the vault. An imported file or a desktop recording is kept as an exact original with its note before anything is recognized, and a recording interrupted by the program stopping can be recovered. A configured local whisper.cpp recognizer transcribes it later through durable recognition jobs whose identity records the model, runtime and settings, with every passage located on the original. Silence, failure and malformed input make no transcript, corrections survive reprocessing, and speech stays text that is never acted on.
+
+## Requirements
+
+### Requirement: Audio originals are admitted only when they decode within bounds
+
+The CLI and the desktop SHALL import WAV, FLAC, MP3 and Ogg Vorbis files as audio originals. An original SHALL decode completely within 256 MiB, four hours and eight channels, and its extent SHALL be its decoded duration in milliseconds. Anything else SHALL be refused with its reason before anything is committed.
+
+#### Scenario: A malformed file
+
+- **WHEN** a file that claims to be WAV does not decode
+- **THEN** the import is refused and no original or note is committed
+
+### Requirement: An import retains the original before any transcription
+
+An import SHALL commit the original's exact bytes, recorded as imported, and a note that embeds it, before and independently of any transcription. A note SHALL take its title or the first free numbered variant of it, chosen before the original is committed.
+
+#### Scenario: An imported memo
+
+- **WHEN** a WAV memo is imported
+- **THEN** the original's bytes are retained exactly with its decoded extent, its note embeds it, it has no recognized text, and no transcription is queued
+
+#### Scenario: Two memos with one title
+
+- **WHEN** a second memo is imported with the title of an existing note
+- **THEN** it becomes a separate note titled with the next free number
+
+### Requirement: The desktop records voice notes
+
+The desktop SHALL record the default audio input into a 16-bit PCM WAV file that is written as it is made, asking the input for one channel at 16 kHz and keeping the input's own configuration when it supports neither. Stopping SHALL commit the recording as a captured original with a note titled with the local date and time, and remove the file. Voice notes SHALL be reachable with no note open.
+
+#### Scenario: Recording a memo
+
+- **WHEN** the reader records a memo and stops
+- **THEN** a note titled with the date and time embeds the recorded original, which is retained before any transcription
+
+### Requirement: Interrupted recordings are recovered or discarded
+
+A recording file left behind when the program stopped SHALL be offered for recovery and discard. Recovery SHALL commit its whole frames with a header that counts them and SHALL say that the last moments may be missing; a file without a whole frame SHALL NOT be committed. An input that cannot be opened SHALL be reported with its causes.
+
+#### Scenario: The program stops while recording
+
+- **WHEN** the program stops during a recording and starts again
+- **THEN** the recording is listed with Recover and Discard, and recovering it commits the frames that were written
+
+### Requirement: Transcription waits for a configured recognizer
+
+A recognizer SHALL be configured by an optional `recognizer.json` naming whisper.cpp, a ggml model, an optional VAD model, the language, a vocabulary prompt, threads and the unit length. Without it, capture SHALL work and an original SHALL wait untranscribed; an unusable configuration SHALL be reported with its reason.
+
+#### Scenario: Capture first, transcription later
+
+- **WHEN** a memo is imported with no recognizer configured, and a recognizer is configured later
+- **THEN** the memo is not found by its words until it is transcribed, and then it is
+
+### Requirement: A transcription job is identified by its recognizer definition
+
+The recognizer definition SHALL record the model and runtime by the SHA-256 of their files, the adapter, the preprocessing and the configuration. A transcription job's identity SHALL be a digest of the definition, so any change transcribes as a new job whose text sits beside the earlier text.
+
+#### Scenario: Another configuration
+
+- **WHEN** a transcribed memo is transcribed again with another prompt
+- **THEN** a new job runs and publishes new text, and the earlier text remains
+
+### Requirement: Transcripts are located on the original whatever the chunking
+
+A transcription SHALL run as a durable recognition job over units of the configured length, each answered by a worker that cuts its unit with 1 s margins and keeps only the words whose middles fall in the unit. A unit's words SHALL be grouped into passages that end at a sentence end, a pause over 1 s or 15 s, each located on the original by its first and last words' times. A unit that ends retryably SHALL be retried by a later run.
+
+#### Scenario: A memo longer than one unit
+
+- **WHEN** a memo spanning two units is transcribed and a word lies in the second unit's leading margin
+- **THEN** the word is published once, by the first unit, and every passage plays its interval on the original
+
+#### Scenario: A unit that fails once
+
+- **WHEN** the recognizer fails on a unit and the transcription runs again
+- **THEN** the job completes and the retried unit's passages are located like the others
+
+### Requirement: Silence, noise, failure and malformed input make no transcript
+
+A unit with no recognized words SHALL publish no text, and the original SHALL be shown as having no speech rather than as transcribed. A recognizer that fails SHALL leave the job failed with no text. Bracketed non-speech markers SHALL NOT be published as speech.
+
+#### Scenario: Silence
+
+- **WHEN** a silent memo is transcribed
+- **THEN** no transcript exists and the memo is not found by any word
+
+#### Scenario: A failing recognizer
+
+- **WHEN** the recognizer fails on every attempt
+- **THEN** the job is failed and the memo has no recognized text
+
+### Requirement: Corrections survive reprocessing, late results and restart
+
+Transcripts SHALL be corrected, compared and chosen through recognized text review. A correction SHALL stay selected when the original is transcribed again with another configuration, when a later result arrives and after the program restarts; text the correction does not cover SHALL show the newest result.
+
+#### Scenario: Reprocessing a corrected memo
+
+- **WHEN** a passage is corrected, the memo is transcribed again with another configuration, and the vault is opened afresh
+- **THEN** the corrected wording is searched for that part and the new result is searched for the part not corrected
+
+### Requirement: Stopping, forgetting and scope leave capture and jobs truthful
+
+A transcription stopped before any unit ran SHALL leave its job queued with nothing published; one stopped while a unit ran SHALL be reported as stopped and SHALL continue later from where it stopped. A forgotten original SHALL NOT be transcribed. An original outside the vault's scope SHALL be refused.
+
+#### Scenario: Stopping and continuing
+
+- **WHEN** a transcription is stopped while recognizing and then continued
+- **THEN** it is reported as stopped with nothing published, and continuing completes it
+
+#### Scenario: A forgotten original
+
+- **WHEN** an original is forgotten and then transcribed
+- **THEN** nothing is published for it and its words are not found
+
+### Requirement: Speech is text, never an action
+
+Vocabulary and language hints SHALL be part of the recognizer definition. Recognized speech SHALL be stored and shown as machine text only: it SHALL NOT commit claims or run commands.
+
+#### Scenario: A memo that states an instruction
+
+- **WHEN** a transcribed memo says to delete a note
+- **THEN** the words are text in the memo's transcript and nothing is deleted

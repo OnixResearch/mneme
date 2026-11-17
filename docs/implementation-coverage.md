@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-seven changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-eight changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1388,6 +1388,29 @@ transferring, which needs mneme-core #5.
 | Scope, forgetting and partial recognition are explicit | the scope checks of `CatalogRecognition::texts`, `shown_text` and the capture in `medium`; forgotten captures' texts suppressed by the engine; coverage labels | `ui/recognized-text` case `scope-denial-forgetting-and-partial-recognition-are-explicit`, which runs with operator access, so only the application's checks keep the other scope's text out | passed |
 | The review is usable from the keyboard | `media_*` commands in `keys.rs` and `navigation::chords`, which show the Media tab first when it is hidden; the segment editor focused when a correction opens | `the_keyboard_moves_to_a_passage_and_opens_its_correction`, `a_media_chord_with_the_tab_hidden_only_shows_the_tab`; under Xvfb Alt+7, Alt+., Alt+L and Alt+E opened, focused, played and corrected a passage without the pointer | passed |
 
+## Voice notes (`add-voice-notes`, archived)
+
+Archived 2026-11-17 as `openspec/changes/archive/2026-11-17-add-voice-notes`;
+the baseline is [`openspec/specs/voice-notes/spec.md`](../openspec/specs/voice-notes/spec.md).
+It implements [#51](https://github.com/OnixResearch/mneme/issues/51) on the
+engine's durable recognition jobs (mneme-core `5cd68ef`). Real-model
+qualification is recorded separately from the fixture suite in
+[voice notes](voice-notes.md#qualification).
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Audio originals are admitted only when they decode within bounds | `model::audio::{sniff, probe}` with the 256 MiB, four-hour and eight-channel bounds; `MAX_AUDIO_FILE_BYTES` checked on a file's length before it is read | `audio_formats_are_told_apart_by_their_first_bytes`; `ui/voice-notes` case `silence-failure-and-malformed-input-make-no-transcript`, whose malformed WAV commits nothing | passed |
+| An import retains the original before any transcription | `Vault::import_audio` with `free_title` chosen before the commit; `mneme audio import`; the Media tab's import field | `ui/voice-notes` case `an-imported-file-is-retained-before-transcription` (bytes, extent, no text, no job, a second memo titled `… 2`); under Xvfb a typed path became a note with its original | passed |
+| The desktop records voice notes | `model::audio::Recording` over rodio's `recording` feature, asking for mono at 16 kHz and writing 4,096 samples at a time; `editing::voice`; the section shown with no note open | under Xvfb, with the desktop's input linked only to a private PipeWire source fed the JFK excerpt, a 14 s recording held 225,280 samples (14.08 s at 16 kHz mono), Stop made a dated note, and its transcript read the excerpt word for word | passed |
+| Interrupted recordings are recovered or discarded | `model::audio::recovered_wav`; the recordings directory listed at startup with Recover and Discard; the input's error chain | `a_recording_left_behind_is_recovered_as_its_whole_frames`, `a_recording_without_a_whole_frame_is_not_recovered`; under Xvfb a recording interrupted by SIGKILL was listed, recovered with its notice and transcribed | passed |
+| Transcription waits for a configured recognizer | `recognizer::Settings::load` with bounded settings and absolute paths; the unconfigured and unusable states in the Media tab | `a_configuration_needs_absolute_paths_and_bounded_settings`; `ui/voice-notes` case `a-capture-made-without-a-recognizer-is-transcribed-later` | passed |
+| A transcription job is identified by its recognizer definition | `Settings::recognizer` with the model, runtime and VAD files' SHA-256 digests; the engine's job id over the definition; `packages.voice-recognizer` | `ui/voice-notes` case `corrections-survive-reprocessing-and-a-new-session`, where another prompt publishes new text beside the corrected text; `nix build .#voice-recognizer` transcribed the excerpt | passed |
+| Transcripts are located on the original whatever the chunking | `audiocmd::whisper`: 1 s margins, word timestamps, a word's unit by its middle, passages at a sentence end, a pause over 1 s or 15 s; `recognizer::units` | `a_word_belongs_to_the_unit_its_middle_falls_in`, `neighbouring_units_share_no_words`, `pauses_and_length_split_passages`, `a_slice_widens_the_unit_but_never_before_the_start`, `a_wav_slice_keeps_the_rate_and_channels_of_the_original`, `units_are_chunks_in_the_captures_time_base`; `ui/voice-notes` case `chunked-passages-keep-their-original-time-and-repeat-no-words` (a margin word said once, passages at 0.3–2.0 s and 5.1–6.0 s, a failed unit retried, the passage played at 5.1–6.0 s) | passed |
+| Silence, noise, failure and malformed input make no transcript | non-speech markers dropped; a unit without words answered empty; "No speech was recognized" | `non_speech_markers_and_silence_yield_no_transcript`; the suite's silence case; real-model noise published no text; under Xvfb a silent recording showed "No speech was recognized." | passed |
+| Corrections survive reprocessing, late results and restart | recognized text review's corrections and the engine's selection | `ui/voice-notes` case `corrections-survive-reprocessing-and-a-new-session`; `ui/recognized-text` case `a-late-result-never-replaces-a-correction-until-chosen` | passed |
+| Stopping, forgetting and scope leave capture and jobs truthful | the job's control cancelled by Stop; the engine's suppression of forgotten captures; the vault's scope check | `ui/voice-notes` case `cancellation-forgetting-and-scope-are-reported-truthfully` (queued when stopped before a unit, cancelled mid-unit and then completed, a forgotten original publishes nothing, another scope denied) | passed |
+| Speech is text, never an action | transcripts are only recognized text | the suite's later-transcription case, where a memo saying "delete this note" is found by its words and every note remains | passed |
+
 ### Admitted work assurance (`project-admitted-baselines-and-native-gates`)
 
 | Obligation | Implementation | Evidence | Status |
@@ -1411,9 +1434,9 @@ transferring, which needs mneme-core #5.
 
 ## Open items and limits
 
-All sixty-three product capabilities in
+All sixty-four product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-seven changes are implemented and
+have a registered required suite set. All seventy-eight changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.

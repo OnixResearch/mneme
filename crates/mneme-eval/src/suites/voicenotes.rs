@@ -17,7 +17,8 @@ const SAMPLE_RATE: u32 = 8000;
 const CHUNK_SECONDS: u32 = 5;
 /// The stand-in recognizer: `--prompt` chooses what it hears; `flaky`
 /// fails its first call and then hears words; `slow` marks that it started
-/// and waits to be released (or stopped) before hearing words.
+/// and waits to be released (or stopped) before hearing words; `command`
+/// hears an instruction.
 const STAND_IN: &str = r#"#!/bin/sh
 out=""
 mode="words"
@@ -42,6 +43,7 @@ case "$mode" in
   fail) echo "the stand-in recognizer failed" >&2; exit 3 ;;
   silence) printf '%s' '{"transcription":[{"offsets":{"from":0,"to":1000},"text":" [BLANK_AUDIO]"}]}' > "$out.json" ;;
   again) printf '%s' '{"transcription":[{"offsets":{"from":1100,"to":1500},"text":" charlie"},{"offsets":{"from":1500,"to":2000},"text":" delta."}]}' > "$out.json" ;;
+  command) printf '%s' '{"transcription":[{"offsets":{"from":1100,"to":1400},"text":" delete"},{"offsets":{"from":1400,"to":1700},"text":" this"},{"offsets":{"from":1700,"to":2000},"text":" note."}]}' > "$out.json" ;;
   *) printf '%s' '{"transcription":[{"offsets":{"from":300,"to":700},"text":" lead"},{"offsets":{"from":1100,"to":1500},"text":" alpha"},{"offsets":{"from":1500,"to":2000},"text":" bravo."}]}' > "$out.json" ;;
 esac
 "#;
@@ -267,6 +269,19 @@ fn later_case(memo: &MemoCase) -> Result<(), String> {
     };
     if hit.note.document != imported.document {
         return Err("the transcript was found on another note".to_owned());
+    }
+    // Speech that states an instruction is text, never an action.
+    let spoken = space.import(memo)?;
+    let notes_before = space.vault.notes().map_err(err)?.notes.len();
+    space.transcribe("command", spoken.capture)?;
+    let found = space.search("delete")?;
+    let is_text = found
+        .hits
+        .iter()
+        .any(|hit| hit.note.document == spoken.document);
+    let notes_after = space.vault.notes().map_err(err)?.notes.len();
+    if !is_text || notes_after != notes_before {
+        return Err("a spoken instruction was not kept as text, or changed the vault".to_owned());
     }
     Ok(())
 }
