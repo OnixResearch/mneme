@@ -27,29 +27,45 @@ mneme exchange import <workspace> <shared-folder> --device laptop
 ```
 
 An export writes the chunks before the bundle, so a peer that sees a bundle
-finds every chunk that was ready. A chunk file already there at its length is
-kept; anything else there is replaced from the vault's bytes. Synchronize the
-folder with any file-copying tool: chunks may arrive in any order, and an
-import takes whatever has arrived.
+finds every chunk that was ready. A chunk file already holding the same bytes
+is kept; anything else there, a damaged chunk of the right length included,
+is replaced from the vault's bytes through a temporary file of its own. Chunk
+files keep the default permissions so the peers that synchronize the folder
+can read them, and an export refuses a link in place of `assets/` or of an
+original's directory. Synchronize the folder with any file-copying tool:
+chunks may arrive in any order, and an import takes whatever has arrived.
 
 The export reports each original that travels beside its bundle:
 
 ```json
-"assets": [{"source": "…", "digest": "…", "bytes": 1280044, "chunks": 2, "writtenChunks": 2}]
+"assets": [{"source": "…", "digest": "…", "bytes": 1280044, "chunks": 2, "writtenChunks": 2}],
+"removedAssets": ["…"]
 ```
+
+`removedAssets` names the originals whose chunks the export removed because
+the bundle's barriers forget them.
 
 The receiving vault keeps the chunks it accepted under its workspace's
 `transfers/<signer key id>/<original's digest>/`, never in the blob store,
-until the original is published or refused. Each import reports, per bundle,
-the chunks it received or rejected, the records waiting for an original and
-the originals refused, and, for the vault, every original still arriving:
+until the original is published or refused. An import reads only the chunk
+files the vault still needs: none of an original it holds, has forgotten or
+has every chunk of. It reports, per bundle, the chunks it received or
+rejected, the records waiting for an original and the originals refused, and,
+for the vault, every original still arriving:
 
 ```json
 "chunks": {"received": 1, "rejected": [{"asset": "…", "chunk": 0, "reason": "does not match its signed manifest"}]},
 "waitingForAssets": 4,
 "refusedAssets": [],
-"pendingAssets": [{"issuer": "laptop", "source": "…", "digest": "…", "bytes": 2240044, "receivedChunks": 1, "chunks": 3}]
+"pendingAssets": [{"issuer": "laptop", "source": "…", "digest": "…", "bytes": 2240044, "receivedChunks": 1, "chunks": 3}],
+"transferBoundReached": false,
+"releasedTransfers": 0,
+"unsupportedBundles": []
 ```
+
+A chunk file is rejected, and left for its device to replace, when it does
+not match its signed manifest, is not a regular file, is longer than its
+chunk or cannot be read; the rest of the import goes on.
 
 ## Limits
 
@@ -59,7 +75,7 @@ the originals refused, and, for the vault, every original still arriving:
 | Source inside a version 1 bundle | 1 MiB |
 | Source inside a version 2 bundle | 64 KiB; larger sources travel as originals beside it |
 | Original | 256 MiB, in 1 MiB chunks |
-| Arriving chunks per vault | 1 GiB; a chunk beyond it fails the import |
+| Arriving chunks per vault | 1 GiB; reaching it stops receiving for that import, which still imports its records and reports `transferBoundReached` |
 | Published per import | 512 MiB of originals; the rest are published by the next import |
 | Originals per bundle | 2,048 |
 
@@ -73,36 +89,43 @@ the originals refused, and, for the vault, every original still arriving:
 
 A recording's transcript and recognition records wait with it: text never
 shows without the original it was recognized from. Only originals of the
-vault's own scope are ever named as arriving.
+vault's own scope are ever named as arriving. A record that needs an original
+still arriving waits with it even when its own original is here; its chunks
+stay until both can be published. An original whose bytes the vault already
+holds for another source arrives without any chunks.
 
 ## Trust and forgetting
 
 - Chunks are kept only for bundles a trusted device signed for scopes this
   device accepts from it. Each chunk must hash to the digest the bundle signed
-  for its place, and the whole original to its own digest.
+  for its place, and the whole original to its own digest. An import removes
+  the transfers of devices no longer trusted and reports how many as
+  `releasedTransfers`.
 - A bundle's barriers are applied before any chunk is offered. A chunk of an
   original forgotten on its device is refused, what was received of it is
-  removed, and no later import, including of an older bundle, brings the
-  original or its text back. Forgetting an original on this device also
-  removes any transfer of the same bytes.
+  removed, even when the bundle that named it is gone, and no later import,
+  including of an older bundle, brings the original or its text back.
+  Forgetting an original on this device also removes any transfer of the same
+  bytes.
 - A digest names bytes; it never grants them. The folder transport sends
   every original of the scopes a device shares.
 
 ## Compatibility
 
 An export whose sources all fit its bundle is a version 1 bundle, as before.
-A version 2 bundle is refused as an unsupported profile by an importer that
-reads only version 1; upgrade both devices to exchange originals beyond
-1 MiB. Importing a bundle imported before upgrading finds its records
-already present.
+An importer that reads only version 1 refuses a version 2 bundle as malformed
+and stops its whole import, so upgrade every device that shares a folder
+before exchanging originals beyond 1 MiB. This version skips a bundle of a
+later version, names it under `unsupportedBundles` and imports the rest; that
+bundle's barriers wait for the upgrade too. Importing a bundle imported before
+upgrading finds its records already present.
 
 ## Limitations
 
-- A chunk file damaged in the shared folder with its length intact is not
-  rewritten by the next export; the import reports it, and deleting it lets
-  the next export write it again.
-- Each import reads and checks again the chunks of every original not yet
-  published.
+- Each export reads every chunk file it offers, to compare it with the
+  vault's bytes.
+- An import reads again the held chunks of an original whose chunks have all
+  arrived, to check it whole before publishing it.
 - Publishing an original holds it in memory.
 - The Android companion neither exports nor imports.
 - There is no network transport and no request for a single original.

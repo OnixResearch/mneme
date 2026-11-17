@@ -19,7 +19,7 @@ pub(super) fn scope() -> Result<mneme_core::ScopeId, String> {
     scope_with("project", "cedar")
 }
 
-fn other_scope() -> Result<mneme_core::ScopeId, String> {
+pub(super) fn other_scope() -> Result<mneme_core::ScopeId, String> {
     scope_with("project", "birch")
 }
 

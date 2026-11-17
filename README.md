@@ -458,6 +458,8 @@ recognized text and their records come in together once the whole original
 checks out. Until then the Media tab shows the original as arriving, with the
 parts received. A damaged chunk is reported and waits to be replaced, and a
 recording forgotten on its device is refused and what arrived of it removed.
+Upgrade every device that shares the folder first: an older importer stops at
+a bundle whose originals travel beside it.
 [Media exchange](docs/media-exchange.md) gives the folder layout, limits,
 states and known limitations.
 

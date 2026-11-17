@@ -49,6 +49,8 @@ pub fn execute(
 /// Two devices: their vaults, their configuration directories and the
 /// folder they share.
 struct Devices {
+    /// The scope the first device shares and the second accepts.
+    scope: mneme_core::ScopeId,
     folder: tempfile::TempDir,
     a: super::voicenotes::Space,
     a_config: tempfile::TempDir,
@@ -68,6 +70,7 @@ struct Shared {
 impl Devices {
     fn new() -> Result<Self, String> {
         Ok(Devices {
+            scope: super::ui::scope()?,
             folder: tempfile::tempdir().map_err(super::voicenotes::err)?,
             a: super::voicenotes::Space::new()?,
             a_config: tempfile::tempdir().map_err(super::voicenotes::err)?,
@@ -92,10 +95,6 @@ impl Devices {
         serde_json::from_slice(&output.stdout).map_err(super::voicenotes::err)
     }
 
-    fn scope() -> Result<String, String> {
-        Ok(super::ui::scope()?.to_string())
-    }
-
     /// Export the first device's records and the chunks of its large
     /// sources.
     fn export(&self) -> Result<serde_json::Value, String> {
@@ -109,7 +108,7 @@ impl Devices {
                 "--device",
                 DEVICE_A,
                 "--scope",
-                &Self::scope()?,
+                &self.scope.to_string(),
             ],
         )
     }
@@ -129,7 +128,7 @@ impl Devices {
                 "--public-key",
                 key,
                 "--scope",
-                &Self::scope()?,
+                &self.scope.to_string(),
             ],
         )
         .map(drop)
@@ -204,6 +203,29 @@ impl Devices {
         Ok((0..count)
             .map(|index| directory.join(format!("{index}.chunk")))
             .collect())
+    }
+
+    /// Fill the second device's pending transfers to their bound with a
+    /// sparse leftover beside the first device's transfer, and return it.
+    fn leftover_at_bound(&self) -> Result<std::path::PathBuf, String> {
+        let transfers = self.b.temp.path().join("transfers");
+        let owners = std::fs::read_dir(&transfers)
+            .map_err(super::voicenotes::err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(super::voicenotes::err)?;
+        let [owner] = owners.as_slice() else {
+            return Err(format!(
+                "expected one device's transfers, found {}",
+                owners.len()
+            ));
+        };
+        // Under the trusted device's directory, so no import releases it.
+        let leftover = owner.path().join("0".repeat(64));
+        std::fs::create_dir(&leftover).map_err(super::voicenotes::err)?;
+        std::fs::File::create(leftover.join("0.chunk"))
+            .and_then(|file| file.set_len(mneme_memory::exchange::MAX_TRANSFER_BYTES))
+            .map_err(super::voicenotes::err)?;
+        Ok(leftover)
     }
 
     /// How the second device shows the recording.
@@ -293,12 +315,56 @@ fn arrival_case(transfer: &TransferCase) -> Result<(), String> {
             waiting.selected.len()
         ));
     }
+    // At the pending bound an import keeps nothing more, says so, and still
+    // imports; the next one continues once there is room.
+    let leftover = devices.leftover_at_bound()?;
     std::fs::write(last, held).map_err(super::voicenotes::err)?;
+    let bounded = devices.import()?;
+    let is_bounded = bounded["transferBoundReached"].as_bool() == Some(true)
+        && pending(&bounded).contains(&(u64::from(total).saturating_sub(1), u64::from(total)));
+    if !is_bounded {
+        return Err(format!("the pending bound was not reported: {bounded}"));
+    }
+    std::fs::remove_dir_all(&leftover).map_err(super::voicenotes::err)?;
     let second = devices.import()?;
     if !pending(&second).is_empty() {
         return Err(format!("the recording is still pending: {second}"));
     }
-    devices.arrived(&shared)
+    devices.arrived(&shared)?;
+    other_scope_stays_unnamed(transfer)
+}
+
+/// An original of a scope the second vault does not show is never named as
+/// arriving there, though its transfer waits in the same workspace.
+fn other_scope_stays_unnamed(transfer: &TransferCase) -> Result<(), String> {
+    let mut devices = Devices::new()?;
+    devices.scope = super::ui::other_scope()?;
+    devices.a.vault =
+        mneme_desktop::notes::Vault::open(devices.a.temp.path(), "ui-eval", devices.scope.clone());
+    let shared = devices.record(transfer)?;
+    let export = devices.export()?;
+    devices.trust(&export)?;
+    let chunks = devices.chunk_files(&export)?;
+    let last = chunks.last().ok_or("the asset has no chunk files")?;
+    std::fs::remove_file(last).map_err(super::voicenotes::err)?;
+    let report = devices.import()?;
+    if pending(&report).is_empty() {
+        return Err(format!(
+            "the other scope's recording is not arriving: {report}"
+        ));
+    }
+    let review = devices
+        .b
+        .vault
+        .media_review(shared.note_on_b)
+        .map_err(super::voicenotes::err)?;
+    let shown = review.medium(shared.capture).map(|medium| &medium.original);
+    if let Some(original @ mneme_desktop::model::media::Original::Arriving { .. }) = shown {
+        return Err(format!(
+            "an original of another scope was shown as {original:?}"
+        ));
+    }
+    Ok(())
 }
 
 fn resumption_case(transfer: &TransferCase) -> Result<(), String> {
@@ -317,12 +383,16 @@ fn resumption_case(transfer: &TransferCase) -> Result<(), String> {
             transfer.seconds
         ));
     }
-    let good = std::fs::read(first_chunk).map_err(super::voicenotes::err)?;
-    let mut damaged = good.clone();
+    let second_chunk = chunks.get(1).ok_or("the asset has no second chunk")?;
+    // One chunk damaged in place, one grown past its length, one not
+    // synchronized yet.
+    let mut damaged = std::fs::read(first_chunk).map_err(super::voicenotes::err)?;
     let byte = damaged.get_mut(100).ok_or("the first chunk is too short")?;
     *byte ^= 0x5a;
     std::fs::write(first_chunk, &damaged).map_err(super::voicenotes::err)?;
-    let late = std::fs::read(last_chunk).map_err(super::voicenotes::err)?;
+    let mut grown = std::fs::read(second_chunk).map_err(super::voicenotes::err)?;
+    grown.extend_from_slice(b"trailing bytes");
+    std::fs::write(second_chunk, &grown).map_err(super::voicenotes::err)?;
     std::fs::remove_file(last_chunk).map_err(super::voicenotes::err)?;
     let interrupted = devices.import()?;
     let rejected = interrupted["bundles"][0]["chunks"]["rejected"]
@@ -330,17 +400,26 @@ fn resumption_case(transfer: &TransferCase) -> Result<(), String> {
         .map(|rejected| {
             rejected
                 .iter()
-                .filter_map(|chunk| chunk["chunk"].as_u64())
+                .filter_map(|chunk| Some((chunk["chunk"].as_u64()?, chunk["reason"].as_str()?)))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    if rejected != [0] || pending(&interrupted) != [(total.saturating_sub(2), total)] {
+    let expected = [
+        (0, "does not match its signed manifest"),
+        (1, "is longer than its chunk"),
+    ];
+    if rejected != expected || pending(&interrupted) != [(total.saturating_sub(3), total)] {
         return Err(format!(
-            "the damaged and missing chunks were not reported: {interrupted}"
+            "the damaged, grown and missing chunks were not reported: {interrupted}"
         ));
     }
-    std::fs::write(first_chunk, &good).map_err(super::voicenotes::err)?;
-    std::fs::write(last_chunk, &late).map_err(super::voicenotes::err)?;
+    // The next export puts the vault's bytes back in all three places.
+    let repaired = devices.export()?;
+    if repaired["assets"][0]["writtenChunks"].as_u64() != Some(3) {
+        return Err(format!(
+            "the export did not replace the bad chunks: {repaired}"
+        ));
+    }
     devices.import()?;
     devices.arrived(&shared)?;
     let repeated = devices.import()?;
@@ -374,7 +453,20 @@ fn forgetting_case(transfer: &TransferCase) -> Result<(), String> {
         mneme_retention::OperationKind::Forget,
     )?;
     drop(workspace);
-    devices.export()?;
+    let after_forget = devices.export()?;
+    // The first device stops offering what it forgot...
+    let directory = last.parent().ok_or("a chunk file has no directory")?;
+    let is_offered = std::fs::symlink_metadata(directory).is_ok()
+        || after_forget["removedAssets"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
+    if is_offered {
+        return Err(format!(
+            "the forgotten recording's chunks are still offered: {after_forget}"
+        ));
+    }
+    // ...but a copy the folder synchronizes late still reaches the second.
+    std::fs::create_dir_all(directory).map_err(super::voicenotes::err)?;
     std::fs::write(last, held).map_err(super::voicenotes::err)?;
     let after = devices.import()?;
     let is_refused = after["bundles"].as_array().is_some_and(|bundles| {

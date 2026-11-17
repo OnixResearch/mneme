@@ -148,6 +148,7 @@ fn export(
         ));
     }
     let assets = write_assets(&workspace, &device_directory, &export.assets)?;
+    let removed = remove_forgotten_assets(&device_directory, &export.forgotten)?;
     let digest = mneme_core::ContentDigest::of_source_bytes(export.bundle.as_bytes()).to_hex();
     let output = device_directory.join(format!("{digest}.json"));
     // The bundle is written after its chunks, so a peer that sees the bundle
@@ -161,6 +162,7 @@ fn export(
         "bundle": output,
         "bytes": export.bundle.len(),
         "assets": assets,
+        "removedAssets": removed,
     }))?;
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -181,43 +183,40 @@ fn import(
         &exchange_config_directory()?.join("trust.json"),
     )?)?;
     let files = collect_bundle_files(folder, device)?;
-    let mut bundles = authenticate_files(files, &policy)?;
+    let Authenticated {
+        mut bundles,
+        unsupported,
+    } = authenticate_files(files, &policy)?;
     bundles.sort_by(|left, right| {
         (&left.issuer, left.bundle.digest()).cmp(&(&right.issuer, right.bundle.digest()))
     });
     let mut workspace = crate::open_workspace(root)?;
-    for file in &bundles {
-        for barrier in file.bundle.barriers() {
-            mneme_retention::Engine::new(&mut workspace)
-                .apply_exchange_barrier(&file.issuer, barrier)
-                .map_err(|error| {
-                    crate::CliError::Message(format!(
-                        "cannot apply exchange deletion barrier from {}: {error}",
-                        file.issuer
-                    ))
-                })?;
-        }
-    }
+    apply_barriers(&mut workspace, &bundles)?;
+    // Chunks from a device no longer trusted can never be published.
+    let released =
+        mneme_memory::exchange::release_untrusted(&workspace, &policy).map_err(exchange_error)?;
+    let mut is_bound_reached = false;
     let mut outcomes = Vec::with_capacity(bundles.len());
     for file in bundles {
-        let chunks = receive_assets(&workspace, folder, &file)?;
+        // Once pending transfers reach their bound this run only imports; the
+        // next continues receiving after published originals have made room.
+        let received = if is_bound_reached {
+            Received::default()
+        } else {
+            receive_assets(&workspace, folder, &file)?
+        };
+        is_bound_reached |= received.is_bound_reached;
         let outcome = mneme_memory::exchange::import_records(&mut workspace, file.bundle, actor)
             .map_err(exchange_error)?;
-        outcomes.push(serde_json::json!({
-            "issuer": file.issuer,
-            "bundle": file.path,
-            "imported": outcome.imported.len(),
-            "alreadyPresent": outcome.already_present.len(),
-            "decisionsRetained": outcome.decisions.len(),
-            "waitingForAssets": outcome.deferred.len(),
-            "refusedAssets": outcome.refused.iter().map(|digest| digest.to_hex()).collect::<Vec<_>>(),
-            "chunks": chunks,
-        }));
+        outcomes.push(bundle_report(&file.issuer, &file.path, &outcome, &received));
     }
     let pending = mneme_memory::exchange::pending_assets(&workspace).map_err(exchange_error)?;
     crate::print_json(&serde_json::json!({
         "barriersAppliedBeforeRecords": true,
         "bundles": outcomes,
+        "unsupportedBundles": unsupported,
+        "releasedTransfers": released,
+        "transferBoundReached": is_bound_reached,
         "pendingAssets": pending.iter().map(|asset| serde_json::json!({
             "issuer": asset.issuer,
             "source": asset.source.to_hex(),
@@ -230,43 +229,79 @@ fn import(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// Apply every bundle's deletion barriers before any record is imported.
+fn apply_barriers(
+    workspace: &mut mneme_store::Workspace,
+    bundles: &[BundleFile],
+) -> Result<(), crate::CliError> {
+    for file in bundles {
+        for barrier in file.bundle.barriers() {
+            mneme_retention::Engine::new(workspace)
+                .apply_exchange_barrier(&file.issuer, barrier)
+                .map_err(|error| {
+                    crate::CliError::Message(format!(
+                        "cannot apply exchange deletion barrier from {}: {error}",
+                        file.issuer
+                    ))
+                })?;
+        }
+    }
+    Ok(())
+}
+
+/// One bundle's entry in the import report.
+fn bundle_report(
+    issuer: &str,
+    path: &std::path::Path,
+    outcome: &mneme_memory::exchange::ImportOutcome,
+    received: &Received,
+) -> serde_json::Value {
+    serde_json::json!({
+        "issuer": issuer,
+        "bundle": path,
+        "imported": outcome.imported.len(),
+        "alreadyPresent": outcome.already_present.len(),
+        "decisionsRetained": outcome.decisions.len(),
+        "waitingForAssets": outcome.deferred.len(),
+        "refusedAssets": outcome.refused.iter().map(|digest| digest.to_hex()).collect::<Vec<_>>(),
+        "chunks": {
+            "received": received.count,
+            "rejected": received.rejected,
+        },
+    })
+}
+
 /// Write each asset's chunks into the device directory. A chunk already
-/// there at its length is kept; anything else there is replaced, since the
-/// workspace's bytes are the asset's.
+/// there with the same bytes is kept; anything else there is replaced, since
+/// the workspace's bytes are the asset's.
 fn write_assets(
     workspace: &mneme_store::Workspace,
     device_directory: &std::path::Path,
     assets: &[mneme_memory::exchange::Asset],
 ) -> Result<Vec<serde_json::Value>, crate::CliError> {
     let mut written = Vec::with_capacity(assets.len());
+    if assets.is_empty() {
+        return Ok(written);
+    }
+    let asset_directory = device_directory.join(ASSET_DIRECTORY);
+    create_real_directory(&asset_directory)?;
     for asset in assets {
-        let directory = device_directory
-            .join(ASSET_DIRECTORY)
-            .join(asset.digest.to_hex());
-        std::fs::create_dir_all(&directory).map_err(|error| {
-            crate::CliError::Message(format!(
-                "cannot create asset directory {}: {error}",
-                directory.display()
-            ))
-        })?;
+        let directory = asset_directory.join(asset.digest().to_hex());
+        create_real_directory(&directory)?;
         let mut fresh = 0_u32;
         for index in 0..asset.chunk_count() {
             let path = directory.join(chunk_file_name(index));
             let chunk = mneme_memory::exchange::asset_chunk(workspace, asset, index)
                 .map_err(exchange_error)?;
-            let is_whole = std::fs::symlink_metadata(&path).is_ok_and(|metadata| {
-                metadata.file_type().is_file()
-                    && u64::try_from(chunk.len()).ok() == Some(metadata.len())
-            });
-            if !is_whole {
-                write_atomic(&path, &chunk)?;
+            if !is_current_chunk(&path, &chunk) {
+                write_chunk_file(&path, &chunk)?;
                 fresh = fresh.saturating_add(1);
             }
         }
         written.push(serde_json::json!({
-            "source": asset.source.to_hex(),
-            "digest": asset.digest.to_hex(),
-            "bytes": asset.byte_length,
+            "source": asset.source().to_hex(),
+            "digest": asset.digest().to_hex(),
+            "bytes": asset.byte_length(),
             "chunks": asset.chunk_count(),
             "writtenChunks": fresh,
         }));
@@ -274,79 +309,254 @@ fn write_assets(
     Ok(written)
 }
 
-/// Offer every chunk the peer's directory holds for the bundle's assets; the
-/// workspace keeps those that match the signed manifest. A chunk that does
-/// not is reported and left for the peer to replace; a chunk not there yet
-/// is waited for.
+/// Whether a chunk file already holds exactly these bytes.
+fn is_current_chunk(path: &std::path::Path, chunk: &[u8]) -> bool {
+    let Ok(limit) = u64::try_from(chunk.len()) else {
+        return false;
+    };
+    read_bounded_file(path, limit).is_ok_and(|existing| existing == chunk)
+}
+
+/// Replace one chunk file through a temporary file of its own. The file keeps
+/// the default permissions, so the peers that synchronize the folder can read
+/// it.
+fn write_chunk_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), crate::CliError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| crate::CliError::Message("asset chunk has no directory".to_owned()))?;
+    let random = mneme_store::payload::random_bytes().map_err(|error| {
+        crate::CliError::Message(format!("cannot name a temporary chunk file: {error}"))
+    })?;
+    let temp = parent.join(format!(".chunk-{}.tmp", hex_bytes(&random)));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    let Err(error) = written else {
+        return Ok(());
+    };
+    let cleanup = match std::fs::remove_file(&temp) {
+        Ok(()) => String::new(),
+        Err(cleanup) if cleanup.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(cleanup) => format!("; temporary file cleanup failed: {cleanup}"),
+    };
+    Err(crate::CliError::Message(format!(
+        "cannot write asset chunk {}: {error}{cleanup}",
+        path.display()
+    )))
+}
+
+/// Create one directory of this device's exchange tree, refusing a link or
+/// anything else in its place: chunks are only written inside the tree.
+fn create_real_directory(path: &std::path::Path) -> Result<(), crate::CliError> {
+    match std::fs::create_dir(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(crate::CliError::Message(format!(
+                "cannot create asset directory {}: {error}",
+                path.display()
+            )));
+        }
+    }
+    if is_real_directory(path)? {
+        Ok(())
+    } else {
+        Err(crate::CliError::Message(format!(
+            "{} must be a real directory",
+            path.display()
+        )))
+    }
+}
+
+/// Whether a path is a directory itself, not a link to one.
+fn is_real_directory(path: &std::path::Path) -> Result<bool, crate::CliError> {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_type().is_dir())
+        .map_err(|error| {
+            crate::CliError::Message(format!("cannot inspect {}: {error}", path.display()))
+        })
+}
+
+/// Remove the chunks this device still offers of bytes its barriers forget,
+/// and name them.
+fn remove_forgotten_assets(
+    device_directory: &std::path::Path,
+    forgotten: &[mneme_core::ContentDigest],
+) -> Result<Vec<String>, crate::CliError> {
+    let asset_directory = device_directory.join(ASSET_DIRECTORY);
+    let mut removed = Vec::with_capacity(forgotten.len());
+    let is_present = match std::fs::symlink_metadata(&asset_directory) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(crate::CliError::Message(format!(
+                "cannot inspect {}: {error}",
+                asset_directory.display()
+            )));
+        }
+    };
+    if !is_present {
+        return Ok(removed);
+    }
+    if !is_real_directory(&asset_directory)? {
+        return Err(crate::CliError::Message(format!(
+            "{} must be a real directory",
+            asset_directory.display()
+        )));
+    }
+    for digest in forgotten {
+        let path = asset_directory.join(digest.to_hex());
+        // A link or file in a digest's place goes too; a directory goes with
+        // its chunks, never following a link inside it.
+        let outcome = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(()) => removed.push(digest.to_hex()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(crate::CliError::Message(format!(
+                    "cannot remove forgotten chunks {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(removed)
+}
+
+/// What one import took from a peer's chunk files.
+#[derive(Default)]
+struct Received {
+    count: u32,
+    rejected: Vec<serde_json::Value>,
+    is_bound_reached: bool,
+}
+
+impl Received {
+    /// Report one chunk file that could not be offered, up to the report's
+    /// bound.
+    fn reject(&mut self, digest: mneme_core::ContentDigest, index: u32, reason: String) {
+        if self.rejected.len() < MAX_REPORTED_REJECTIONS {
+            self.rejected.push(serde_json::json!({
+                "asset": digest.to_hex(),
+                "chunk": index,
+                "reason": reason,
+            }));
+        }
+    }
+}
+
+/// Offer the chunks the workspace still wants of the bundle's assets from the
+/// peer's directory; it keeps those that match the signed manifest. A chunk
+/// file that does not is reported and left for the peer to replace, one not
+/// there yet is waited for, and receiving stops when pending transfers reach
+/// their bound.
 fn receive_assets(
     workspace: &mneme_store::Workspace,
     folder: &std::path::Path,
     file: &BundleFile,
-) -> Result<serde_json::Value, crate::CliError> {
-    let mut received = 0_u32;
-    let mut rejected = Vec::new();
-    for asset in file.bundle.assets() {
+) -> Result<Received, crate::CliError> {
+    let wanted =
+        mneme_memory::exchange::wanted_chunks(workspace, &file.bundle).map_err(exchange_error)?;
+    let mut received = Received::default();
+    for (digest, indices) in wanted {
+        let Some(asset) = file
+            .bundle
+            .assets()
+            .iter()
+            .find(|asset| asset.digest() == digest)
+        else {
+            continue;
+        };
         let directory = folder
             .join(&file.issuer)
             .join(ASSET_DIRECTORY)
-            .join(asset.digest.to_hex());
-        for index in 0..asset.chunk_count() {
+            .join(digest.to_hex());
+        for index in indices {
             let path = directory.join(chunk_file_name(index));
-            let Some(bytes) = read_chunk_file(&path, asset.chunk_bytes)? else {
-                continue;
+            let bytes = match read_chunk_file(&path, asset.chunk_bytes()) {
+                ChunkFile::Absent => continue,
+                ChunkFile::Unusable(reason) => {
+                    received.reject(digest, index, reason);
+                    continue;
+                }
+                ChunkFile::Bytes(bytes) => bytes,
             };
             match mneme_memory::exchange::receive_chunk(
                 workspace,
                 &file.bundle,
-                asset.digest,
+                digest,
                 index,
                 &bytes,
             ) {
                 Ok(receipt) => {
                     if receipt.is_new {
-                        received = received.saturating_add(1);
+                        received.count = received.count.saturating_add(1);
                     }
                 }
-                Err(mneme_memory::exchange::Error::CorruptChunk)
-                    if rejected.len() >= MAX_REPORTED_REJECTIONS => {}
                 Err(mneme_memory::exchange::Error::CorruptChunk) => {
-                    rejected.push(serde_json::json!({
-                        "asset": asset.digest.to_hex(),
-                        "chunk": index,
-                        "reason": "does not match its signed manifest",
-                    }));
+                    received.reject(
+                        digest,
+                        index,
+                        "does not match its signed manifest".to_owned(),
+                    );
                 }
                 // The import that follows reports the asset refused.
                 Err(mneme_memory::exchange::Error::AssetForgotten) => break,
+                Err(mneme_memory::exchange::Error::TransferQuotaExceeded) => {
+                    received.is_bound_reached = true;
+                    return Ok(received);
+                }
                 Err(error) => return Err(exchange_error(error)),
             }
         }
     }
-    Ok(serde_json::json!({
-        "received": received,
-        "rejected": rejected,
-    }))
+    Ok(received)
 }
 
-/// A chunk file's bytes, or nothing when it has not arrived. A file longer
-/// than its asset's chunks is read only to its bound, and refused as corrupt.
-fn read_chunk_file(
-    path: &std::path::Path,
-    chunk_bytes: u32,
-) -> Result<Option<Vec<u8>>, crate::CliError> {
+/// A peer's chunk file as an import finds it.
+enum ChunkFile {
+    /// Not there yet.
+    Absent,
+    /// There, but nothing an import can offer, and why.
+    Unusable(String),
+    /// Its bytes, at most one chunk long.
+    Bytes(Vec<u8>),
+}
+
+/// Read a peer's chunk file without following a link or reading past one
+/// chunk. Whatever stops it is reported, never fatal to the import.
+fn read_chunk_file(path: &std::path::Path, chunk_bytes: u32) -> ChunkFile {
+    let limit = u64::from(chunk_bytes);
     match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() => {
-            read_bounded_file(path, u64::from(chunk_bytes)).map(Some)
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return ChunkFile::Unusable("is not a regular file".to_owned());
         }
-        Ok(_) => Err(crate::CliError::Message(format!(
-            "asset chunk {} is not a regular file",
-            path.display()
-        ))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(crate::CliError::Message(format!(
-            "cannot inspect asset chunk {}: {error}",
-            path.display()
-        ))),
+        Ok(metadata) if metadata.len() > limit => {
+            return ChunkFile::Unusable("is longer than its chunk".to_owned());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ChunkFile::Absent,
+        Err(error) => return ChunkFile::Unusable(format!("cannot be inspected: {error}")),
+    }
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(limit.saturating_add(1)).read_to_end(&mut bytes));
+    match read {
+        Err(error) => ChunkFile::Unusable(format!("cannot be read: {error}")),
+        Ok(_) if u64::try_from(bytes.len()).map_or(true, |length| length > limit) => {
+            ChunkFile::Unusable("is longer than its chunk".to_owned())
+        }
+        Ok(_) => ChunkFile::Bytes(bytes),
     }
 }
 
@@ -419,28 +629,45 @@ fn trust(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// The bundles of the peers' directories this device reads, and the files of
+/// a later exchange version it skipped.
+struct Authenticated {
+    bundles: Vec<BundleFile>,
+    unsupported: Vec<std::path::PathBuf>,
+}
+
 fn authenticate_files(
     files: Vec<(std::path::PathBuf, String, Vec<u8>)>,
     policy: &mneme_memory::exchange::Policy,
-) -> Result<Vec<BundleFile>, crate::CliError> {
-    files
-        .into_iter()
-        .map(|(path, directory_issuer, bytes)| {
-            let bundle = mneme_memory::exchange::authenticate_json(&bytes, policy)
-                .map_err(exchange_error)?;
-            if bundle.issuer() != directory_issuer {
-                return Err(crate::CliError::Message(format!(
-                    "exchange bundle issuer does not match directory {}",
-                    path.display()
-                )));
+) -> Result<Authenticated, crate::CliError> {
+    let mut authenticated = Authenticated {
+        bundles: Vec::with_capacity(files.len()),
+        unsupported: Vec::new(),
+    };
+    for (path, directory_issuer, bytes) in files {
+        let bundle = match mneme_memory::exchange::authenticate_json(&bytes, policy) {
+            Ok(bundle) => bundle,
+            // A peer on a later version is skipped until this device is
+            // upgraded; every other bundle still imports.
+            Err(mneme_memory::exchange::Error::UnsupportedProfile) => {
+                authenticated.unsupported.push(path);
+                continue;
             }
-            Ok(BundleFile {
-                path,
-                issuer: directory_issuer,
-                bundle,
-            })
-        })
-        .collect()
+            Err(error) => return Err(exchange_error(error)),
+        };
+        if bundle.issuer() != directory_issuer {
+            return Err(crate::CliError::Message(format!(
+                "exchange bundle issuer does not match directory {}",
+                path.display()
+            )));
+        }
+        authenticated.bundles.push(BundleFile {
+            path,
+            issuer: directory_issuer,
+            bundle,
+        });
+    }
+    Ok(authenticated)
 }
 
 fn collect_bundle_files(

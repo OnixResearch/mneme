@@ -39,7 +39,7 @@ A recording or other original whose chunks are not all held, and every record th
 
 ### Requirement: Transfers resume without duplicates
 
-Received chunks SHALL be kept across imports and restarts until their original is published, so a transfer resumes where it stopped. A chunk received again, or an import repeated after publication, SHALL change nothing. A transfer that would exceed the workspace's pending bound SHALL fail the import with its reason.
+Received chunks SHALL be kept across imports and restarts until their original is published, so a transfer resumes where it stopped. A chunk received again, or an import repeated after publication, SHALL change nothing. A chunk that would take pending transfers past the workspace's bound SHALL NOT be kept: receiving SHALL stop for that import, its records SHALL still be imported, and the import SHALL report that the bound was reached.
 
 #### Scenario: A repeated import
 

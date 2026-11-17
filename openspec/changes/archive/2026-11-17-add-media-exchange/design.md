@@ -47,8 +47,9 @@ workspace and then imports the bundle. Offering first means a transfer that
 completes in this run is published in the same run. A chunk that does not
 match its manifest is reported and left for the peer to replace; a chunk not
 yet synchronized is waited for. Nothing about an incomplete transfer fails
-the import: its records wait and are reported. A transfer beyond the
-workspace's pending bound fails the import with its reason.
+the import: its records wait and are reported. A chunk beyond the
+workspace's pending bound is not kept: receiving stops for that import, its
+records are still imported, and the import reports the bound reached.
 
 ### Arriving is a state of the original
 
