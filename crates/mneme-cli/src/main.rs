@@ -489,7 +489,8 @@ enum RecordCommand {
 
 #[derive(Subcommand)]
 enum EvalCommand {
-    /// Run one explicitly selected, synthetic bounded Noble I64-net request.
+    /// Measure Noble's I64 interaction net against its packed evaluator and
+    /// direct Rust on identical synthetic rows (opt-in; issue #5).
     Inet(inetcmd::InetArgs),
     /// Run matched model-reader arms; report status, not exit zero, determines availability.
     Reader(readercmd::ReaderArgs),

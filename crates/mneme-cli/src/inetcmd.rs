@@ -1,31 +1,62 @@
 use clap::Args;
 
-/// Arguments for the synthetic, opt-in interaction-net benchmark.
+/// Arguments for the opt-in interaction-net measurement.
 #[derive(Args)]
 pub(crate) struct InetArgs {
-    /// Versioned synthetic request JSON.
+    /// Versioned measurement request JSON.
     #[arg(long)]
     request: std::path::PathBuf,
-    /// Exact Noble CLI executable whose digest is named in the request.
+    /// Noble executable whose path and digest the request binds.
     #[arg(long)]
     noble_bin: std::path::PathBuf,
-    /// Optional output path for the complete result report.
+    /// Output path for the complete measurement report.
     #[arg(long)]
     report: Option<std::path::PathBuf>,
-    /// Measure three frozen synthetic batch sizes against direct Rust and packed Noble.
-    #[arg(long, required = true)]
-    benchmark: bool,
-    /// Repetitions per arm; one first-process and remaining fresh-process observations.
+    /// Repetitions per arm: one first attempt and the rest repeated.
     #[arg(long, default_value_t = 5)]
-    repetitions: usize,
+    repetitions: u32,
 }
 
+/// The outcome each failure probe must report, and the boundary it tests.
+const EXPECTED_PROBES: [(&str, &str, mneme_eval::inet::Outcome); 7] = [
+    (
+        "unavailable-executable",
+        "noble-process",
+        mneme_eval::inet::Outcome::Unavailable,
+    ),
+    (
+        "one-interaction-fuel",
+        "noble-process",
+        mneme_eval::inet::Outcome::Exhausted,
+    ),
+    (
+        "one-millisecond-deadline",
+        "noble-process",
+        mneme_eval::inet::Outcome::Timeout,
+    ),
+    (
+        "pre-cancelled-process",
+        "noble-process",
+        mneme_eval::inet::Outcome::Cancelled,
+    ),
+    (
+        "output-cap",
+        "noble-process",
+        mneme_eval::inet::Outcome::Invalid,
+    ),
+    (
+        "out-of-domain-feature",
+        "host-admission",
+        mneme_eval::inet::Outcome::Refused,
+    ),
+    (
+        "unsupported-operation",
+        "host-admission",
+        mneme_eval::inet::Outcome::Unsupported,
+    ),
+];
+
 pub(crate) fn run(args: InetArgs) -> Result<std::process::ExitCode, crate::CliError> {
-    if !args.benchmark {
-        return Err(crate::CliError::Message(
-            "inet supports only the explicitly requested synthetic benchmark".to_owned(),
-        ));
-    }
     let request =
         mneme_eval::inet::load_request(&args.request).map_err(crate::CliError::Message)?;
     let directory = args
@@ -35,68 +66,49 @@ pub(crate) fn run(args: InetArgs) -> Result<std::process::ExitCode, crate::CliEr
         .unwrap_or_else(|| std::path::Path::new("."));
     let report = mneme_eval::inet::measure(&request, directory, &args.noble_bin, args.repetitions)
         .map_err(crate::CliError::Message)?;
-    let successful = measurement_passes(&report);
-    let encoded = serde_json::to_vec_pretty(&report).map_err(|error| {
-        crate::CliError::Message(format!("cannot serialize inet measurement: {error}"))
+    let is_successful = has_passed(&report);
+    let mut encoded = serde_json::to_string_pretty(&report).map_err(|error| {
+        crate::CliError::Message(format!("cannot serialize the inet measurement: {error}"))
     })?;
-    if let Some(path) = args.report {
-        std::fs::write(&path, &encoded).map_err(|error| {
+    encoded.push('\n');
+    match args.report {
+        Some(path) => std::fs::write(&path, &encoded).map_err(|error| {
             crate::CliError::Message(format!(
-                "cannot write inet report {}: {error}",
+                "cannot write the inet report {}: {error}",
                 path.display()
             ))
-        })?;
-    } else {
-        let mut output = String::from_utf8(encoded).map_err(|error| {
-            crate::CliError::Message(format!("inet report is not UTF-8: {error}"))
-        })?;
-        output.push('\n');
-        crate::write_stdout(&output)?;
+        })?,
+        None => crate::write_stdout(&encoded)?,
     }
-    Ok(if successful {
+    Ok(if is_successful {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
     })
 }
 
-fn measurement_passes(report: &mneme_eval::inet::MeasurementReport) -> bool {
-    let outputs_match = report.workloads.iter().all(|workload| {
+/// A measurement passes when the harness was optimized, every attempt and
+/// control was complete and exact, and every probe reported its own outcome.
+fn has_passed(report: &mneme_eval::inet::MeasurementReport) -> bool {
+    let is_release = report.harness_build == "release";
+    let has_exact_attempts = report.workloads.iter().all(|workload| {
         workload.samples.iter().all(|sample| {
             sample.outcome == mneme_eval::inet::Outcome::Complete
                 && sample.exact_match == Some(true)
         })
     });
-    let controls_match = report.controls.iter().all(|control| {
-        control.outcome == mneme_eval::inet::Outcome::Complete && control.exact_match == Some(true)
-    });
-    let outcomes_match = [
-        (
-            "unavailable-executable",
-            mneme_eval::inet::Outcome::Unavailable,
-        ),
-        ("one-interaction-fuel", mneme_eval::inet::Outcome::Exhausted),
-        (
-            "one-millisecond-deadline",
-            mneme_eval::inet::Outcome::Timeout,
-        ),
-        (
-            "pre-cancelled-process",
-            mneme_eval::inet::Outcome::Cancelled,
-        ),
-        ("output-cap", mneme_eval::inet::Outcome::Invalid),
-        ("out-of-domain-feature", mneme_eval::inet::Outcome::Refused),
-        (
-            "unsupported-operation",
-            mneme_eval::inet::Outcome::Unsupported,
-        ),
-    ]
-    .into_iter()
-    .all(|(probe, expected)| {
-        report
-            .failures
-            .iter()
-            .any(|failure| failure.probe == probe && failure.outcome == expected)
-    });
-    outputs_match && controls_match && outcomes_match
+    let has_exact_controls = !report.controls.is_empty()
+        && report.controls.iter().all(|control| {
+            control.outcome == mneme_eval::inet::Outcome::Complete
+                && control.exact_match == Some(true)
+        });
+    let has_expected_probes = report.failures.len() == EXPECTED_PROBES.len()
+        && EXPECTED_PROBES.iter().all(|(probe, boundary, outcome)| {
+            report.failures.iter().any(|failure| {
+                failure.probe == *probe
+                    && failure.boundary == *boundary
+                    && failure.outcome == *outcome
+            })
+        });
+    is_release && has_exact_attempts && has_exact_controls && has_expected_probes
 }

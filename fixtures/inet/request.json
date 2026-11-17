@@ -1,0 +1,39 @@
+{
+  "format": "mneme.inet-request",
+  "version": 1,
+  "requestId": "inet-score-7x3-synthetic",
+  "program": {
+    "profile": "inet-score-7x3-i64/1",
+    "sourceFile": "score.noble",
+    "sourceSha256": "sha256:b2eb7c46ab6f4525075fc5c03169236656ee9c01ba29c82c1763c92f60c66caf",
+    "graphFile": "score.ngraph",
+    "graphSha256": "sha256:f57bee2a1a03051786d0c89e0dec840b2a4b472c318b55ff7614e68371d1ec70",
+    "graphIdBlake3": "339a5e95fad9bfd32454d9a4e10af67a8ec7486caacdbbee5cac50e152c81ca4",
+    "programRevision": "mneme-score-7x3/1"
+  },
+  "backend": {
+    "nobleSourceRevision": "62bc01091fea653e2f9e6df7572e7989944c71c6",
+    "binarySha256": "sha256:97e98ca72e6ac02d1ef3bfc7319d261b70a2c959cc594d091f35a0165865acf3",
+    "netContractRevision": "ngraph-net-i64/3",
+    "loweringRevision": "ngraph-net-i64-lowering/0",
+    "ruleRevision": "noble-net-i64-rules/3",
+    "representationRevision": "noble-net-arena/1",
+    "toolchain": "rust-default-1.96.0-nightly-2026-03-21 (Noble flake packages.noble, check phase disabled)",
+    "buildArtifactPath": "/nix/store/s6qivi81m0a6lpjfzmip7a3mrqvkj1wr-noble-0.0.0/bin/noble"
+  },
+  "scoreDomain": {
+    "revision": "score-7x-3y-safe-domain/1",
+    "minimumFeature": 0,
+    "maximumFeature": 1000000
+  },
+  "limits": {
+    "maximumRows": 8192,
+    "maximumSourceBytes": 1024,
+    "maximumGraphBytes": 16384,
+    "maximumInputBytes": 16777216,
+    "maximumOutputBytes": 16777216,
+    "timeoutMillis": 30000,
+    "interactionFuel": 2097152,
+    "maximumBinaryBytes": 536870912
+  }
+}
