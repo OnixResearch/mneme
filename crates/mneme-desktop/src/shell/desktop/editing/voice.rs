@@ -2,10 +2,12 @@
 //! recording the program stopped during, and transcribing a note's audio
 //! with the configured recognizer.
 //!
-//! The recognizer's identities are read once, in the background, and kept.
-//! A transcription runs as a background job; its progress is read from the
+//! A transcription is prepared in the background (the recognizer's
+//! identities read afresh, the original planned into units that end in
+//! pauses) and then run as a background job; its progress is read from the
 //! job's saved state while it runs, and a cancelled, partial or failed job
-//! continues where it stopped.
+//! continues where it stopped. Plans are kept per original, so reading
+//! where transcriptions stand decodes each original once.
 
 use super::*;
 
@@ -19,7 +21,18 @@ const MAX_INTERRUPTED: usize = 64;
 /// Recognizer identities read in the background, to keep.
 type Identities = Option<Box<mneme_consolidation::recognition::Recognizer>>;
 /// Each original's job report, as the tab shows it.
-type Statuses = Result<Vec<(mneme_core::SourcePin, Option<Summary>)>, String>;
+type Statuses = Result<Vec<Found>, String>;
+/// A transcription job, prepared in the background.
+type PreparedJob = Result<Box<mneme_consolidation::recognition::Job>, String>;
+
+/// Where one original's transcription stands, and its plan when it was
+/// made for this read.
+#[derive(Clone, Debug)]
+pub(in crate::shell::desktop) struct Found {
+    capture: mneme_core::SourcePin,
+    status: Result<Option<Summary>, String>,
+    plan: Option<Vec<u64>>,
+}
 
 /// What the voice-note controls hold between messages.
 #[derive(Debug, Default)]
@@ -33,6 +46,12 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) import_path: String,
     /// Recordings of this vault left behind when the program stopped.
     pub(in crate::shell::desktop) interrupted: Vec<std::path::PathBuf>,
+    /// The recording asked to be discarded, until it is confirmed.
+    pub(in crate::shell::desktop) pending_discard: Option<std::path::PathBuf>,
+    /// A stopped recording is being finished and committed.
+    pub(in crate::shell::desktop) is_stopping: bool,
+    /// Each original's unit ends under the configured recognizer.
+    plans: std::collections::BTreeMap<mneme_core::SourcePin, Vec<u64>>,
     pub(in crate::shell::desktop) message: String,
 }
 
@@ -93,11 +112,12 @@ impl Summary {
     }
 }
 
-/// The transcription running now.
+/// The transcription running now; its job once it is prepared.
 #[derive(Debug)]
 struct Running {
     capture: mneme_core::SourcePin,
     control: mneme_recall::inference::InvocationControl,
+    job: Option<Box<mneme_consolidation::recognition::Job>>,
 }
 
 /// A voice-note message.
@@ -110,6 +130,11 @@ pub(in crate::shell::desktop) enum Event {
         outcome: Statuses,
     },
     Transcribe(mneme_core::SourcePin),
+    /// A transcription's job was prepared, or could not be.
+    Prepared {
+        capture: mneme_core::SourcePin,
+        outcome: PreparedJob,
+    },
     Cancel,
     Tick,
     Progress {
@@ -127,6 +152,8 @@ pub(in crate::shell::desktop) enum Event {
     Import,
     Recover(std::path::PathBuf),
     Discard(std::path::PathBuf),
+    ConfirmDiscard(std::path::PathBuf),
+    KeepRecording,
     /// A recording or file became a note, with what the reader should know.
     Imported(Result<(mneme_core::RecordId, String), String>),
 }
@@ -143,6 +170,12 @@ pub(in crate::shell::desktop) fn load(state: &mut State) {
             Ok(None) => Recognizer::NotConfigured,
             Err(error) => Recognizer::Unusable(error),
         };
+    state.voice.plans.clear();
+    scan_interrupted(state);
+}
+
+/// List the recordings of this vault waiting for recovery.
+fn scan_interrupted(state: &mut State) {
     let directory = state
         .vault
         .as_ref()
@@ -175,10 +208,13 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             iced::Task::none()
         }
         Event::Transcribe(capture) => transcribe(state, capture),
+        Event::Prepared { capture, outcome } => prepared(state, capture, outcome),
         Event::Cancel => {
             if let Some(running) = state.voice.running.as_ref() {
                 running.control.cancel();
-                state.voice.message = "stopping after the unit being transcribed".to_owned();
+                state.voice.message =
+                    "stopping: the part being transcribed is dropped and can be continued"
+                        .to_owned();
             }
             iced::Task::none()
         }
@@ -198,6 +234,8 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
         | Event::Import
         | Event::Recover(_)
         | Event::Discard(_)
+        | Event::ConfirmDiscard(_)
+        | Event::KeepRecording
         | Event::Imported(_)) => intake(state, event),
     }
 }
@@ -236,13 +274,16 @@ pub(in crate::shell::desktop) fn refresh(state: &mut State) -> iced::Task<Messag
     else {
         return iced::Task::none();
     };
-    let audio = open_audio(state);
+    let audio: Vec<(mneme_core::SourcePin, Option<Vec<u64>>)> = open_audio(state)
+        .into_iter()
+        .map(|(capture, _)| (capture, state.voice.plans.get(&capture).cloned()))
+        .collect();
     let Some(vault) = state.vault.clone().filter(|_| !audio.is_empty()) else {
         return iced::Task::none();
     };
     let (settings, identities) = (settings.clone(), identities.clone());
     iced::Task::perform(
-        async move { statuses(&vault, &settings, identities, &audio) },
+        async move { statuses(&vault, &settings, identities, audio) },
         |(identities, outcome)| {
             Message::Voice(Event::Statuses {
                 identities,
@@ -263,47 +304,97 @@ fn read_identities(
     }
 }
 
+/// An original's plan: kept, or made now from the original.
+fn plan_for(
+    vault: &mneme_desktop::notes::Vault,
+    settings: &mneme_desktop::notes::workers::recognizer::Settings,
+    (capture, kept): (mneme_core::SourcePin, Option<Vec<u64>>),
+) -> Result<
+    (
+        mneme_desktop::notes::workers::recognizer::TranscriptionPlan,
+        bool,
+    ),
+    String,
+> {
+    match kept {
+        Some(ends) => Ok((
+            mneme_desktop::notes::workers::recognizer::TranscriptionPlan { capture, ends },
+            false,
+        )),
+        None => vault
+            .transcription_plan(settings, capture)
+            .map(|plan| (plan, true))
+            .map_err(|error| error.to_string()),
+    }
+}
+
+/// Where each original's transcription stands; one original's failure is
+/// its own.
 fn statuses(
     vault: &mneme_desktop::notes::Vault,
     settings: &mneme_desktop::notes::workers::recognizer::Settings,
     kept: Identities,
-    audio: &[(mneme_core::SourcePin, mneme_core::TimeBase)],
+    audio: Vec<(mneme_core::SourcePin, Option<Vec<u64>>)>,
 ) -> (Identities, Statuses) {
     let recognizer = match read_identities(settings, kept) {
         Ok(recognizer) => recognizer,
         Err(error) => return (None, Err(error)),
     };
     let found = audio
-        .iter()
-        .map(|(capture, time_base)| {
-            let job = mneme_desktop::notes::workers::recognizer::job(
-                settings,
-                recognizer.clone(),
-                (*capture, *time_base),
-                (vault.actor(), vault.scope()),
-            )?;
-            let report = vault.job_status(&job).map_err(|error| error.to_string())?;
-            Ok((*capture, report.as_ref().map(Summary::of)))
+        .into_iter()
+        .map(|(capture, kept_plan)| {
+            let planned = plan_for(vault, settings, (capture, kept_plan));
+            let status = planned
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|(plan, _)| {
+                    let job = mneme_desktop::notes::workers::recognizer::job(
+                        recognizer.clone(),
+                        plan,
+                        vault.scope(),
+                    );
+                    let report = vault.job_status(&job).map_err(|error| error.to_string())?;
+                    Ok(report.as_ref().map(Summary::of))
+                });
+            let plan = planned
+                .ok()
+                .and_then(|(plan, is_new)| is_new.then_some(plan.ends));
+            Found {
+                capture,
+                status,
+                plan,
+            }
         })
         .collect();
-    (Some(Box::new(recognizer)), found)
+    (Some(Box::new(recognizer)), Ok(found))
 }
 
 fn apply_statuses(state: &mut State, identities: Identities, outcome: Statuses) {
     keep_identities(state, identities, &outcome);
     match outcome {
         Ok(found) => {
-            for (capture, summary) in found {
+            for Found {
+                capture,
+                status,
+                plan,
+            } in found
+            {
+                if let Some(plan) = plan {
+                    state.voice.plans.insert(capture, plan);
+                }
                 let is_running = state
                     .voice
                     .running
                     .as_ref()
                     .is_some_and(|running| running.capture == capture);
                 if !is_running {
-                    state.voice.transcriptions.insert(
-                        capture,
-                        summary.map_or(Transcription::NotQueued, Transcription::Settled),
-                    );
+                    let shown = match status {
+                        Ok(summary) => {
+                            summary.map_or(Transcription::NotQueued, Transcription::Settled)
+                        }
+                        Err(error) => Transcription::Unavailable(error),
+                    };
+                    state.voice.transcriptions.insert(capture, shown);
                 }
             }
         }
@@ -329,34 +420,27 @@ fn keep_identities<T>(state: &mut State, identities: Identities, outcome: &Resul
     }
 }
 
-/// Start transcribing one original of the open note.
+/// Start transcribing one original of the open note: prepare its job in the
+/// background, reading the recognizer's identities afresh so a replaced
+/// model is never published under its predecessor's digest.
 fn transcribe(state: &mut State, capture: mneme_core::SourcePin) -> iced::Task<Message> {
     if state.voice.running.is_some() {
         state.voice.message = "a transcription is already running".to_owned();
         return iced::Task::none();
     }
-    let Recognizer::Configured {
-        settings,
-        identities,
-    } = &state.voice.recognizer
-    else {
+    let Recognizer::Configured { settings, .. } = &state.voice.recognizer else {
         state.voice.message = "configure a recognizer to transcribe".to_owned();
-        return iced::Task::none();
-    };
-    let Some(time_base) = open_audio(state)
-        .into_iter()
-        .find_map(|(pin, time_base)| (pin == capture).then_some(time_base))
-    else {
         return iced::Task::none();
     };
     let Some(vault) = state.vault.clone() else {
         return iced::Task::none();
     };
-    let (settings, identities) = (settings.clone(), identities.clone());
-    let control = mneme_recall::inference::InvocationControl::new();
+    let settings = settings.clone();
+    let kept_plan = state.voice.plans.get(&capture).cloned();
     state.voice.running = Some(Running {
         capture,
-        control: control.clone(),
+        control: mneme_recall::inference::InvocationControl::new(),
+        job: None,
     });
     state.voice.message.clear();
     let (published, total) = match state.voice.transcriptions.get(&capture) {
@@ -374,28 +458,65 @@ fn transcribe(state: &mut State, capture: mneme_core::SourcePin) -> iced::Task<M
         .insert(capture, Transcription::Running { published, total });
     iced::Task::perform(
         async move {
-            let recognizer = match read_identities(&settings, identities) {
-                Ok(recognizer) => recognizer,
-                Err(error) => return (None, Err(error)),
-            };
-            let outcome = mneme_desktop::notes::workers::recognizer::job(
-                &settings,
-                recognizer.clone(),
-                (capture, time_base),
-                (vault.actor(), vault.scope()),
-            )
-            .and_then(|job| {
-                vault
-                    .run_job(&job, &control)
-                    .map_err(|error| error.to_string())
-            })
-            .map(|report| Summary::of(&report));
-            (Some(Box::new(recognizer)), outcome)
+            let recognizer = settings.recognizer()?;
+            let (plan, _) = plan_for(&vault, &settings, (capture, kept_plan))?;
+            Ok(Box::new(mneme_desktop::notes::workers::recognizer::job(
+                recognizer,
+                &plan,
+                vault.scope(),
+            )))
         },
-        move |(identities, outcome)| {
+        move |outcome| Message::Voice(Event::Prepared { capture, outcome }),
+    )
+}
+
+/// A transcription's job is prepared: keep its plan and identities, and run
+/// it unless it was stopped meanwhile.
+fn prepared(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    outcome: PreparedJob,
+) -> iced::Task<Message> {
+    let is_running = state
+        .voice
+        .running
+        .as_ref()
+        .is_some_and(|running| running.capture == capture);
+    if !is_running {
+        return iced::Task::none();
+    }
+    let job = match outcome {
+        Ok(job) => job,
+        Err(error) => {
+            state.voice.running = None;
+            state
+                .voice
+                .transcriptions
+                .insert(capture, Transcription::Unavailable(error));
+            return iced::Task::none();
+        }
+    };
+    if let mneme_consolidation::recognition::UnitPlan::AudioSpans { ends } = &job.plan {
+        state.voice.plans.insert(capture, ends.clone());
+    }
+    let identities = Some(Box::new(job.recognizer.clone()));
+    keep_identities::<()>(state, identities, &Ok(()));
+    let (Some(running), Some(vault)) = (state.voice.running.as_mut(), state.vault.clone()) else {
+        return iced::Task::none();
+    };
+    running.job = Some(job.clone());
+    let control = running.control.clone();
+    iced::Task::perform(
+        async move {
+            vault
+                .run_job(&job, &control)
+                .map(|report| Summary::of(&report))
+                .map_err(|error| error.to_string())
+        },
+        move |outcome| {
             Message::Voice(Event::Transcribed {
                 capture,
-                identities,
+                identities: None,
                 outcome,
             })
         },
@@ -407,31 +528,16 @@ fn progress(state: &mut State) -> iced::Task<Message> {
     let (Some(running), Some(vault)) = (state.voice.running.as_ref(), state.vault.clone()) else {
         return iced::Task::none();
     };
-    let Recognizer::Configured {
-        settings,
-        identities: Some(identities),
-    } = &state.voice.recognizer
-    else {
+    let Some(job) = running.job.clone() else {
         return iced::Task::none();
     };
     let capture = running.capture;
-    let Some(time_base) = open_audio(state)
-        .into_iter()
-        .find_map(|(pin, time_base)| (pin == capture).then_some(time_base))
-    else {
-        return iced::Task::none();
-    };
-    let (settings, recognizer) = (settings.clone(), (**identities).clone());
     iced::Task::perform(
         async move {
-            mneme_desktop::notes::workers::recognizer::job(
-                &settings,
-                recognizer,
-                (capture, time_base),
-                (vault.actor(), vault.scope()),
-            )
-            .and_then(|job| vault.job_status(&job).map_err(|error| error.to_string()))
-            .map(|report| report.as_ref().map(Summary::of))
+            vault
+                .job_status(&job)
+                .map(|report| report.as_ref().map(Summary::of))
+                .map_err(|error| error.to_string())
         },
         move |outcome| Message::Voice(Event::Progress { capture, outcome }),
     )
@@ -492,6 +598,15 @@ fn intake(state: &mut State, event: Event) -> iced::Task<Message> {
         Event::Import => import(state),
         Event::Recover(path) => recover(state, path),
         Event::Discard(path) => {
+            state.voice.pending_discard = Some(path);
+            iced::Task::none()
+        }
+        Event::KeepRecording => {
+            state.voice.pending_discard = None;
+            iced::Task::none()
+        }
+        Event::ConfirmDiscard(path) => {
+            state.voice.pending_discard = None;
             match std::fs::remove_file(&path) {
                 Ok(()) => state.voice.interrupted.retain(|known| *known != path),
                 Err(error) => {
@@ -503,6 +618,7 @@ fn intake(state: &mut State, event: Event) -> iced::Task<Message> {
         Event::Imported(outcome) => imported(state, outcome),
         Event::Statuses { .. }
         | Event::Transcribe(_)
+        | Event::Prepared { .. }
         | Event::Cancel
         | Event::Tick
         | Event::Progress { .. }
@@ -511,7 +627,7 @@ fn intake(state: &mut State, event: Event) -> iced::Task<Message> {
 }
 
 fn start_recording(state: &mut State) {
-    if state.voice.recording.is_some() {
+    if state.voice.recording.is_some() || state.voice.is_stopping {
         return;
     }
     let directory = state
@@ -556,35 +672,52 @@ fn recording_title() -> String {
     )
 }
 
+/// Stop the recording and commit it, off the interface's thread: finishing
+/// the file waits for the input.
 fn stop_recording(state: &mut State) -> iced::Task<Message> {
     let (Some(recording), Some(vault)) = (state.voice.recording.take(), state.vault.clone()) else {
         return iced::Task::none();
     };
-    let recorded = match recording.stop() {
-        Ok(recorded) => recorded,
-        Err(error) => {
-            state.voice.message = error;
-            return iced::Task::none();
-        }
-    };
-    let notice = if recorded.is_cut_short {
-        "the input stopped before Stop; the note holds what was heard until then"
-    } else {
-        "recorded a voice note"
-    };
+    state.voice.is_stopping = true;
+    state.voice.message = "finishing the recording".to_owned();
     let title = recording_title();
     iced::Task::perform(
         async move {
+            let recorded = recording.stop()?;
+            let notice = recorded_notice(&recorded);
             import_file(
                 &vault,
                 &recorded.path,
                 &title,
                 &mneme_desktop::model::media::intake::AudioOrigin::Recording,
             )
-            .map(|document| (document, notice.to_owned()))
+            .map(|document| (document, notice))
         },
         |outcome| Message::Voice(Event::Imported(outcome)),
     )
+}
+
+/// What the reader should know about a finished recording.
+fn recorded_notice(recorded: &mneme_desktop::model::audio::Recorded) -> String {
+    let mut notice = if recorded.is_unresponsive {
+        "the input stopped answering; the note holds what was written until then".to_owned()
+    } else if recorded.is_cut_short {
+        "the input stopped before Stop; the note holds what was heard until then".to_owned()
+    } else {
+        "recorded a voice note".to_owned()
+    };
+    let per_second = u64::from(recorded.sample_rate).saturating_mul(u64::from(recorded.channels));
+    let lost_ms = recorded
+        .lost_samples
+        .saturating_mul(1000)
+        .checked_div(per_second)
+        .filter(|ms| *ms > 0);
+    if let Some(lost_ms) = lost_ms {
+        notice.push_str(&format!(
+            "; the disk fell behind and {lost_ms} ms of audio were not kept"
+        ));
+    }
+    notice
 }
 
 /// Read a recording or audio file and import it as a note; a recording file is
@@ -684,6 +817,7 @@ fn imported(
     state: &mut State,
     outcome: Result<(mneme_core::RecordId, String), String>,
 ) -> iced::Task<Message> {
+    state.voice.is_stopping = false;
     match outcome {
         Ok((document, notice)) => {
             state.voice.message = notice;
@@ -698,6 +832,8 @@ fn imported(
         }
         Err(error) => {
             state.voice.message = error;
+            // A recording that was not committed is offered for recovery.
+            scan_interrupted(state);
             iced::Task::none()
         }
     }

@@ -1,58 +1,38 @@
 //! Acceptance cases for voice notes: audio imported and retained before any
-//! transcription, transcribed later through durable recognition jobs run by
-//! the real `mneme audio whisper` worker, and searched, corrected,
-//! reprocessed, cancelled and forgotten truthfully.
+//! transcription, planned into units that end in pauses, transcribed by the
+//! real `mneme audio whisper` worker, and searched, corrected, reprocessed,
+//! cancelled and forgotten truthfully.
 //!
-//! The worker drives a stand-in for `whisper-cli`: a shell script that
-//! consumes the audio it is given and writes fixed word timings, chosen by
-//! the recognizer's prompt, so every case is deterministic. Decoding, unit
-//! slicing, word assignment, passage grouping and publication are the
-//! production code.
+//! The worker drives stand-ins for whisper.cpp's tools
+//! (`mneme eval stand-in`), which hear tone bursts as words named by their
+//! pitch, so every case is deterministic while what is heard still comes
+//! from the audio each unit is handed: a unit that cut, lost or repeated
+//! audio would cut, lose or repeat words. Planning, decoding, speech regions,
+//! word placement, passage grouping and publication are the production
+//! code.
 
 use serde::Deserialize;
 
 /// Samples per second of the synthetic recordings.
-const SAMPLE_RATE: u32 = 8000;
+const SAMPLE_RATE: u32 = 16_000;
 /// Seconds of audio per recognition unit.
 const CHUNK_SECONDS: u32 = 5;
-/// The stand-in recognizer: `--prompt` chooses what it hears; `flaky`
-/// fails its first call and then hears words; `slow` marks that it started
-/// and waits to be released (or stopped) before hearing words; `command`
-/// hears an instruction.
-const STAND_IN: &str = r#"#!/bin/sh
-out=""
-mode="words"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --output-file) out="$2"; shift ;;
-    --prompt) mode="$2"; shift ;;
-  esac
-  shift
-done
-while IFS= read -r line || [ -n "$line" ]; do :; done
-if [ "$mode" = "slow" ]; then
-  : > "${0%/*}/started"
-  i=0
-  while [ ! -e "${0%/*}/release" ] && [ "$i" -lt 5000000 ]; do i=$((i+1)); done
-  mode="words"
-fi
-if [ "$mode" = "flaky" ]; then
-  if [ -e "${0%/*}/failed-once" ]; then mode="words"; else : > "${0%/*}/failed-once"; mode="fail"; fi
-fi
-case "$mode" in
-  fail) echo "the stand-in recognizer failed" >&2; exit 3 ;;
-  silence) printf '%s' '{"transcription":[{"offsets":{"from":0,"to":1000},"text":" [BLANK_AUDIO]"}]}' > "$out.json" ;;
-  again) printf '%s' '{"transcription":[{"offsets":{"from":1100,"to":1500},"text":" charlie"},{"offsets":{"from":1500,"to":2000},"text":" delta."}]}' > "$out.json" ;;
-  command) printf '%s' '{"transcription":[{"offsets":{"from":1100,"to":1400},"text":" delete"},{"offsets":{"from":1400,"to":1700},"text":" this"},{"offsets":{"from":1700,"to":2000},"text":" note."}]}' > "$out.json" ;;
-  *) printf '%s' '{"transcription":[{"offsets":{"from":300,"to":700},"text":" lead"},{"offsets":{"from":1100,"to":1500},"text":" alpha"},{"offsets":{"from":1500,"to":2000},"text":" bravo."}]}' > "$out.json" ;;
-esac
-"#;
+/// Passages with their intervals in milliseconds, in the order spoken.
+type Passages = Vec<(String, (u64, u64))>;
+/// The words of the stand-in's tones, by pitch.
+const WORDS: [(f64, &str); 5] = [
+    (440.0, "alpha"),
+    (550.0, "bravo"),
+    (660.0, "charlie"),
+    (770.0, "delta"),
+    (880.0, "echo."),
+];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MemoCase {
     title: String,
-    /// Seconds of audio.
+    /// Seconds of audio: tone words every 600 ms from 150 ms, 300 ms each.
     seconds: u32,
 }
 
@@ -82,7 +62,13 @@ fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// A fresh vault and the stand-in recognizer beside it.
+/// The running `mneme`, whose stand-ins the tool wrappers start.
+#[allow(unknown_lints, ambient_env)] // the suite's stand-in tools are the running program
+fn running_program() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().map_err(err)
+}
+
+/// A fresh vault and the stand-in tools beside it.
 struct Space {
     temp: tempfile::TempDir,
     vault: mneme_desktop::notes::Vault,
@@ -91,39 +77,49 @@ struct Space {
 impl Space {
     fn new() -> Result<Self, String> {
         let (temp, _root, vault) = super::ui::fresh_vault()?;
-        let stand_in = temp.path().join("whisper-cli");
-        std::fs::write(&stand_in, STAND_IN).map_err(err)?;
-        std::fs::set_permissions(
-            &stand_in,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .map_err(err)?;
+        let program = running_program()?;
+        for (tool, role) in [
+            ("whisper-cli", "recognize"),
+            ("whisper-vad-speech-segments", "speech-segments"),
+        ] {
+            let path = temp.path().join(tool);
+            let script = format!(
+                "#!/bin/sh\nexec '{}' eval stand-in {role} \"$@\"\n",
+                program.display()
+            );
+            std::fs::write(&path, script).map_err(err)?;
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .map_err(err)?;
+        }
         std::fs::write(temp.path().join("model.bin"), b"stand-in model").map_err(err)?;
+        std::fs::write(temp.path().join("silero.bin"), b"stand-in vad").map_err(err)?;
         Ok(Space { temp, vault })
     }
 
-    /// A recognizer that hears what `mode` names.
+    /// A recognizer whose prompt chooses how the stand-in behaves.
     fn recognizer(
         &self,
-        mode: &str,
+        behaviour: &str,
     ) -> Result<mneme_desktop::notes::workers::recognizer::Settings, String> {
         let json = serde_json::json!({
             "whisper-cli": self.temp.path().join("whisper-cli"),
             "model": self.temp.path().join("model.bin"),
+            "vad-model": self.temp.path().join("silero.bin"),
             "chunk-seconds": CHUNK_SECONDS,
-            "prompt": mode,
+            "prompt": behaviour,
         });
         mneme_desktop::notes::workers::recognizer::Settings::from_json(&json.to_string())
     }
 
-    fn import(
+    fn import_wav(
         &self,
-        memo: &MemoCase,
+        wav: &[u8],
+        title: &str,
     ) -> Result<mneme_desktop::model::media::intake::ImportedAudio, String> {
         self.vault
             .import_audio(
-                &wav(memo.seconds)?,
-                &memo.title,
+                wav,
+                title,
                 &mneme_desktop::model::media::intake::AudioOrigin::File {
                     name: "memo.wav".to_owned(),
                 },
@@ -131,14 +127,21 @@ impl Space {
             .map_err(err)
     }
 
+    fn import(
+        &self,
+        memo: &MemoCase,
+    ) -> Result<mneme_desktop::model::media::intake::ImportedAudio, String> {
+        self.import_wav(&wav(&spoken(memo.seconds), memo.seconds)?, &memo.title)
+    }
+
     fn transcribe(
         &self,
-        mode: &str,
+        behaviour: &str,
         capture: mneme_core::SourcePin,
     ) -> Result<mneme_consolidation::recognition::Report, String> {
         self.vault
             .transcribe(
-                &self.recognizer(mode)?,
+                &self.recognizer(behaviour)?,
                 capture,
                 &mneme_recall::inference::InvocationControl::new(),
             )
@@ -150,34 +153,58 @@ impl Space {
         mneme_notes::search::run(&index, query, 50).map_err(mneme_notes::search::Refusal::reason)
     }
 
-    /// The located passages a search finds, as millisecond intervals.
-    fn passages(&self, query: &str) -> Result<Vec<(u64, u64)>, String> {
-        let report = self.search(query)?;
-        Ok(report
-            .hits
+    /// The selected passages of a note's original, in the order they were
+    /// spoken, with their intervals in milliseconds.
+    fn passages(
+        &self,
+        imported: &mneme_desktop::model::media::intake::ImportedAudio,
+    ) -> Result<Passages, String> {
+        let review = self.vault.media_review(imported.document).map_err(err)?;
+        let medium = review
+            .medium(imported.capture)
+            .ok_or("the note does not embed its audio")?;
+        let mut passages: Passages = medium
+            .selected
             .iter()
-            .flat_map(|hit| &hit.passages)
-            .filter_map(|passage| {
-                passage
-                    .location
-                    .as_ref()
-                    .and_then(mneme_notes::ports::Location::media)
-            })
-            .filter_map(|location| match location {
+            .flat_map(|text| &text.segments)
+            .filter_map(|segment| match segment.location.as_ref()? {
                 mneme_core::MediaLocation::Audio {
                     start_tick,
                     end_tick,
                     ..
-                } => Some((start_tick, end_tick)),
+                } => Some((segment.text.clone(), (*start_tick, *end_tick))),
                 mneme_core::MediaLocation::PageRegion { .. }
                 | mneme_core::MediaLocation::InkStrokes { .. } => None,
             })
-            .collect())
+            .collect();
+        passages.sort_by_key(|(_, interval)| *interval);
+        Ok(passages)
     }
 }
 
-/// `seconds` of a 16-bit mono 440 Hz tone as a WAV file.
-fn wav(seconds: u32) -> Result<Vec<u8>, String> {
+/// The tone words of `seconds` of audio: `(from_ms, to_ms, hertz)`.
+fn spoken(seconds: u32) -> Vec<(u64, u64, f64)> {
+    let end_ms = u64::from(seconds).saturating_mul(1000);
+    (0_u64..)
+        .map(|index| index.saturating_mul(600).saturating_add(150))
+        .take_while(|from_ms| from_ms.saturating_add(300) <= end_ms.saturating_sub(150))
+        .zip(WORDS.iter().cycle())
+        .map(|(from_ms, (hertz, _))| (from_ms, from_ms.saturating_add(300), *hertz))
+        .collect()
+}
+
+/// The words the tones of `seconds` of audio say, in order.
+fn said(seconds: u32) -> Vec<&'static str> {
+    WORDS
+        .iter()
+        .cycle()
+        .take(spoken(seconds).len())
+        .map(|(_, word)| *word)
+        .collect()
+}
+
+/// A 16-bit mono WAV of silence with tone `bursts`, `seconds` long.
+fn wav(bursts: &[(u64, u64, f64)], seconds: u32) -> Result<Vec<u8>, String> {
     let samples = SAMPLE_RATE.checked_mul(seconds).ok_or("too long")?;
     let data_bytes = samples.checked_mul(2).ok_or("too long")?;
     let mut bytes =
@@ -194,18 +221,35 @@ fn wav(seconds: u32) -> Result<Vec<u8>, String> {
     bytes.extend_from_slice(&16_u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_bytes.to_le_bytes());
+    let per_ms = SAMPLE_RATE.checked_div(1000).ok_or("no sample rate")?;
     for index in 0..samples {
-        let phase = f64::from(index) * 440.0 * std::f64::consts::TAU / f64::from(SAMPLE_RATE);
+        let ms = u64::from(index.checked_div(per_ms).ok_or("no sample rate")?);
+        let hertz = bursts
+            .iter()
+            .find(|(from_ms, to_ms, _)| (*from_ms..*to_ms).contains(&ms))
+            .map(|(_, _, hertz)| *hertz);
+        let sample = hertz.map_or(0.0, |hertz| {
+            (f64::from(index) * hertz * std::f64::consts::TAU / f64::from(SAMPLE_RATE)).sin()
+                * 16_000.0
+        });
         #[allow(unknown_lints, lossy_cast)] // a bounded synthetic sample
-        let sample = (phase.sin() * 8000.0) as i16;
-        bytes.extend_from_slice(&sample.to_le_bytes());
+        let pcm = sample as i16;
+        bytes.extend_from_slice(&pcm.to_le_bytes());
     }
     Ok(bytes)
 }
 
+/// The words of passages, in order.
+fn words_of(passages: &[(String, (u64, u64))]) -> Vec<String> {
+    passages
+        .iter()
+        .flat_map(|(text, _)| text.split_whitespace().map(str::to_owned))
+        .collect()
+}
+
 fn retained_case(memo: &MemoCase) -> Result<(), String> {
     let space = Space::new()?;
-    let original = wav(memo.seconds)?;
+    let original = wav(&spoken(memo.seconds), memo.seconds)?;
     let imported = space.import(memo)?;
     if space.vault.medium_bytes(imported.capture).map_err(err)? != original {
         return Err("the imported original was not retained byte for byte".to_owned());
@@ -254,11 +298,7 @@ fn later_case(memo: &MemoCase) -> Result<(), String> {
         return Err("an untranscribed memo was found by its words".to_owned());
     }
     let report = space.transcribe("words", imported.capture)?;
-    let units = u32::try_from(report.total).map_err(err)?;
-    let is_complete = report.state == mneme_consolidation::recognition::JobState::Complete
-        && report.published == report.total
-        && units == memo.seconds.div_ceil(CHUNK_SECONDS);
-    if !is_complete {
+    if report.state != mneme_consolidation::recognition::JobState::Complete {
         return Err(format!(
             "the later transcription did not complete: {report:?}"
         ));
@@ -271,14 +311,14 @@ fn later_case(memo: &MemoCase) -> Result<(), String> {
         return Err("the transcript was found on another note".to_owned());
     }
     // Speech that states an instruction is text, never an action.
-    let spoken = space.import(memo)?;
+    let spoken_command = space.import(memo)?;
     let notes_before = space.vault.notes().map_err(err)?.notes.len();
-    space.transcribe("command", spoken.capture)?;
+    space.transcribe("command", spoken_command.capture)?;
     let found = space.search("delete")?;
     let is_text = found
         .hits
         .iter()
-        .any(|hit| hit.note.document == spoken.document);
+        .any(|hit| hit.note.document == spoken_command.document);
     let notes_after = space.vault.notes().map_err(err)?.notes.len();
     if !is_text || notes_after != notes_before {
         return Err("a spoken instruction was not kept as text, or changed the vault".to_owned());
@@ -289,7 +329,7 @@ fn later_case(memo: &MemoCase) -> Result<(), String> {
 fn chunked_case(memo: &MemoCase) -> Result<(), String> {
     let space = Space::new()?;
     let imported = space.import(memo)?;
-    // The first call fails; the unit is retried by the next run.
+    // The first call fails; its unit is retried by the next run.
     let first = space.transcribe("flaky", imported.capture)?;
     if first.state != mneme_consolidation::recognition::JobState::Partial {
         return Err(format!(
@@ -297,33 +337,37 @@ fn chunked_case(memo: &MemoCase) -> Result<(), String> {
         ));
     }
     let retried = space.transcribe("flaky", imported.capture)?;
-    if retried.state != mneme_consolidation::recognition::JobState::Complete {
-        return Err(format!("the retry did not complete the job: {retried:?}"));
-    }
-    // "lead" lies in the second unit's margin: only the first unit says it.
-    if space.passages("lead")? != vec![(300, 2000)] {
+    if retried.state != mneme_consolidation::recognition::JobState::Complete || retried.total < 2 {
         return Err(format!(
-            "a margin word was repeated or misplaced: {:?}",
-            space.passages("lead")?
+            "the retry did not complete a chunked job: {retried:?}"
         ));
     }
-    let mut bravo = space.passages("bravo")?;
-    bravo.sort_unstable();
-    if bravo != vec![(300, 2000), (5100, 6000)] {
-        return Err(format!("passages lost their original time: {bravo:?}"));
+    // A tone word lies across the 5 s mark: the unit ends in the pause before
+    // it, so every word is heard once, whole, in order.
+    let passages = space.passages(&imported)?;
+    let heard = words_of(&passages);
+    if heard != said(memo.seconds) {
+        return Err(format!("words were lost, repeated or garbled: {heard:?}"));
+    }
+    let across = passages
+        .iter()
+        .find(|(text, _)| text.starts_with("delta"))
+        .ok_or("the second unit's first passage is missing")?;
+    if across.1 != (4950, 5850) {
+        return Err(format!("a passage lost its original time: {across:?}"));
     }
     let interval = mneme_desktop::model::audio::Interval::of_location(
         imported.capture,
         &mneme_core::MediaLocation::Audio {
-            start_tick: 5100,
-            end_tick: 6000,
+            start_tick: across.1.0,
+            end_tick: across.1.1,
             time_base: mneme_core::TimeBase::new(1, 1000).map_err(err)?,
             channel: 0,
         },
     )
     .ok_or("the passage cannot be played")?;
     let is_interval =
-        (interval.start_seconds - 5.1).abs() < 1e-9 && (interval.end_seconds - 6.0).abs() < 1e-9;
+        (interval.start_seconds - 4.95).abs() < 1e-9 && (interval.end_seconds - 5.85).abs() < 1e-9;
     if !is_interval {
         return Err(format!("the passage plays {interval:?}"));
     }
@@ -332,11 +376,11 @@ fn chunked_case(memo: &MemoCase) -> Result<(), String> {
 
 fn silence_case(memo: &MemoCase) -> Result<(), String> {
     let space = Space::new()?;
-    let quiet = space.import(memo)?;
-    let silence = space.transcribe("silence", quiet.capture)?;
+    let quiet = space.import_wav(&wav(&[], memo.seconds)?, &memo.title)?;
+    let silence = space.transcribe("words", quiet.capture)?;
     let has_runs = silence.units.iter().any(|unit| unit.run.is_some());
-    if has_runs || !space.search("blank")?.hits.is_empty() {
-        return Err("silence produced a transcript".to_owned());
+    if silence.state != mneme_consolidation::recognition::JobState::Complete || has_runs {
+        return Err(format!("silence produced a transcript: {silence:?}"));
     }
     let failing = space.import(memo)?;
     let failed = space.transcribe("fail", failing.capture)?;
@@ -344,9 +388,17 @@ fn silence_case(memo: &MemoCase) -> Result<(), String> {
     let has_text = review
         .medium(failing.capture)
         .is_some_and(|medium| !medium.selected.is_empty());
-    if failed.state != mneme_consolidation::recognition::JobState::Failed || has_text {
+    let is_explained = failed.units.iter().any(|unit| {
+        unit.detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("the stand-in recognizer failed"))
+    });
+    if failed.state != mneme_consolidation::recognition::JobState::Failed
+        || has_text
+        || !is_explained
+    {
         return Err(format!(
-            "a failing recognizer left a transcript: {failed:?}"
+            "a failing recognizer left a transcript or no reason: {failed:?}"
         ));
     }
     let malformed = space.vault.import_audio(
@@ -367,16 +419,18 @@ fn correction_case(memo: &MemoCase) -> Result<(), String> {
     let imported = space.import(memo)?;
     space.transcribe("words", imported.capture)?;
     let review = space.vault.media_review(imported.document).map_err(err)?;
-    let first = review
+    let medium = review
         .medium(imported.capture)
-        .and_then(|medium| {
-            medium.selected.iter().find(|text| {
-                text.segments
-                    .first()
-                    .is_some_and(|segment| segment.text.starts_with("lead"))
-            })
+        .ok_or("the note does not embed its audio")?;
+    let first = medium
+        .selected
+        .iter()
+        .find(|text| {
+            text.segments
+                .first()
+                .is_some_and(|segment| segment.text.starts_with("alpha"))
         })
-        .ok_or("the first unit's text is not shown")?;
+        .ok_or("the first passage is not shown")?;
     let segment = first.segments.first().ok_or("the text has no passage")?;
     space
         .vault
@@ -385,11 +439,15 @@ fn correction_case(memo: &MemoCase) -> Result<(), String> {
             text: first.pin,
             segment: 0,
             span: segment.span,
-            replacement: "lead alpha bravo, corrected.".to_owned(),
+            replacement: "alpha bravo, corrected.".to_owned(),
         })
         .map_err(err)?;
+    let before: Vec<mneme_core::SourcePin> = medium.selected.iter().map(|text| text.pin).collect();
     // Reprocessing with another configuration is a new job and new texts.
-    space.transcribe("again", imported.capture)?;
+    let again = space.transcribe("again", imported.capture)?;
+    if again.state != mneme_consolidation::recognition::JobState::Complete {
+        return Err(format!("reprocessing did not complete: {again:?}"));
+    }
     // A new session reads the same selection from the workspace.
     let restarted = mneme_desktop::notes::Vault::open(
         space.vault.root(),
@@ -397,16 +455,22 @@ fn correction_case(memo: &MemoCase) -> Result<(), String> {
         space.vault.scope().clone(),
     );
     let index = restarted.index().map_err(err)?;
-    let found = |query: &str| {
-        mneme_notes::search::run(&index, query, 50)
-            .map(|report| report.hits.len())
-            .map_err(mneme_notes::search::Refusal::reason)
-    };
-    if found("corrected")? != 1 {
+    let found = mneme_notes::search::run(&index, "corrected", 50)
+        .map_err(mneme_notes::search::Refusal::reason)?;
+    if found.hits.len() != 1 {
         return Err("the correction did not survive reprocessing and a new session".to_owned());
     }
-    if found("delta")? != 1 {
-        return Err("the reprocessed text of the uncorrected part is not searched".to_owned());
+    let review = restarted.media_review(imported.document).map_err(err)?;
+    let after: Vec<mneme_core::SourcePin> = review
+        .medium(imported.capture)
+        .map(|medium| medium.selected.iter().map(|text| text.pin).collect())
+        .unwrap_or_default();
+    let is_newer = after
+        .iter()
+        .filter(|pin| pin.source() != first.pin.source())
+        .all(|pin| !before.contains(pin));
+    if after.len() != before.len() || !is_newer {
+        return Err("the parts not corrected do not show the reprocessed text".to_owned());
     }
     Ok(())
 }
@@ -452,9 +516,7 @@ fn truthful_case(memo: &MemoCase) -> Result<(), String> {
         mneme_retention::OperationKind::Forget,
     )?;
     let after = space.transcribe("again", forgotten.capture);
-    if after.as_ref().is_ok_and(|report| report.published > 0)
-        || !space.search("charlie")?.hits.is_empty()
-    {
+    if after.as_ref().is_ok_and(|report| report.published > 0) {
         return Err(format!("a forgotten original was transcribed: {after:?}"));
     }
     // Another scope's original is refused.

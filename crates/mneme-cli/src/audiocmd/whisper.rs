@@ -5,29 +5,41 @@
 //! bytes from stdin, and answers with the unit's text and where each
 //! segment lies on the capture.
 //!
-//! The worker decodes the original and hands `whisper-cli` the unit with a
-//! margin of audio on each side, as 16-bit PCM WAV at the original's rate and
-//! channel count; whisper resamples it, optionally keeps only speech (Silero
-//! VAD) and reports each word with its time. A word belongs to the unit its
-//! middle falls in, so the margins never yield the same words twice, and the
-//! unit's words are regrouped into passages at sentence ends, pauses and a
-//! length bound. Bracketed non-speech markers such as `[BLANK_AUDIO]` are
-//! dropped. A unit with no speech answers with no text, which publishes no
-//! transcript.
+//! A unit is an exact span of the capture whose ends were planned in pauses,
+//! so no word is heard by two units. The worker decodes the span to 16-bit
+//! mono at the original's rate, finds its speech with Silero VAD
+//! (`whisper-vad-speech-segments`), merges speech separated by less than a
+//! second into regions and hands each region to `whisper-cli`, which
+//! resamples it and reports each word's time within the region. Words are
+//! located by their region's offset, and grouped into passages that end at a
+//! sentence, at the region's end or after 15 s. A unit without speech never
+//! reaches the recognizer and answers with no text, which publishes no
+//! transcript. Bracketed non-speech markers such as `[BLANK_AUDIO]` are
+//! dropped.
 
 const PROTOCOL: &str = "mneme.recognition/1";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
-/// Longest stretch of audio, margins included, one unit hands the model.
-const MAX_SLICE_MS: u64 = 60 * 60 * 1000;
+/// Longest unit this worker decodes.
+const MAX_UNIT_MS: u64 = 60 * 60 * 1000;
 const MS_PER_SECOND: u128 = 1000;
 const WAV_HEADER_BYTES: usize = 44;
 const PCM_BITS: u16 = 16;
 const PCM_BYTES: usize = 2;
-/// Most silence between two words of one passage.
-const MAX_WORD_GAP_MS: u64 = 1000;
+/// Speech separated by less than this is one region and may be one passage.
+pub(crate) const MAX_WORD_GAP_MS: u64 = 1000;
+/// Audio kept around each region, so its first and last words are whole.
+pub(crate) const REGION_PAD_MS: u64 = 200;
 /// Longest passage.
 const MAX_PASSAGE_MS: u64 = 15_000;
+/// Milliseconds in the unit `whisper-vad-speech-segments` reports times in.
+const VAD_TIME_UNIT_MS: u64 = 10;
+/// Longest region: whisper decodes up to 30 s at once, and its timestamps
+/// fail more often when it must seek through longer audio.
+const MAX_REGION_MS: u64 = 28_000;
+/// Fastest a passage of several words may have been said: faster, whisper
+/// could not place its words on the audio, and it is not published.
+const MIN_MS_PER_WORD: u64 = 50;
 
 /// Run one recognition unit through whisper.cpp.
 #[derive(clap::Args, Debug)]
@@ -35,12 +47,15 @@ pub(crate) struct Args {
     /// Absolute path of whisper.cpp's `whisper-cli`.
     #[arg(long)]
     pub whisper_cli: std::path::PathBuf,
+    /// Absolute path of whisper.cpp's `whisper-vad-speech-segments`.
+    #[arg(long)]
+    pub whisper_vad: std::path::PathBuf,
     /// The ggml model file.
     #[arg(long)]
     pub model: std::path::PathBuf,
-    /// A Silero VAD model (ggml); without it every unit is transcribed whole.
+    /// The Silero VAD model (ggml) that finds speech.
     #[arg(long)]
-    pub vad_model: Option<std::path::PathBuf>,
+    pub vad_model: std::path::PathBuf,
     /// The spoken language, such as `en`.
     #[arg(long, default_value = "en")]
     pub language: String,
@@ -50,9 +65,6 @@ pub(crate) struct Args {
     /// Decoding threads.
     #[arg(long, default_value_t = 4)]
     pub threads: u32,
-    /// Audio before and after each unit the model also hears, in milliseconds.
-    #[arg(long, default_value_t = 1000)]
-    pub margin_ms: u64,
 }
 
 /// The header a job writes before the capture's bytes.
@@ -120,6 +132,7 @@ pub(crate) struct AnswerSegment {
     rename_all_fields = "kebab-case"
 )]
 pub(crate) enum AnswerLocation {
+    /// Channel 0 names the mix of every channel, which is what is heard.
     Audio {
         start_tick: u64,
         end_tick: u64,
@@ -127,7 +140,7 @@ pub(crate) enum AnswerLocation {
     },
 }
 
-/// One segment as whisper reports it, in milliseconds from the slice start.
+/// One word as whisper reports it, in milliseconds from its region's start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Heard {
     pub from_ms: u64,
@@ -135,15 +148,22 @@ pub(crate) struct Heard {
     pub text: String,
 }
 
-/// Where a unit lies on the capture and how its slice was cut.
+/// A stretch of speech in a unit, in milliseconds from the unit's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Region {
+    pub from_ms: u64,
+    pub to_ms: u64,
+}
+
+/// Where a unit lies on the capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     /// The unit's first and end tick, half-open.
     pub ticks: (u64, u64),
     /// Seconds per tick.
     pub time_base: (u64, u64),
-    /// Where the slice starts on the capture, in milliseconds.
-    pub slice_start_ms: u64,
+    /// Where the unit starts on the capture, in milliseconds.
+    pub start_ms: u64,
 }
 
 /// An answer that says the unit cannot be recognized by this worker.
@@ -155,8 +175,17 @@ pub(crate) const fn unsupported() -> Answer {
     }
 }
 
-/// Split stdin into its header and the capture's bytes.
-pub(crate) fn read_input(input: &[u8]) -> Result<(Header, &[u8]), String> {
+/// A unit in which no speech was heard: no text, no transcript.
+pub(crate) const fn silent() -> Answer {
+    Answer {
+        status: Status::Complete,
+        text: String::new(),
+        segments: Vec::new(),
+    }
+}
+
+/// Read the header from stdin's bytes, and where the capture starts in them.
+pub(crate) fn read_input(input: &[u8]) -> Result<(Header, usize), String> {
     let line_end = input
         .iter()
         .take(MAX_HEADER_BYTES)
@@ -170,13 +199,12 @@ pub(crate) fn read_input(input: &[u8]) -> Result<(Header, &[u8]), String> {
     if header.media_bytes > MAX_MEDIA_BYTES {
         return Err("the capture is larger than this worker reads".to_owned());
     }
-    let media = input
-        .get(line_end.saturating_add(1)..)
-        .ok_or("the input ends after its header")?;
-    if u64::try_from(media.len()).ok() != Some(header.media_bytes) {
+    let media_start = line_end.saturating_add(1);
+    let media_length = input.len().saturating_sub(media_start);
+    if u64::try_from(media_length).ok() != Some(header.media_bytes) {
         return Err("the capture's length does not match its header".to_owned());
     }
-    Ok((header, media))
+    Ok((header, media_start))
 }
 
 /// A tick in milliseconds, rounded down.
@@ -206,6 +234,61 @@ pub(crate) fn ms_tick(
     u64::try_from(tick).ok()
 }
 
+/// The unit's speech regions from `whisper-vad-speech-segments`' report:
+/// segments closer than [`MAX_WORD_GAP_MS`] joined while the region stays
+/// within [`MAX_REGION_MS`], each widened by [`REGION_PAD_MS`] and kept
+/// within the unit.
+pub(crate) fn speech_regions(report: &str, unit_ms: u64) -> Vec<Region> {
+    let mut regions: Vec<Region> = Vec::with_capacity(report.lines().count());
+    for line in report.lines() {
+        let Some((from_ms, to_ms)) = vad_segment(line) else {
+            continue;
+        };
+        let from_ms = from_ms.saturating_sub(REGION_PAD_MS);
+        let to_ms = to_ms.saturating_add(REGION_PAD_MS).min(unit_ms);
+        if from_ms >= to_ms {
+            continue;
+        }
+        match regions.last_mut() {
+            Some(last)
+                if from_ms <= last.to_ms.saturating_add(MAX_WORD_GAP_MS)
+                    && to_ms.saturating_sub(last.from_ms) <= MAX_REGION_MS =>
+            {
+                last.to_ms = last.to_ms.max(to_ms);
+            }
+            Some(last) => {
+                // Regions never overlap, even where their padding would.
+                let from_ms = from_ms.max(last.to_ms);
+                if from_ms < to_ms {
+                    regions.push(Region { from_ms, to_ms });
+                }
+            }
+            None => regions.push(Region { from_ms, to_ms }),
+        }
+    }
+    regions
+}
+
+/// One `Speech segment N: start = A, end = B` line, in milliseconds.
+fn vad_segment(line: &str) -> Option<(u64, u64)> {
+    let (_, times) = line
+        .trim()
+        .strip_prefix("Speech segment")?
+        .split_once(':')?;
+    let (start, end) = times.split_once(',')?;
+    let time = |field: &str, name: &str| -> Option<u64> {
+        let value = field.trim().strip_prefix(name)?.trim().strip_prefix('=')?;
+        let units = value.trim().parse::<f64>().ok()?;
+        let is_time = units.is_finite() && units >= 0.0;
+        #[allow(unknown_lints, lossy_cast)] // a nonnegative time in hundredths of a second
+        let whole = units.round() as u64;
+        is_time.then(|| whole.saturating_mul(VAD_TIME_UNIT_MS))
+    };
+    let from_ms = time(start, "start")?;
+    let to_ms = time(end, "end")?;
+    (from_ms < to_ms).then_some((from_ms, to_ms))
+}
+
 /// A spoken word of the unit, located on the capture in milliseconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Word {
@@ -215,86 +298,79 @@ struct Word {
     text: String,
 }
 
-/// The closing bracket of a non-speech marker that `token` opens.
-fn marker_close(token: &str) -> Option<char> {
-    match token.chars().next() {
-        Some('[') => Some(']'),
-        Some('(') => Some(')'),
-        Some(_) | None => None,
-    }
-}
-
 /// Whether a word ends a sentence.
 fn is_sentence_end(text: &str) -> bool {
     text.trim_end_matches(['"', '\'', ')'])
         .ends_with(['.', '?', '!', '…'])
 }
 
-/// The unit's answer from whisper's words of its slice: the words whose
-/// middle lies in the unit, grouped into passages, one per line.
-pub(crate) fn located(heard: &[Heard], window: Window) -> Answer {
-    let mut answer = Answer {
-        status: Status::Complete,
-        text: String::new(),
-        segments: Vec::new(),
-    };
-    for passage in passages(&words(heard, window)) {
-        append(&mut answer, passage, window);
+/// The unit's answer from each speech region and whisper's words in it,
+/// grouped into passages, one per line.
+pub(crate) fn located(regions: &[(Region, Vec<Heard>)], window: Window) -> Answer {
+    let mut answer = silent();
+    for (region, heard) in regions {
+        for passage in passages(&words(heard, *region, window)) {
+            if is_placed(passage) {
+                append(&mut answer, passage, window);
+            }
+        }
     }
     answer
 }
 
-/// Whisper's words with non-speech markers removed, keeping those whose
-/// middle lies in the unit. Punctuation whisper reports apart joins the word
-/// before it.
-fn words(heard: &[Heard], window: Window) -> Vec<Word> {
+/// Whether whisper placed a passage's words on the audio: several words in
+/// less time than anyone speaks them were not heard there.
+fn is_placed(passage: &[Word]) -> bool {
+    let (Some(first), Some(last)) = (passage.first(), passage.last()) else {
+        return false;
+    };
+    let needed = u64::try_from(passage.len())
+        .ok()
+        .and_then(|count| count.checked_mul(MIN_MS_PER_WORD));
+    passage.len() < 2
+        || needed.is_some_and(|needed| last.to_ms.saturating_sub(first.from_ms) >= needed)
+}
+
+/// Whisper's words in one region, on the capture's clock and within the
+/// region, with non-speech markers removed. Punctuation whisper reports
+/// apart joins the word before it.
+fn words(heard: &[Heard], region: Region, window: Window) -> Vec<Word> {
+    let region_start = window.start_ms.saturating_add(region.from_ms);
+    let region_end = window.start_ms.saturating_add(region.to_ms);
     let mut words: Vec<Word> = Vec::with_capacity(heard.len());
-    let mut open_marker: Option<char> = None;
+    let mut is_in_marker = false;
     for token in heard {
         let trimmed = token.text.trim();
-        if let Some(close) = open_marker {
-            if trimmed.ends_with(close) {
-                open_marker = None;
-            }
+        if is_in_marker {
+            is_in_marker = !trimmed.ends_with(']');
             continue;
         }
-        if let Some(close) = marker_close(trimmed) {
-            if !trimmed.ends_with(close) {
-                open_marker = Some(close);
-            }
+        if trimmed.starts_with('[') {
+            is_in_marker = !trimmed.ends_with(']');
             continue;
         }
-        if !trimmed.chars().any(char::is_alphanumeric) {
-            if let Some(last) = words.last_mut().filter(|_| is_sentence_end(trimmed)) {
+        // A parenthesis in one token names a sound; longer ones are speech.
+        let is_sound = trimmed.starts_with('(') && trimmed.ends_with(')');
+        if is_sound || !trimmed.chars().any(char::is_alphanumeric) {
+            if let Some(last) = words
+                .last_mut()
+                .filter(|_| !is_sound && is_sentence_end(trimmed))
+            {
                 last.text.push_str(trimmed);
             }
             continue;
         }
-        let (Some(from_ms), Some(to_ms)) = (
-            window.slice_start_ms.checked_add(token.from_ms),
-            window
-                .slice_start_ms
-                .checked_add(token.to_ms.max(token.from_ms)),
-        ) else {
-            continue;
-        };
-        if is_in_unit(from_ms, to_ms, window) {
-            words.push(Word {
-                from_ms,
-                to_ms,
-                text: token.text.clone(),
-            });
-        }
+        let from_ms = region_start
+            .saturating_add(token.from_ms)
+            .min(region_end.saturating_sub(1));
+        let to_ms = region_start.saturating_add(token.to_ms).min(region_end);
+        words.push(Word {
+            from_ms,
+            to_ms: to_ms.max(from_ms),
+            text: token.text.clone(),
+        });
     }
     words
-}
-
-/// Whether a word's middle lies in the unit.
-fn is_in_unit(from_ms: u64, to_ms: u64, window: Window) -> bool {
-    let middle_ms = from_ms.saturating_add(to_ms.saturating_sub(from_ms) / 2);
-    let (first_tick, end_tick) = window.ticks;
-    ms_tick(middle_ms, window.time_base, false)
-        .is_some_and(|middle| first_tick <= middle && middle < end_tick)
 }
 
 /// Consecutive words grouped into passages, breaking after a sentence, at a
@@ -323,6 +399,7 @@ fn passages(words: &[Word]) -> Vec<&[Word]> {
 }
 
 /// Add one passage to the answer as a line of text located on the capture.
+/// A passage whisper gave no length keeps one tick.
 fn append(answer: &mut Answer, passage: &[Word], window: Window) {
     let (Some(first), Some(last)) = (passage.first(), passage.last()) else {
         return;
@@ -334,6 +411,7 @@ fn append(answer: &mut Answer, passage: &[Word], window: Window) {
     let (Some(start_tick), Some(stop_tick)) = (start_tick, stop_tick) else {
         return;
     };
+    let stop_tick = stop_tick.max(start_tick.saturating_add(1)).min(end_tick);
     let words: String = passage.iter().map(|word| word.text.as_str()).collect();
     let words = words.trim();
     if start_tick >= stop_tick || words.is_empty() {
@@ -361,54 +439,135 @@ fn append(answer: &mut Answer, passage: &[Word], window: Window) {
     });
 }
 
-/// The slice of the original to hand the model, in milliseconds: the unit
-/// widened by `margin_ms` on each side, never before the capture's start.
-pub(crate) fn slice_ms(window_ms: (u64, u64), margin_ms: u64) -> Option<(u64, u64)> {
-    let (start, end) = window_ms;
-    let from = start.saturating_sub(margin_ms);
-    let to = end.checked_add(margin_ms)?;
-    (to > from && to.saturating_sub(from) <= MAX_SLICE_MS).then_some((from, to))
+/// The capture's bytes after the header, read in place by the decoder.
+pub(crate) struct Capture {
+    input: std::sync::Arc<Vec<u8>>,
+    start: usize,
+    position: usize,
 }
 
-/// Decode the original and keep `[from_ms, to_ms)` as 16-bit PCM WAV bytes,
-/// at the original's rate and channel count.
-pub(crate) fn wav_slice(media: &[u8], (from_ms, to_ms): (u64, u64)) -> Result<Vec<u8>, String> {
-    let mut decoder = rodio::Decoder::new(std::io::Cursor::new(media.to_vec()))
+impl Capture {
+    pub(crate) const fn new(input: std::sync::Arc<Vec<u8>>, start: usize) -> Self {
+        Capture {
+            input,
+            start,
+            position: 0,
+        }
+    }
+
+    fn media(&self) -> &[u8] {
+        self.input.get(self.start..).unwrap_or_default()
+    }
+}
+
+impl std::io::Read for Capture {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let rest = self.media().get(self.position..).unwrap_or_default();
+        let count = rest.len().min(buffer.len());
+        if let (Some(target), Some(source)) = (buffer.get_mut(..count), rest.get(..count)) {
+            target.copy_from_slice(source);
+        }
+        self.position = self.position.saturating_add(count);
+        Ok(count)
+    }
+}
+
+impl std::io::Seek for Capture {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let invalid = |reason: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, reason);
+        let length = i128::try_from(self.media().len()).map_err(|_| invalid("too long"))?;
+        let position = i128::try_from(self.position).map_err(|_| invalid("too far"))?;
+        let target = match to {
+            std::io::SeekFrom::Start(offset) => i128::from(offset),
+            std::io::SeekFrom::End(offset) => length.saturating_add(i128::from(offset)),
+            std::io::SeekFrom::Current(offset) => position.saturating_add(i128::from(offset)),
+        };
+        self.position = usize::try_from(target).map_err(|_| invalid("seek before the start"))?;
+        u64::try_from(self.position).map_err(|_| invalid("too far"))
+    }
+}
+
+/// A unit decoded to 16-bit mono at the original's rate.
+pub(crate) struct Mono {
+    pub samples: Vec<i16>,
+    pub rate: u32,
+}
+
+impl Mono {
+    /// `[from_ms, to_ms)` of the unit as a 16-bit mono WAV file.
+    pub(crate) fn wav(&self, (from_ms, to_ms): (u64, u64)) -> Result<Vec<u8>, String> {
+        let from = samples_in(from_ms, self.rate).ok_or("the region is too long")?;
+        let to = samples_in(to_ms, self.rate).ok_or("the region is too long")?;
+        let samples = self
+            .samples
+            .get(from.min(self.samples.len())..to.min(self.samples.len()))
+            .unwrap_or_default();
+        wav_bytes(samples, self.rate)
+    }
+
+    /// The unit's length in milliseconds, unless its rate is zero.
+    pub(crate) fn duration_ms(&self) -> Option<u64> {
+        let frames = u128::try_from(self.samples.len()).ok()?;
+        let ms = frames
+            .checked_mul(MS_PER_SECOND)?
+            .checked_div(u128::from(self.rate))?;
+        u64::try_from(ms).ok()
+    }
+}
+
+/// Decode `[from_ms, to_ms)` of the capture as 16-bit mono at its own rate:
+/// the channels are mixed, as the recognizer hears them.
+pub(crate) fn mono_unit(capture: Capture, (from_ms, to_ms): (u64, u64)) -> Result<Mono, String> {
+    if to_ms <= from_ms || to_ms.saturating_sub(from_ms) > MAX_UNIT_MS {
+        return Err("the unit is empty or too long".to_owned());
+    }
+    let mut decoder = rodio::Decoder::new(capture)
         .map_err(|error| format!("the original cannot be decoded: {error}"))?;
     let rate = rodio::Source::sample_rate(&decoder).get();
-    let channels = rodio::Source::channels(&decoder).get();
-    let skipped =
-        if rodio::Source::try_seek(&mut decoder, std::time::Duration::from_millis(from_ms)).is_ok()
-        {
-            0
-        } else {
-            samples_in(from_ms, rate, channels).ok_or("the slice is outside the original")?
-        };
-    let wanted =
-        samples_in(to_ms.saturating_sub(from_ms), rate, channels).ok_or("the slice is too long")?;
-    let samples: Vec<f32> = decoder.skip(skipped).take(wanted).collect();
-    wav_bytes(&samples, rate, channels)
+    let channels = usize::from(rodio::Source::channels(&decoder).get());
+    let is_sought =
+        rodio::Source::try_seek(&mut decoder, std::time::Duration::from_millis(from_ms)).is_ok();
+    let skipped = if is_sought {
+        0
+    } else {
+        samples_in(from_ms, rate)
+            .and_then(|frames| frames.checked_mul(channels))
+            .ok_or("the unit is outside the original")?
+    };
+    let frames = samples_in(to_ms.saturating_sub(from_ms), rate).ok_or("the unit is too long")?;
+    let mut samples = Vec::with_capacity(frames);
+    let mut decoded = decoder.skip(skipped);
+    while samples.len() < frames {
+        let mut sum = 0.0_f32;
+        let mut count = 0_u16;
+        for sample in decoded.by_ref().take(channels) {
+            sum += sample;
+            count = count.saturating_add(1);
+        }
+        if count == 0 {
+            break;
+        }
+        samples.push(pcm(sum / f32::from(count)));
+    }
+    Ok(Mono { samples, rate })
 }
 
-/// Interleaved samples in `ms` milliseconds of audio.
-fn samples_in(ms: u64, rate: u32, channels: u16) -> Option<usize> {
+/// Samples per channel in `ms` milliseconds at `rate`.
+fn samples_in(ms: u64, rate: u32) -> Option<usize> {
     let samples = u128::from(ms)
         .checked_mul(u128::from(rate))?
-        .checked_mul(u128::from(channels))?
         .checked_div(MS_PER_SECOND)?;
     usize::try_from(samples).ok()
 }
 
-/// A 16-bit PCM WAV file of interleaved samples.
-fn wav_bytes(samples: &[f32], rate: u32, channels: u16) -> Result<Vec<u8>, String> {
+/// A 16-bit PCM mono WAV file.
+fn wav_bytes(samples: &[i16], rate: u32) -> Result<Vec<u8>, String> {
     let data_bytes = samples
         .len()
         .checked_mul(PCM_BYTES)
         .and_then(|bytes| u32::try_from(bytes).ok())
-        .ok_or("the slice is too long for a WAV file")?;
-    let frame_bytes = channels
-        .checked_mul(PCM_BITS / 8)
-        .ok_or("too many channels")?;
+        .ok_or("the region is too long for a WAV file")?;
+    let frame_bytes = PCM_BITS / 8;
     let byte_rate = rate
         .checked_mul(u32::from(frame_bytes))
         .ok_or("the sample rate is too high")?;
@@ -420,7 +579,7 @@ fn wav_bytes(samples: &[f32], rate: u32, channels: u16) -> Result<Vec<u8>, Strin
     bytes.extend_from_slice(b"WAVEfmt ");
     bytes.extend_from_slice(&16_u32.to_le_bytes());
     bytes.extend_from_slice(&1_u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
     bytes.extend_from_slice(&rate.to_le_bytes());
     bytes.extend_from_slice(&byte_rate.to_le_bytes());
     bytes.extend_from_slice(&frame_bytes.to_le_bytes());
@@ -428,7 +587,7 @@ fn wav_bytes(samples: &[f32], rate: u32, channels: u16) -> Result<Vec<u8>, Strin
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_bytes.to_le_bytes());
     for sample in samples {
-        bytes.extend_from_slice(&pcm(*sample).to_le_bytes());
+        bytes.extend_from_slice(&sample.to_le_bytes());
     }
     Ok(bytes)
 }
@@ -441,7 +600,7 @@ fn pcm(sample: f32) -> i16 {
     value
 }
 
-/// Whisper's segments from its `-oj` JSON output.
+/// Whisper's words from its `-oj` JSON output.
 pub(crate) fn heard(json: &[u8]) -> Result<Vec<Heard>, String> {
     let value: serde_json::Value = serde_json::from_slice(json)
         .map_err(|error| format!("whisper's output is not JSON: {error}"))?;
@@ -487,13 +646,29 @@ mod tests {
 
     const MS: (u64, u64) = (1, 1000);
 
+    fn whole(regions: &[(Region, Vec<Heard>)], ticks: (u64, u64)) -> Answer {
+        located(
+            regions,
+            Window {
+                ticks,
+                time_base: MS,
+                start_ms: ticks.0,
+            },
+        )
+    }
+
+    fn region(from_ms: u64, to_ms: u64) -> Region {
+        Region { from_ms, to_ms }
+    }
+
     #[test]
-    fn a_header_and_its_bytes_are_read_exactly() {
+    fn a_header_and_where_its_bytes_start_are_read_exactly() {
         let mut input = br#"{"protocol":"mneme.recognition/1","unit":0,"units":2,"media-type":"audio/wav","media-bytes":3,"selector":{"kind":"audio","start-tick":0,"end-tick":30000},"time-base":[1,1000],"channels":1}"#.to_vec();
         input.push(b'\n');
+        let header_length = input.len();
         input.extend_from_slice(b"abc");
-        let (header, media) = read_input(&input).expect("input");
-        assert_eq!(media, b"abc");
+        let (header, start) = read_input(&input).expect("input");
+        assert_eq!(start, header_length);
         assert_eq!(header.time_base, Some(MS));
         assert_eq!(
             header.selector,
@@ -525,134 +700,174 @@ mod tests {
     }
 
     #[test]
-    fn a_word_belongs_to_the_unit_its_middle_falls_in() {
-        // The slice starts a second before the unit [5 s, 10 s).
-        let window = Window {
-            ticks: (5000, 10_000),
-            time_base: MS,
-            slice_start_ms: 4000,
-        };
-        let answer = located(
-            &[
-                segment(200, 900, " before"),
-                segment(900, 1400, " crossing"),
-                segment(1400, 2000, " inside."),
-                segment(3000, 3400, " Next"),
-                segment(3400, 3900, " one."),
-                segment(5800, 6400, " after"),
-            ],
-            window,
-        );
-        assert_eq!(answer.text, "crossing inside.\nNext one.");
+    fn speech_closer_than_a_second_is_one_region_within_the_unit() {
+        let report = "Detected 4 speech segments:\n\
+            Speech segment 0: start = 29.00, end = 221.00\n\
+            Speech segment 1: start = 330.00, end = 377.00\n\
+            Speech segment 2: start = 600.00, end = 700.00\n\
+            Speech segment 3: start = 800.00, end = 1100.00\n\
+            not a segment\n";
         assert_eq!(
-            answer.segments,
-            vec![
-                AnswerSegment {
-                    start: 0,
-                    end: 15,
-                    location: AnswerLocation::Audio {
-                        start_tick: 5000,
-                        end_tick: 6000,
-                        channel: 0
-                    }
-                },
-                AnswerSegment {
-                    start: 17,
-                    end: 25,
-                    location: AnswerLocation::Audio {
-                        start_tick: 7000,
-                        end_tick: 7900,
-                        channel: 0
-                    }
-                },
-            ]
+            speech_regions(report, 10_000),
+            vec![region(90, 3970), region(5800, 10_000)]
         );
+        assert!(speech_regions("Detected 0 speech segments:\n", 10_000).is_empty());
+        // Speech without a second's pause still becomes regions whisper can
+        // decode at once.
+        let report: String = (0..40)
+            .map(|index| {
+                format!(
+                    "Speech segment {index}: start = {}.00, end = {}.00\n",
+                    index * 100,
+                    index * 100 + 90
+                )
+            })
+            .collect();
+        let regions = speech_regions(&report, 40_000);
+        assert_eq!(regions.len(), 2, "{regions:?}");
+        assert!(
+            regions
+                .iter()
+                .all(|region| region.to_ms - region.from_ms <= MAX_REGION_MS)
+        );
+        assert!(regions[0].to_ms <= regions[1].from_ms, "{regions:?}");
     }
 
     #[test]
-    fn neighbouring_units_share_no_words() {
-        let tokens = [
-            segment(0, 400, " we"),
-            segment(400, 900, " picked"),
-            segment(900, 1600, " postgres"),
-            segment(1600, 2100, " today"),
-        ];
-        let first = located(
-            &tokens,
+    fn words_that_cannot_be_placed_on_the_audio_are_not_published() {
+        // A sentence reported at one instant, as whisper does for words it
+        // invents past the audio it heard, beside a short real reply.
+        let collapsed: Vec<Heard> = ["And", "so", "my", "fellow", "Americans."]
+            .iter()
+            .map(|word| segment(3000, 3000, &format!(" {word}")))
+            .collect();
+        let answer = whole(
+            &[
+                (region(0, 2000), vec![segment(200, 600, " Yes.")]),
+                (region(2500, 4000), collapsed),
+            ],
+            (0, 5000),
+        );
+        assert_eq!(answer.text, "Yes.");
+    }
+
+    #[test]
+    fn words_are_placed_by_their_region_on_the_capture() {
+        // A unit at 30 s: its second region starts 12 s in.
+        let answer = located(
+            &[
+                (region(0, 3000), vec![segment(100, 600, " First.")]),
+                (
+                    region(12_000, 14_000),
+                    vec![segment(200, 700, " Second"), segment(700, 9_999, " words.")],
+                ),
+            ],
             Window {
-                ticks: (0, 1200),
+                ticks: (30_000, 60_000),
                 time_base: MS,
-                slice_start_ms: 0,
+                start_ms: 30_000,
             },
         );
-        let second = located(
-            &tokens,
-            Window {
-                ticks: (1200, 2400),
-                time_base: MS,
-                slice_start_ms: 0,
-            },
+        assert_eq!(answer.text, "First.\nSecond words.");
+        let located: Vec<(u64, u64)> = answer
+            .segments
+            .iter()
+            .map(|segment| match segment.location {
+                AnswerLocation::Audio {
+                    start_tick,
+                    end_tick,
+                    ..
+                } => (start_tick, end_tick),
+            })
+            .collect();
+        // A word whisper stretches past its region ends with the region.
+        assert_eq!(located, vec![(30_100, 30_600), (42_200, 44_000)]);
+    }
+
+    #[test]
+    fn a_word_without_length_keeps_one_tick() {
+        let answer = whole(
+            &[(region(0, 5000), vec![segment(800, 800, " Yes.")])],
+            (0, 5000),
         );
-        // "postgres" ends past the boundary: its middle, 1250 ms, is in the
-        // second unit.
-        assert_eq!(first.text, "we picked");
-        assert_eq!(second.text, "postgres today");
+        assert_eq!(
+            answer.segments,
+            vec![AnswerSegment {
+                start: 0,
+                end: 3,
+                location: AnswerLocation::Audio {
+                    start_tick: 800,
+                    end_tick: 801,
+                    channel: 0
+                }
+            }]
+        );
     }
 
     #[test]
     fn pauses_and_length_split_passages() {
-        let window = Window {
-            ticks: (0, 60_000),
-            time_base: MS,
-            slice_start_ms: 0,
-        };
-        let pause = located(
-            &[segment(0, 500, " one"), segment(2000, 2500, " two")],
-            window,
+        let pause = whole(
+            &[(
+                region(0, 3000),
+                vec![segment(0, 500, " one"), segment(2000, 2500, " two")],
+            )],
+            (0, 60_000),
         );
         assert_eq!(pause.text, "one\ntwo");
         let long: Vec<Heard> = (0..20)
             .map(|index| segment(index * 1000, index * 1000 + 900, " word"))
             .collect();
-        let answer = located(&long, window);
+        let answer = whole(&[(region(0, 20_000), long)], (0, 60_000));
         assert_eq!(answer.segments.len(), 2, "{answer:?}");
     }
 
     #[test]
-    fn non_speech_markers_and_silence_yield_no_transcript() {
-        let window = Window {
-            ticks: (0, 30_000),
-            time_base: MS,
-            slice_start_ms: 0,
-        };
-        let answer = located(
-            &[
-                segment(0, 2000, " [BLANK_AUDIO]"),
-                segment(2000, 2500, " ["),
-                segment(2500, 3000, "Music"),
-                segment(3000, 3500, "]"),
-                segment(3500, 4000, " (upbeat"),
-                segment(4000, 4500, " music)"),
-                segment(4500, 5000, " ♪"),
-                segment(5000, 6000, "   "),
-            ],
-            window,
+    fn markers_are_dropped_and_parenthesised_speech_is_kept() {
+        let answer = whole(
+            &[(
+                region(0, 30_000),
+                vec![
+                    segment(0, 2000, " [BLANK_AUDIO]"),
+                    segment(2000, 2500, " ["),
+                    segment(2500, 3000, "Music"),
+                    segment(3000, 3500, "]"),
+                    segment(3500, 4000, " (music)"),
+                    segment(4500, 5000, " ♪"),
+                    segment(5000, 5400, " We"),
+                    segment(5400, 5800, " chose"),
+                    segment(5800, 6200, " (the"),
+                    segment(6200, 6600, " database"),
+                    segment(6600, 7000, " we"),
+                    segment(7000, 7400, " know)."),
+                ],
+            )],
+            (0, 30_000),
         );
-        assert_eq!(answer.status, Status::Complete);
-        assert!(answer.text.is_empty(), "{answer:?}");
-        assert!(answer.segments.is_empty());
+        assert_eq!(answer.text, "We chose (the database we know).");
+        let unclosed = whole(
+            &[(
+                region(0, 5000),
+                vec![
+                    segment(0, 400, " Use"),
+                    segment(400, 800, " (or"),
+                    segment(800, 1200, " not."),
+                    segment(1200, 1600, " Next"),
+                    segment(1600, 2000, " sentence."),
+                ],
+            )],
+            (0, 5000),
+        );
+        assert_eq!(unclosed.text, "Use (or not.\nNext sentence.");
     }
 
     #[test]
     fn multibyte_text_spans_end_on_its_last_byte() {
-        let window = Window {
-            ticks: (0, 10_000),
-            time_base: MS,
-            slice_start_ms: 0,
-        };
-        let answer = located(
-            &[segment(0, 1000, " café."), segment(1000, 2000, " naïve")],
-            window,
+        let answer = whole(
+            &[(
+                region(0, 3000),
+                vec![segment(0, 1000, " café."), segment(1000, 2000, " naïve")],
+            )],
+            (0, 10_000),
         );
         assert_eq!(answer.text, "café.\nnaïve");
         let spans: Vec<(u64, u64)> = answer
@@ -672,40 +887,56 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_slice_widens_the_unit_but_never_before_the_start() {
-        assert_eq!(slice_ms((0, 30_000), 1000), Some((0, 31_000)));
-        assert_eq!(slice_ms((30_000, 60_000), 1000), Some((29_000, 61_000)));
-        assert_eq!(slice_ms((0, MAX_SLICE_MS.saturating_add(1)), 0), None);
+    /// A stereo WAV whose left channel is silent for a second, then loud.
+    fn stereo(rate: u32) -> Vec<u8> {
+        let mut bytes = wav_bytes(&[], rate).expect("header");
+        bytes[22] = 2;
+        let byte_rate = rate * 4;
+        bytes[28..32].copy_from_slice(&byte_rate.to_le_bytes());
+        bytes[32] = 4;
+        let frames = rate * 2;
+        let data = frames * 4;
+        bytes[4..8].copy_from_slice(&(36 + data).to_le_bytes());
+        bytes[40..44].copy_from_slice(&data.to_le_bytes());
+        for frame in 0..frames {
+            let left: i16 = if frame < rate { 0 } else { 20_000 };
+            bytes.extend_from_slice(&left.to_le_bytes());
+            bytes.extend_from_slice(&0_i16.to_le_bytes());
+        }
+        bytes
     }
 
     #[test]
-    fn a_wav_slice_keeps_the_rate_and_channels_of_the_original() {
+    fn a_unit_is_mixed_to_mono_at_the_original_rate() {
         let rate = 8000_u32;
-        let tone: Vec<f32> = (0..rate * 2)
-            .map(|index| if index < rate { 0.0 } else { 0.5 })
-            .collect();
-        let original = wav_bytes(&tone, rate, 1).expect("original");
-        let slice = wav_slice(&original, (1000, 1500)).expect("slice");
-        assert_eq!(slice.get(22..24), Some(&1_u16.to_le_bytes()[..]));
-        assert_eq!(slice.get(24..28), Some(&rate.to_le_bytes()[..]));
-        let data = slice.get(WAV_HEADER_BYTES..).expect("data");
-        assert_eq!(data.len(), 4000 * PCM_BYTES, "half a second at 8 kHz");
-        let first = i16::from_le_bytes([data[0], data[1]]);
+        let mut input = b"header\n".to_vec();
+        let start = input.len();
+        input.extend_from_slice(&stereo(rate));
+        let mono = mono_unit(
+            Capture::new(std::sync::Arc::new(input), start),
+            (1000, 1500),
+        )
+        .expect("mono");
+        assert_eq!(mono.rate, rate);
+        assert_eq!(mono.samples.len(), 4000, "half a second at 8 kHz");
+        assert_eq!(mono.duration_ms(), Some(500));
+        let first = mono.samples[0];
         assert!(
-            first > 16_000,
-            "the slice starts in the loud second: {first}"
+            (9_000..11_000).contains(&first),
+            "the loud left channel mixed with the silent right: {first}"
         );
+        let wav = mono.wav((0, 250)).expect("wav");
+        assert_eq!(wav.get(22..24), Some(&1_u16.to_le_bytes()[..]));
+        assert_eq!(wav.len(), WAV_HEADER_BYTES + 2000 * PCM_BYTES);
     }
 
     #[test]
-    fn whispers_json_segments_are_read_by_offset() {
+    fn whispers_json_words_are_read_by_offset() {
         let json = br#"{"transcription":[{"timestamps":{"from":"00:00:00,000","to":"00:00:01,500"},"offsets":{"from":0,"to":1500},"text":" Hello."}]}"#;
-        assert_eq!(heard(json).expect("segments"), vec![heard_segment()]);
+        assert_eq!(
+            heard(json).expect("segments"),
+            vec![segment(0, 1500, " Hello.")]
+        );
         assert!(heard(br#"{"result":{}}"#).is_err());
-    }
-
-    fn heard_segment() -> Heard {
-        segment(0, 1500, " Hello.")
     }
 }

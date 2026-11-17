@@ -7,6 +7,24 @@ mod whisper;
 const MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024 + 64 * 1024;
 /// Most bytes of whisper's diagnostics quoted when it fails.
 const MAX_QUOTED_DIAGNOSTIC_BYTES: usize = 2048;
+/// Name prefix of a unit's scratch directory.
+const SCRATCH_PREFIX: &str = "mneme-whisper-";
+/// Age past which a scratch directory belongs to no running worker: longer
+/// than any unit may run.
+const STALE_SCRATCH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// Silero VAD settings, stated so they are part of what was run: speech
+/// probability 0.5, speech of at least 250 ms, silences of 100 ms split
+/// segments, 30 ms of padding.
+const VAD_SETTINGS: [&str; 8] = [
+    "--vad-threshold",
+    "0.5",
+    "--vad-min-speech-duration-ms",
+    "250",
+    "--vad-min-silence-duration-ms",
+    "100",
+    "--vad-speech-pad-ms",
+    "30",
+];
 
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
@@ -30,12 +48,23 @@ pub(crate) enum Command {
     /// Report where an audio original's transcription stands without running
     /// it.
     Status(Transcription),
+    /// Print an audio original's selected transcript: each passage with its
+    /// interval and whether a person corrected it.
+    Transcript {
+        root: std::path::PathBuf,
+        /// The original, as `mneme-audio:SOURCE/REVISION` or `SOURCE/REVISION`.
+        capture: String,
+        #[arg(long)]
+        scope: String,
+    },
     /// Answer one unit of an audio capture with whisper.cpp. A recognition
     /// job runs this with the unit's header and the capture on stdin.
     Whisper(whisper::Args),
 }
 
-/// An audio original and the recognizer that transcribes it.
+/// An audio original and the recognizer that transcribes it. A transcription
+/// runs as the same actor from the CLI and the desktop, so both name the same
+/// job.
 #[derive(clap::Args)]
 pub(crate) struct Transcription {
     root: std::path::PathBuf,
@@ -43,8 +72,6 @@ pub(crate) struct Transcription {
     capture: String,
     #[arg(long)]
     scope: String,
-    #[arg(long, default_value = "cli")]
-    actor: String,
     /// A recognizer configuration file; by default `recognizer.json` in
     /// Mneme's configuration directory.
     #[arg(long)]
@@ -62,6 +89,11 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
         } => import(&root, &file, (&scope, &actor), title.as_deref()),
         Command::Transcribe(transcription) => transcribe(&transcription, true),
         Command::Status(transcription) => transcribe(&transcription, false),
+        Command::Transcript {
+            root,
+            capture,
+            scope,
+        } => transcript(&root, &capture, &scope),
         Command::Whisper(args) => answer_unit(&args),
     }
 }
@@ -119,6 +151,66 @@ fn import(
     Ok(std::process::ExitCode::SUCCESS)
 }
 
+/// An audio original named as `mneme-audio:SOURCE/REVISION` or
+/// `SOURCE/REVISION`.
+fn audio_capture(named: &str) -> Result<mneme_core::SourcePin, crate::CliError> {
+    let target = if named.starts_with("mneme-audio:") {
+        named.to_owned()
+    } else {
+        format!("mneme-audio:{named}")
+    };
+    let reference = mneme_notes::linking::media::parse_target(&target)
+        .ok_or_else(|| crate::CliError::Message(format!("{named} names no audio original")))?;
+    Ok(mneme_core::SourcePin::new(
+        reference.source,
+        reference.revision,
+    ))
+}
+
+/// Print an original's selected passages in the order they were spoken.
+fn transcript(
+    root: &std::path::Path,
+    named: &str,
+    scope: &str,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let capture = audio_capture(named)?;
+    let vault = mneme_desktop::notes::Vault::open(root, "cli", crate::parse_scope_id(scope)?);
+    let medium = vault
+        .capture_review(capture)
+        .map_err(|error| crate::CliError::Message(error.to_string()))?;
+    let mut passages: Vec<(f64, serde_json::Value)> = medium
+        .selected
+        .iter()
+        .flat_map(|text| text.segments.iter().map(move |segment| (text, segment)))
+        .filter_map(|(text, segment)| {
+            let interval = mneme_desktop::model::audio::Interval::of_location(
+                capture,
+                segment.location.as_ref()?,
+            )?;
+            Some((
+                interval.start_seconds,
+                serde_json::json!({
+                    "start-seconds": interval.start_seconds,
+                    "end-seconds": interval.end_seconds,
+                    "text": segment.text,
+                    "corrected": text.is_corrected,
+                    "model": text.model,
+                }),
+            ))
+        })
+        .collect();
+    passages.sort_by(|(left, _), (right, _)| left.total_cmp(right));
+    let original = match &medium.original {
+        mneme_desktop::model::media::Original::Retained => "retained".to_owned(),
+        mneme_desktop::model::media::Original::Unavailable(reason) => reason.clone(),
+    };
+    crate::print_json(&serde_json::json!({
+        "original": original,
+        "passages": passages.into_iter().map(|(_, passage)| passage).collect::<Vec<_>>(),
+    }))?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 /// Transcribe a capture, or only report its job when `is_running` is false.
 fn transcribe(
     transcription: &Transcription,
@@ -126,18 +218,10 @@ fn transcribe(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     let message = |error: &dyn std::fmt::Display| crate::CliError::Message(error.to_string());
     let settings = recognizer_settings(transcription.recognizer.as_deref())?;
-    let target = if transcription.capture.starts_with("mneme-audio:") {
-        transcription.capture.clone()
-    } else {
-        format!("mneme-audio:{}", transcription.capture)
-    };
-    let reference = mneme_notes::linking::media::parse_target(&target).ok_or_else(|| {
-        crate::CliError::Message(format!("{} names no audio original", transcription.capture))
-    })?;
-    let capture = mneme_core::SourcePin::new(reference.source, reference.revision);
+    let capture = audio_capture(&transcription.capture)?;
     let vault = mneme_desktop::notes::Vault::open(
         &transcription.root,
-        transcription.actor.as_str(),
+        mneme_desktop::notes::workers::recognizer::RECOGNITION_ACTOR,
         crate::parse_scope_id(&transcription.scope)?,
     );
     let report = if is_running {
@@ -223,9 +307,13 @@ fn answer_unit(args: &whisper::Args) -> Result<std::process::ExitCode, crate::Cl
         &mut input,
     )
     .map_err(|error| crate::CliError::Message(format!("cannot read the unit: {error}")))?;
-    let (header, media) = whisper::read_input(&input).map_err(crate::CliError::Message)?;
+    let (header, media_start) = whisper::read_input(&input).map_err(crate::CliError::Message)?;
     let answer = match unit_of(&header) {
-        Some(unit) => transcribe_unit(args, header.unit, media, unit)?,
+        Some(unit) => transcribe_unit(
+            args,
+            whisper::Capture::new(std::sync::Arc::new(input), media_start),
+            unit,
+        )?,
         None => whisper::unsupported(),
     };
     let rendered = serde_json::to_string(&answer)
@@ -263,48 +351,101 @@ fn unit_of(header: &whisper::Header) -> Option<Unit> {
     })
 }
 
-/// Transcribe one unit: an original that cannot be decoded is unsupported.
+/// Transcribe one unit: an original that cannot be decoded is unsupported,
+/// and a unit without speech never reaches the recognizer.
 fn transcribe_unit(
     args: &whisper::Args,
-    unit_index: u64,
-    media: &[u8],
+    capture: whisper::Capture,
     unit: Unit,
 ) -> Result<whisper::Answer, crate::CliError> {
-    let Some(slice) = whisper::slice_ms(unit.ms, args.margin_ms) else {
+    let Ok(mono) = whisper::mono_unit(capture, unit.ms) else {
         return Ok(whisper::unsupported());
     };
-    let Ok(wav) = whisper::wav_slice(media, slice) else {
+    let Some(unit_ms) = mono.duration_ms() else {
         return Ok(whisper::unsupported());
     };
-    let scratch = Scratch::create(unit_index)?;
-    let json = run_whisper(args, &wav, &scratch)?;
-    let heard = whisper::heard(&json).map_err(crate::CliError::Message)?;
+    let scratch = scratch_directory()?;
+    let unit_wav = scratch.path().join("unit.wav");
+    write_wav(&unit_wav, &mono, (0, unit_ms))?;
+    let report = run_vad(args, &unit_wav)?;
+    let regions = whisper::speech_regions(&report, unit_ms);
+    if regions.is_empty() {
+        return Ok(whisper::silent());
+    }
+    let files = regions
+        .iter()
+        .enumerate()
+        .map(|(index, region)| {
+            let path = scratch.path().join(format!("region-{index}.wav"));
+            write_wav(&path, &mono, (region.from_ms, region.to_ms)).map(|()| path)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    run_whisper(args, &files)?;
+    let heard = files
+        .iter()
+        .zip(&regions)
+        .map(|(path, region)| {
+            let json = std::fs::read(path.with_extension("wav.json")).map_err(|error| {
+                crate::CliError::Message(format!("whisper-cli wrote no output: {error}"))
+            })?;
+            let words = whisper::heard(&json).map_err(crate::CliError::Message)?;
+            Ok((*region, words))
+        })
+        .collect::<Result<Vec<_>, crate::CliError>>()?;
     Ok(whisper::located(
         &heard,
         whisper::Window {
             ticks: unit.ticks,
             time_base: unit.time_base,
-            slice_start_ms: slice.0,
+            start_ms: unit.ms.0,
         },
     ))
 }
 
-/// Run `whisper-cli` on the WAV bytes and read its JSON output.
-fn run_whisper(
-    args: &whisper::Args,
-    wav: &[u8],
-    scratch: &Scratch,
-) -> Result<Vec<u8>, crate::CliError> {
-    let output_base = scratch.path.join("segments");
+fn write_wav(
+    path: &std::path::Path,
+    mono: &whisper::Mono,
+    range_ms: (u64, u64),
+) -> Result<(), crate::CliError> {
+    let wav = mono.wav(range_ms).map_err(crate::CliError::Message)?;
+    std::fs::write(path, wav).map_err(|error| {
+        crate::CliError::Message(format!("cannot write {}: {error}", path.display()))
+    })
+}
+
+/// Find the unit's speech with whisper.cpp's Silero VAD.
+fn run_vad(args: &whisper::Args, unit_wav: &std::path::Path) -> Result<String, crate::CliError> {
+    let output = std::process::Command::new(&args.whisper_vad)
+        .arg("--file")
+        .arg(unit_wav)
+        .arg("--vad-model")
+        .arg(&args.vad_model)
+        .arg("--threads")
+        .arg(args.threads.to_string())
+        .args(VAD_SETTINGS)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| {
+            crate::CliError::Message(format!("cannot start whisper-vad-speech-segments: {error}"))
+        })?;
+    if !output.status.success() {
+        return Err(crate::CliError::Message(format!(
+            "whisper-vad-speech-segments failed ({}): {}",
+            output.status,
+            diagnostic_tail(&output.stderr)
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Run `whisper-cli` once over every region's WAV file; it writes each
+/// one's words beside it as `<file>.json`.
+fn run_whisper(args: &whisper::Args, files: &[std::path::PathBuf]) -> Result<(), crate::CliError> {
     let mut command = std::process::Command::new(&args.whisper_cli);
     command
         .arg("--model")
         .arg(&args.model)
-        .arg("--file")
-        .arg("-")
         .arg("--output-json")
-        .arg("--output-file")
-        .arg(&output_base)
         .arg("--no-prints")
         .arg("--max-len")
         .arg("1")
@@ -313,66 +454,85 @@ fn run_whisper(
         .arg(&args.language)
         .arg("--threads")
         .arg(args.threads.to_string());
-    if let Some(vad_model) = &args.vad_model {
-        command.arg("--vad").arg("--vad-model").arg(vad_model);
+    for file in files {
+        command.arg("--file").arg(file);
     }
     if let Some(prompt) = &args.prompt {
         command.arg("--prompt").arg(prompt);
     }
-    command
-        .stdin(std::process::Stdio::piped())
+    let output = command
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    let mut child = command
-        .spawn()
+        .stderr(std::process::Stdio::piped())
+        .output()
         .map_err(|error| crate::CliError::Message(format!("cannot start whisper-cli: {error}")))?;
-    // The audio is written while whisper's diagnostics are read, so neither
-    // pipe can fill and stall the other.
-    let stdin = child.stdin.take();
-    let audio = wav.to_vec();
-    let feeder = std::thread::spawn(move || {
-        stdin.is_some_and(|mut stdin| std::io::Write::write_all(&mut stdin, &audio).is_ok())
-    });
-    let output = child.wait_with_output().map_err(|error| {
-        crate::CliError::Message(format!("whisper-cli did not finish: {error}"))
-    })?;
-    let is_fed = feeder.join().unwrap_or(false);
-    if !output.status.success() || !is_fed {
-        let diagnostics = String::from_utf8_lossy(&output.stderr);
-        let tail_start = diagnostics
-            .len()
-            .saturating_sub(MAX_QUOTED_DIAGNOSTIC_BYTES);
-        let tail = diagnostics.get(tail_start..).unwrap_or_default().trim();
-        return Err(crate::CliError::Message(format!(
-            "whisper-cli failed ({}): {tail}",
-            output.status
-        )));
-    }
-    std::fs::read(output_base.with_extension("json"))
-        .map_err(|error| crate::CliError::Message(format!("whisper-cli wrote no output: {error}")))
-}
-
-/// A private directory for whisper's output, removed when dropped.
-struct Scratch {
-    path: std::path::PathBuf,
-}
-
-impl Scratch {
-    #[allow(unknown_lints, ambient_env)] // whisper writes its output beside the system's temporary files
-    fn create(unit_index: u64) -> Result<Self, crate::CliError> {
-        let path =
-            std::env::temp_dir().join(format!("mneme-whisper-{}-{unit_index}", std::process::id()));
-        std::fs::create_dir(&path).map_err(|error| {
-            crate::CliError::Message(format!("cannot create {}: {error}", path.display()))
-        })?;
-        Ok(Self { path })
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(crate::CliError::Message(format!(
+            "whisper-cli failed ({}): {}",
+            output.status,
+            diagnostic_tail(&output.stderr)
+        )))
     }
 }
 
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.path) {
-            eprintln!("could not remove {}: {error}", self.path.display());
+/// The end of a tool's diagnostics, quoted in an error.
+fn diagnostic_tail(stderr: &[u8]) -> String {
+    let diagnostics = String::from_utf8_lossy(stderr);
+    let tail_start = diagnostics
+        .len()
+        .saturating_sub(MAX_QUOTED_DIAGNOSTIC_BYTES);
+    let tail_start = (tail_start..diagnostics.len())
+        .find(|index| diagnostics.is_char_boundary(*index))
+        .unwrap_or(diagnostics.len());
+    diagnostics
+        .get(tail_start..)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// A private directory for the unit's audio and whisper's output, removed
+/// when dropped. Directories that workers killed mid-unit left behind are
+/// removed once they are older than any unit may run.
+fn scratch_directory() -> Result<tempfile::TempDir, crate::CliError> {
+    let temporary = temporary_directory();
+    sweep_scratch(&temporary);
+    tempfile::Builder::new()
+        .prefix(SCRATCH_PREFIX)
+        .tempdir_in(&temporary)
+        .map_err(|error| {
+            crate::CliError::Message(format!("cannot create a scratch directory: {error}"))
+        })
+}
+
+#[allow(unknown_lints, ambient_env)] // the worker's scratch space is the system's temporary directory
+fn temporary_directory() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
+#[allow(unknown_lints, ambient_clock)] // a scratch directory's age decides whether it is abandoned
+fn sweep_scratch(temporary: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(temporary) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_scratch = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(SCRATCH_PREFIX));
+        let is_stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_SCRATCH);
+        if is_scratch
+            && is_stale
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
+        {
+            eprintln!("could not remove {}: {error}", entry.path().display());
         }
     }
 }

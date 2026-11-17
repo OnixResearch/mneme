@@ -134,6 +134,12 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
         .style(mneme_desktop::design::secondary_button)
         .on_press(Message::Voice(editing::voice::Event::StopRecording))
         .into(),
+        None if state.voice.is_stopping => iced::widget::button(
+            iced::widget::text("Finishing the recording…").size(mneme_desktop::design::TEXT_SM),
+        )
+        .padding([4, 9])
+        .style(mneme_desktop::design::secondary_button)
+        .into(),
         None => iced::widget::button(
             iced::widget::text("● Record voice note").size(mneme_desktop::design::TEXT_SM),
         )
@@ -168,7 +174,8 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     ]
     .spacing(mneme_desktop::design::SPACE_XS);
     for path in &state.voice.interrupted {
-        content = content.push(interrupted(path));
+        let is_pending = state.voice.pending_discard.as_ref() == Some(path);
+        content = content.push(interrupted(path, is_pending));
     }
     if !state.voice.message.is_empty() {
         content = content.push(
@@ -184,16 +191,37 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
         .into()
 }
 
-/// A recording the program stopped during, with recover and discard.
-fn interrupted(path: &std::path::Path) -> iced::Element<'_, Message> {
+/// A recording the program stopped during, with recover and discard; a
+/// discard is confirmed before the recording is deleted.
+fn interrupted(path: &std::path::Path, is_pending: bool) -> iced::Element<'_, Message> {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    if is_pending {
+        return iced::widget::row![
+            iced::widget::text(format!("Delete {name} for good? It cannot be recovered."))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text)
+                .width(iced::Length::Fill),
+            iced::widget::button(iced::widget::text("Delete").size(mneme_desktop::design::TEXT_XS))
+                .padding([3, 7])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::Voice(editing::voice::Event::ConfirmDiscard(
+                    path.to_path_buf()
+                ))),
+            iced::widget::button(iced::widget::text("Keep").size(mneme_desktop::design::TEXT_XS))
+                .padding([3, 7])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::Voice(editing::voice::Event::KeepRecording)),
+        ]
+        .spacing(mneme_desktop::design::SPACE_XS)
+        .align_y(iced::Alignment::Center)
+        .into();
+    }
     iced::widget::row![
-        iced::widget::text(format!(
-            "A recording was interrupted: {}",
-            path.file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-        ))
-        .size(mneme_desktop::design::TEXT_XS)
-        .width(iced::Length::Fill),
+        iced::widget::text(format!("A recording was interrupted: {name}"))
+            .size(mneme_desktop::design::TEXT_XS)
+            .width(iced::Length::Fill),
         iced::widget::button(iced::widget::text("Recover").size(mneme_desktop::design::TEXT_XS))
             .padding([3, 7])
             .style(mneme_desktop::design::ghost_button)

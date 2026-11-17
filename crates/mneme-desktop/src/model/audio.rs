@@ -82,6 +82,166 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, String> {
     })
 }
 
+/// Milliseconds of audio one loudness measure covers.
+const PLAN_FRAME_MS: u64 = 10;
+/// Frames of the stretch whose loudness places a unit's end: 150 ms, so the
+/// end falls in the middle of a pause rather than at its edge.
+const PLAN_QUIET_FRAMES: u16 = 15;
+/// The most units a plan makes: the engine's bound on a job's units.
+const MAX_PLANNED_UNITS: usize = 10_000;
+/// The shortest unit, and how far a unit's end moves to the quietest point
+/// when no pause is near.
+const PLAN_SEARCH_MS: u64 = 1000;
+/// A pause is at most this share of the recording's speech level: about
+/// 17 dB below it.
+const PLAN_PAUSE_SHARE: f32 = 0.02;
+/// The percentile of frame loudness taken as the recording's speech level.
+const PLAN_SPEECH_PERCENTILE: usize = 90;
+/// A pause is at most this multiple of the recording's noise floor: about
+/// 6 dB above it, so a quiet syllable in a noisy room is not one.
+const PLAN_PAUSE_OVER_NOISE: f32 = 4.0;
+/// The percentile of frame loudness taken as the recording's noise floor.
+const PLAN_NOISE_PERCENTILE: usize = 10;
+
+/// Where an audio original's recognition units end, in its ticks: about
+/// every `chunk_ms`, each end placed in the pause nearest that point, up to
+/// half a unit away, or, without a pause, at the quietest 150 ms within a
+/// second of it; the last at the original's end. A pause is a 150 ms stretch
+/// near the recording's noise floor and well below its speech. A unit cut
+/// inside speech makes a recognizer finish the phrase on both sides of the
+/// cut.
+pub fn unit_ends(
+    original: Vec<u8>,
+    (duration_ticks, time_base): (u64, mneme_core::TimeBase),
+    chunk_ms: u64,
+) -> Result<Vec<u64>, String> {
+    let ticks_per_ms = |ms: u64| {
+        u128::from(ms)
+            .checked_mul(u128::from(time_base.denominator()))
+            .and_then(|scaled| {
+                scaled.checked_div(u128::from(time_base.numerator()).saturating_mul(MS_PER_SECOND))
+            })
+            .and_then(|ticks| u64::try_from(ticks).ok())
+    };
+    let duration_ms = u128::from(duration_ticks)
+        .checked_mul(u128::from(time_base.numerator()).saturating_mul(MS_PER_SECOND))
+        .and_then(|scaled| scaled.checked_div(u128::from(time_base.denominator())))
+        .and_then(|ms| u64::try_from(ms).ok())
+        .ok_or("the original's duration cannot be measured")?;
+    let loudness = imp::loudness(original, PLAN_FRAME_MS)?;
+    let quiet = quiet_ends(&loudness, duration_ms, chunk_ms);
+    let mut ends = Vec::with_capacity(quiet.len().saturating_add(1));
+    for end_ms in quiet {
+        let Some(tick) = ticks_per_ms(end_ms) else {
+            continue;
+        };
+        let is_after = ends.last().is_none_or(|last| tick > *last);
+        if is_after && tick < duration_ticks {
+            ends.push(tick);
+        }
+    }
+    ends.push(duration_ticks);
+    Ok(ends)
+}
+
+/// Unit ends in milliseconds, before the original's end: each about
+/// `chunk_ms` after the last, in the middle of the pause nearest that point
+/// within half a unit, else of the quietest [`PLAN_QUIET_FRAMES`] frames
+/// within [`PLAN_SEARCH_MS`] of it; no unit, the last included, is shorter
+/// than [`PLAN_SEARCH_MS`].
+pub fn quiet_ends(loudness: &[f32], duration_ms: u64, chunk_ms: u64) -> Vec<u64> {
+    let pause = pause_level(loudness);
+    let reach = (chunk_ms / 2).max(PLAN_SEARCH_MS);
+    let expected = duration_ms
+        .checked_div(chunk_ms)
+        .and_then(|count| usize::try_from(count).ok());
+    let mut ends = expected.map_or_else(Vec::new, |count| {
+        Vec::with_capacity(count.min(MAX_PLANNED_UNITS))
+    });
+    let mut last = 0_u64;
+    loop {
+        let nominal = last.saturating_add(chunk_ms);
+        let latest = duration_ms.saturating_sub(PLAN_SEARCH_MS);
+        if chunk_ms == 0 || nominal >= latest || ends.len() >= MAX_PLANNED_UNITS {
+            return ends;
+        }
+        let earliest = last.saturating_add(PLAN_SEARCH_MS);
+        let wide = (
+            nominal.saturating_sub(reach).max(earliest),
+            nominal.saturating_add(reach).min(latest),
+        );
+        let near = (
+            nominal.saturating_sub(PLAN_SEARCH_MS).max(earliest),
+            nominal.saturating_add(PLAN_SEARCH_MS).min(latest),
+        );
+        let end = quietest(loudness, wide, nominal, Some(pause))
+            .or_else(|| quietest(loudness, near, nominal, None))
+            .unwrap_or(nominal);
+        ends.push(end);
+        last = end;
+    }
+}
+
+/// The loudness at or below which a stretch is a pause: near the
+/// recording's noise floor and well below its speech.
+fn pause_level(loudness: &[f32]) -> f32 {
+    let mut sorted = loudness.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let percentile = |percent: usize| {
+        let index = sorted
+            .len()
+            .saturating_mul(percent)
+            .checked_div(100)
+            .unwrap_or(0)
+            .min(sorted.len().saturating_sub(1));
+        sorted.get(index).copied().unwrap_or(0.0)
+    };
+    let over_noise = percentile(PLAN_NOISE_PERCENTILE) * PLAN_PAUSE_OVER_NOISE;
+    let under_speech = percentile(PLAN_SPEECH_PERCENTILE) * PLAN_PAUSE_SHARE;
+    over_noise.min(under_speech)
+}
+
+/// The middle of the stretch whose middle lies in `[from, to]`: with
+/// `pause`, the pause nearest `nominal`, a stretch whose mean loudness is
+/// at most `pause`; without, the quietest, the nearest of equally quiet ones.
+fn quietest(
+    loudness: &[f32],
+    (from, to): (u64, u64),
+    nominal: u64,
+    pause: Option<f32>,
+) -> Option<u64> {
+    let half_ms = PLAN_FRAME_MS.saturating_mul(u64::from(PLAN_QUIET_FRAMES / 2));
+    let first = usize::try_from(from.saturating_sub(half_ms) / PLAN_FRAME_MS).ok()?;
+    let last = usize::try_from(to.saturating_sub(half_ms) / PLAN_FRAME_MS).ok()?;
+    let mut best: Option<(f32, u64, u64)> = None;
+    for start in first..=last {
+        let Some(stretch) =
+            loudness.get(start..start.saturating_add(usize::from(PLAN_QUIET_FRAMES)))
+        else {
+            continue;
+        };
+        let energy: f32 = stretch.iter().sum();
+        let is_pause = pause.is_none_or(|level| energy <= level * f32::from(PLAN_QUIET_FRAMES));
+        if !is_pause {
+            continue;
+        }
+        // Among pauses only nearness counts; otherwise quietness, then nearness.
+        let energy = if pause.is_some() { 0.0 } else { energy };
+        let middle = u64::try_from(start)
+            .ok()?
+            .saturating_mul(PLAN_FRAME_MS)
+            .saturating_add(half_ms);
+        let distance = middle.abs_diff(nominal);
+        let is_better = best.is_none_or(|(quietest, _, nearest)| {
+            energy < quietest || (energy <= quietest && distance < nearest)
+        });
+        if is_better {
+            best = Some((energy, middle, distance));
+        }
+    }
+    best.map(|(_, middle, _)| middle)
+}
+
 /// An interval of an audio original, in seconds from its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Interval {
@@ -152,7 +312,16 @@ pub struct Recorded {
     /// The input stopped before it was asked to: the recording holds what
     /// was heard until then.
     pub is_cut_short: bool,
+    /// Samples heard but not written because the disk fell behind; the
+    /// recording is shorter than the time it took by these.
+    pub lost_samples: u64,
+    /// The input stopped answering and the recording was finished from what
+    /// had been written.
+    pub is_unresponsive: bool,
 }
+
+/// How long Stop waits for the recording thread to finish its file.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A recording in progress, written to its file as it is heard.
 pub struct Recording {
@@ -160,7 +329,9 @@ pub struct Recording {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     samples: std::sync::Arc<std::sync::atomic::AtomicU64>,
     rate: (u16, u32),
-    worker: std::thread::JoinHandle<Result<Recorded, String>>,
+    /// The recording thread's result once it has finished the file.
+    done: std::sync::mpsc::Receiver<Result<Recorded, String>>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 impl std::fmt::Debug for Recording {
@@ -188,12 +359,36 @@ impl Recording {
         seconds
     }
 
-    /// Stop recording and finish the file.
+    /// Stop recording and finish the file. An input that stopped answering
+    /// never lets its thread finish; after [`STOP_WAIT`] the recording is
+    /// what was written, recovered as a recording the program stopped
+    /// during is.
     pub fn stop(self) -> Result<Recorded, String> {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        self.worker
-            .join()
-            .map_err(|_| "the recording stopped unexpectedly".to_owned())?
+        match self.done.recv_timeout(STOP_WAIT) {
+            Ok(result) => {
+                // The thread has sent its last word; it ends at once.
+                if self.thread.join().is_err() {
+                    return Err("the recording thread failed".to_owned());
+                }
+                result
+            }
+            Err(_) => {
+                // The thread waits on an input that stopped answering; it is
+                // left to end when the input does.
+                drop(self.thread);
+                let (channels, sample_rate) = self.rate;
+                Ok(Recorded {
+                    path: self.path,
+                    channels,
+                    sample_rate,
+                    samples: self.samples.load(std::sync::atomic::Ordering::Relaxed),
+                    is_cut_short: true,
+                    lost_samples: 0,
+                    is_unresponsive: true,
+                })
+            }
+        }
     }
 }
 
@@ -211,6 +406,10 @@ pub fn recordings_directory(workspace: &std::path::Path) -> Option<std::path::Pa
                 .filter(|value| !value.is_empty())
                 .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
         })?;
+    // The same vault reached by another path is the same vault.
+    let workspace = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
     let vault =
         mneme_core::ContentDigest::of_source_bytes(workspace.as_os_str().as_encoded_bytes())
             .to_hex();
@@ -309,6 +508,9 @@ mod imp {
     /// Samples written to a recording at a time, so little is lost when the
     /// program stops abruptly.
     const RECORDING_CHUNK_SAMPLES: usize = 4096;
+    /// Chunks waiting for the disk: about a minute of 16 kHz mono, so a
+    /// slow disk never stops the input being drained.
+    const WRITE_QUEUE_CHUNKS: usize = 256;
     /// Channel counts a recording asks the input for, in order: speech needs one.
     const RECORDING_CHANNELS: [u16; 2] = [1, 2];
     /// Sample rates a recording asks the input for, in order: 16 kHz is the
@@ -322,19 +524,30 @@ mod imp {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let samples = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (ready, opened) = std::sync::mpsc::sync_channel::<Result<(u16, u32), String>>(1);
-        let worker = {
+        let (finished, done) = std::sync::mpsc::sync_channel::<Result<super::Recorded, String>>(1);
+        let thread = {
             let (path, stop, samples) = (path.clone(), stop.clone(), samples.clone());
-            std::thread::spawn(move || record(&path, (&stop, &samples), &ready))
+            std::thread::Builder::new()
+                .name("mneme-recording".to_owned())
+                .spawn(move || {
+                    let result = record(&path, (&stop, &samples), &ready);
+                    // Nobody waits once a stop gave up on an unanswering input.
+                    if finished.send(result).is_err() {
+                        eprintln!("a recording finished after it was given up");
+                    }
+                })
+                .map_err(|error| format!("the recording could not start: {error}"))?
         };
         let rate = opened
             .recv()
-            .map_err(|_| "the recording could not start".to_owned())??;
+            .map_err(|_| "the recording could not start: its thread ended".to_owned())??;
         Ok(super::Recording {
             path,
             stop,
             samples,
             rate,
-            worker,
+            done,
+            thread,
         })
     }
 
@@ -400,51 +613,111 @@ mod imp {
         };
         let channels = rodio::Source::channels(&microphone).get();
         let sample_rate = rodio::Source::sample_rate(&microphone).get();
-        let mut file = std::fs::File::create(path)
-            .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
-        std::io::Write::write_all(&mut file, &super::wav_header(channels, sample_rate, 0))
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        let created = std::fs::File::create(path)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, &super::wav_header(channels, sample_rate, 0))
+                    .map(|()| file)
+            })
+            .map_err(|error| format!("cannot write {}: {error}", path.display()));
+        let file = match created {
+            Ok(file) => file,
+            Err(error) => {
+                let is_sent = ready.send(Err(error.clone())).is_ok();
+                return Err(if is_sent {
+                    error
+                } else {
+                    "the recording was abandoned".to_owned()
+                });
+            }
+        };
         if ready.send(Ok((channels, sample_rate))).is_err() {
             return Err("the recording was abandoned".to_owned());
         }
-        let (samples, is_cut_short) = capture(microphone, &mut file, (stop, written))?;
-        finish(&mut file, (channels, sample_rate), samples)?;
+        let heard = capture(microphone, file, (stop, written))?;
+        let mut file = heard.file;
+        finish(&mut file, (channels, sample_rate), heard.samples)?;
         Ok(super::Recorded {
             path: path.to_path_buf(),
             channels,
             sample_rate,
-            samples,
-            is_cut_short,
+            samples: heard.samples,
+            is_cut_short: heard.is_cut_short,
+            lost_samples: heard.lost_samples,
+            is_unresponsive: false,
         })
     }
 
-    /// Append what the input hears, a chunk at a time, until asked to stop
-    /// or the input ends.
+    /// What a capture wrote to its file.
+    struct Heard {
+        file: std::fs::File,
+        samples: u64,
+        lost_samples: u64,
+        is_cut_short: bool,
+    }
+
+    /// Hand what the input hears to a writer thread a chunk at a time, until
+    /// asked to stop or the input ends. The input is drained however slow
+    /// the disk is: a chunk the writer has no room for is counted as lost.
     fn capture(
         mut microphone: rodio::microphone::Microphone,
-        file: &mut std::fs::File,
+        file: std::fs::File,
         (stop, written): (
             &std::sync::atomic::AtomicBool,
             &std::sync::atomic::AtomicU64,
         ),
-    ) -> Result<(u64, bool), String> {
-        let mut chunk: Vec<u8> = Vec::with_capacity(RECORDING_CHUNK_SAMPLES.saturating_mul(2));
-        let mut samples = 0_u64;
-        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-            chunk.clear();
+    ) -> Result<Heard, String> {
+        let (chunks, queue) = std::sync::mpsc::sync_channel::<Vec<u8>>(WRITE_QUEUE_CHUNKS);
+        let writer = std::thread::Builder::new()
+            .name("mneme-recording-writer".to_owned())
+            .spawn(move || write_chunks(file, &queue))
+            .map_err(|error| format!("the recording could not start its writer: {error}"))?;
+        let (mut samples, mut lost_samples) = (0_u64, 0_u64);
+        let mut is_cut_short = false;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) && !is_cut_short {
+            let mut chunk = Vec::with_capacity(RECORDING_CHUNK_SAMPLES.saturating_mul(2));
+            let mut count = 0_u64;
             for _ in 0..RECORDING_CHUNK_SAMPLES {
                 let Some(sample) = microphone.next() else {
-                    std::io::Write::write_all(file, &chunk).map_err(|error| error.to_string())?;
-                    return Ok((samples, true));
+                    is_cut_short = true;
+                    break;
                 };
                 chunk.extend_from_slice(&super::pcm(sample).to_le_bytes());
-                samples = samples.saturating_add(1);
+                count = count.saturating_add(1);
             }
-            std::io::Write::write_all(file, &chunk).map_err(|error| error.to_string())?;
-            std::io::Write::flush(file).map_err(|error| error.to_string())?;
-            written.store(samples, std::sync::atomic::Ordering::Relaxed);
+            match chunks.try_send(chunk) {
+                Ok(()) => {
+                    samples = samples.saturating_add(count);
+                    written.store(samples, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                    lost_samples = lost_samples.saturating_add(count);
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
+            }
         }
-        Ok((samples, false))
+        // Closing the queue lets the writer finish what it holds.
+        drop(chunks);
+        let file = writer
+            .join()
+            .map_err(|_| "the recording's writer stopped unexpectedly".to_owned())??;
+        Ok(Heard {
+            file,
+            samples,
+            lost_samples,
+            is_cut_short,
+        })
+    }
+
+    /// Append each chunk to the recording file as it arrives.
+    fn write_chunks(
+        mut file: std::fs::File,
+        queue: &std::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> Result<std::fs::File, String> {
+        for chunk in queue {
+            std::io::Write::write_all(&mut file, &chunk)
+                .map_err(|error| format!("the recording could not be written: {error}"))?;
+        }
+        Ok(file)
     }
 
     /// Write the sizes into the header of a finished recording.
@@ -462,6 +735,41 @@ mod imp {
         std::io::Write::write_all(file, &super::wav_header(channels, sample_rate, data_bytes))
             .map_err(|error| error.to_string())?;
         std::io::Write::flush(file).map_err(|error| error.to_string())
+    }
+
+    /// The mean square of every `frame_ms` of an original, all channels
+    /// together.
+    pub(super) fn loudness(original: Vec<u8>, frame_ms: u64) -> Result<Vec<f32>, String> {
+        let decoder = rodio::Decoder::new(std::io::Cursor::new(original))
+            .map_err(|error| format!("the audio cannot be decoded: {error}"))?;
+        let channels = u64::from(rodio::Source::channels(&decoder).get());
+        let rate = u64::from(rodio::Source::sample_rate(&decoder).get());
+        let frame = rate
+            .saturating_mul(channels)
+            .saturating_mul(frame_ms)
+            .checked_div(1000)
+            .and_then(|samples| usize::try_from(samples).ok())
+            .filter(|samples| *samples > 0)
+            .ok_or("the audio declares no sample rate")?;
+        let max_frames = super::MAX_AUDIO_MS
+            .checked_div(frame_ms)
+            .and_then(|frames| usize::try_from(frames).ok())
+            .ok_or("the frame length is zero")?;
+        let mut loudness = Vec::new();
+        let mut decoded = decoder.peekable();
+        while decoded.peek().is_some() {
+            if loudness.len() > max_frames {
+                return Err("the audio is longer than four hours".to_owned());
+            }
+            let (sum, count) = decoded
+                .by_ref()
+                .take(frame)
+                .fold((0.0_f32, 0_u16), |(sum, count), sample| {
+                    (sample.mul_add(sample, sum), count.saturating_add(1))
+                });
+            loudness.push(sum / f32::from(count.max(1)));
+        }
+        Ok(loudness)
     }
 
     /// Decode every sample of an original: its channels, sample rate and
@@ -566,6 +874,10 @@ mod imp {
         Err("audio import is not available on this device yet".to_owned())
     }
 
+    pub(super) fn loudness(_original: Vec<u8>, _frame_ms: u64) -> Result<Vec<f32>, String> {
+        Err("transcription is not available on this device yet".to_owned())
+    }
+
     /// Android plays no audio yet.
     #[derive(Default)]
     pub(super) struct Player;
@@ -604,6 +916,44 @@ mod tests {
         }
         bytes.extend(std::iter::repeat_n(0x7f, stray));
         bytes
+    }
+
+    /// Loudness in 10 ms frames: speech everywhere except the quiet frames.
+    fn speech_with_quiet(duration_ms: u64, quiet_ms: &[(u64, u64)]) -> Vec<f32> {
+        (0..duration_ms / PLAN_FRAME_MS)
+            .map(|frame| {
+                let ms = frame * PLAN_FRAME_MS;
+                let is_quiet = quiet_ms.iter().any(|(from, to)| (*from..*to).contains(&ms));
+                if is_quiet { 0.0 } else { 0.25 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn units_end_in_the_pause_nearest_their_length() {
+        // Pauses at 29.4 s and 30.8 s; the one nearer 30 s wins, and the next
+        // unit is measured from it.
+        let loudness = speech_with_quiet(
+            70_000,
+            &[(29_300, 29_500), (30_700, 30_900), (59_600, 59_700)],
+        );
+        assert_eq!(quiet_ends(&loudness, 70_000, 30_000), vec![29_420, 59_620]);
+    }
+
+    #[test]
+    fn a_pause_up_to_half_a_unit_away_is_preferred_to_a_cut_in_speech() {
+        // Speech runs through the 30 s mark; the nearest pause is at 27 s.
+        let loudness = speech_with_quiet(60_000, &[(27_000, 27_300)]);
+        assert_eq!(quiet_ends(&loudness, 60_000, 30_000), vec![27_220, 57_220]);
+    }
+
+    #[test]
+    fn continuous_sound_ends_a_unit_at_its_length_and_no_unit_is_shorter_than_a_second() {
+        let loudness = speech_with_quiet(61_500, &[]);
+        // No pause: the end stays where the length puts it; the last 1.5 s
+        // is a unit of its own, the last half second of 30.5 s would not be.
+        assert_eq!(quiet_ends(&loudness, 61_500, 30_000), vec![30_000, 60_000]);
+        assert_eq!(quiet_ends(&loudness, 30_500, 30_000), Vec::<u64>::new());
     }
 
     #[test]

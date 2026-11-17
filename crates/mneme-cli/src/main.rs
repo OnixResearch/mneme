@@ -540,6 +540,27 @@ enum EvalCommand {
         #[command(subcommand)]
         command: BenchmarkCmd,
     },
+    /// A whisper.cpp tool's deterministic stand-in for the voice notes suite.
+    #[command(hide = true)]
+    StandIn {
+        #[command(subcommand)]
+        tool: StandInTool,
+    },
+}
+
+/// The whisper.cpp tools the voice notes suite stands in for.
+#[derive(Subcommand)]
+pub(crate) enum StandInTool {
+    /// `whisper-cli`: write the words of each `--file` beside it.
+    Recognize {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<String>,
+    },
+    /// `whisper-vad-speech-segments`: print the speech segments of `--file`.
+    SpeechSegments {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        arguments: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -904,6 +925,21 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
     Ok(is_failed)
 }
 
+/// Run a whisper.cpp tool's stand-in for the voice notes suite.
+fn stand_in(tool: StandInTool) -> Result<std::process::ExitCode, CliError> {
+    match tool {
+        StandInTool::Recognize { arguments } => {
+            mneme_eval::standin::recognize(&arguments).map_err(CliError::Message)?;
+        }
+        StandInTool::SpeechSegments { arguments } => {
+            let report =
+                mneme_eval::standin::speech_segments(&arguments).map_err(CliError::Message)?;
+            write_stdout(&report)?;
+        }
+    }
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
         EvalCommand::Inet(args) => inetcmd::run(args),
@@ -911,6 +947,7 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
         EvalCommand::QualifyQwenCandidate(args) => readercmd::qualify_qwen(args),
         EvalCommand::Extractor(args) => readercmd::extractor(args),
         EvalCommand::ConsolidationExperiment(args) => readercmd::consolidation(args),
+        EvalCommand::StandIn { tool } => stand_in(tool),
         EvalCommand::List => {
             for (suite, _) in mneme_eval::suites::REGISTERED {
                 write_stdout(&format!("{suite}\n"))?;
@@ -955,28 +992,32 @@ fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
             fixtures,
             fixture,
             report,
-        } => {
-            let observed =
-                mneme_eval::branching::run_file(&fixtures, &fixture).map_err(CliError::Message)?;
-            let value = serde_json::to_value(&observed)
-                .map_err(|error| CliError::Message(error.to_string()))?;
-            let bytes = serde_json::to_vec_pretty(&value)
-                .map_err(|error| CliError::Message(error.to_string()))?;
-            std::fs::write(&report, bytes).map_err(|error| {
-                CliError::Message(format!("cannot write {}: {error}", report.display()))
-            })?;
-            print_json(&value)?;
-            Ok(
-                if !observed.cases.is_empty()
-                    && observed.cases.iter().all(|case| case.status == "passed")
-                {
-                    std::process::ExitCode::SUCCESS
-                } else {
-                    std::process::ExitCode::FAILURE
-                },
-            )
-        }
+        } => branching(&fixtures, &fixture, &report),
     }
+}
+
+/// Run the branching scenarios and write their report.
+fn branching(
+    fixtures: &std::path::Path,
+    fixture: &std::path::Path,
+    report: &std::path::Path,
+) -> Result<std::process::ExitCode, CliError> {
+    let observed = mneme_eval::branching::run_file(fixtures, fixture).map_err(CliError::Message)?;
+    let value =
+        serde_json::to_value(&observed).map_err(|error| CliError::Message(error.to_string()))?;
+    let bytes =
+        serde_json::to_vec_pretty(&value).map_err(|error| CliError::Message(error.to_string()))?;
+    std::fs::write(report, bytes).map_err(|error| {
+        CliError::Message(format!("cannot write {}: {error}", report.display()))
+    })?;
+    print_json(&value)?;
+    Ok(
+        if !observed.cases.is_empty() && observed.cases.iter().all(|case| case.status == "passed") {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        },
+    )
 }
 
 /// The exit status of one run.

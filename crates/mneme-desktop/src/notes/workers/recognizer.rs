@@ -4,10 +4,17 @@
 //! capture made without one waits, untranscribed, until a recognizer is
 //! configured and it is transcribed.
 //!
-//! Every published run records exactly what produced it: the model file's
-//! and `whisper-cli`'s SHA-256 digests, the worker's version and passage
-//! rules, how audio was prepared, and the decoding configuration. A job's
-//! identity covers all of them, so a different model or configuration is a
+//! A capture is planned as units that end in pauses: about every
+//! `chunk-seconds`, each end moved to the quietest moment within a second of
+//! it, so no unit cuts a word another unit hears. Jobs run under one actor,
+//! whichever front end starts them, so the CLI and the desktop name the same
+//! job for the same capture.
+//!
+//! Every published run records exactly what produced it: the SHA-256 digests
+//! of the model, of `whisper-cli` and `whisper-vad-speech-segments`, of the
+//! Silero VAD model and of the worker, the worker's rules, how audio was
+//! prepared, and the decoding configuration. A job's identity covers all of
+//! them and its plan, so a different model, configuration or plan is a
 //! different job and never resumes another's progress.
 
 const CONFIG_FILE: &str = "recognizer.json";
@@ -18,8 +25,11 @@ const MIN_CHUNK_SECONDS: u32 = 5;
 const MAX_CHUNK_SECONDS: u32 = 600;
 const DEFAULT_THREADS: u32 = 4;
 const MAX_THREADS: u32 = 64;
-const MARGIN_MS: u64 = 1000;
 const MAX_ATTEMPTS: u32 = 3;
+/// The actor every transcription job runs as, from the CLI or the desktop.
+pub const RECOGNITION_ACTOR: &str = "mneme-voice-notes";
+/// whisper.cpp's speech finder, expected beside `whisper-cli`.
+const VAD_TOOL: &str = "whisper-vad-speech-segments";
 /// The longest one unit's worker may run.
 const UNIT_WALL_TIME: std::time::Duration = std::time::Duration::from_secs(900);
 /// Most bytes a worker's answer for one unit may hold.
@@ -27,7 +37,7 @@ const ANSWER_BYTES: usize = 4 * 1024 * 1024;
 const ADAPTER: &str = concat!(
     "mneme audio whisper ",
     env!("CARGO_PKG_VERSION"),
-    "; words belong to the unit their middle falls in; passages end at a sentence, a pause over 1 s or 15 s"
+    "; each unit is transcribed by speech region, words located by whisper's word timestamps within their region; passages end at a sentence, a region's end or 15 s"
 );
 
 /// The operator's recognizer configuration.
@@ -38,8 +48,9 @@ pub struct Settings {
     whisper_cli: std::path::PathBuf,
     /// The ggml model file.
     model: std::path::PathBuf,
-    /// A Silero VAD model (ggml); without it every unit is transcribed whole.
-    vad_model: Option<std::path::PathBuf>,
+    /// The Silero VAD model (ggml) that finds speech; silence and noise
+    /// never reach the recognizer.
+    vad_model: std::path::PathBuf,
     /// The spoken language.
     #[serde(default = "default_language")]
     language: String,
@@ -103,7 +114,7 @@ impl Settings {
         let paths = [
             Some(&self.whisper_cli),
             Some(&self.model),
-            self.vad_model.as_ref(),
+            Some(&self.vad_model),
             self.worker.as_ref(),
         ];
         if paths.iter().flatten().any(|path| !path.is_absolute()) {
@@ -136,61 +147,74 @@ impl Settings {
             Some(worker) => worker.clone(),
             None => sibling_executable("mneme")?,
         };
+        let vad_tool = self.vad_tool()?;
         let model = format!(
             "whisper.cpp ggml model {} sha256:{}",
             file_name(&self.model),
             file_digest(&self.model)?
         );
         let runtime = format!(
-            "whisper-cli sha256:{} at {}",
+            "whisper-cli sha256:{} at {}; {VAD_TOOL} sha256:{} at {}",
             file_digest(&self.whisper_cli)?,
-            self.whisper_cli.display()
+            self.whisper_cli.display(),
+            file_digest(&vad_tool)?,
+            vad_tool.display()
         );
-        let vad = match &self.vad_model {
-            Some(path) => format!(
-                "speech kept by Silero VAD {} sha256:{}",
-                file_name(path),
-                file_digest(path)?
-            ),
-            None => "no voice activity detection".to_owned(),
-        };
         Ok(mneme_consolidation::recognition::Recognizer {
             worker: mneme_recall::inference::WorkerCommand {
-                executable: worker,
-                args: self.worker_args(),
+                args: self.worker_args(&vad_tool),
+                executable: worker.clone(),
             },
             model,
             runtime,
-            adapter: ADAPTER.to_owned(),
+            adapter: format!("{ADAPTER}; worker sha256:{}", file_digest(&worker)?),
             preprocessing: format!(
-                "the original decoded and cut to each unit with {MARGIN_MS} ms margins as 16-bit PCM WAV at its own rate; whisper-cli resamples it to 16 kHz mono; {vad}"
+                "each unit decoded and mixed to 16-bit mono at its own rate; speech found by Silero VAD {} sha256:{} (threshold 0.5, speech of 250 ms, silences of 100 ms, 30 ms padding), merged across gaps under 1 s and widened by 200 ms; whisper-cli resamples each region to 16 kHz",
+                file_name(&self.vad_model),
+                file_digest(&self.vad_model)?
             ),
             configuration: format!(
-                "language={}; prompt={:?}; threads={}; chunk={} s; word timestamps (max-len 1, split on word)",
+                "language={}; prompt={:?}; threads={}; units of about {} s ending in the quietest 50 ms within 1 s; word timestamps (max-len 1, split on word)",
                 self.language, self.prompt, self.threads, self.chunk_seconds
             ),
         })
     }
 
-    fn worker_args(&self) -> Vec<std::ffi::OsString> {
+    /// whisper.cpp's `whisper-vad-speech-segments`, beside `whisper-cli`.
+    fn vad_tool(&self) -> Result<std::path::PathBuf, String> {
+        let tool = self.whisper_cli.with_file_name(VAD_TOOL);
+        if tool.is_file() {
+            Ok(tool)
+        } else {
+            Err(format!(
+                "{} was not found beside whisper-cli; whisper.cpp 1.8 installs it",
+                tool.display()
+            ))
+        }
+    }
+
+    /// Where a unit should end, in milliseconds: the configured unit length.
+    pub fn chunk_ms(&self) -> u64 {
+        u64::from(self.chunk_seconds).saturating_mul(1000)
+    }
+
+    fn worker_args(&self, vad_tool: &std::path::Path) -> Vec<std::ffi::OsString> {
         let mut args: Vec<std::ffi::OsString> = vec![
             "audio".into(),
             "whisper".into(),
             "--whisper-cli".into(),
             self.whisper_cli.clone().into_os_string(),
+            "--whisper-vad".into(),
+            vad_tool.as_os_str().to_owned(),
             "--model".into(),
             self.model.clone().into_os_string(),
+            "--vad-model".into(),
+            self.vad_model.clone().into_os_string(),
             "--language".into(),
             self.language.clone().into(),
             "--threads".into(),
             self.threads.to_string().into(),
-            "--margin-ms".into(),
-            MARGIN_MS.to_string().into(),
         ];
-        if let Some(vad) = &self.vad_model {
-            args.push("--vad-model".into());
-            args.push(vad.clone().into_os_string());
-        }
         if let Some(prompt) = &self.prompt {
             args.push("--prompt".into());
             args.push(prompt.clone().into());
@@ -242,20 +266,33 @@ fn file_digest(path: &std::path::Path) -> Result<String, String> {
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The job that transcribes `capture`, whose audio uses `time_base`, with
-/// `recognizer`: one unit per chunk of the configured length.
-pub fn job(
+/// What a transcription job transcribes and where its units end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TranscriptionPlan {
+    pub capture: mneme_core::SourcePin,
+    /// Each unit's end in the capture's ticks; the last is its duration.
+    pub ends: Vec<u64>,
+}
+
+/// Plan the transcription of an audio original: its units end in pauses
+/// about every `chunk-seconds`.
+pub fn plan(
     settings: &Settings,
+    capture: mneme_core::SourcePin,
+    original: Vec<u8>,
+    (duration_ticks, time_base): (u64, mneme_core::TimeBase),
+) -> Result<TranscriptionPlan, String> {
+    let ends =
+        crate::model::audio::unit_ends(original, (duration_ticks, time_base), settings.chunk_ms())?;
+    Ok(TranscriptionPlan { capture, ends })
+}
+
+/// The job that transcribes a planned capture with `recognizer`.
+pub fn job(
     recognizer: mneme_consolidation::recognition::Recognizer,
-    (capture, time_base): (mneme_core::SourcePin, mneme_core::TimeBase),
-    (actor, scope): (&str, &mneme_core::ScopeId),
-) -> Result<mneme_consolidation::recognition::Job, String> {
-    let ticks = u128::from(settings.chunk_seconds)
-        .checked_mul(u128::from(time_base.denominator()))
-        .and_then(|scaled| scaled.checked_div(u128::from(time_base.numerator())))
-        .and_then(|ticks| u64::try_from(ticks).ok())
-        .filter(|ticks| *ticks > 0)
-        .ok_or("the capture's time base cannot be divided into chunks")?;
+    plan: &TranscriptionPlan,
+    scope: &mneme_core::ScopeId,
+) -> mneme_consolidation::recognition::Job {
     let identity = [
         recognizer.worker.executable.display().to_string(),
         format!("{:?}", recognizer.worker.args),
@@ -264,22 +301,25 @@ pub fn job(
         recognizer.adapter.clone(),
         recognizer.preprocessing.clone(),
         recognizer.configuration.clone(),
+        format!("{:?}", plan.ends),
     ]
     .join("\n");
     let definition = mneme_core::ContentDigest::of_source_bytes(identity.as_bytes()).to_hex();
-    Ok(mneme_consolidation::recognition::Job {
+    mneme_consolidation::recognition::Job {
         job_id: format!(
             "whisper:{}:{}:{}",
-            capture.source().to_hex(),
-            capture.revision().to_hex(),
+            plan.capture.source().to_hex(),
+            plan.capture.revision().to_hex(),
             definition.get(..16).unwrap_or(&definition)
         ),
-        actor: actor.to_owned(),
+        actor: RECOGNITION_ACTOR.to_owned(),
         scope: scope.clone(),
         access: mneme_memory::Access::Operator,
-        media: capture,
+        media: plan.capture,
         recognizer,
-        plan: mneme_consolidation::recognition::UnitPlan::AudioChunks { ticks },
+        plan: mneme_consolidation::recognition::UnitPlan::AudioSpans {
+            ends: plan.ends.clone(),
+        },
         limits: mneme_consolidation::recognition::Limits {
             max_units: mneme_consolidation::recognition::MAX_RECOGNITION_UNITS,
             max_attempts_per_unit: MAX_ATTEMPTS,
@@ -290,7 +330,7 @@ pub fn job(
             },
             max_run_time: mneme_consolidation::recognition::MAX_RUN_TIME,
         },
-    })
+    }
 }
 
 /// A job failure for the reader.
@@ -307,12 +347,13 @@ fn job_failure(failure: mneme_consolidation::recognition::Failure) -> crate::mod
 }
 
 impl crate::notes::Vault {
-    /// The transcription job of `capture` under `settings`.
-    pub fn transcription_job(
+    /// Plan the transcription of `capture` under `settings`, reading the
+    /// original to place its units' ends in pauses.
+    pub fn transcription_plan(
         &self,
         settings: &Settings,
         capture: mneme_core::SourcePin,
-    ) -> Result<mneme_consolidation::recognition::Job, crate::model::UiError> {
+    ) -> Result<TranscriptionPlan, crate::model::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         let view =
             mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
@@ -320,21 +361,32 @@ impl crate::notes::Vault {
         if source.record.scope != *self.scope() {
             return Err(crate::model::UiError::Denied);
         }
-        let Some(mneme_core::MediaExtent::Audio { time_base, .. }) = source.media_extent else {
+        let Some(mneme_core::MediaExtent::Audio {
+            duration_ticks,
+            time_base,
+            ..
+        }) = source.media_extent
+        else {
             return Err(crate::model::UiError::State(
                 "only an audio capture can be transcribed".to_owned(),
             ));
         };
+        let original = self.medium_bytes(capture)?;
+        plan(settings, capture, original, (duration_ticks, time_base))
+            .map_err(crate::model::UiError::State)
+    }
+
+    /// The transcription job of `capture` under `settings`.
+    pub fn transcription_job(
+        &self,
+        settings: &Settings,
+        capture: mneme_core::SourcePin,
+    ) -> Result<mneme_consolidation::recognition::Job, crate::model::UiError> {
+        let plan = self.transcription_plan(settings, capture)?;
         let recognizer = settings
             .recognizer()
             .map_err(crate::model::UiError::State)?;
-        job(
-            settings,
-            recognizer,
-            (capture, time_base),
-            (self.actor(), self.scope()),
-        )
-        .map_err(crate::model::UiError::State)
+        Ok(job(recognizer, &plan, self.scope()))
     }
 
     /// Where the transcription of `capture` under `settings` stands, when it
@@ -370,24 +422,18 @@ impl crate::notes::Vault {
         self.run_job(&job, control)
     }
 
-    /// Run a transcription job: queue it when new, make units that ended
-    /// retryably pending again, and run until every unit is settled, the run
-    /// is cancelled or its time runs out.
+    /// Run a transcription job: queue it when new, make every unit that
+    /// ended retryably, including one a stopped run left, pending again,
+    /// and run until every unit is settled, the run is cancelled or its time
+    /// runs out.
     pub fn run_job(
         &self,
         job: &mneme_consolidation::recognition::Job,
         control: &mneme_recall::inference::InvocationControl,
     ) -> Result<mneme_consolidation::recognition::Report, crate::model::UiError> {
         let mut workspace = self.open_workspace_handle()?;
-        let queued =
-            mneme_consolidation::recognition::queue(&mut workspace, job).map_err(job_failure)?;
-        if !matches!(
-            queued.state,
-            mneme_consolidation::recognition::JobState::Queued
-                | mneme_consolidation::recognition::JobState::Complete
-        ) {
-            mneme_consolidation::recognition::retry(&mut workspace, job).map_err(job_failure)?;
-        }
+        mneme_consolidation::recognition::queue(&mut workspace, job).map_err(job_failure)?;
+        mneme_consolidation::recognition::retry(&mut workspace, job).map_err(job_failure)?;
         mneme_consolidation::recognition::run(&mut workspace, job, control).map_err(job_failure)
     }
 }
@@ -397,11 +443,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_configuration_needs_absolute_paths_and_bounded_settings() {
-        let base = r#""whisper-cli":"/w/whisper-cli","model":"/m/ggml-base.en.bin""#;
+    fn a_configuration_needs_absolute_paths_a_vad_model_and_bounded_settings() {
+        let base = r#""whisper-cli":"/w/whisper-cli","model":"/m/ggml-base.en.bin","vad-model":"/m/silero.bin""#;
         assert!(Settings::from_json(&format!("{{{base}}}")).is_ok());
         for refused in [
-            r#"{"whisper-cli":"whisper-cli","model":"/m/model.bin"}"#.to_owned(),
+            r#"{"whisper-cli":"/w/whisper-cli","model":"/m/model.bin"}"#.to_owned(),
+            r#"{"whisper-cli":"whisper-cli","model":"/m/model.bin","vad-model":"/m/silero.bin"}"#
+                .to_owned(),
             format!(r#"{{{base},"chunk-seconds":1}}"#),
             format!(r#"{{{base},"threads":0}}"#),
             format!(r#"{{{base},"language":"en; rm"}}"#),
@@ -412,11 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn units_are_chunks_in_the_captures_time_base() {
-        let settings = Settings::from_json(
-            r#"{"whisper-cli":"/w/whisper-cli","model":"/m/model.bin","chunk-seconds":30}"#,
-        )
-        .expect("settings");
+    fn a_job_runs_its_planned_spans_as_one_actor_and_names_its_definition() {
         let recognizer = mneme_consolidation::recognition::Recognizer {
             worker: mneme_recall::inference::WorkerCommand {
                 executable: "/bin/true".into(),
@@ -434,25 +478,33 @@ mod tests {
         );
         let scope =
             mneme_core::ScopeId::new(mneme_core::ScopeClass::User, "default").expect("scope");
-        let samples = mneme_core::TimeBase::new(1, 48_000).expect("time base");
-        let job = job(
-            &settings,
-            recognizer.clone(),
-            (capture, samples),
-            ("me", &scope),
-        )
-        .expect("job");
+        let plan = TranscriptionPlan {
+            capture,
+            ends: vec![29_400, 60_000],
+        };
+        let planned = job(recognizer.clone(), &plan, &scope);
+        assert_eq!(planned.actor, RECOGNITION_ACTOR);
         assert_eq!(
-            job.plan,
-            mneme_consolidation::recognition::UnitPlan::AudioChunks { ticks: 1_440_000 }
+            planned.plan,
+            mneme_consolidation::recognition::UnitPlan::AudioSpans {
+                ends: vec![29_400, 60_000]
+            }
         );
-        let mut other = recognizer;
+        let mut other = recognizer.clone();
         other.model = "another model".to_owned();
-        let other_job =
-            super::job(&settings, other, (capture, samples), ("me", &scope)).expect("job");
         assert_ne!(
-            job.job_id, other_job.job_id,
+            planned.job_id,
+            job(other, &plan, &scope).job_id,
             "a different model is a different job"
+        );
+        let replanned = TranscriptionPlan {
+            capture,
+            ends: vec![30_200, 60_000],
+        };
+        assert_ne!(
+            planned.job_id,
+            job(recognizer, &replanned, &scope).job_id,
+            "a different plan is a different job"
         );
     }
 }

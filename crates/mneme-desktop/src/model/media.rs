@@ -150,6 +150,24 @@ impl crate::notes::Vault {
         })
     }
 
+    /// One audio original as the Media tab shows it, whatever note embeds
+    /// it: its availability, selected texts and their located passages. An
+    /// original outside the vault's scope is unavailable, with no text.
+    pub fn capture_review(&self, capture: mneme_core::SourcePin) -> Result<Medium, super::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        let view = recognition_view(&mut workspace, &reads)?;
+        Ok(medium(
+            &view,
+            self.scope(),
+            mneme_notes::linking::media::Reference {
+                medium: mneme_notes::linking::media::Medium::Audio,
+                source: capture.source(),
+                revision: capture.revision(),
+            },
+        ))
+    }
+
     /// Where a recall citation lies on one of `captures`, the captures notes
     /// reference: a citation names the media its passage was aligned to,
     /// which may be a processed copy of the capture.
