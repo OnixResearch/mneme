@@ -210,10 +210,33 @@
               mainProgram = "mneme";
             };
           };
+          # Voice notes' pinned recognizer: whisper.cpp from this nixpkgs and
+          # hash-pinned models, as a recognizer.json to place in Mneme's
+          # configuration directory. Kept out of the default package: the
+          # models are 149 MB.
+          whisperBaseEn = pkgs.fetchurl {
+            name = "ggml-base.en.bin";
+            url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin";
+            hash = "sha256-oDd5yG3zMjB19eeWyyzlAp8A7Ihp7uP9+4l6/jbG0AI=";
+          };
+          sileroVad = pkgs.fetchurl {
+            name = "ggml-silero-v5.1.2.bin";
+            url = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
+            hash = "sha256-KZQNmNQrkfvQXOSJ8+z3xy8KQvAn5IdZGaKPtMBOos8=";
+          };
+          voiceRecognizer = pkgs.writeTextDir "recognizer.json" (
+            builtins.toJSON {
+              whisper-cli = "${pkgs.whisper-cpp}/bin/whisper-cli";
+              model = "${whisperBaseEn}";
+              vad-model = "${sileroVad}";
+              language = "en";
+            }
+          );
         in
         {
           default = package;
           desktop = package;
+          voice-recognizer = voiceRecognizer;
         }
       );
 

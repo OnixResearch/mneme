@@ -586,3 +586,55 @@ mod imp {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A recording as written before it was stopped: the header's sizes
+    /// still zero, then `frames` stereo frames and `stray` bytes of a frame
+    /// that was not finished.
+    fn left_behind(frames: usize, stray: usize) -> Vec<u8> {
+        let mut bytes = wav_header(2, 16_000, 0);
+        for index in 0..frames {
+            let sample = i16::try_from(index % 1000).expect("small");
+            bytes.extend_from_slice(&sample.to_le_bytes());
+            bytes.extend_from_slice(&(-sample).to_le_bytes());
+        }
+        bytes.extend(std::iter::repeat_n(0x7f, stray));
+        bytes
+    }
+
+    #[test]
+    fn a_recording_left_behind_is_recovered_as_its_whole_frames() {
+        let recovered = recovered_wav(left_behind(1600, 3)).expect("recovered");
+        assert_eq!(recovered.len(), WAV_HEADER_BYTES + 1600 * 4);
+        let riff = u32::from_le_bytes(recovered[4..8].try_into().expect("riff size"));
+        let data = u32::from_le_bytes(recovered[40..44].try_into().expect("data size"));
+        assert_eq!((riff, data), (36 + 6400, 6400));
+        let probe = probe(&recovered).expect("decodes");
+        assert_eq!(
+            (probe.channels, probe.sample_rate, probe.duration_ms),
+            (2, 16_000, 100)
+        );
+    }
+
+    #[test]
+    fn a_recording_without_a_whole_frame_is_not_recovered() {
+        assert_eq!(recovered_wav(left_behind(0, 3)), None);
+        assert_eq!(recovered_wav(left_behind(0, 0)), None);
+        assert_eq!(recovered_wav(b"RIFF".to_vec()), None);
+    }
+
+    #[test]
+    fn audio_formats_are_told_apart_by_their_first_bytes() {
+        assert_eq!(sniff(&wav_header(1, 8000, 0)), Some("audio/wav"));
+        assert_eq!(sniff(b"fLaC\0\0\0\x22"), Some("audio/flac"));
+        assert_eq!(sniff(b"OggS\0\x02"), Some("audio/ogg"));
+        assert_eq!(sniff(b"ID3\x04\0"), Some("audio/mpeg"));
+        assert_eq!(sniff(&[0xff, 0xfb, 0x90, 0x64]), Some("audio/mpeg"));
+        assert_eq!(sniff(b"RIFF\0\0\0\0AVI "), None);
+        assert_eq!(sniff(b"%PDF-1.7"), None);
+    }
+}
