@@ -689,8 +689,12 @@ fn imported(
             state.voice.message = notice;
             state.voice.import_path.clear();
             state.context_tab = ContextTab::Media;
+            // Begin loading the new note before the note list is re-read, as
+            // a created note is: a list read finishing first would refresh
+            // the note being left.
+            let open = super::super::update(state, Message::OpenNote(document));
             let notes = reads::begin_read(state, reads::ReadKind::Notes, None);
-            iced::Task::batch([notes, iced::Task::done(Message::OpenNote(document))])
+            iced::Task::batch([open, notes])
         }
         Err(error) => {
             state.voice.message = error;

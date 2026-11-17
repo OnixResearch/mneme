@@ -137,9 +137,6 @@ pub enum State {
 const WAV_HEADER_BYTES: usize = 44;
 const PCM_BITS: u16 = 16;
 const PCM_BYTES: u16 = 2;
-/// Samples written to a recording at a time, so little is lost when the
-/// program stops abruptly.
-const RECORDING_CHUNK_SAMPLES: usize = 4096;
 
 /// A recording that ended, as a finished WAV file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,6 +303,16 @@ impl Player {
 
 #[cfg(not(target_os = "android"))]
 mod imp {
+    /// Samples written to a recording at a time, so little is lost when the
+    /// program stops abruptly.
+    const RECORDING_CHUNK_SAMPLES: usize = 4096;
+    /// Channel counts a recording asks the input for, in order: speech needs one.
+    const RECORDING_CHANNELS: [u16; 2] = [1, 2];
+    /// Sample rates a recording asks the input for, in order: 16 kHz is the
+    /// recognizer's own rate and keeps an hour of 16-bit mono to 115 MB; the
+    /// input's own configuration is kept when it supports none of them.
+    const RECORDING_RATES: [u32; 3] = [16_000, 48_000, 44_100];
+
     /// Open the default input, then write what it hears to `path` until
     /// asked to stop.
     pub(super) fn start_recording(path: std::path::PathBuf) -> Result<super::Recording, String> {
@@ -328,6 +335,19 @@ mod imp {
         })
     }
 
+    /// An error and the errors it wraps: the audio stack's outermost message
+    /// alone ("Could not open microphone") does not say why.
+    fn with_causes(error: &dyn std::error::Error) -> String {
+        let mut message = error.to_string();
+        let mut cause = error.source();
+        while let Some(inner) = cause {
+            message.push_str(": ");
+            message.push_str(&inner.to_string());
+            cause = inner.source();
+        }
+        message
+    }
+
     /// The recording thread: the input is opened here, since its stream stays
     /// on the thread that opened it.
     fn record(
@@ -341,11 +361,27 @@ mod imp {
         let opened = rodio::microphone::MicrophoneBuilder::new()
             .default_device()
             .and_then(|builder| builder.default_config())
-            .map_err(|error| format!("no microphone is available: {error}"))
-            .and_then(|builder| {
+            .map(|builder| {
                 builder
-                    .open_stream()
-                    .map_err(|error| format!("the microphone could not be opened: {error}"))
+                    .prefer_channel_counts(
+                        RECORDING_CHANNELS
+                            .into_iter()
+                            .filter_map(std::num::NonZero::new),
+                    )
+                    .prefer_sample_rates(
+                        RECORDING_RATES
+                            .into_iter()
+                            .filter_map(std::num::NonZero::new),
+                    )
+            })
+            .map_err(|error| format!("no microphone is available: {}", with_causes(&error)))
+            .and_then(|builder| {
+                builder.open_stream().map_err(|error| {
+                    format!(
+                        "the microphone could not be opened: {}",
+                        with_causes(&error)
+                    )
+                })
             });
         let microphone = match opened {
             Ok(microphone) => microphone,
@@ -389,12 +425,11 @@ mod imp {
             &std::sync::atomic::AtomicU64,
         ),
     ) -> Result<(u64, bool), String> {
-        let mut chunk: Vec<u8> =
-            Vec::with_capacity(super::RECORDING_CHUNK_SAMPLES.saturating_mul(2));
+        let mut chunk: Vec<u8> = Vec::with_capacity(RECORDING_CHUNK_SAMPLES.saturating_mul(2));
         let mut samples = 0_u64;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             chunk.clear();
-            for _ in 0..super::RECORDING_CHUNK_SAMPLES {
+            for _ in 0..RECORDING_CHUNK_SAMPLES {
                 let Some(sample) = microphone.next() else {
                     std::io::Write::write_all(file, &chunk).map_err(|error| error.to_string())?;
                     return Ok((samples, true));

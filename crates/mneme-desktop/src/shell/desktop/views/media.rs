@@ -6,10 +6,16 @@ use super::*;
 /// Width an original image is drawn at.
 const ORIGINAL_WIDTH: f32 = 300.0;
 
-/// The open note's media.
+/// The open note's media, and voice notes, which make notes of their own and
+/// so need no open note.
 pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     if state.controller.is_none() {
-        return muted("Open a note to review the media it references.");
+        return iced::widget::column![
+            super::voice::section(state),
+            muted("Open a note to review the media it references."),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .into();
     }
     let mut content = iced::widget::column![
         iced::widget::text("Media")
@@ -381,11 +387,30 @@ fn machine_output<'a>(
     .into()
 }
 
+/// Hex digits of a `sha256:` digest a label shows; the rest is elided.
+const SHOWN_DIGEST_DIGITS: usize = 12;
+
+/// A recognizer's description with each `sha256:` digest cut to its first
+/// digits: a whole digest is one unbreakable word wider than the panel. The
+/// record keeps the full identity.
+fn short_digests(model: &str) -> String {
+    model
+        .split(' ')
+        .map(|word| {
+            word.strip_prefix("sha256:")
+                .filter(|digest| digest.len() > SHOWN_DIGEST_DIGITS)
+                .and_then(|digest| digest.get(..SHOWN_DIGEST_DIGITS))
+                .map_or_else(|| word.to_owned(), |shown| format!("sha256:{shown}…"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn labels(text: &mneme_desktop::model::media::Text) -> iced::Element<'_, Message> {
     let mut parts = vec![if text.is_corrected {
         "corrected by a person".to_owned()
     } else {
-        format!("machine recognition · {}", text.model)
+        format!("machine recognition · {}", short_digests(&text.model))
     }];
     if text.is_alignment_invalidated {
         parts.push("alignment invalidated: passages have no location".to_owned());
@@ -537,7 +562,10 @@ fn alternatives<'a>(
         let label = if alternative.is_corrected {
             "an earlier correction".to_owned()
         } else {
-            format!("machine recognition · {}", alternative.model)
+            format!(
+                "machine recognition · {}",
+                short_digests(&alternative.model)
+            )
         };
         list = list.push(
             iced::widget::row![
