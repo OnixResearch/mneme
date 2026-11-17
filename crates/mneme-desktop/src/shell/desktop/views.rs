@@ -10,6 +10,7 @@ pub(super) mod engine;
 mod layouts;
 mod media;
 mod spatial;
+mod voice;
 
 pub(super) fn canvas_pane(state: &State) -> iced::Element<'_, Message> {
     spatial::pane(state)

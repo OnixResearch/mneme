@@ -771,7 +771,7 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
         }
         ReadOutcome::Media(outcome) => {
             editing::media::apply_review(state, outcome);
-            iced::Task::none()
+            editing::voice::refresh(state)
         }
         ReadOutcome::Mentions(outcome) => {
             apply_mentions(state, outcome);

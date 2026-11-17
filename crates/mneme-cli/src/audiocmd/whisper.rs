@@ -473,6 +473,7 @@ pub(crate) fn heard(json: &[u8]) -> Result<Vec<Heard>, String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 

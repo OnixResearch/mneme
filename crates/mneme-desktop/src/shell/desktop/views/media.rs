@@ -36,6 +36,7 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     if let (None, Some(edit)) = (state.media.review.as_ref(), state.media.edit.as_ref()) {
         content = content.push(detached_editor(edit));
     }
+    content = content.push(super::voice::section(state));
     if let Some(review) = state.media.review.as_ref() {
         // A detached correction whose original the note no longer embeds.
         if let Some(edit) = state
@@ -66,6 +67,9 @@ fn medium_card<'a>(
 ) -> iced::Element<'a, Message> {
     let mut card = iced::widget::column![header(medium), original(state, medium)]
         .spacing(mneme_desktop::design::SPACE_SM);
+    if medium.kind == mneme_notes::linking::media::Medium::Audio {
+        card = card.push(super::voice::transcription(state, medium.pin));
+    }
     if medium.selected.is_empty() {
         card = card.push(muted("No recognized text yet."));
     }
@@ -645,7 +649,7 @@ pub(in crate::shell::desktop) fn location_label(
 }
 
 /// Seconds as minutes and seconds.
-fn clock(seconds: f64) -> String {
+pub(super) fn clock(seconds: f64) -> String {
     #[allow(unknown_lints, lossy_cast)] // a displayed clock
     let whole = seconds.max(0.0).floor() as u64;
     format!("{}:{:02}", whole / 60, whole % 60)

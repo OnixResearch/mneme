@@ -197,6 +197,30 @@ impl Recording {
     }
 }
 
+/// Where recordings of the vault rooted at `workspace` are written while
+/// they are made: `$XDG_STATE_HOME/mneme/recordings/<vault>`, else under
+/// `$HOME/.local/state`. A recording left there when the program stopped is
+/// recovered into the same vault.
+#[allow(unknown_lints, ambient_env)] // the desktop's state directory boundary
+pub fn recordings_directory(workspace: &std::path::Path) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
+        })?;
+    let vault =
+        mneme_core::ContentDigest::of_source_bytes(workspace.as_os_str().as_encoded_bytes())
+            .to_hex();
+    Some(
+        base.join("mneme")
+            .join("recordings")
+            .join(vault.get(..16).unwrap_or(&vault)),
+    )
+}
+
 /// The header of a 16-bit PCM WAV file holding `data_bytes` of samples.
 fn wav_header(channels: u16, sample_rate: u32, data_bytes: u32) -> Vec<u8> {
     let frame_bytes = channels.saturating_mul(PCM_BYTES);

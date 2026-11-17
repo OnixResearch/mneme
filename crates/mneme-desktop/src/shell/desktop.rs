@@ -331,6 +331,14 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
             iced::time::every(PLAYBACK_TICK).map(|_| Message::Media(editing::media::Event::Tick)),
         );
     }
+    // A transcription's progress and a recording's length show on a timer
+    // only while one is under way.
+    if editing::voice::is_ticking(state) {
+        subscriptions.push(
+            iced::time::every(editing::voice::VOICE_TICK)
+                .map(|_| Message::Voice(editing::voice::Event::Tick)),
+        );
+    }
     iced::Subscription::batch(subscriptions)
 }
 
@@ -610,6 +618,7 @@ struct State {
     comments_message: String,
     /// The Media tab: the open note's media and their recognized text.
     media: editing::media::Panel,
+    voice: editing::voice::Panel,
     /// The comment being written, and the comment it replies to.
     comment_draft: String,
     comment_reply: Option<mneme_core::RecordId>,
@@ -1136,6 +1145,7 @@ enum Message {
     Comment(editing::comments::Action),
     /// A Media tab message.
     Media(editing::media::Event),
+    Voice(editing::voice::Event),
     /// Grant, run and review plugins.
     Plugin(plugins::Action),
     Navigation(navigation::Action),
@@ -1545,6 +1555,8 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     let spell_problem = navigation::remembered::recall_spelling(state);
     editing::outliner::recall(state);
     state.vault = Some(vault);
+    let settings_dir = state.settings_dir.clone();
+    editing::voice::load(state, settings_dir.as_deref());
     let inbox = reads::apply_notes(state, index);
     let first = state
         .notes
@@ -2846,6 +2858,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Plugin(action) => plugins::update(state, action),
         Message::Comment(action) => editing::comments::update(state, action),
         Message::Media(event) => editing::media::update(state, event),
+        Message::Voice(event) => editing::voice::update(state, event),
         Message::FootnoteJump { source } => jump_footnote(state, source.as_deref()),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),

@@ -18,6 +18,7 @@ pub(super) mod comments;
 pub(super) mod media;
 pub(super) mod outliner;
 pub(super) mod spatial;
+pub(super) mod voice;
 
 /// The find field, focused when the find bar opens.
 pub(super) const FOCUS_FIND: &str = "mneme.focus.find";

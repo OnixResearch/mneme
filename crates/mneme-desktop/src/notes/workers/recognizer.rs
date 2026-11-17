@@ -311,7 +311,7 @@ fn job_failure(failure: mneme_consolidation::recognition::Failure) -> crate::mod
 
 impl crate::notes::Vault {
     /// The transcription job of `capture` under `settings`.
-    fn transcription_job(
+    pub fn transcription_job(
         &self,
         settings: &Settings,
         capture: mneme_core::SourcePin,
@@ -348,8 +348,16 @@ impl crate::notes::Vault {
         capture: mneme_core::SourcePin,
     ) -> Result<Option<mneme_consolidation::recognition::Report>, crate::model::UiError> {
         let job = self.transcription_job(settings, capture)?;
+        self.job_status(&job)
+    }
+
+    /// Where a transcription job stands, when it was ever queued.
+    pub fn job_status(
+        &self,
+        job: &mneme_consolidation::recognition::Job,
+    ) -> Result<Option<mneme_consolidation::recognition::Report>, crate::model::UiError> {
         let workspace = self.open_workspace_handle()?;
-        mneme_consolidation::recognition::status(&workspace, &job).map_err(job_failure)
+        mneme_consolidation::recognition::status(&workspace, job).map_err(job_failure)
     }
 
     /// Transcribe `capture`: queue it when new, make units that ended
@@ -362,17 +370,28 @@ impl crate::notes::Vault {
         control: &mneme_recall::inference::InvocationControl,
     ) -> Result<mneme_consolidation::recognition::Report, crate::model::UiError> {
         let job = self.transcription_job(settings, capture)?;
+        self.run_job(&job, control)
+    }
+
+    /// Run a transcription job: queue it when new, make units that ended
+    /// retryably pending again, and run until every unit is settled, the run
+    /// is cancelled or its time runs out.
+    pub fn run_job(
+        &self,
+        job: &mneme_consolidation::recognition::Job,
+        control: &mneme_recall::inference::InvocationControl,
+    ) -> Result<mneme_consolidation::recognition::Report, crate::model::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         let queued =
-            mneme_consolidation::recognition::queue(&mut workspace, &job).map_err(job_failure)?;
+            mneme_consolidation::recognition::queue(&mut workspace, job).map_err(job_failure)?;
         if !matches!(
             queued.state,
             mneme_consolidation::recognition::JobState::Queued
                 | mneme_consolidation::recognition::JobState::Complete
         ) {
-            mneme_consolidation::recognition::retry(&mut workspace, &job).map_err(job_failure)?;
+            mneme_consolidation::recognition::retry(&mut workspace, job).map_err(job_failure)?;
         }
-        mneme_consolidation::recognition::run(&mut workspace, &job, control).map_err(job_failure)
+        mneme_consolidation::recognition::run(&mut workspace, job, control).map_err(job_failure)
     }
 }
 
