@@ -478,15 +478,58 @@ fn preflight_gate(prepared: &PreparedExecution, gate: &super::profile::Gate) -> 
 }
 
 fn unavailable_gate_detail(gate: &super::profile::Gate) -> Option<&'static str> {
+    unavailable_gate_detail_for_path(gate, std::env::var_os("PATH").as_deref())
+}
+
+fn unavailable_gate_detail_for_path(
+    gate: &super::profile::Gate,
+    search_path: Option<&std::ffi::OsStr>,
+) -> Option<&'static str> {
     if gate.id == "kernel-proofs"
         && (std::env::consts::OS != "linux" || std::env::consts::ARCH != "x86_64")
     {
         Some("kernel proof replay is only available on x86_64-linux")
+    } else if gate.id == "native-ui" && std::env::consts::OS != "linux" {
+        Some("native UI gate is only available on Linux/X11")
+    } else if gate.id == "native-ui"
+        && !missing_native_ui_tools(search_path).is_empty()
+    {
+        Some("native UI gate requires Nix-provided Xvfb, xvfb-run, and xdotool on PATH")
     } else if !cfg!(unix) {
         Some("the local runner requires Unix process-group termination and reaping")
     } else {
         None
     }
+}
+
+fn missing_native_ui_tools(search_path: Option<&std::ffi::OsStr>) -> Vec<&'static str> {
+    const REQUIRED_TOOLS: &[&str] = &["Xvfb", "xvfb-run", "xdotool"];
+    let search_path = search_path.unwrap_or_else(|| std::ffi::OsStr::new(""));
+    REQUIRED_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| !native_ui_tool_is_executable(search_path, *tool))
+        .collect()
+}
+
+fn native_ui_tool_is_executable(search_path: &std::ffi::OsStr, tool: &str) -> bool {
+    std::env::split_paths(search_path).any(|directory| {
+        let Ok(metadata) = std::fs::metadata(directory.join(tool)) else {
+            return false;
+        };
+        if !metadata.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    })
 }
 
 fn execute_gate_step(
@@ -1064,7 +1107,7 @@ fn bind_work(request: WorkBindingRequest<'_>) -> Result<WorkBinding, String> {
     let details = parse_work_details(&projection, slice)?;
     Ok(WorkBinding {
         projection_sha256: request.projection_sha256.to_owned(),
-        projection_version: 2,
+        projection_version: 3,
         plan_sha256: details.plan_sha256,
         slice_id: details.slice_id,
         work_version: details.work_version,
@@ -1097,7 +1140,7 @@ fn load_work_projection(
         ));
     }
     if projection["schema"] != "mneme.openspec-work-projection"
-        || projection["version"] != 2
+        || projection["version"] != 3
         || projection["status"] != "projected"
         || projection["acceptance"]["authority"] != "Kiln candidate-verification executor"
         || projection["acceptance"]["status"] != "unavailable"
@@ -2525,9 +2568,13 @@ mod tests {
             "docs/rats-integration.md",
             "flake.lock",
             "flake.nix",
+            "package.json",
             "rust-toolchain.toml",
             "scripts/loop-state.mjs",
+            "scripts/test-candidate-gates.mjs",
             "scripts/verify-core-dependency.mjs",
+            "scripts/verify-installed-package.mjs",
+            "scripts/verify-native-ui.mjs",
         ] {
             let bytes = std::fs::read(source_root.join(relative)).expect("profile source");
             write_fixture_file(root, relative, &bytes);
@@ -3085,6 +3132,26 @@ mod tests {
             ),
             "failed"
         );
+    }
+
+    #[test]
+    fn missing_xvfb_toolchain_is_an_unavailable_native_ui_gate() {
+        let search_path = std::ffi::OsStr::new("");
+        assert_eq!(
+            super::missing_native_ui_tools(Some(search_path)),
+            vec!["Xvfb", "xvfb-run", "xdotool"]
+        );
+        let mut native_ui = gate(&["node", "scripts/verify-native-ui.mjs"], 5_000, 1024);
+        native_ui.id = "native-ui".to_owned();
+        let unavailable = super::unavailable_gate_detail_for_path(&native_ui, Some(search_path));
+        if std::env::consts::OS == "linux" {
+            assert_eq!(
+                unavailable,
+                Some("native UI gate requires Nix-provided Xvfb, xvfb-run, and xdotool on PATH")
+            );
+        } else {
+            assert_eq!(unavailable, Some("native UI gate is only available on Linux/X11"));
+        }
     }
 
     #[cfg(unix)]

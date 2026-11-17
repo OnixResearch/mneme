@@ -103,6 +103,7 @@
                 octet.packages.${system}.cargo-octet
                 pkgs.xorg-server
                 pkgs.xvfb-run
+                pkgs.xdotool
               ];
             nativeBuildInputs = [ pkgs.pkg-config ];
             buildInputs = [

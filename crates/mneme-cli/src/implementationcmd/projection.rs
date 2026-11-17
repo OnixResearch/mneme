@@ -71,6 +71,8 @@ struct SourceDigest {
 #[serde(rename_all = "camelCase")]
 struct TaskRecord {
     id: String,
+    identity_sha256: String,
+    version_sha256: String,
     line: usize,
     status: String,
     text: String,
@@ -88,6 +90,7 @@ struct Obligation {
     source_path: String,
     source_sha256: String,
     identity_sha256: String,
+    version_sha256: String,
 }
 
 struct ObligationSource<'a> {
@@ -177,12 +180,52 @@ struct WorkDocument {
     admitted_capabilities: Vec<CapabilityBinding>,
     plan_state: String,
     verification_profile: ProfileBinding,
+    baseline_history: BaselineHistory,
     baseline_obligations: Vec<Obligation>,
     changes: Vec<Package>,
     slices: Vec<Slice>,
     diagnostics: Vec<Diagnostic>,
     handoff: Handoff,
     acceptance: AcceptanceBoundary,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BaselineHistory {
+    archived_changes: Vec<ArchivedChangeHistory>,
+    capability_specifications: Vec<CapabilityBaseline>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchivedChangeHistory {
+    change: String,
+    capability: String,
+    source_path: String,
+    source_sha256: String,
+    task_file_sha256: String,
+    task_identities: Vec<HistoricalTaskIdentity>,
+    obligation_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoricalTaskIdentity {
+    id: String,
+    identity_sha256: String,
+    version_sha256: String,
+    source_path: String,
+    source_sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapabilityBaseline {
+    capability: String,
+    source_path: String,
+    source_sha256: String,
+    archived_changes: Vec<String>,
+    obligation_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -615,11 +658,9 @@ fn validate_loaded_packages(
 
 fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (String, String)> {
     let is_projection_valid = parts.diagnostics.is_empty();
-    let status = if !is_projection_valid || parts.slices.is_empty() {
-        "blocked"
-    } else {
-        "projected"
-    };
+    let status = if is_projection_valid { "projected" } else { "blocked" };
+    let baseline_history =
+        build_baseline_history(&parts.packages, &parts.baseline_obligations);
     let changes = parts
         .packages
         .into_iter()
@@ -627,7 +668,7 @@ fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (Str
         .collect::<Vec<_>>();
     Ok(WorkDocument {
         schema: "mneme.openspec-work-projection".to_owned(),
-        version: 2,
+        version: 3,
         status: status.to_owned(),
         valid: is_projection_valid,
         plan_path: "docs/plan.json".to_owned(),
@@ -641,6 +682,7 @@ fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (Str
             sha256: parts.profile.digest,
             source_path: "scripts/loop-state.mjs".to_owned(),
         },
+        baseline_history,
         baseline_obligations: parts.baseline_obligations,
         changes,
         slices: parts.slices,
@@ -658,6 +700,94 @@ fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (Str
             reason: "repository plan status and task checkboxes are observations, not trusted verification receipts".to_owned(),
         },
     })
+}
+
+fn build_baseline_history(
+    packages: &[PackageSource],
+    baseline_obligations: &[Obligation],
+) -> BaselineHistory {
+    let archived_changes = packages
+        .iter()
+        .filter(|package| package.view.source_status == "historical-baseline")
+        .map(|package| archived_change_history(&package.view))
+        .collect();
+    let mut specifications = std::collections::BTreeMap::<&str, Vec<&Obligation>>::new();
+    for obligation in baseline_obligations {
+        specifications
+            .entry(obligation.source_path.as_str())
+            .or_default()
+            .push(obligation);
+    }
+    let capability_specifications = specifications
+        .into_iter()
+        .map(|(path, obligations)| capability_baseline(path, obligations, packages))
+        .collect();
+    BaselineHistory {
+        archived_changes,
+        capability_specifications,
+    }
+}
+
+fn archived_change_history(package: &Package) -> ArchivedChangeHistory {
+    let task_identities = package
+        .tasks
+        .iter()
+        .map(|task| HistoricalTaskIdentity {
+            id: task.id.clone(),
+            identity_sha256: task.identity_sha256.clone(),
+            version_sha256: task.version_sha256.clone(),
+            source_path: task.source_path.clone(),
+            source_sha256: task.line_sha256.clone(),
+        })
+        .collect();
+    let obligation_ids = package
+        .obligations
+        .iter()
+        .map(|obligation| obligation.id.clone())
+        .collect();
+    ArchivedChangeHistory {
+        change: package.change.id.clone(),
+        capability: package.change.capability.clone(),
+        source_path: package.package_path.clone(),
+        source_sha256: package.package_source_sha256.clone(),
+        task_file_sha256: package.task_file_sha256.clone(),
+        task_identities,
+        obligation_ids,
+    }
+}
+
+fn capability_baseline(
+    path: &str,
+    obligations: Vec<&Obligation>,
+    packages: &[PackageSource],
+) -> CapabilityBaseline {
+    let capability = path
+        .strip_prefix("openspec/specs/")
+        .and_then(|name| name.strip_suffix("/spec.md"))
+        .unwrap_or_default()
+        .to_owned();
+    let source_sha256 = obligations
+        .first()
+        .map_or_else(String::new, |obligation| obligation.source_sha256.clone());
+    let archived_changes = packages
+        .iter()
+        .filter(|package| {
+            package.view.source_status == "historical-baseline"
+                && package.view.change.capability == capability
+        })
+        .map(|package| package.view.change.id.clone())
+        .collect();
+    let obligation_ids = obligations
+        .iter()
+        .map(|obligation| obligation.id.clone())
+        .collect();
+    CapabilityBaseline {
+        capability,
+        source_path: path.to_owned(),
+        source_sha256,
+        archived_changes,
+        obligation_ids,
+    }
 }
 
 fn validate_output_bound(projection: &WorkDocument) -> Result<(), (String, String)> {
@@ -963,7 +1093,7 @@ fn read_package_documents(
         sha256: task_file_sha256.clone(),
     });
     documents.task_file_sha256 = task_file_sha256;
-    documents.tasks = parse_tasks(&tasks_text, change, &tasks_path)?;
+    documents.tasks = parse_tasks(&tasks_text, change, &tasks_path, &task_file_sha256)?;
     load_package_specifications(root, change, package_path, budget, &mut documents)?;
     Ok(documents)
 }
@@ -1052,7 +1182,12 @@ fn load_slice_map(
     }
 }
 
-fn parse_tasks(text: &str, change: &PlanChange, path: &str) -> Result<Vec<TaskRecord>, String> {
+fn parse_tasks(
+    text: &str,
+    change: &PlanChange,
+    path: &str,
+    source_sha256: &str,
+) -> Result<Vec<TaskRecord>, String> {
     let mut tasks = Vec::new();
     let mut identities = std::collections::BTreeSet::new();
     for (index, line) in text.lines().enumerate() {
@@ -1107,12 +1242,21 @@ fn parse_tasks(text: &str, change: &PlanChange, path: &str) -> Result<Vec<TaskRe
         if tasks.len() >= MAX_TASKS {
             return Err(format!("{path} exceeds {MAX_TASKS} task entries"));
         }
+        let id = task_id.to_owned();
+        let identity_sha256 = task_identity_sha256(&change.id, &id);
+        let line_sha256 = super::source::hex(&sha2::Sha256::digest(line.as_bytes()));
         tasks.push(TaskRecord {
-            id: task_id.to_owned(),
+            id,
+            identity_sha256: identity_sha256.clone(),
+            version_sha256: task_version_sha256(
+                &identity_sha256,
+                &line_sha256,
+                source_sha256,
+            ),
             line: index + 1,
             status: status.to_owned(),
             text: description.trim().to_owned(),
-            line_sha256: super::source::hex(&sha2::Sha256::digest(line.as_bytes())),
+            line_sha256,
             source_path: path.to_owned(),
         });
     }
@@ -1226,6 +1370,11 @@ fn make_obligation(
     source: ObligationSource<'_>,
 ) -> Obligation {
     let identity = format!("{id}\0{}", source.heading);
+    let identity_sha256 = super::source::hex(&sha2::Sha256::digest(identity.as_bytes()));
+    let version = format!(
+        "mneme-openspec-obligation-version-v1\0{identity_sha256}\0{}",
+        source.digest
+    );
     Obligation {
         id,
         kind: kind.to_owned(),
@@ -1233,8 +1382,19 @@ fn make_obligation(
         parent_requirement,
         source_path: source.path.to_owned(),
         source_sha256: source.digest.to_owned(),
-        identity_sha256: super::source::hex(&sha2::Sha256::digest(identity.as_bytes())),
+        identity_sha256,
+        version_sha256: super::source::hex(&sha2::Sha256::digest(version.as_bytes())),
     }
+}
+
+fn task_identity_sha256(change: &str, task: &str) -> String {
+    let identity = format!("mneme-openspec-task-identity-v1\0{change}\0{task}");
+    super::source::hex(&sha2::Sha256::digest(identity.as_bytes()))
+}
+
+fn task_version_sha256(identity: &str, line: &str, source: &str) -> String {
+    let version = format!("mneme-openspec-task-version-v1\0{identity}\0{line}\0{source}");
+    super::source::hex(&sha2::Sha256::digest(version.as_bytes()))
 }
 
 fn load_baseline_specs(
@@ -1890,7 +2050,7 @@ fn push_diagnostic(diagnostics: &mut Vec<Diagnostic>, diagnostic: Diagnostic) {
 fn invalid_value(code: &str, detail: String) -> serde_json::Value {
     serde_json::json!({
         "schema": "mneme.openspec-work-projection",
-        "version": 2,
+        "version": 3,
         "status": "invalid",
         "valid": false,
         "planPath": "docs/plan.json",
@@ -1898,6 +2058,9 @@ fn invalid_value(code: &str, detail: String) -> serde_json::Value {
         "capabilityInventoryPath": "scripts/required-capabilities.mjs",
         "capabilityInventorySha256": null,
         "admittedCapabilities": [],
+        "baselineHistory": { "archivedChanges": [], "capabilitySpecifications": [] },
+        "baselineObligations": [],
+        "changes": [],
         "slices": [],
         "diagnostics": [{ "code": code, "path": "", "detail": detail }],
         "handoff": {
@@ -1932,6 +2095,8 @@ impl ReadBudget {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 mod tests {
+    use sha2::Digest as _;
+
     const REQUIREMENTS: &[(&str, &str)] = &[
         ("Example behavior", "Example use"),
         ("Audit boundary", "Honest report"),
@@ -1947,9 +2112,13 @@ mod tests {
             "docs/rats-integration.md",
             "flake.lock",
             "flake.nix",
+            "package.json",
             "rust-toolchain.toml",
             "scripts/loop-state.mjs",
+            "scripts/test-candidate-gates.mjs",
             "scripts/verify-core-dependency.mjs",
+            "scripts/verify-installed-package.mjs",
+            "scripts/verify-native-ui.mjs",
         ] {
             let source = source_root.join(relative);
             let contents = std::fs::read(&source)
@@ -2137,7 +2306,7 @@ mod tests {
         assert!(first_valid, "first projection should be valid");
         assert!(second_valid, "second projection should be valid");
         assert_eq!(first, second);
-        assert_eq!(first["version"], 2);
+        assert_eq!(first["version"], 3);
         let slice = &first["slices"][0];
         assert_eq!(slice["readiness"], "ready-for-external-intake");
         assert_eq!(slice["accepted"], false);
@@ -2268,10 +2437,19 @@ mod tests {
         assert_eq!(value["slices"].as_array().map(Vec::len), Some(0));
         assert_eq!(value["changes"][0]["sourceStatus"], "historical-baseline");
         assert_eq!(value["acceptance"]["status"], "unavailable");
+        let archived = value["baselineHistory"]["archivedChanges"]
+            .as_array()
+            .expect("archived change history");
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0]["taskIdentities"].as_array().map(Vec::len), Some(2));
+        assert_eq!(archived[0]["taskFileSha256"], value["changes"][0]["taskFileSha256"]);
+        let baseline = &value["baselineHistory"]["capabilitySpecifications"];
+        assert_eq!(baseline.as_array().map(Vec::len), Some(1));
+        assert_eq!(baseline[0]["capability"], "active-change-capability");
+        assert_eq!(baseline[0]["obligationIds"].as_array().map(Vec::len), Some(2));
     }
 
-    #[test]
-    fn historical_twelve_change_inventory_is_not_a_current_count_constant() {
+    fn historical_twelve_change_fixture() -> tempfile::TempDir {
         let temp = tempfile::tempdir().expect("historical fixture root");
         let root = temp.path();
         let source_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2281,9 +2459,13 @@ mod tests {
             "docs/rats-integration.md",
             "flake.lock",
             "flake.nix",
+            "package.json",
             "rust-toolchain.toml",
             "scripts/loop-state.mjs",
+            "scripts/test-candidate-gates.mjs",
             "scripts/verify-core-dependency.mjs",
+            "scripts/verify-installed-package.mjs",
+            "scripts/verify-native-ui.mjs",
         ] {
             let source = source_root.join(relative);
             write(
@@ -2308,6 +2490,96 @@ mod tests {
             changes.push(entry);
         }
         write_plan(root, "complete", &changes);
+        temp
+    }
+
+    fn assert_baseline_history(root: &std::path::Path, value: &serde_json::Value) {
+        let baselines = value["baselineHistory"]["capabilitySpecifications"]
+            .as_array()
+            .expect("capability baseline history");
+        let obligations = value["baselineObligations"]
+            .as_array()
+            .expect("baseline obligations");
+        assert_eq!(baselines.len(), 12);
+        assert_eq!(obligations.len(), 24);
+        let mut source_ids = std::collections::BTreeSet::new();
+        for obligation in obligations {
+            assert!(source_ids.insert(obligation["id"].as_str().expect("obligation id")));
+        }
+        let mut mapped_ids = std::collections::BTreeSet::new();
+        for baseline in baselines {
+            let ids = baseline["obligationIds"].as_array().expect("baseline IDs");
+            assert_eq!(ids.len(), 2);
+            let path = baseline["sourcePath"].as_str().expect("baseline path");
+            let bytes = std::fs::read(root.join(path)).expect("baseline source bytes");
+            let digest = super::super::source::hex(&sha2::Sha256::digest(bytes));
+            assert_eq!(baseline["sourceSha256"], digest);
+            for id in ids {
+                let id = id.as_str().expect("baseline obligation ID");
+                assert!(mapped_ids.insert(id));
+                let obligation = obligations
+                    .iter()
+                    .find(|obligation| obligation["id"] == id)
+                    .expect("baseline obligation definition");
+                assert_eq!(obligation["sourcePath"], path);
+                assert_eq!(obligation["sourceSha256"], digest);
+            }
+        }
+        assert_eq!(mapped_ids.len(), obligations.len());
+    }
+
+    fn assert_archived_history(root: &std::path::Path, value: &serde_json::Value) {
+        let history = value["baselineHistory"]["archivedChanges"]
+            .as_array()
+            .expect("archived change history");
+        let changes = value["changes"].as_array().expect("projected changes");
+        assert_eq!(history.len(), 12);
+        let mut task_identities = std::collections::BTreeSet::new();
+        let mut obligation_ids = std::collections::BTreeSet::new();
+        for entry in history {
+            assert_eq!(entry["taskIdentities"].as_array().map(Vec::len), Some(2));
+            assert_eq!(entry["obligationIds"].as_array().map(Vec::len), Some(4));
+            let task_path = root
+                .join(entry["sourcePath"].as_str().expect("archive path"))
+                .join("tasks.md");
+            let task_source = std::fs::read(task_path).expect("archived task source");
+            let digest = super::super::source::hex(&sha2::Sha256::digest(task_source));
+            assert_eq!(entry["taskFileSha256"], digest);
+            for task in entry["taskIdentities"].as_array().expect("task identities") {
+                assert!(task_identities.insert(
+                    task["identitySha256"].as_str().expect("task identity digest")
+                ));
+                assert_eq!(task["versionSha256"].as_str().map(str::len), Some(64));
+            }
+            for id in entry["obligationIds"].as_array().expect("change obligation IDs") {
+                assert!(obligation_ids.insert(id.as_str().expect("obligation ID")));
+            }
+            let package = changes
+                .iter()
+                .find(|package| package["change"]["id"] == entry["change"])
+                .expect("archived package projection");
+            let package_ids = package["obligations"]
+                .as_array()
+                .expect("archived package obligations")
+                .iter()
+                .map(|obligation| obligation["id"].as_str().expect("package obligation ID"))
+                .collect::<Vec<_>>();
+            let history_ids = entry["obligationIds"]
+                .as_array()
+                .expect("archived history obligation IDs")
+                .iter()
+                .map(|id| id.as_str().expect("history obligation ID"))
+                .collect::<Vec<_>>();
+            assert_eq!(history_ids, package_ids);
+        }
+        assert_eq!(task_identities.len(), 24);
+        assert_eq!(obligation_ids.len(), 48);
+    }
+
+    #[test]
+    fn historical_twelve_change_fixture_retains_all_baselines_without_ready_work() {
+        let temp = historical_twelve_change_fixture();
+        let root = temp.path();
         let (value, valid) = project_fixture(root);
         assert!(valid);
         assert_eq!(value["changes"].as_array().map(Vec::len), Some(12));
@@ -2318,6 +2590,73 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|change| { change["sourceStatus"] == "historical-baseline" })
+        );
+        assert_baseline_history(root, &value);
+        assert_archived_history(root, &value);
+        let (repeat, repeat_valid) = project_fixture(root);
+        assert!(repeat_valid);
+        assert_eq!(value["baselineHistory"], repeat["baselineHistory"]);
+    }
+
+    #[test]
+    fn changing_an_archived_task_invalidates_its_identity_without_ready_work() {
+        let temp = historical_twelve_change_fixture();
+        let root = temp.path();
+        let (before, before_valid) = project_fixture(root);
+        assert!(before_valid);
+        let before_change = &before["baselineHistory"]["archivedChanges"][0];
+        let source_path = before_change["sourcePath"].as_str().expect("archive path");
+        let task_path = root.join(source_path).join("tasks.md");
+        let source = std::fs::read_to_string(&task_path).expect("archived task source");
+        std::fs::write(
+            &task_path,
+            source.replace("Retain first mapped behavior.", "Revised first mapped behavior."),
+        )
+        .expect("update archived task source");
+        let (after, after_valid) = project_fixture(root);
+        assert!(after_valid);
+        assert_eq!(after["slices"].as_array().map(Vec::len), Some(0));
+        let after_change = after["baselineHistory"]["archivedChanges"]
+            .as_array()
+            .expect("archived history")
+            .iter()
+            .find(|entry| entry["change"] == before_change["change"])
+            .expect("reprojected archived change");
+        assert_ne!(before_change["taskFileSha256"], after_change["taskFileSha256"]);
+        assert_ne!(
+            before_change["taskIdentities"][0]["versionSha256"],
+            after_change["taskIdentities"][0]["versionSha256"]
+        );
+    }
+
+    #[test]
+    fn changing_a_baseline_spec_invalidates_its_obligation_version() {
+        let temp = fixture();
+        let (before, before_valid) = project_fixture(temp.path());
+        assert!(before_valid);
+        let path = temp
+            .path()
+            .join("openspec/specs/active-change-capability/spec.md");
+        let source = std::fs::read_to_string(&path).expect("baseline specification");
+        std::fs::write(
+            &path,
+            source.replace("The baseline remains represented.", "The baseline is revised."),
+        )
+        .expect("update baseline specification");
+        let (after, after_valid) = project_fixture(temp.path());
+        assert!(after_valid);
+        assert_eq!(before["slices"].as_array().map(Vec::len), Some(2));
+        assert_ne!(
+            before["baselineObligations"][0]["sourceSha256"],
+            after["baselineObligations"][0]["sourceSha256"]
+        );
+        assert_ne!(
+            before["baselineObligations"][0]["versionSha256"],
+            after["baselineObligations"][0]["versionSha256"]
+        );
+        assert_ne!(
+            before["baselineHistory"]["capabilitySpecifications"],
+            after["baselineHistory"]["capabilitySpecifications"]
         );
     }
 

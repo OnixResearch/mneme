@@ -42,6 +42,13 @@ const gates = [
   ['nix-checks', ['nix', 'flake', 'check', '--no-write-lock-file']],
 ].map(([id, argv]) => ({ id, argv }));
 
+// Candidate-verifier gates are source-bound by implementation profiles but
+// remain separate from the repository completion controller's required gates.
+const candidateGates = [
+  ['native-ui', ['node', 'scripts/verify-native-ui.mjs']],
+  ['installed-package', ['node', 'scripts/verify-installed-package.mjs']],
+].map(([id, argv]) => ({ id, argv }));
+
 const now = () => new Date().toISOString();
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 const read = (relative) => readFile(path.join(root, relative), 'utf8');
