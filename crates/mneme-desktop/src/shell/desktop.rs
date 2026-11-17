@@ -2187,6 +2187,10 @@ fn apply_loaded_note(
         // generation changed (DesktopAudit-1).
         state.recall = mneme_desktop::model::RecallSession::new();
         state.recall_message = "recall responses cleared: erasure generation changed".to_owned();
+        // Search results are the vault's, kept while their notes are opened,
+        // but their snippets were read before the generation changed.
+        state.search = None;
+        state.search_message = "search results cleared: erasure generation changed".to_owned();
     }
     editing::load_source(state, loaded.controller.draft_source());
     clear_attachment_preview(state);
@@ -2289,8 +2293,6 @@ fn reset_note_panels(state: &mut State) {
     state.checkpoint = None;
     state.checkpoint_limit = CHECKPOINT_PAGE;
     state.backlink_limit = BACKLINK_PAGE;
-    state.search = None;
-    state.search_message.clear();
     state.rename_dirty = false;
 }
 

@@ -1522,6 +1522,57 @@ fn content_search_opens_a_hit() {
     assert_eq!(state.editor.cursor().position.line, 2);
 }
 
+#[test]
+fn search_results_stay_while_their_notes_are_opened() {
+    let (_temp, mut state) = demo_state();
+    let beta = note_document(&state, "Beta");
+    state.note_filter = "beta".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    let has_hits = |state: &State| {
+        state
+            .search
+            .as_ref()
+            .is_some_and(|search| search.hits.iter().any(|hit| hit.note.document == beta))
+    };
+    assert!(has_hits(&state), "the search must find Beta first");
+    let _ = update(&mut state, Message::OpenNote(beta));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("controller")
+            .state()
+            .document,
+        beta
+    );
+    assert!(has_hits(&state), "opening a found note emptied the results");
+}
+
+#[test]
+fn a_note_load_across_an_erasure_barrier_clears_search_results() {
+    let (_temp, mut state) = demo_state();
+    let beta = note_document(&state, "Beta");
+    state.note_filter = "beta".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    assert!(state.search.is_some());
+    let mut workspace = mneme_store::Workspace::open(
+        state.vault.as_ref().expect("vault").root(),
+        mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(mneme_store::NoFaults),
+        ),
+    )
+    .expect("workspace");
+    workspace.advance_eligibility_barrier().expect("barrier");
+    let _ = update(&mut state, Message::OpenNote(beta));
+    assert!(state.search.is_none(), "snippets outlived the erasure");
+    assert!(
+        state.search_message.contains("cleared"),
+        "{}",
+        state.search_message
+    );
+}
+
 fn parse(items: &[&str]) -> Result<Startup, String> {
     parse_arguments(items.iter().map(|item| (*item).to_owned()))
 }
