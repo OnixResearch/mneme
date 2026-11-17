@@ -1,18 +1,16 @@
 {
   "formatVersion": 1,
-  "state": "proposal-only",
+  "state": "complete",
   "completionScope": "optional",
   "changes": [
     {
       "id": "add-optional-inet-compute",
       "capability": "inet-compute",
       "dependencies": [
-        "add-hybrid-recall",
-        "add-retention-and-retraction",
-        "add-agent-memory-api",
         "add-memory-evaluation"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-16-add-optional-inet-compute"
     }
   ]
 }

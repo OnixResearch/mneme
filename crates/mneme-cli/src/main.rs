@@ -20,6 +20,7 @@ mod documentcmd;
 mod exchangecmd;
 mod imagecmd;
 mod implementationcmd;
+mod inetcmd;
 mod memorycmd;
 mod modelconfig;
 mod prologcmd;
@@ -488,6 +489,9 @@ enum RecordCommand {
 
 #[derive(Subcommand)]
 enum EvalCommand {
+    /// Measure Noble's I64 interaction net against its packed evaluator and
+    /// direct Rust on identical synthetic rows (opt-in; issue #5).
+    Inet(inetcmd::InetArgs),
     /// Run matched model-reader arms; report status, not exit zero, determines availability.
     Reader(readercmd::ReaderArgs),
     /// Validate a pinned Qwen profile and retain its explicitly blocked live arm without model execution.
@@ -878,6 +882,7 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
 
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
+        EvalCommand::Inet(args) => inetcmd::run(args),
         EvalCommand::Reader(args) => readercmd::reader(args),
         EvalCommand::QualifyQwenCandidate(args) => readercmd::qualify_qwen(args),
         EvalCommand::Extractor(args) => readercmd::extractor(args),

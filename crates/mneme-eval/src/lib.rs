@@ -20,6 +20,7 @@ pub mod branching;
 pub mod cases;
 pub mod comparisons;
 pub mod execution;
+pub mod inet;
 pub mod interpretation;
 pub mod reader;
 pub mod receipts;
