@@ -24,4 +24,4 @@ The adapter, `mneme_eval::inet`, and the command `mneme eval inet` live in the a
 
 After the NO-GO, nothing integrates a backend: there is no release-time authorization recheck, fallback, result cache, replay or computation-artifact retention. A future proposal would need a new measured case, on a real Mneme workload, before revisiting this.
 
-The [OpenSpec change](../openspec/changes/add-optional-inet-compute/proposal.md) records the scope, design, requirements and tasks.
+The [OpenSpec change](../openspec/changes/archive/2026-11-16-add-optional-inet-compute/proposal.md) records the scope, design, requirements and tasks.

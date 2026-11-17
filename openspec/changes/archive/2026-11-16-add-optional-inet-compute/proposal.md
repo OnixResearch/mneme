@@ -21,7 +21,7 @@ None. Required baseline contracts, owners and gates are unchanged.
 
 # Impact
 
-The adapter lives in the application's `mneme-eval` crate and runs the pinned Noble executable as a separate process; the private engine and its pin are unchanged. The experiment is registered in [the optional inventory](../../../docs/experiments.json) and stays outside required completion. Its report and decision are in [`docs/benchmarks.md`](../../../docs/benchmarks.md).
+The adapter lives in the application's `mneme-eval` crate and runs the pinned Noble executable as a separate process; the private engine and its pin are unchanged. The experiment is registered in [the optional inventory](../../../../docs/experiments.json) and stays outside required completion. Its report and decision are in [`docs/benchmarks.md`](../../../../docs/benchmarks.md).
 
 # Dependencies
 

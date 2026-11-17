@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "state": "proposal-only",
+  "state": "complete",
   "completionScope": "optional",
   "changes": [
     {
@@ -12,7 +12,8 @@
         "add-agent-memory-api",
         "add-memory-evaluation"
       ],
-      "status": "planned"
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-16-add-optional-inet-compute"
     }
   ]
 }
