@@ -613,68 +613,126 @@ tables.
 | LMEB ConvoMem | 0.559 | 0.631 | 0.644 |
 | LMEB MemBench | 0.544 | 0.440 | 0.502 |
 
-## OBLIQ-Bench (2026-11-16)
+## OBLIQ-Bench (2026-11-17)
 
-OBLIQ-Bench measures retrieval of latent or implicit attributes, not answer
-accuracy. The local snapshot is the dataset's current v1.1 revision
-`dianetc/OBLIQ-Bench@e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c` (CC-BY-4.0;
-Tchuindjo, Shah and Khattab, [OBLIQ-Bench](https://arxiv.org/abs/2605.06235),
-2026). This run covers the full Math analogue corpus (3,508 documents) and all
-151 task queries. Its per-query exclusion list was applied before scoring and
-ranked-depth truncation. Both selected rankers returned complete results for
-all 151 queries; no query was excluded from the denominator. Only this task
-was downloaded and measured; these numbers do not imply a cross-task average.
+OBLIQ-Bench measures retrieval of latent or implicit attributes: shared proof
+techniques, writing style, or what a set of tweets reveals about their author.
+It does not measure answer accuracy. The local snapshot is the dataset's v1.1
+revision `dianetc/OBLIQ-Bench@e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c`
+(CC-BY-4.0; Tchuindjo, Shah and Khattab,
+[OBLIQ-Bench](https://arxiv.org/abs/2605.06235), 2026).
 
-Gold and pooled qrels are **separate conditions**, not combined judgments.
-The rows below are query means; values are Recall@10/50/100 and nDCG@10/50.
-Each condition used the same corpus, queries and candidate order, but its own
-qrels file and metrics. The candidate-input digest and retained top-100 ranked
-IDs are identical between conditions; the preprocessing and qrels digests
-differ.
+Three tasks ran over their full corpora:
 
-| Judgment condition | Retriever | Queries (complete) | Recall@10 | Recall@50 | Recall@100 | nDCG@10 | nDCG@50 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Gold | BM25 (`bm25-mneme-terms`) | 151 (151) | 0.0415 | 0.1343 | 0.1858 | 0.0489 | 0.0783 |
-| Gold | Mneme native (`mneme-lexical`) | 151 (151) | 0.0465 | 0.1183 | 0.1840 | 0.0482 | 0.0694 |
-| Pooled | BM25 (`bm25-mneme-terms`) | 151 (151) | 0.0467 | 0.1443 | 0.1964 | 0.0592 | 0.0917 |
-| Pooled | Mneme native (`mneme-lexical`) | 151 (151) | 0.0471 | 0.1282 | 0.1926 | 0.0535 | 0.0792 |
+| Task | Corpus documents | Queries | Judgment conditions |
+| --- | ---: | ---: | --- |
+| Math analogues | 3,508 | 151 | gold, pooled |
+| Twitter (descriptive) | 72,122 | 281 | gold, pooled |
+| Writing analogues | 10,389 | 512 | gold (the task ships no pooled judgments) |
 
-Both lexical rankers are weak on top-ranked Math analogues: gold nDCG@10 is
-0.0482–0.0489 and gold Recall@100 is 0.1840–0.1858. Pooled scores are higher
-because they use a different expanded judgment set; they are not an algorithm
-improvement and must not be compared as if the labels were unchanged.
+Each run applies the task's per-query exclusions before ranked-depth truncation
+and scoring. Gold and pooled judgments are **separate conditions**. They share
+the corpus, queries, candidate input and rankings, but use their own qrels and
+preprocessing digests, so a pooled score is not an improvement over a gold one.
+Every row averages over all of a task's queries, and a failed ranking counts as
+zero rather than leaving the denominator.
 
-The reports retain the full per-query rows, retriever statuses, hashes and
-ranked identifiers at depth 100:
-`/tmp/mneme-bench/obliq-math-gold-final-2026-11-16.json` and
-`/tmp/mneme-bench/obliq-math-pooled-final-2026-11-16.json`. The source corpus
-and queries remain only in `~/.cache/mneme-obliq-data/`; no corpus text is
-checked in. The input SHA-256 values are:
+Values are query means of Recall@10/50/100 and nDCG@10/50, followed by the
+median per-query ranking time.
 
-| Input | Bytes | SHA-256 |
-| --- | ---: | --- |
-| `analogues/math/corpus/corpus.jsonl` | 1,363,398 | `f487cec2c6f202c592efdeb46ba8ba7419e13ad362168a6566ffee01fc71a3ec` |
-| `analogues/math/queries+qrels/queries.jsonl` | 99,623 | `09b8e953f923add73c07d809a9e3b4292c45cc60f41d090eb7351e4baee21d12` |
-| `analogues/math/queries+qrels/qrels.tsv` (gold) | 72,732 | `b60ffca5f8d6c692d460f305a0f2d3d52c32f8c630031ad6d9ed6df527417aba` |
-| `analogues/math/queries+qrels/qrels_pool.tsv` (pooled) | 76,947 | `2fafccb24804ae09f3ec239ecb2fb5bc74208a32aea7394b2c787f7a39197293` |
-| `analogues/math/queries+qrels/per_query_excluded_ids.json` | 9,094 | `945de7a423bdc390d247056c01f3790678f325a7406b52a2a06cf695cfd4f765` |
+| Task | Judgments | Retriever | R@10 | R@50 | R@100 | nDCG@10 | nDCG@50 | p50 ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Math | gold | `bm25-split-space` | 0.0166 | 0.0503 | 0.0873 | 0.0180 | 0.0298 | 7.4 |
+| Math | gold | `bm25-mneme-terms` | 0.0415 | 0.1343 | 0.1858 | 0.0489 | 0.0783 | 16.3 |
+| Math | gold | `mneme-lexical` | 0.0465 | 0.1183 | 0.1840 | 0.0482 | 0.0694 | 240.9 |
+| Math | gold | `mneme-vector` | 0.0337 | 0.0801 | 0.1079 | 0.0309 | 0.0478 | 275.5 |
+| Math | gold | `mneme-fused` | 0.0437 | 0.1247 | 0.1853 | 0.0454 | 0.0689 | 299.2 |
+| Math | pooled | `bm25-split-space` | 0.0214 | 0.0511 | 0.0893 | 0.0230 | 0.0339 | 8.8 |
+| Math | pooled | `bm25-mneme-terms` | 0.0467 | 0.1443 | 0.1964 | 0.0592 | 0.0917 | 19.3 |
+| Math | pooled | `mneme-lexical` | 0.0471 | 0.1282 | 0.1926 | 0.0535 | 0.0792 | 188.2 |
+| Math | pooled | `mneme-vector` | 0.0403 | 0.0900 | 0.1153 | 0.0408 | 0.0596 | 218.1 |
+| Math | pooled | `mneme-fused` | 0.0471 | 0.1313 | 0.1922 | 0.0522 | 0.0792 | 235.9 |
+| Twitter | gold | `bm25-split-space` | 0.0000 | 0.0001 | 0.0012 | 0.0000 | 0.0001 | 342.6 |
+| Twitter | gold | `bm25-mneme-terms` | 0.0002 | 0.0016 | 0.0037 | 0.0004 | 0.0009 | 347.4 |
+| Twitter | gold | `mneme-lexical` | 0.0002 | 0.0014 | 0.0022 | 0.0003 | 0.0007 | 3,606.0 |
+| Twitter | gold | `mneme-vector` | 0.0000 | 0.0016 | 0.0026 | 0.0000 | 0.0006 | 4,173.7 |
+| Twitter | gold | `mneme-fused` | 0.0002 | 0.0014 | 0.0020 | 0.0003 | 0.0007 | 4,569.8 |
+| Twitter | pooled | `bm25-split-space` | 0.0018 | 0.0034 | 0.0057 | 0.0019 | 0.0025 | 297.7 |
+| Twitter | pooled | `bm25-mneme-terms` | 0.0040 | 0.0080 | 0.0146 | 0.0035 | 0.0050 | 206.0 |
+| Twitter | pooled | `mneme-lexical` | 0.0016 | 0.0061 | 0.0098 | 0.0016 | 0.0032 | 3,223.3 |
+| Twitter | pooled | `mneme-vector` | 0.0000 | 0.0017 | 0.0038 | 0.0000 | 0.0007 | 3,674.5 |
+| Twitter | pooled | `mneme-fused` | 0.0016 | 0.0068 | 0.0097 | 0.0021 | 0.0039 | 4,046.9 |
+| Writing | gold | `bm25-split-space` | 0.0768 | 0.1736 | 0.2561 | 0.0933 | 0.1305 | 409.2 |
+| Writing | gold | `bm25-mneme-terms` | 0.0644 | 0.1619 | 0.2275 | 0.0771 | 0.1158 | 478.3 |
+| Writing | gold | `mneme-lexical` (incomplete) | 0.0374 | 0.1218 | 0.1792 | 0.0408 | 0.0761 | 913.0 |
+| Writing | gold | `mneme-vector` (incomplete) | 0.0323 | 0.0839 | 0.1155 | 0.0391 | 0.0601 | 1,169.0 |
+| Writing | gold | `mneme-fused` (incomplete) | 0.0418 | 0.1266 | 0.1810 | 0.0478 | 0.0820 | 1,368.9 |
 
-The shared candidate-input digest is
-`sha256:5cfb5941cc00b0a5258c1f82a11d835e915d5cfbfffc50333d2a703194246bc0`;
-the gold and pooled preprocessing digests are respectively
-`sha256:acd0b6fe7d05ad95652af10c5e9b64bd81ce26d652ef77f3adeec8e7f1397b5c`
-and `sha256:9966e39113ba1d7b42b18793e9af1eff0ccc5d345af377a7078da6030de9ea0a`.
+**The Writing run is incomplete.** The Mneme rankings failed for 95 of its 512
+queries, and every one of those queries is longer than recall's 4,096-byte query
+bound. The shortest is 4,099 bytes, while the longest completed query is 4,071
+bytes. The adapter records these queries as failed, not as semantic misses: they
+count as zero in the 512-query rows above, and the report says `result:
+incomplete`. On the 417 queries within the bound, every arm ranked completely:
 
-To reproduce from the repository root in the pinned Nix development shell,
-using `CARGO_TARGET_DIR=$HOME/.cache/mneme-wt-obliq-target`,
-`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
-`CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_BUILD_JOBS=8`, run these exact commands
-(the only difference is the selected judgment file and report destination):
+| Writing, gold, 417 queries within recall's query bound | R@10 | R@100 | nDCG@10 |
+| --- | ---: | ---: | ---: |
+| `bm25-split-space` | 0.0710 | 0.2415 | 0.0845 |
+| `bm25-mneme-terms` | 0.0611 | 0.2213 | 0.0722 |
+| `mneme-lexical` | 0.0459 | 0.2200 | 0.0501 |
+| `mneme-vector` | 0.0397 | 0.1418 | 0.0480 |
+| `mneme-fused` | 0.0514 | 0.2223 | 0.0587 |
+
+How to read these:
+
+- **Math.** Mneme's lexical ranking matches BM25 over Mneme's terms
+  (gold nDCG@10 0.0482 against 0.0489) and is far better than whitespace BM25.
+- **Twitter.** Retrieving an author's latent traits from tweets is close to
+  impossible for every lexical and character-trigram arm; no arm reaches 0.015
+  Recall@100.
+- **Writing.** Whitespace BM25 leads both on all queries and on the 417 within
+  the bound. The same BM25 over Mneme's normalized terms also trails it
+  (nDCG@10 0.0771 against 0.0933), so normalization itself loses some of the
+  style evidence that surface forms carry.
+- **Vector.** The local character-trigram vector arm is the weakest arm on
+  every task. It is not a learned semantic model.
+- **Cost.** Mneme's lexical ranking takes 2–15 times the median time of BM25
+  over the same terms (Writing 1.9×, Twitter 10.4×, Math 14.8×). Each Mneme
+  ranking runs the production recall path over a scratch workspace.
+
+The retained reports hold the full per-query rows, retriever statuses, input
+digests and ranked identifiers at depth 100. They are
+`~/.cache/mneme-bench/obliq/final/obliq-<task>-<judgments>.json` from the
+release binary with SHA-256
+`b3510cd6c4d14f70ce7bc57ee2396825dcf242f20f513b0a9668fde66a18e9de`. The
+dataset stays in `~/.cache/mneme-obliq-data/`, and no corpus text is checked
+in.
+
+| Report | Candidate input | Preprocessing | Exclusions |
+| --- | --- | --- | --- |
+| Math gold | `88b30114c80593b2eb7db66b47da463abaa2dbf96ac0b3761f451593deaeb928` | `9fa8ef402bd88ca7b1bababd96dee313513646a83dd8db4c6e641aa8bfaad4f2` | `945de7a423bdc390d247056c01f3790678f325a7406b52a2a06cf695cfd4f765` |
+| Math pooled | `88b30114c80593b2eb7db66b47da463abaa2dbf96ac0b3761f451593deaeb928` | `63a83677362bb966673266336f64006e7f3d37c1e815df78a84a16881a203ad0` | `945de7a423bdc390d247056c01f3790678f325a7406b52a2a06cf695cfd4f765` |
+| Twitter gold | `dc89196ff36d29b7b33acbaf485e06cf3ae75ac6f59e67819452701f7c40c5d7` | `cc06b77bf51241a5948e6def77e2e0e85bc7a1dd9a60136def257a04c7a0d64a` | `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a` |
+| Twitter pooled | `dc89196ff36d29b7b33acbaf485e06cf3ae75ac6f59e67819452701f7c40c5d7` | `26afb5ca2e8033ab298f01cc57b9e76cf888e659c246cc4b0319a5fed45a5730` | `44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a` |
+| Writing gold | `743ba0ea991b343d3df55d6dc1a9afa47e4870237117c1fe6eb720f414124093` | `3f2764eaa9a6b49f5c68939c279eefcb3bd5f18bf395a829a82cf181c00d909d` | `2a6fc67250219b546195a4f541b8c14a3f55da1140710081404f11a25406e57e` |
+
+The first two Twitter runs failed with "SQLite error: unable to open database
+file". SQLite had placed its sort spill files under `/var/tmp`, on a full ZFS
+pool. With `TMPDIR=/tmp SQLITE_TMPDIR=/tmp` both reruns completed. The failed
+reports are kept aside, not mixed into these results.
+
+To reproduce, build the release CLI in the pinned Nix shell and run each task
+and judgment condition. The judgments value is `gold` or `pooled`, and
+Writing has gold only:
 
 ```bash
-cargo run --locked --offline -q -p mneme-cli -- eval benchmark obliq --data-dir /home/brittonr/.cache/mneme-obliq-data/e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --task math --judgements gold --corpus-scope full --dataset-revision e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --retrievers bm25-mneme-terms,mneme-lexical --ranked-depth 100 --report /tmp/mneme-bench/obliq-math-gold-final-2026-11-16.json
-cargo run --locked --offline -q -p mneme-cli -- eval benchmark obliq --data-dir /home/brittonr/.cache/mneme-obliq-data/e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --task math --judgements pooled --corpus-scope full --dataset-revision e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --retrievers bm25-mneme-terms,mneme-lexical --ranked-depth 100 --report /tmp/mneme-bench/obliq-math-pooled-final-2026-11-16.json
+cargo build --locked --release -p mneme-cli
+export TMPDIR=/tmp SQLITE_TMPDIR=/tmp
+R=e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c
+target/release/mneme eval benchmark obliq --data-dir ~/.cache/mneme-obliq-data/$R \
+  --task math --judgements gold --corpus-scope full --dataset-revision $R \
+  --ranked-depth 100 --report obliq-math-gold.json
 ```
 
-The two commands each reported `result: complete` and 151/151 averaged
-queries. They make no reader, judge, model or oracle-evidence call.
+The runs make no reader, judge, model or oracle-evidence call, and each report
+says so.
