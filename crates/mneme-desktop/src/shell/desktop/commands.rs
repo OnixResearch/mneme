@@ -547,6 +547,13 @@ pub(super) enum ReviewInstruction {
         comment: mneme_core::RecordId,
         decision: mneme_notes::linking::comments::Decision,
     },
+    /// Correct one segment of a recognized text the Media tab showed.
+    CorrectRecognition(mneme_desktop::model::media::SegmentEdit),
+    /// Choose an alternative recognized text over the selected one.
+    ChooseRecognition {
+        capture: mneme_core::SourcePin,
+        alternative: mneme_core::SourcePin,
+    },
 }
 
 impl ReviewInstruction {
@@ -557,6 +564,8 @@ impl ReviewInstruction {
             ReviewInstruction::Comment { .. } => "saving the comment",
             ReviewInstruction::ResolveComment(_) => "resolving the comment",
             ReviewInstruction::DecideComment { .. } => "deciding on the comment",
+            ReviewInstruction::CorrectRecognition(_) => "saving the correction",
+            ReviewInstruction::ChooseRecognition { .. } => "choosing the recognized text",
         }
     }
 }
@@ -1409,6 +1418,11 @@ fn review_command(
         ReviewInstruction::DecideComment { comment, decision } => {
             vault.decide_comment(comment, decision)
         }
+        ReviewInstruction::CorrectRecognition(edit) => vault.correct_recognized_segment(&edit),
+        ReviewInstruction::ChooseRecognition {
+            capture,
+            alternative,
+        } => vault.choose_recognized_text(capture, alternative),
     };
     committed
         .map(CommandOutcome::NoteUpdated)

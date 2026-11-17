@@ -43,6 +43,7 @@ pub mod ranking;
 pub mod reach;
 pub mod reading;
 pub mod recall;
+pub mod recognized_text;
 pub mod remembering;
 pub mod rendering;
 pub mod reporting;
@@ -159,6 +160,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/clip", clip::pages),
     ("ui/assist", assistant::run),
     ("ui/history", history::execute),
+    ("ui/recognized-text", recognized_text::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),
     ("ui/keys", keys::run),

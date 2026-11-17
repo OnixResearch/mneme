@@ -36,6 +36,7 @@ wasmi.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 arboard.workspace = true
+rodio.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

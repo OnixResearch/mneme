@@ -1,0 +1,111 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/recognized-text",
+  "cases": [
+    {
+      "id": "a-transcript-phrase-is-found-by-search-and-recall-at-one-interval",
+      "expect": "a-transcript-phrase-is-found-by-search-and-recall-at-one-interval",
+      "value": {
+        "title": "Standup memo",
+        "transcript": "we picked sqlite for the cache\nthen we broke for lunch",
+        "segments": [
+          [
+            0,
+            29,
+            1000,
+            4000
+          ],
+          [
+            31,
+            53,
+            4000,
+            6500
+          ]
+        ],
+        "query": "sqlite"
+      }
+    },
+    {
+      "id": "a-handwritten-page-phrase-locates-its-page-region",
+      "expect": "a-handwritten-page-phrase-locates-its-page-region",
+      "value": {
+        "title": "Notebook page",
+        "transcript": "orbital period squared",
+        "query": "orbital",
+        "region": [
+          1,
+          0,
+          2,
+          1
+        ]
+      }
+    },
+    {
+      "id": "a-correction-becomes-the-searched-text-and-old-citations-stay-pinned",
+      "expect": "a-correction-becomes-the-searched-text-and-old-citations-stay-pinned",
+      "value": {
+        "title": "Correction memo",
+        "transcript": "the build uses mysequel",
+        "replacement": "the build uses MySQL",
+        "oldWord": "mysequel",
+        "newWord": "mysql"
+      }
+    },
+    {
+      "id": "a-late-result-never-replaces-a-correction-or-joins-another-note",
+      "expect": "a-late-result-never-replaces-a-correction-or-joins-another-note",
+      "value": {
+        "title": "Late memo",
+        "transcript": "kickoff moved to tuesday",
+        "replacement": "kickoff moved to Thursday",
+        "lateTranscript": "kickoff moved to tuesday afternoon",
+        "lateWord": "afternoon"
+      }
+    },
+    {
+      "id": "invalidated-alignment-and-unavailable-originals-are-reported-truthfully",
+      "expect": "invalidated-alignment-and-unavailable-originals-are-reported-truthfully",
+      "value": {
+        "title": "Alignment memo",
+        "transcript": "alpha beta gamma",
+        "segments": [
+          [
+            0,
+            15,
+            0,
+            2000
+          ]
+        ],
+        "query": "beta"
+      }
+    },
+    {
+      "id": "machine-text-is-searched-without-accepting-claims",
+      "expect": "machine-text-is-searched-without-accepting-claims",
+      "value": {
+        "title": "Claim memo",
+        "transcript": "the server runs on port 8080",
+        "segments": [
+          [
+            0,
+            27,
+            0,
+            3000
+          ]
+        ],
+        "query": "8080"
+      }
+    },
+    {
+      "id": "scope-denial-forgetting-and-partial-recognition-are-explicit",
+      "expect": "scope-denial-forgetting-and-partial-recognition-are-explicit",
+      "value": {
+        "title": "Scoped memo",
+        "transcript": "the vendor contract renews in march",
+        "query": "vendor",
+        "partialTranscript": "first half only"
+      }
+    }
+  ]
+}

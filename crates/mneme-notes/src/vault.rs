@@ -146,6 +146,20 @@ impl NoteIndex {
         &self.key
     }
 
+    /// The notes whose committed source references `media`, in listing order.
+    pub fn referencing(&self, media: mneme_core::SourcePin) -> Vec<&NoteSummary> {
+        self.entries
+            .iter()
+            .filter(|entry| match &entry.body {
+                Body::Indexed { text, .. } => crate::linking::media::references(text)
+                    .iter()
+                    .any(|reference| reference.pin == media),
+                Body::Skipped(_) => false,
+            })
+            .map(|entry| &entry.summary)
+            .collect()
+    }
+
     /// Notes in the authorized scope, including any beyond the index bound.
     #[allow(unknown_lints, usize_in_public_api)] // the count mirrors collection lengths
     pub fn total(&self) -> usize {
@@ -770,6 +784,26 @@ pub(crate) mod tests {
 
     pub(crate) fn id(byte: u8) -> mneme_core::RecordId {
         mneme_core::RecordId::from_bytes([byte; 16])
+    }
+
+    #[test]
+    fn notes_referencing_a_medium_are_found_in_listing_order() {
+        let pin = mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([9; 16]),
+            mneme_core::RevisionId::from_bytes([9; 16]),
+        );
+        let target = crate::linking::media::target(crate::linking::media::Medium::Audio, pin);
+        let index = index(vec![
+            note(3, "Zeta memo", &format!("![Memo]({target})")),
+            note(2, "Alpha memo", &format!("audio::{target}[Memo]")),
+            note(4, "Other", "no media here"),
+        ]);
+        let titles: Vec<&str> = index
+            .referencing(pin)
+            .iter()
+            .map(|note| note.title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["Alpha memo", "Zeta memo"]);
     }
 
     pub(crate) fn note(byte: u8, title: &str, text: &str) -> crate::ports::CatalogNote {

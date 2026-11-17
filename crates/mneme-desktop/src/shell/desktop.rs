@@ -95,6 +95,7 @@ enum ContextTab {
     Assistant,
     History,
     Comments,
+    Media,
 }
 
 enum PreviewImage {
@@ -293,6 +294,9 @@ const SEARCH_NOTE_PAGE_SIZE: usize = 20;
 /// The reviewed changes are paged so the UI stays responsive for large reviews.
 const REPLACEMENT_REVIEW_PAGE_SIZE: usize = 20;
 
+/// How often playback reports its position.
+const PLAYBACK_TICK: std::time::Duration = std::time::Duration::from_millis(200);
+
 fn subscription(state: &State) -> iced::Subscription<Message> {
     let revalidate =
         iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate);
@@ -319,6 +323,13 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
     // A hover card waits on a short timer only while the pointer rests.
     if state.navigation.glancing.is_waiting() {
         subscriptions.push(iced::time::every(GLANCE_TICK).map(Message::GlanceTick));
+    }
+    // Playback reports its position, and stops at its interval's end, on a
+    // short timer only while an interval plays.
+    if state.media.playback != mneme_desktop::model::audio::State::Idle {
+        subscriptions.push(
+            iced::time::every(PLAYBACK_TICK).map(|_| Message::Media(editing::media::Event::Tick)),
+        );
     }
     iced::Subscription::batch(subscriptions)
 }
@@ -597,6 +608,8 @@ struct State {
     /// The open note's comments, when the Comments tab read them.
     comments: Option<mneme_desktop::model::comments::Discussion>,
     comments_message: String,
+    /// The Media tab: the open note's media and their recognized text.
+    media: editing::media::Panel,
     /// The comment being written, and the comment it replies to.
     comment_draft: String,
     comment_reply: Option<mneme_core::RecordId>,
@@ -1120,6 +1133,8 @@ enum Message {
     Canvas(CanvasAction),
     /// Write, reply to, resolve and decide on comments.
     Comment(editing::comments::Action),
+    /// A Media tab message.
+    Media(editing::media::Event),
     /// Grant, run and review plugins.
     Plugin(plugins::Action),
     Navigation(navigation::Action),
@@ -1926,6 +1941,8 @@ fn reload_visible_history(state: &mut State) -> iced::Task<Message> {
         reads::begin_history_page(state, None, true)
     } else if state.context_tab == ContextTab::Comments && state.controller.is_some() {
         reads::begin_comments(state)
+    } else if state.context_tab == ContextTab::Media && state.controller.is_some() {
+        reads::begin_media(state)
     } else {
         iced::Task::none()
     }
@@ -2233,6 +2250,8 @@ fn begin_history_if_shown(state: &mut State) -> iced::Task<Message> {
         reads::begin_history_page(state, None, true)
     } else if state.context_tab == ContextTab::Comments {
         reads::begin_comments(state)
+    } else if state.context_tab == ContextTab::Media {
+        reads::begin_media(state)
     } else {
         iced::Task::none()
     }
@@ -2240,6 +2259,7 @@ fn begin_history_if_shown(state: &mut State) -> iced::Task<Message> {
 
 /// Clear the panels that belong to the previously open note.
 fn reset_note_panels(state: &mut State) {
+    editing::media::reset(state);
     state.comments = None;
     state.comment_reply = None;
     state.table = None;
@@ -2824,6 +2844,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Canvas(action) => editing::spatial::update_canvas(state, action),
         Message::Plugin(action) => plugins::update(state, action),
         Message::Comment(action) => editing::comments::update(state, action),
+        Message::Media(event) => editing::media::update(state, event),
         Message::FootnoteJump { source } => jump_footnote(state, source.as_deref()),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
@@ -2981,6 +3002,9 @@ fn handle_context_tab(state: &mut State, tab: ContextTab) -> iced::Task<Message>
     }
     if tab == ContextTab::Comments && state.controller.is_some() {
         return reads::begin_comments(state);
+    }
+    if tab == ContextTab::Media && state.controller.is_some() {
+        return reads::begin_media(state);
     }
     if tab == ContextTab::History
         && state.history_pages.is_empty()
@@ -3452,7 +3476,11 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         .as_ref()
         .is_some_and(|controller| controller.state().unavailable.is_none());
     match state.context_tab {
-        ContextTab::Links | ContextTab::Outline | ContextTab::History | ContextTab::Comments => {
+        ContextTab::Links
+        | ContextTab::Outline
+        | ContextTab::History
+        | ContextTab::Comments
+        | ContextTab::Media => {
             if has_note {
                 targets.insert(0, FocusTarget::Editor);
             }

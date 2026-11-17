@@ -27,6 +27,7 @@ pub(super) enum ReadKind {
     Inbox,
     Mentions,
     Comments,
+    Media,
     History,
     HistoryComparison,
     HistoryRestore,
@@ -45,6 +46,7 @@ impl ReadKind {
             ReadKind::Inbox => "reading the inbox …",
             ReadKind::Mentions => "finding unlinked mentions …",
             ReadKind::Comments => "loading comments …",
+            ReadKind::Media => "loading media …",
             ReadKind::History => "loading note history …",
             ReadKind::HistoryComparison => "comparing the selected version …",
             ReadKind::HistoryRestore => "checking the selected version …",
@@ -64,6 +66,7 @@ impl ReadKind {
             ReadKind::Inbox => format!("inbox unavailable: {reason}"),
             ReadKind::Mentions => format!("unlinked mentions unavailable: {reason}"),
             ReadKind::Comments => format!("comments unavailable: {reason}"),
+            ReadKind::Media => format!("media unavailable: {reason}"),
             ReadKind::History => format!("note history unavailable: {reason}"),
             ReadKind::HistoryComparison => format!("history comparison unavailable: {reason}"),
             ReadKind::HistoryRestore => format!("history restore unavailable: {reason}"),
@@ -80,7 +83,8 @@ impl ReadKind {
             | ReadKind::Checkpoint
             | ReadKind::Images
             | ReadKind::Mentions
-            | ReadKind::Comments => true,
+            | ReadKind::Comments
+            | ReadKind::Media => true,
             ReadKind::History | ReadKind::HistoryComparison | ReadKind::HistoryRestore => true,
         }
     }
@@ -99,6 +103,7 @@ pub(super) struct ReadGens {
     inbox: u64,
     mentions: u64,
     comments: u64,
+    media: u64,
     history: u64,
     history_comparison: u64,
     history_restore: u64,
@@ -115,6 +120,7 @@ impl ReadGens {
             ReadKind::Inbox => &mut self.inbox,
             ReadKind::Mentions => &mut self.mentions,
             ReadKind::Comments => &mut self.comments,
+            ReadKind::Media => &mut self.media,
             ReadKind::History => &mut self.history,
             ReadKind::HistoryComparison => &mut self.history_comparison,
             ReadKind::HistoryRestore => &mut self.history_restore,
@@ -144,6 +150,7 @@ impl ReadGens {
             ReadKind::Inbox => self.inbox,
             ReadKind::Mentions => self.mentions,
             ReadKind::Comments => self.comments,
+            ReadKind::Media => self.media,
             ReadKind::History => self.history,
             ReadKind::HistoryComparison => self.history_comparison,
             ReadKind::HistoryRestore => self.history_restore,
@@ -159,6 +166,7 @@ impl ReadGens {
         self.images = self.images.saturating_add(1);
         self.mentions = self.mentions.saturating_add(1);
         self.comments = self.comments.saturating_add(1);
+        self.media = self.media.saturating_add(1);
         self.history = self.history.saturating_add(1);
         self.history_comparison = self.history_comparison.saturating_add(1);
         self.history_restore = self.history_restore.saturating_add(1);
@@ -259,6 +267,7 @@ pub(super) enum ReadOutcome {
     },
     Mentions(Result<MentionRead, String>),
     Comments(Result<mneme_desktop::model::comments::Discussion, String>),
+    Media(Result<mneme_desktop::model::media::Review, String>),
 }
 
 /// One mention report bound to the selected note and index revision.
@@ -419,6 +428,13 @@ pub(super) fn run_read(request: ReadRequest) -> ReadResult {
                 .map_err(|error| error.to_string()),
             None => Err("no note is open".to_owned()),
         }),
+        ReadKind::Media => ReadOutcome::Media(match request.target {
+            Some(document) => request
+                .vault
+                .media_review(document)
+                .map_err(|error| error.to_string()),
+            None => Err("no note is open".to_owned()),
+        }),
         ReadKind::History => history_page_read(&request),
         ReadKind::HistoryComparison => history_comparison_read(&request),
         ReadKind::HistoryRestore => history_restore_read(&request),
@@ -518,6 +534,7 @@ fn show_pending(state: &mut State, kind: ReadKind) {
         ReadKind::Images | ReadKind::Inbox => {}
         ReadKind::Mentions => state.links_message = pending,
         ReadKind::Comments => state.comments_message = pending,
+        ReadKind::Media => state.media.message = pending,
         ReadKind::History => state.history_message = pending,
         ReadKind::HistoryComparison => state.history_comparison_message = pending,
         ReadKind::HistoryRestore => state.history_comparison_message = pending,
@@ -543,6 +560,10 @@ fn show_error(state: &mut State, kind: ReadKind, message: String) {
         ReadKind::Comments => {
             state.comments = None;
             state.comments_message = message;
+        }
+        ReadKind::Media => {
+            state.media.review = None;
+            state.media.message = message;
         }
         ReadKind::History => state.history_message = message,
         ReadKind::HistoryComparison => {
@@ -746,6 +767,10 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
         }
         ReadOutcome::Comments(outcome) => {
             apply_comments(state, outcome);
+            iced::Task::none()
+        }
+        ReadOutcome::Media(outcome) => {
+            editing::media::apply_review(state, outcome);
             iced::Task::none()
         }
         ReadOutcome::Mentions(outcome) => {
@@ -1284,6 +1309,18 @@ pub(super) fn begin_comments(state: &mut State) -> iced::Task<Message> {
         return iced::Task::none();
     };
     begin_read(state, ReadKind::Comments, Some(document))
+}
+
+/// Read the open note's media and their recognized text, for the Media tab.
+pub(super) fn begin_media(state: &mut State) -> iced::Task<Message> {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document)
+    else {
+        return iced::Task::none();
+    };
+    begin_read(state, ReadKind::Media, Some(document))
 }
 
 /// Install a note's comments when they belong to the note still open.

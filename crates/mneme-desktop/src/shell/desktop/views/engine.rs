@@ -1039,6 +1039,9 @@ fn recall_response(response: &mneme_recall::Response) -> iced::Element<'_, Messa
     details = details.push(iced::widget::text(recall_candidates_label(response)));
     for candidate in &response.candidates {
         details = details.push(iced::widget::text(recall_candidate_line(candidate)));
+        for citation in &candidate.media_locations {
+            details = details.push(media_citation(citation));
+        }
     }
     if response.exhaustive {
         details = details.push(iced::widget::text(
@@ -1080,6 +1083,25 @@ pub(in crate::shell::desktop) fn recall_candidates_label(
         response.truncated,
         response.omissions.len()
     )
+}
+
+/// A recalled passage's place in its original. Choosing it opens the note
+/// that embeds the original, at that place.
+fn media_citation(citation: &mneme_recall::MediaCitation) -> iced::Element<'static, Message> {
+    iced::widget::button(
+        iced::widget::text(format!(
+            "↳ open {} in its original",
+            super::media::location_label(Some(&citation.location))
+        ))
+        .size(mneme_desktop::design::TEXT_XS),
+    )
+    .padding([2, 7])
+    .style(mneme_desktop::design::ghost_button)
+    .on_press(Message::Media(editing::media::Event::OpenCitation {
+        capture: citation.media_source,
+        location: Some(citation.location.clone()),
+    }))
+    .into()
 }
 
 /// One candidate line, marking text the panel itself cut.

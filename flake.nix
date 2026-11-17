@@ -80,6 +80,8 @@
             pkgs.libxrandr
             pkgs.wayland
           ];
+          # Audio playback links ALSA on Linux.
+          nativeAudioLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
         in
         {
           default = pkgs.mkShell {
@@ -110,7 +112,8 @@
               pkgs.openssl
               pkgs.sqlite
             ]
-            ++ nativeUiLibraries;
+            ++ nativeUiLibraries
+            ++ nativeAudioLibraries;
             RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
             OPENSPEC_TELEMETRY = "0";
             MNEME_SCRYER_PROLOG = "${pkgs.scryer-prolog}/bin/scryer-prolog";
@@ -136,6 +139,8 @@
             pkgs.libxrandr
             pkgs.wayland
           ];
+          # Audio playback links ALSA on Linux.
+          nativeAudioLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
           cargoVendorDir = craneLib.vendorCargoDeps {
             cargoLock = ./Cargo.lock;
             overrideVendorGitCheckout = coreGitCheckout;
@@ -155,9 +160,11 @@
               pkgs.openssl
               pkgs.sqlite
             ]
-            ++ nativeUiLibraries;
+            ++ nativeUiLibraries
+            ++ nativeAudioLibraries;
             nativeBuildInputs = [
               pkgs.makeWrapper
+              pkgs.pkg-config
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.desktop-file-utils ];
             doCheck = false;
@@ -255,6 +262,8 @@
             pkgs.libxrandr
             pkgs.wayland
           ];
+          # Audio playback links ALSA on Linux.
+          nativeAudioLibraries = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.alsa-lib ];
           # Octet resolves the whole Cargo workspace, so the ignored Rats
           # vendor tree must exist before the runner starts.
           octetSrc = pkgs.runCommand "mneme-octet-source" { } ''
@@ -276,7 +285,8 @@
               pkgs.openssl
               pkgs.sqlite
             ]
-            ++ nativeUiLibraries;
+            ++ nativeUiLibraries
+            ++ nativeAudioLibraries;
           };
           craneLib = (crane.mkLib pkgs).overrideToolchain (toolchainFor pkgs);
           octetVendor = craneLib.vendorCargoDeps {
@@ -294,7 +304,8 @@
                   pkgs.openssl
                   pkgs.sqlite
                 ]
-                ++ nativeUiLibraries;
+                ++ nativeUiLibraries
+                ++ nativeAudioLibraries;
               }
               ''
                 cp -R ${octetSrc} source
@@ -424,7 +435,8 @@
                   pkgs.openssl
                   pkgs.sqlite
                 ]
-                ++ nativeUiLibraries;
+                ++ nativeUiLibraries
+                ++ nativeAudioLibraries;
                 MNEME_SCRYER_PROLOG = "${pkgs.scryer-prolog}/bin/scryer-prolog";
                 # A one-shot sandbox build gains nothing from incremental
                 # caches, and line tables keep panic locations: together they

@@ -15,6 +15,7 @@
 use super::*;
 
 pub(super) mod comments;
+pub(super) mod media;
 pub(super) mod outliner;
 pub(super) mod spatial;
 

@@ -649,10 +649,33 @@ impl Vault {
         let sources = reads.list_sources_in(&self.scope);
         let suppressions = workspace.active_suppressions()?;
         let drafts = crate::model::DraftStore::new(&self.root);
+        let has_media = sources.iter().any(|source| {
+            source
+                .source
+                .as_deref()
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .is_some_and(|text| !mneme_notes::linking::media::references(text).is_empty())
+        });
+        let view = if has_media {
+            Some(crate::model::media::recognition_view(
+                &mut workspace,
+                &reads,
+            )?)
+        } else {
+            None
+        };
+        let recognition = CatalogRecognition {
+            selections: view
+                .as_ref()
+                .map(|view| view.capture_selections(Some(&self.scope)))
+                .unwrap_or_default(),
+            view: view.as_ref(),
+            scope: &self.scope,
+        };
         let notes = sources
             .into_iter()
             .filter(|source| !is_forgotten(&suppressions, source.document_id))
-            .map(|source| catalog_note(&drafts, source))
+            .map(|source| catalog_note(&drafts, source, &recognition))
             .collect();
         Ok(mneme_notes::ports::Catalog {
             key: mneme_notes::ports::CatalogKey {
@@ -1952,10 +1975,97 @@ fn catalog_metadata(key: &mneme_notes::ports::CatalogKey) -> crate::model::ViewM
     }
 }
 
+/// The recognized text a catalog read attaches to notes, from the catalog's
+/// own view so that it describes the same revision as the notes.
+struct CatalogRecognition<'a> {
+    /// Present only when some note references media.
+    view: Option<&'a mneme_memory::View>,
+    selections: std::collections::BTreeMap<
+        mneme_core::SourcePin,
+        mneme_memory::beliefs::captures::Selection,
+    >,
+    scope: &'a mneme_core::ScopeId,
+}
+
+impl CatalogRecognition<'_> {
+    /// The selected recognized texts of the media `text` references that are
+    /// held in the vault's scope, in reference order.
+    fn texts(
+        &self,
+        text: &mneme_notes::ports::NoteText,
+    ) -> Vec<mneme_notes::ports::RecognizedText> {
+        let (mneme_notes::ports::NoteText::Text(source), Some(view)) = (text, self.view) else {
+            return Vec::new();
+        };
+        mneme_notes::linking::media::references(source)
+            .into_iter()
+            .filter_map(|reference| self.selections.get(&reference.pin))
+            .flat_map(|selection| {
+                selection
+                    .selected
+                    .iter()
+                    .filter(|text| text.run.record.scope == *self.scope)
+                    .map(|text| recognized_text(view, selection.capture, text))
+            })
+            .collect()
+    }
+}
+
+/// One selected text as the notes core indexes it: its content and the
+/// location of each aligned segment on the capture itself.
+fn recognized_text(
+    view: &mneme_memory::View,
+    capture: mneme_core::SourcePin,
+    text: &mneme_memory::beliefs::captures::Text,
+) -> mneme_notes::ports::RecognizedText {
+    let content = match view
+        .source_at(text.pin.source(), text.pin.revision())
+        .and_then(|source| view.source_status_for(&source))
+    {
+        Ok(mneme_memory::SourceStatus::Retained(bytes)) => String::from_utf8(bytes).map_or_else(
+            |_| {
+                mneme_notes::ports::NoteText::Unavailable("recognized text is not UTF-8".to_owned())
+            },
+            mneme_notes::ports::NoteText::Text,
+        ),
+        Ok(mneme_memory::SourceStatus::Pruned) => {
+            mneme_notes::ports::NoteText::Unavailable("recognized text was pruned".to_owned())
+        }
+        Ok(mneme_memory::SourceStatus::Erased) => {
+            mneme_notes::ports::NoteText::Unavailable("recognized text was erased".to_owned())
+        }
+        Ok(
+            mneme_memory::SourceStatus::Inaccessible(reason)
+            | mneme_memory::SourceStatus::Corrupt(reason),
+        ) => mneme_notes::ports::NoteText::Unavailable(reason),
+        Err(error) => mneme_notes::ports::NoteText::Unavailable(error.to_string()),
+    };
+    mneme_notes::ports::RecognizedText {
+        media: capture,
+        text: text.pin,
+        content,
+        is_corrected: text.is_corrected,
+        is_alignment_invalidated: text.is_alignment_invalidated,
+        segments: text
+            .segments
+            .iter()
+            .filter_map(|segment| {
+                let location =
+                    view.location_on_capture(capture, segment.media_source, &segment.location)?;
+                Some(mneme_notes::ports::Segment {
+                    span: segment.text_span,
+                    location: mneme_notes::ports::Location::new(&location),
+                })
+            })
+            .collect(),
+    }
+}
+
 /// One authorized document as a catalog note, its source decoded as text.
 fn catalog_note(
     drafts: &crate::model::DraftStore,
     source: mneme_doc::DocumentSource,
+    recognition: &CatalogRecognition<'_>,
 ) -> mneme_notes::ports::CatalogNote {
     let text = match source.source.map(String::from_utf8) {
         Some(Ok(text)) => mneme_notes::ports::NoteText::Text(text),
@@ -1970,8 +2080,8 @@ fn catalog_note(
         document: source.document_id,
         title: source.title,
         path: source.path,
+        recognized: recognition.texts(&text),
         text,
-        recognized: Vec::new(),
     }
 }
 

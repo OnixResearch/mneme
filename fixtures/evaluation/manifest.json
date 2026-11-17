@@ -543,6 +543,12 @@
       "description": "Bounded note revision history, engine attribution, comparison, restore, and erasure."
     },
     {
+      "id": "ui-recognized-text",
+      "suite": "ui/recognized-text",
+      "path": "ui/recognized-text.json",
+      "description": "Recognized media text searched with its original location, corrected, chosen among alternatives and kept within scope and retention."
+    },
+    {
       "id": "keys-spelling",
       "suite": "ui/keys",
       "path": "ui/keys.json",

@@ -1,0 +1,504 @@
+//! The Media tab: the media a note references, their recognized text,
+//! corrections, alternatives and playback.
+//!
+//! Every result is checked against the note it was read for: a review, an
+//! original's bytes or a correction that finishes after another note opened is
+//! dropped, so a late result never attaches to the wrong note or replaces a
+//! correction being written.
+
+use super::*;
+
+/// What the Media tab shows and holds between messages.
+#[derive(Debug, Default)]
+pub(in crate::shell::desktop) struct Panel {
+    pub(in crate::shell::desktop) review: Option<mneme_desktop::model::media::Review>,
+    pub(in crate::shell::desktop) message: String,
+    /// The location shown in its original.
+    pub(in crate::shell::desktop) focus: Option<Focus>,
+    /// An unsaved correction of one segment.
+    pub(in crate::shell::desktop) edit: Option<Edit>,
+    /// The capture and alternative compared with its selected text.
+    pub(in crate::shell::desktop) compare: Option<(mneme_core::SourcePin, mneme_core::SourcePin)>,
+    /// A location to show once the note it belongs to is open and read.
+    pub(in crate::shell::desktop) pending: Option<Target>,
+    pub(in crate::shell::desktop) player: mneme_desktop::model::audio::Player,
+    pub(in crate::shell::desktop) playback: mneme_desktop::model::audio::State,
+    /// The newest request for an original's bytes; older answers are dropped.
+    playback_generation: u64,
+}
+
+/// A note's medium and a location in it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell::desktop) struct Target {
+    pub(in crate::shell::desktop) document: mneme_core::RecordId,
+    pub(in crate::shell::desktop) capture: mneme_core::SourcePin,
+    pub(in crate::shell::desktop) location: Option<mneme_core::MediaLocation>,
+}
+
+/// The location shown in an original, and the segment it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell::desktop) struct Focus {
+    pub(in crate::shell::desktop) capture: mneme_core::SourcePin,
+    /// `None` when the passage has no location: its text was not aligned.
+    pub(in crate::shell::desktop) location: Option<mneme_core::MediaLocation>,
+    pub(in crate::shell::desktop) segment: Option<(mneme_core::SourcePin, usize)>,
+}
+
+/// An unsaved correction of one segment of the text shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell::desktop) struct Edit {
+    pub(in crate::shell::desktop) document: mneme_core::RecordId,
+    pub(in crate::shell::desktop) capture: mneme_core::SourcePin,
+    pub(in crate::shell::desktop) text: mneme_core::SourcePin,
+    pub(in crate::shell::desktop) segment: usize,
+    pub(in crate::shell::desktop) buffer: String,
+}
+
+/// A Media tab message.
+#[derive(Clone, Debug)]
+pub(in crate::shell::desktop) enum Event {
+    /// Open a note's media at a location, from a search passage.
+    Open(Target),
+    /// Open the note that references `capture` at `location`, from a recall
+    /// citation.
+    OpenCitation {
+        capture: mneme_core::SourcePin,
+        location: Option<mneme_core::MediaLocation>,
+    },
+    /// Show one segment of a text in its original.
+    Focus {
+        capture: mneme_core::SourcePin,
+        text: mneme_core::SourcePin,
+        segment: usize,
+    },
+    /// Move the focus to the next or previous segment.
+    Step(bool),
+    /// Play the focused audio location.
+    Play,
+    Stop,
+    /// Stop what plays, or play the focused audio location.
+    Toggle,
+    /// The bytes of an original arrived for playback.
+    Loaded {
+        generation: u64,
+        interval: mneme_desktop::model::audio::Interval,
+        outcome: Delivery<Result<Vec<u8>, String>>,
+    },
+    /// Advance the playback position.
+    Tick,
+    /// Start correcting one segment.
+    Edit {
+        capture: mneme_core::SourcePin,
+        text: mneme_core::SourcePin,
+        segment: usize,
+    },
+    EditChanged(String),
+    SaveEdit,
+    CancelEdit,
+    /// Compare an alternative with the selected text, or stop comparing.
+    Compare(Option<(mneme_core::SourcePin, mneme_core::SourcePin)>),
+    /// Choose an alternative as the selected text of its part.
+    Choose {
+        capture: mneme_core::SourcePin,
+        alternative: mneme_core::SourcePin,
+    },
+}
+
+/// Apply one Media tab message.
+pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced::Task<Message> {
+    match event {
+        Event::Open(target) => open(state, target),
+        Event::OpenCitation { capture, location } => open_citation(state, capture, location),
+        Event::Focus {
+            capture,
+            text,
+            segment,
+        } => {
+            focus_segment(state, capture, (text, segment));
+            iced::Task::none()
+        }
+        Event::Step(is_forward) => {
+            step(state, is_forward);
+            iced::Task::none()
+        }
+        Event::Play => play(state),
+        Event::Stop => {
+            stop(state);
+            iced::Task::none()
+        }
+        Event::Toggle => {
+            if state.media.playback == mneme_desktop::model::audio::State::Idle {
+                play(state)
+            } else {
+                stop(state);
+                iced::Task::none()
+            }
+        }
+        Event::Loaded {
+            generation,
+            interval,
+            outcome,
+        } => {
+            loaded(state, generation, interval, outcome);
+            iced::Task::none()
+        }
+        Event::Tick => {
+            state.media.playback = state.media.player.poll();
+            iced::Task::none()
+        }
+        Event::Edit {
+            capture,
+            text,
+            segment,
+        } => {
+            start_edit(state, capture, text, segment);
+            iced::Task::none()
+        }
+        Event::EditChanged(buffer) => {
+            if let Some(edit) = state.media.edit.as_mut() {
+                edit.buffer = buffer;
+            }
+            iced::Task::none()
+        }
+        Event::SaveEdit => save_edit(state),
+        Event::CancelEdit => {
+            state.media.edit = None;
+            iced::Task::none()
+        }
+        Event::Compare(pair) => {
+            state.media.compare = pair;
+            iced::Task::none()
+        }
+        Event::Choose {
+            capture,
+            alternative,
+        } => choose(state, capture, alternative),
+    }
+}
+
+/// Show the Media tab of `target`'s note at its location, opening the note
+/// first when another note is open.
+fn open(state: &mut State, target: Target) -> iced::Task<Message> {
+    state.context_tab = ContextTab::Media;
+    let is_open = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == target.document);
+    let document = target.document;
+    state.media.pending = Some(target);
+    if is_open {
+        reads::begin_media(state)
+    } else {
+        open_note(state, document)
+    }
+}
+
+/// Open the first note, in listing order, whose source references `capture`.
+fn open_citation(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    location: Option<mneme_core::MediaLocation>,
+) -> iced::Task<Message> {
+    let document = state
+        .index
+        .as_ref()
+        .and_then(|index| index.referencing(capture).first().map(|note| note.document));
+    match document {
+        Some(document) => open(
+            state,
+            Target {
+                document,
+                capture,
+                location,
+            },
+        ),
+        None => {
+            state.message =
+                "no note in this vault references the cited original; open it from a note that embeds it"
+                    .to_owned();
+            iced::Task::none()
+        }
+    }
+}
+
+/// Install a note's media when they belong to the note still open, and show a
+/// waiting location.
+pub(in crate::shell::desktop) fn apply_review(
+    state: &mut State,
+    outcome: Result<mneme_desktop::model::media::Review, String>,
+) {
+    match outcome {
+        Ok(review) => {
+            let is_current_note = state
+                .controller
+                .as_ref()
+                .is_some_and(|controller| controller.state().document == review.document);
+            if !is_current_note {
+                return;
+            }
+            state.media.message = if review.media.is_empty() {
+                "This note references no media.".to_owned()
+            } else {
+                String::new()
+            };
+            let pending = state
+                .media
+                .pending
+                .take_if(|target| target.document == review.document);
+            state.media.review = Some(review);
+            if let Some(target) = pending {
+                focus_location(state, target.capture, target.location);
+            }
+        }
+        Err(error) => {
+            state.media.review = None;
+            state.media.message = format!("media unavailable: {error}");
+        }
+    }
+}
+
+/// Forget everything the tab held for the previous note.
+pub(in crate::shell::desktop) fn reset(state: &mut State) {
+    state.media.review = None;
+    state.media.focus = None;
+    state.media.edit = None;
+    state.media.compare = None;
+    state.media.message.clear();
+    state.media.player.stop();
+    state.media.playback = mneme_desktop::model::audio::State::Idle;
+    state.media.playback_generation = state.media.playback_generation.saturating_add(1);
+}
+
+/// Focus the selected segment at `location`, or the medium alone when no
+/// selected segment lies there.
+fn focus_location(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    location: Option<mneme_core::MediaLocation>,
+) {
+    let segment = state
+        .media
+        .review
+        .as_ref()
+        .and_then(|review| review.medium(capture))
+        .and_then(|medium| {
+            medium.selected.iter().find_map(|text| {
+                text.segments
+                    .iter()
+                    .position(|segment| segment.location.is_some() && segment.location == location)
+                    .map(|position| (text.pin, position))
+            })
+        });
+    state.media.focus = Some(Focus {
+        capture,
+        location,
+        segment,
+    });
+}
+
+fn focus_segment(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    (text, segment): (mneme_core::SourcePin, usize),
+) {
+    let location =
+        segment_of(state, capture, text, segment).and_then(|found| found.location.clone());
+    state.media.focus = Some(Focus {
+        capture,
+        location,
+        segment: Some((text, segment)),
+    });
+}
+
+/// One segment of a text the tab shows.
+fn segment_of(
+    state: &State,
+    capture: mneme_core::SourcePin,
+    text: mneme_core::SourcePin,
+    segment: usize,
+) -> Option<&mneme_desktop::model::media::Segment> {
+    state
+        .media
+        .review
+        .as_ref()?
+        .medium(capture)?
+        .selected
+        .iter()
+        .chain(&state.media.review.as_ref()?.medium(capture)?.alternatives)
+        .find(|candidate| candidate.pin == text)?
+        .segments
+        .get(segment)
+}
+
+/// Move the focus along the selected segments of the focused medium.
+fn step(state: &mut State, is_forward: bool) {
+    let Some(review) = state.media.review.as_ref() else {
+        return;
+    };
+    let order: Vec<(mneme_core::SourcePin, mneme_core::SourcePin, usize)> = review
+        .media
+        .iter()
+        .flat_map(|medium| {
+            medium.selected.iter().flat_map(move |text| {
+                (0..text.segments.len())
+                    .map(move |segment| (medium.reference.pin, text.pin, segment))
+            })
+        })
+        .collect();
+    if order.is_empty() {
+        return;
+    }
+    let current = state.media.focus.as_ref().and_then(|focus| {
+        let (text, segment) = focus.segment?;
+        order
+            .iter()
+            .position(|entry| *entry == (focus.capture, text, segment))
+    });
+    let next = match (current, is_forward) {
+        (None, _) => 0,
+        (Some(position), true) => position
+            .saturating_add(1)
+            .min(order.len().saturating_sub(1)),
+        (Some(position), false) => position.saturating_sub(1),
+    };
+    if let Some((capture, text, segment)) = order.get(next).copied() {
+        focus_segment(state, capture, (text, segment));
+    }
+}
+
+fn stop(state: &mut State) {
+    state.media.player.stop();
+    state.media.playback = mneme_desktop::model::audio::State::Idle;
+}
+
+/// Read the focused audio original and play its location.
+fn play(state: &mut State) -> iced::Task<Message> {
+    let interval = state.media.focus.as_ref().and_then(|focus| {
+        let location = focus.location.as_ref()?;
+        mneme_desktop::model::audio::Interval::of_location(focus.capture, location)
+    });
+    let Some(interval) = interval else {
+        state.media.message = "the focused passage has no audio location to play".to_owned();
+        return iced::Task::none();
+    };
+    let Some(vault) = state.vault.clone() else {
+        state.media.message = "no workspace is open".to_owned();
+        return iced::Task::none();
+    };
+    state.media.playback_generation = state.media.playback_generation.saturating_add(1);
+    let generation = state.media.playback_generation;
+    let read = move || {
+        vault
+            .medium_bytes(interval.capture)
+            .map_err(|error| error.to_string())
+    };
+    match state.work.dispatch {
+        LoadDispatch::Inline => {
+            let outcome = Delivery::new(read());
+            loaded(state, generation, interval, outcome);
+            iced::Task::none()
+        }
+        LoadDispatch::Background => iced::Task::perform(async move { read() }, move |outcome| {
+            Message::Media(Event::Loaded {
+                generation,
+                interval,
+                outcome: Delivery::new(outcome),
+            })
+        }),
+    }
+}
+
+/// Play an original's bytes when they answer the newest request.
+fn loaded(
+    state: &mut State,
+    generation: u64,
+    interval: mneme_desktop::model::audio::Interval,
+    outcome: Delivery<Result<Vec<u8>, String>>,
+) {
+    if generation != state.media.playback_generation {
+        return;
+    }
+    let Some(outcome) = outcome.take() else {
+        return;
+    };
+    let played = outcome.and_then(|bytes| state.media.player.play(interval, bytes));
+    match played {
+        Ok(()) => {
+            state.media.playback = state.media.player.poll();
+            state.media.message.clear();
+        }
+        Err(error) => state.media.message = format!("playback unavailable: {error}"),
+    }
+}
+
+fn start_edit(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    text: mneme_core::SourcePin,
+    segment: usize,
+) {
+    let Some(document) = state
+        .controller
+        .as_ref()
+        .map(|controller| controller.state().document)
+    else {
+        return;
+    };
+    let Some(current) = segment_of(state, capture, text, segment) else {
+        state.media.message = "the segment is no longer shown".to_owned();
+        return;
+    };
+    state.media.edit = Some(Edit {
+        document,
+        capture,
+        text,
+        segment,
+        buffer: current.text.clone(),
+    });
+}
+
+/// Commit the correction being written, when it still belongs to the open
+/// note.
+fn save_edit(state: &mut State) -> iced::Task<Message> {
+    let Some(edit) = state.media.edit.take() else {
+        return iced::Task::none();
+    };
+    let is_current_note = state
+        .controller
+        .as_ref()
+        .is_some_and(|controller| controller.state().document == edit.document);
+    if !is_current_note {
+        state.media.message = "the correction belonged to a note that is no longer open".to_owned();
+        return iced::Task::none();
+    }
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+            commands::ReviewInstruction::CorrectRecognition(
+                mneme_desktop::model::media::SegmentEdit {
+                    capture: edit.capture,
+                    text: edit.text,
+                    segment: edit.segment,
+                    replacement: edit.buffer,
+                },
+            ),
+        )),
+    )
+}
+
+fn choose(
+    state: &mut State,
+    capture: mneme_core::SourcePin,
+    alternative: mneme_core::SourcePin,
+) -> iced::Task<Message> {
+    state.media.compare = None;
+    commands::begin_command(
+        state,
+        commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+            commands::ReviewInstruction::ChooseRecognition {
+                capture,
+                alternative,
+            },
+        )),
+    )
+}

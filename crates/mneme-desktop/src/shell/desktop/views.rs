@@ -8,6 +8,7 @@ use super::*;
 mod comments;
 pub(super) mod engine;
 mod layouts;
+mod media;
 mod spatial;
 
 pub(super) fn canvas_pane(state: &State) -> iced::Element<'_, Message> {
@@ -794,8 +795,58 @@ fn search_hit_lines<'a>(
                 .on_press(Message::MoreSearchLines(hit.note.document)),
             );
         }
+        for passage in &hit.passages {
+            hits = hits.push(search_passage(hit.note.document, passage));
+        }
+        if hit.passages.len() < hit.passages_total {
+            hits = hits.push(
+                iced::widget::text(format!(
+                    "{} more recognized passage(s) in this note",
+                    hit.passages_total.saturating_sub(hit.passages.len())
+                ))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+            );
+        }
     }
     hits.into()
+}
+
+/// One recognized passage: where it lies in its original, whether a person
+/// corrected it, and its text. Choosing it opens the note's Media tab there.
+fn search_passage(
+    document: mneme_core::RecordId,
+    passage: &mneme_notes::search::PassageMatch,
+) -> iced::Element<'static, Message> {
+    let location = passage
+        .location
+        .as_ref()
+        .and_then(mneme_notes::ports::Location::media);
+    let provenance = if passage.is_corrected {
+        "corrected"
+    } else {
+        "machine recognition"
+    };
+    iced::widget::button(
+        iced::widget::text(format!(
+            "{} · {provenance}  {}",
+            media::location_label(location.as_ref()),
+            passage.excerpt
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::muted_text),
+    )
+    .width(iced::Length::Fill)
+    .padding([3, 7])
+    .style(mneme_desktop::design::ghost_button)
+    .on_press(Message::Media(editing::media::Event::Open(
+        editing::media::Target {
+            document,
+            capture: passage.media,
+            location,
+        },
+    )))
+    .into()
 }
 
 /// Literal replace input or the paged, line-by-line review of every change.
@@ -2530,6 +2581,7 @@ pub(super) fn context_pane(
         ContextTab::Assistant => assistant_section(state),
         ContextTab::History => history_section(state),
         ContextTab::Comments => comments::section(state),
+        ContextTab::Media => media::section(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -2541,6 +2593,7 @@ pub(super) fn context_pane(
                 tab_button("Assistant", ContextTab::Assistant, state.context_tab),
                 tab_button("History", ContextTab::History, state.context_tab),
                 tab_button("Comments", ContextTab::Comments, state.context_tab),
+                tab_button("Media", ContextTab::Media, state.context_tab),
             ]
             .spacing(4)
             .wrap(),

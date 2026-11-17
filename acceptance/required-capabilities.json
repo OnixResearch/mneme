@@ -1143,6 +1143,22 @@
           "an-imported-resolution-resolves-only-when-accepted"
         ]
       }
+    },
+    {
+      "capability": "recognized-text-review",
+      "change": "add-recognized-text-review",
+      "suites": ["ui/recognized-text"],
+      "cases": {
+        "ui/recognized-text": [
+          "a-transcript-phrase-is-found-by-search-and-recall-at-one-interval",
+          "a-handwritten-page-phrase-locates-its-page-region",
+          "a-correction-becomes-the-searched-text-and-old-citations-stay-pinned",
+          "a-late-result-never-replaces-a-correction-or-joins-another-note",
+          "invalidated-alignment-and-unavailable-originals-are-reported-truthfully",
+          "machine-text-is-searched-without-accepting-claims",
+          "scope-denial-forgetting-and-partial-recognition-are-explicit"
+        ]
+      }
     }
   ]
 }

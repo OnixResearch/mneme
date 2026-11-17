@@ -3,9 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod audio;
 pub mod canvas;
 pub mod comments;
 mod drafts;
+pub mod media;
 pub use drafts::{Draft, DraftArtifact, DraftCandidate, DraftInventory};
 pub(crate) mod opening;
 pub mod review;
