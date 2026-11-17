@@ -835,7 +835,7 @@ mod tests {
         let report = crate::reader::experiment::runner::run(
             scratch.path(),
             "evaluation/reader-experiment.json",
-            &scripted_reader(&script),
+            &scripted_worker(&script),
             &crate::reader::experiment::runner::Options {
                 limits: crate::reader::experiment::runner::Limits::default(),
                 semantic: None,
@@ -866,7 +866,7 @@ mod tests {
 
     /// A reader worker that runs `script` under /bin/sh with the production
     /// reader contract's digests.
-    fn scripted_reader(script: &str) -> mneme_recall::inference::InvocationConfig {
+    fn scripted_worker(script: &str) -> mneme_recall::inference::InvocationConfig {
         mneme_recall::inference::InvocationConfig {
             descriptor: mneme_recall::inference::ModelDescriptor {
                 adapter_id: "test-scripted-worker".to_owned(),

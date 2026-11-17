@@ -591,7 +591,8 @@ fn refuse_optional_cycles(changes: &[OptionalExperiment]) -> Result<(), String> 
         .collect();
     let mut finished = std::collections::HashSet::with_capacity(changes.len());
     for change in changes {
-        let mut path = Vec::new();
+        // A path never revisits an experiment, so the inventory bounds it.
+        let mut path = Vec::with_capacity(changes.len());
         let mut stack = vec![(change.id.as_str(), false)];
         while let Some((id, is_leaving)) = stack.pop() {
             if is_leaving {
