@@ -2584,6 +2584,7 @@ pub(super) fn context_pane(
         ContextTab::History => history_section(state),
         ContextTab::Comments => comments::section(state),
         ContextTab::Media => media::section(state),
+        ContextTab::Direction => super::direction::view(state),
     };
     iced::widget::container(
         iced::widget::column![
@@ -2596,6 +2597,7 @@ pub(super) fn context_pane(
                 tab_button("History", ContextTab::History, state.context_tab),
                 tab_button("Comments", ContextTab::Comments, state.context_tab),
                 tab_button("Media", ContextTab::Media, state.context_tab),
+                tab_button("Direction", ContextTab::Direction, state.context_tab),
             ]
             .spacing(4)
             .wrap(),

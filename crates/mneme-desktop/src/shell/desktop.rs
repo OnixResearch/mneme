@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod commands;
+mod direction;
 mod editing;
 mod navigation;
 mod plugins;
@@ -96,6 +97,7 @@ enum ContextTab {
     History,
     Comments,
     Media,
+    Direction,
 }
 
 enum PreviewImage {
@@ -607,6 +609,7 @@ struct State {
     links_message: String,
     backlink_limit: usize,
     context_tab: ContextTab,
+    direction: direction::Panel,
     /// Bounded pages of the open note's retained committed history.
     history_pages: Vec<mneme_desktop::notes::NoteHistoryPage>,
     history_page_index: usize,
@@ -1057,6 +1060,7 @@ impl mneme_desktop::preview::view::Messages for Message {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Direction(direction::Action),
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
@@ -2356,6 +2360,7 @@ fn save_failure_message(
 /// table and the graph all came from the previous generation
 /// (DesktopAudit-1, DesktopAudit-15, SnapshotCompleteness-12).
 fn invalidate_content_caches(state: &mut State, reason: &str) {
+    direction::invalidate(state, reason);
     // A read that started before the invalidation must not repopulate a pane
     // with content from the superseded generation: this covers the note and
     // panel load and every background read.
@@ -2821,6 +2826,7 @@ fn update_background(state: &mut State, message: &Message) -> Option<iced::Task<
 
 fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
     match message {
+        Message::Direction(action) => direction::update(state, action),
         Message::Booted { .. }
         | Message::NoteLoaded { .. }
         | Message::PanelsLoaded { .. }
@@ -4243,8 +4249,8 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
         return sync;
     }
     if state.controller.is_none() {
-        // There is no open note to compare: the poll stays silent.
-        return iced::Task::none();
+        // Direction is vault-scoped and remains usable without an open note.
+        return direction::poll(state);
     }
     if state.work.command.instruction.is_some() {
         // The command's own result refreshes the shell; the automatic poll is

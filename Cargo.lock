@@ -1941,6 +1941,7 @@ dependencies = [
  "num-bigint",
  "ratcore",
  "rodio",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "sha2",
@@ -2011,6 +2012,7 @@ name = "mneme-notes"
 version = "0.1.0"
 dependencies = [
  "mneme-core",
+ "serde",
 ]
 
 [[package]]

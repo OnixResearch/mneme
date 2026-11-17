@@ -17,6 +17,7 @@ mod authimportcmd;
 mod benchmarkcmd;
 mod consolidatecmd;
 mod datalogcmd;
+mod directioncmd;
 mod documentcmd;
 mod exchangecmd;
 mod imagecmd;
@@ -41,6 +42,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Versioned project direction and bounded read-only handoff context.
+    Direction {
+        #[command(subcommand)]
+        command: directioncmd::Command,
+    },
     /// Evidence and belief inspection.
     Memory {
         #[command(subcommand)]
@@ -805,6 +811,7 @@ pub(crate) fn now_timestamp() -> Result<mneme_core::Timestamp, CliError> {
 
 fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
     match cli.command {
+        Command::Direction { command } => directioncmd::run(command),
         Command::Memory { command } => memorycmd::run(command),
         Command::Workspace { command } => workspacecmd::run(command),
         Command::Transport { command } => transport(command),

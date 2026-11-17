@@ -321,6 +321,12 @@ fn is_usable_base(path: &std::path::Path) -> bool {
 }
 
 impl Vault {
+    /// The shared project-direction command and bounded context boundary.
+    pub fn direction(&self) -> crate::model::direction::Service {
+        crate::model::direction::Service::new(&self.root, &self.actor,
+            self.scope.clone(), self.cache.clone())
+    }
+
     /// Open a workspace, creating it first when the directory is missing or
     /// empty.
     ///

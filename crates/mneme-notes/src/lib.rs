@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))] // tests fail loudly on fixture errors
 
+pub mod direction;
 pub mod editing;
 pub mod linking;
 pub mod listing;
