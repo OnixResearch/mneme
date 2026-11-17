@@ -54,7 +54,9 @@ pub enum Original {
 /// One medium a note references.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Medium {
-    pub reference: mneme_notes::linking::media::Reference,
+    pub kind: mneme_notes::linking::media::Medium,
+    /// The referenced capture revision.
+    pub pin: mneme_core::SourcePin,
     pub original: Original,
     pub media_type: Option<String>,
     pub extent: Option<mneme_core::MediaExtent>,
@@ -77,9 +79,7 @@ pub struct Review {
 impl Review {
     /// The medium with this capture pin.
     pub fn medium(&self, capture: mneme_core::SourcePin) -> Option<&Medium> {
-        self.media
-            .iter()
-            .find(|medium| medium.reference.pin == capture)
+        self.media.iter().find(|medium| medium.pin == capture)
     }
 }
 
@@ -192,15 +192,16 @@ impl crate::notes::Vault {
             edit.segment,
             mneme_core::ContentDigest::of_source_bytes(edit.replacement.as_bytes()).to_hex()
         );
-        let aligned: Vec<(
-            &mneme_memory::RecognitionSegmentView,
-            mneme_core::SourceSpan,
-        )> = shown
+        let aligned = shown
             .segments
             .iter()
             .zip(corrected.spans)
-            .filter_map(|(segment, span)| Some((segment, span?)))
-            .collect();
+            .filter_map(|(segment, span)| span.map(|span| (segment, span)))
+            .map(|(segment, span)| {
+                mneme_core::SourceSpan::new(span.start, span.end).map(|span| (segment, span))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| super::UiError::State(error.to_string()))?;
         let correction = Correction {
             seed,
             predecessor: edit.text,
@@ -365,13 +366,15 @@ fn medium(
     scope: &mneme_core::ScopeId,
     reference: mneme_notes::linking::media::Reference,
 ) -> Medium {
+    let pin = mneme_core::SourcePin::new(reference.source, reference.revision);
     let source = view
-        .source_at(reference.pin.source(), reference.pin.revision())
+        .source_at(reference.source, reference.revision)
         .ok()
         .filter(|source| source.record.scope == *scope);
     let Some(source) = source else {
         return Medium {
-            reference,
+            kind: reference.medium,
+            pin,
             original: Original::Unavailable(
                 "the original is not in this vault's scope or no longer exists".to_owned(),
             ),
@@ -382,15 +385,13 @@ fn medium(
             alternatives: Vec::new(),
         };
     };
-    let selection = view.capture_texts(reference.pin, scope);
+    let selection = view.capture_texts(pin, scope);
     let texts = |texts: &[mneme_memory::beliefs::captures::Text]| -> Vec<Text> {
-        texts
-            .iter()
-            .map(|text| shown(view, reference.pin, text))
-            .collect()
+        texts.iter().map(|text| shown(view, pin, text)).collect()
     };
     Medium {
-        reference,
+        kind: reference.medium,
+        pin,
         original: match source.availability {
             mneme_memory::SourceAvailability::Retained => Original::Retained,
             mneme_memory::SourceAvailability::Pruned => {

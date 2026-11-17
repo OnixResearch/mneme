@@ -1999,7 +1999,12 @@ impl CatalogRecognition<'_> {
         };
         mneme_notes::linking::media::references(source)
             .into_iter()
-            .filter_map(|reference| self.selections.get(&reference.pin))
+            .filter_map(|reference| {
+                self.selections.get(&mneme_core::SourcePin::new(
+                    reference.source,
+                    reference.revision,
+                ))
+            })
             .flat_map(|selection| {
                 selection
                     .selected

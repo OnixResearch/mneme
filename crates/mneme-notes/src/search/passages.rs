@@ -56,12 +56,9 @@ fn passage(
     unit: &Unit<'_>,
     text: &str,
 ) -> Option<super::PassageMatch> {
-    let start = u64::try_from(unit.start).ok()?;
-    let last = u64::try_from(unit.end.checked_sub(1)?).ok()?;
     Some(super::PassageMatch {
         media: recognized.media,
         text: recognized.text,
-        span: mneme_core::SourceSpan::new(start, last).ok()?,
         location: unit.location.cloned(),
         is_corrected: recognized.is_corrected,
         is_alignment_invalidated: recognized.is_alignment_invalidated,

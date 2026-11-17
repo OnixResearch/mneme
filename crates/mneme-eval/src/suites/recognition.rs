@@ -117,7 +117,7 @@ fn audio(start_tick: u64, end_tick: u64) -> Result<mneme_core::MediaLocation, St
 }
 
 /// One recognition run over a capture.
-struct Recognition<'a> {
+struct RunSpec<'a> {
     byte: u8,
     text: &'a str,
     segments: Vec<(mneme_core::SourceSpan, mneme_core::MediaLocation)>,
@@ -234,7 +234,7 @@ impl Space {
         &self,
         scope: &mneme_core::ScopeId,
         (capture, digest): (mneme_core::SourcePin, mneme_core::ContentDigest),
-        spec: &Recognition<'_>,
+        spec: &RunSpec<'_>,
     ) -> Result<mneme_core::SourcePin, String> {
         let text = mneme_core::SourcePin::new(
             mneme_core::RecordId::from_bytes(identity(spec.byte, 2)),
@@ -263,35 +263,13 @@ impl Space {
             .collect::<Result<Vec<_>, String>>()?;
         let mut records = Vec::with_capacity(segment_ids.len().saturating_add(2));
         records.push(text_record);
-        records.push(
-            mneme_memory::build_recognition_run(
-                run,
-                mneme_core::RevisionId::from_bytes(identity(spec.byte, 3)),
-                scope,
-                mneme_memory::RecognitionRunOptions {
-                    input: capture,
-                    input_digest: digest,
-                    output: text,
-                    output_digest: mneme_core::ContentDigest::of_source_bytes(spec.text.as_bytes()),
-                    model: "fixture-recognizer@sha256:01",
-                    runtime: "fixture-runtime",
-                    adapter: "fixture-adapter",
-                    preprocessing: "none",
-                    configuration: "fixture",
-                    segments: &segment_ids,
-                    coverage: mneme_core::RecognitionCoverage::new(
-                        spec.coverage.0,
-                        spec.coverage.1,
-                    )
-                    .map_err(err)?,
-                    status: spec.status,
-                    scores: &[],
-                    alternatives: &[],
-                    covers: mneme_core::CapturePart::Whole,
-                },
-            )
-            .map_err(err)?,
-        );
+        records.push(run_record(
+            scope,
+            (capture, digest),
+            (text, run),
+            &segment_ids,
+            spec,
+        )?);
         for (id, (span, location)) in segment_ids.iter().zip(&spec.segments) {
             records.push(
                 mneme_memory::build_recognition_segment(
@@ -392,10 +370,10 @@ fn cited_locations(
     let mut found = Vec::with_capacity(8);
     while let Some(value) = pending.pop() {
         if let Some(entries) = value.as_dictionary() {
-            let cites = entries.get(&mneme_core::Value::symbol("media-source")) == Some(&source);
+            let is_cited = entries.get(&mneme_core::Value::symbol("media-source")) == Some(&source);
             if let Some(location) = entries
                 .get(&mneme_core::Value::symbol("location"))
-                .filter(|_| cites)
+                .filter(|_| is_cited)
                 .and_then(|location| {
                     mneme_core::MediaLocation::from_value(location, &mneme_core::Path::root()).ok()
                 })
@@ -427,8 +405,8 @@ fn complete<'a>(
     byte: u8,
     text: &'a str,
     segments: Vec<(mneme_core::SourceSpan, mneme_core::MediaLocation)>,
-) -> Recognition<'a> {
-    Recognition {
+) -> RunSpec<'a> {
+    RunSpec {
         byte,
         text,
         segments,
@@ -553,6 +531,40 @@ fn page_case(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
+/// The run record of `spec` over `capture`, producing `text`.
+fn run_record(
+    scope: &mneme_core::ScopeId,
+    (capture, digest): (mneme_core::SourcePin, mneme_core::ContentDigest),
+    (text, run): (mneme_core::SourcePin, mneme_core::RecordId),
+    segments: &[mneme_core::RecordId],
+    spec: &RunSpec<'_>,
+) -> Result<mneme_store::RecordDraft, String> {
+    mneme_memory::build_recognition_run(
+        run,
+        mneme_core::RevisionId::from_bytes(identity(spec.byte, 3)),
+        scope,
+        mneme_memory::RecognitionRunOptions {
+            input: capture,
+            input_digest: digest,
+            output: text,
+            output_digest: mneme_core::ContentDigest::of_source_bytes(spec.text.as_bytes()),
+            model: "fixture-recognizer@sha256:01",
+            runtime: "fixture-runtime",
+            adapter: "fixture-adapter",
+            preprocessing: "none",
+            configuration: "fixture",
+            segments,
+            coverage: mneme_core::RecognitionCoverage::new(spec.coverage.0, spec.coverage.1)
+                .map_err(err)?,
+            status: spec.status,
+            scores: &[],
+            alternatives: &[],
+            covers: mneme_core::CapturePart::Whole,
+        },
+    )
+    .map_err(err)
+}
+
 fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: CorrectionCase = super::ui::decode(case)?;
     let space = Space::new()?;
@@ -614,7 +626,16 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
     {
         return Err("the media review does not keep the machine output it replaced".to_owned());
     }
-    // The machine output stays pinned for every citation that named it.
+    machine_output_is_pinned(&space, machine, &expectation.transcript)
+}
+
+/// The machine output stays readable at its pin for every citation that
+/// named it.
+fn machine_output_is_pinned(
+    space: &Space,
+    machine: mneme_core::SourcePin,
+    transcript: &str,
+) -> Result<(), String> {
     let mut workspace = space.workspace()?;
     let view = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
         .view()
@@ -623,7 +644,7 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
         .source_at(machine.source(), machine.revision())
         .and_then(|source| view.source_status_for(&source))
         .map_err(err)?;
-    if original != mneme_memory::SourceStatus::Retained(expectation.transcript.into_bytes()) {
+    if original != mneme_memory::SourceStatus::Retained(transcript.as_bytes().to_vec()) {
         return Err("the machine output is no longer readable at its pin".to_owned());
     }
     Ok(())
@@ -690,13 +711,23 @@ fn late_case(case: &crate::cases::Case) -> Result<(), String> {
     {
         return Err("another note shows the memo's media".to_owned());
     }
-    // Choosing the late result deliberately makes it the corrected text.
+    choosing_makes_it_the_text(&space, document, (capture.0, late), &expectation)
+}
+
+/// Choosing the late result deliberately makes it the corrected, searched
+/// text.
+fn choosing_makes_it_the_text(
+    space: &Space,
+    document: mneme_core::RecordId,
+    (capture, late): (mneme_core::SourcePin, mneme_core::SourcePin),
+    expectation: &LateCase,
+) -> Result<(), String> {
     space
         .vault
-        .choose_recognized_text(capture.0, late)
+        .choose_recognized_text(capture, late)
         .map_err(err)?;
     let review = space.vault.media_review(document).map_err(err)?;
-    let medium = review.medium(capture.0).ok_or("the memo lost its medium")?;
+    let medium = review.medium(capture).ok_or("the memo lost its medium")?;
     let is_chosen = medium.selected.len() == 1
         && medium.selected[0].is_corrected
         && medium.selected[0].content.as_deref() == Ok(expectation.late_transcript.as_str());
@@ -851,34 +882,7 @@ fn scope_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: ScopeCase = super::ui::decode(case)?;
     let space = Space::new()?;
     let scope = space.scope();
-    // A note embedding a capture from another scope shows none of its text.
-    let elsewhere =
-        mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "elsewhere").map_err(err)?;
-    let foreign = space.capture_audio(2, &elsewhere)?;
-    let foreign_note = space.note(
-        "Foreign memo",
-        mneme_notes::linking::media::Medium::Audio,
-        foreign.0,
-    )?;
-    space.recognize(
-        &elsewhere,
-        foreign,
-        &complete(17, &expectation.transcript, Vec::new()),
-    )?;
-    if !space.search(&expectation.query)?.hits.is_empty() {
-        return Err("text recognized in another scope was searched".to_owned());
-    }
-    let review = space.vault.media_review(foreign_note).map_err(err)?;
-    let medium = review
-        .medium(foreign.0)
-        .ok_or("the foreign medium is not listed")?;
-    let is_denied = matches!(
-        medium.original,
-        mneme_desktop::model::media::Original::Unavailable(_)
-    ) && medium.selected.is_empty();
-    if !is_denied {
-        return Err("another scope's capture was shown".to_owned());
-    }
+    other_scope_is_denied(&space, &expectation)?;
     // Partial recognition is labelled as partial.
     let capture = space.capture_audio(3, &scope)?;
     let document = space.note(
@@ -889,7 +893,7 @@ fn scope_case(case: &crate::cases::Case) -> Result<(), String> {
     space.recognize(
         &scope,
         capture,
-        &Recognition {
+        &RunSpec {
             byte: 18,
             text: &expectation.partial_transcript,
             segments: Vec::new(),
@@ -936,6 +940,38 @@ fn scope_case(case: &crate::cases::Case) -> Result<(), String> {
     });
     if !is_gone {
         return Err("a forgotten capture is still shown".to_owned());
+    }
+    Ok(())
+}
+
+/// A note embedding a capture from another scope shows none of its text.
+fn other_scope_is_denied(space: &Space, expectation: &ScopeCase) -> Result<(), String> {
+    let elsewhere =
+        mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "elsewhere").map_err(err)?;
+    let foreign = space.capture_audio(2, &elsewhere)?;
+    let foreign_note = space.note(
+        "Foreign memo",
+        mneme_notes::linking::media::Medium::Audio,
+        foreign.0,
+    )?;
+    space.recognize(
+        &elsewhere,
+        foreign,
+        &complete(17, &expectation.transcript, Vec::new()),
+    )?;
+    if !space.search(&expectation.query)?.hits.is_empty() {
+        return Err("text recognized in another scope was searched".to_owned());
+    }
+    let review = space.vault.media_review(foreign_note).map_err(err)?;
+    let medium = review
+        .medium(foreign.0)
+        .ok_or("the foreign medium is not listed")?;
+    let is_denied = matches!(
+        medium.original,
+        mneme_desktop::model::media::Original::Unavailable(_)
+    ) && medium.selected.is_empty();
+    if !is_denied {
+        return Err("another scope's capture was shown".to_owned());
     }
     Ok(())
 }

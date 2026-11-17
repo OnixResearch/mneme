@@ -153,7 +153,7 @@ impl NoteIndex {
             .filter(|entry| match &entry.body {
                 Body::Indexed { text, .. } => crate::linking::media::references(text)
                     .iter()
-                    .any(|reference| reference.pin == media),
+                    .any(|reference| reference.names(media)),
                 Body::Skipped(_) => false,
             })
             .map(|entry| &entry.summary)
@@ -787,7 +787,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn notes_referencing_a_medium_are_found_in_listing_order() {
+    fn a_medium_lists_what_references_it_in_listing_order() {
         let pin = mneme_core::SourcePin::new(
             mneme_core::RecordId::from_bytes([9; 16]),
             mneme_core::RevisionId::from_bytes([9; 16]),

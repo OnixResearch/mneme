@@ -63,7 +63,7 @@ fn medium_card<'a>(
 }
 
 fn header(medium: &mneme_desktop::model::media::Medium) -> iced::Element<'_, Message> {
-    let kind = match medium.reference.medium {
+    let kind = match medium.kind {
         mneme_notes::linking::media::Medium::Audio => "Audio",
         mneme_notes::linking::media::Medium::Image => "Image",
     };
@@ -102,7 +102,7 @@ fn original<'a>(
     if let mneme_desktop::model::media::Original::Unavailable(reason) = &medium.original {
         return muted(reason.as_str());
     }
-    match medium.reference.medium {
+    match medium.kind {
         mneme_notes::linking::media::Medium::Audio => transport(state, medium),
         mneme_notes::linking::media::Medium::Image => image_original(state, medium),
     }
@@ -113,7 +113,7 @@ fn transport<'a>(
     state: &'a State,
     medium: &'a mneme_desktop::model::media::Medium,
 ) -> iced::Element<'a, Message> {
-    let capture = medium.reference.pin;
+    let capture = medium.pin;
     let playing = match state.media.playback {
         mneme_desktop::model::audio::State::Playing {
             interval,
@@ -169,10 +169,8 @@ fn image_original<'a>(
     state: &'a State,
     medium: &'a mneme_desktop::model::media::Medium,
 ) -> iced::Element<'a, Message> {
-    let target = mneme_notes::linking::media::target(
-        mneme_notes::linking::media::Medium::Image,
-        medium.reference.pin,
-    );
+    let target =
+        mneme_notes::linking::media::target(mneme_notes::linking::media::Medium::Image, medium.pin);
     let Some(PreviewImage::Ready { handle, .. }) = state.attachments.cache.get(&target) else {
         return muted("The original image loads with the note's preview.");
     };
@@ -188,7 +186,7 @@ fn image_original<'a>(
         .media
         .focus
         .as_ref()
-        .filter(|focus| focus.capture == medium.reference.pin)
+        .filter(|focus| focus.capture == medium.pin)
         .and_then(|focus| focus.location.as_ref())
         .and_then(normalized_region);
     iced::widget::stack![
@@ -268,9 +266,16 @@ impl iced::widget::canvas::Program<Message> for Highlight {
             frame.fill_rectangle(top_left, size, iced::Color { a: 0.2, ..accent });
             frame.stroke(
                 &iced::widget::canvas::Path::rectangle(top_left, size),
-                iced::widget::canvas::Stroke::default()
-                    .with_color(accent)
-                    .with_width(2.0),
+                iced::widget::canvas::Stroke {
+                    style: iced::widget::canvas::Style::Solid(accent),
+                    width: 2.0,
+                    line_cap: iced::widget::canvas::LineCap::Butt,
+                    line_join: iced::widget::canvas::LineJoin::Miter,
+                    line_dash: iced::widget::canvas::LineDash {
+                        segments: &[],
+                        offset: 0,
+                    },
+                },
             );
         }
         vec![frame.into_geometry()]
@@ -372,7 +377,7 @@ fn segment_row<'a>(
     position: usize,
     segment: &'a mneme_desktop::model::media::Segment,
 ) -> iced::Element<'a, Message> {
-    let capture = medium.reference.pin;
+    let capture = medium.pin;
     let editing = state.media.edit.as_ref().filter(|edit| {
         edit.capture == capture && edit.text == text.pin && edit.segment == position
     });
@@ -445,7 +450,7 @@ fn alternatives<'a>(
     state: &'a State,
     medium: &'a mneme_desktop::model::media::Medium,
 ) -> iced::Element<'a, Message> {
-    let capture = medium.reference.pin;
+    let capture = medium.pin;
     let mut list = iced::widget::column![
         iced::widget::text(format!(
             "{} other recognition(s), kept in history and not searched",
@@ -536,7 +541,7 @@ fn comparison<'a>(
         )
         .padding([3, 8])
         .on_press(Message::Media(editing::media::Event::Choose {
-            capture: medium.reference.pin,
+            capture: medium.pin,
             alternative: alternative.pin,
         })),
     ]

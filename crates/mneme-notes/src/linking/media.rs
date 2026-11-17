@@ -32,20 +32,36 @@ impl Medium {
     }
 }
 
-/// One medium a note references.
+/// One medium a note references: a capture record at a pinned revision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reference {
     pub medium: Medium,
-    pub pin: mneme_core::SourcePin,
+    pub source: mneme_core::RecordId,
+    pub revision: mneme_core::RevisionId,
+}
+
+impl Reference {
+    /// Whether this reference names the capture revision `pin`.
+    pub fn names(&self, pin: mneme_core::SourcePin) -> bool {
+        self.source == pin.source() && self.revision == pin.revision()
+    }
 }
 
 /// The pinned target of a medium.
 pub fn target(medium: Medium, pin: mneme_core::SourcePin) -> String {
+    target_of(medium, pin.source(), pin.revision())
+}
+
+fn target_of(
+    medium: Medium,
+    source: mneme_core::RecordId,
+    revision: mneme_core::RevisionId,
+) -> String {
     format!(
         "{}{}/{}",
         medium.prefix(),
-        pin.source().to_hex(),
-        pin.revision().to_hex()
+        source.to_hex(),
+        revision.to_hex()
     )
 }
 
@@ -55,8 +71,12 @@ pub fn parse_target(text: &str) -> Option<Reference> {
     [Medium::Image, Medium::Audio]
         .into_iter()
         .find_map(|medium| {
-            let pin = parse_pin(text.strip_prefix(medium.prefix())?)?;
-            (target(medium, pin) == text).then_some(Reference { medium, pin })
+            let (source, revision) = parse_pin(text.strip_prefix(medium.prefix())?)?;
+            (target_of(medium, source, revision) == text).then_some(Reference {
+                medium,
+                source,
+                revision,
+            })
         })
 }
 
@@ -75,7 +95,16 @@ pub fn references(source: &str) -> Vec<Reference> {
                 .match_indices(medium.prefix())
                 .filter_map(move |(at, prefix)| {
                     let rest = source.get(at.saturating_add(prefix.len())..)?;
-                    parse_pin(rest).map(|pin| (at, Reference { medium, pin }))
+                    parse_pin(rest).map(|(source, revision)| {
+                        (
+                            at,
+                            Reference {
+                                medium,
+                                source,
+                                revision,
+                            },
+                        )
+                    })
                 })
         })
         .collect();
@@ -85,7 +114,7 @@ pub fn references(source: &str) -> Vec<Reference> {
         if references.len() == MAX_MEDIA_REFERENCES {
             break;
         }
-        if !references.iter().any(|known| known.pin == reference.pin) {
+        if !references.contains(&reference) {
             references.push(reference);
         }
     }
@@ -94,7 +123,7 @@ pub fn references(source: &str) -> Vec<Reference> {
 
 /// `<source-hex>/<revision-hex>` at the start of `text`, followed by a
 /// character that cannot continue an identity.
-fn parse_pin(text: &str) -> Option<mneme_core::SourcePin> {
+fn parse_pin(text: &str) -> Option<(mneme_core::RecordId, mneme_core::RevisionId)> {
     let source = text.get(..IDENTITY_HEX_CHARS)?;
     let rest = text.get(IDENTITY_HEX_CHARS..)?.strip_prefix('/')?;
     let revision = rest.get(..IDENTITY_HEX_CHARS)?;
@@ -106,7 +135,7 @@ fn parse_pin(text: &str) -> Option<mneme_core::SourcePin> {
     if !is_terminated {
         return None;
     }
-    Some(mneme_core::SourcePin::new(
+    Some((
         mneme_core::RecordId::from_hex(source).ok()?,
         mneme_core::RevisionId::from_hex(revision).ok()?,
     ))
@@ -119,7 +148,14 @@ pub struct Correction {
     pub text: String,
     /// Each segment's span in the corrected text, in the order given. The
     /// corrected segment has none when its replacement is empty.
-    pub spans: Vec<Option<mneme_core::SourceSpan>>,
+    pub spans: Vec<Option<Span>>,
+}
+
+/// An inclusive byte span of a corrected text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
 }
 
 /// Why a correction cannot keep the text's alignment.
@@ -136,6 +172,7 @@ pub enum Refusal {
 
 /// Replace the text of segment `index` with `replacement`, moving every other
 /// segment's span to the corrected text.
+#[allow(unknown_lints, usize_in_public_api)] // the segment's position in `spans`, as `enumerate` gives it
 pub fn correct_segment(
     content: &str,
     spans: &[mneme_core::SourceSpan],
@@ -182,7 +219,7 @@ fn moved_span(
     (segment_start, segment_end): (usize, usize),
     (is_edited, start, end): (bool, usize, usize),
     replacement_bytes: usize,
-) -> Option<mneme_core::SourceSpan> {
+) -> Option<Span> {
     let (new_start, new_end) = if is_edited {
         (start, start.checked_add(replacement_bytes)?)
     } else if segment_start >= end {
@@ -200,7 +237,10 @@ fn moved_span(
     if last < new_start {
         return None;
     }
-    mneme_core::SourceSpan::new(u64::try_from(new_start).ok()?, u64::try_from(last).ok()?).ok()
+    Some(Span {
+        start: u64::try_from(new_start).ok()?,
+        end: u64::try_from(last).ok()?,
+    })
 }
 
 /// The exclusive byte range of an inclusive span, when it lies on character
@@ -228,16 +268,24 @@ mod tests {
         mneme_core::SourceSpan::new(start, end).expect("span")
     }
 
+    fn moved(start: u64, end: u64) -> Option<Span> {
+        Some(Span { start, end })
+    }
+
+    fn reference(medium: Medium, byte: u8) -> Reference {
+        Reference {
+            medium,
+            source: pin(byte).source(),
+            revision: pin(byte).revision(),
+        }
+    }
+
     #[test]
     fn only_a_whole_canonical_target_names_a_medium() {
         let audio = target(Medium::Audio, pin(3));
-        assert_eq!(
-            parse_target(&audio),
-            Some(Reference {
-                medium: Medium::Audio,
-                pin: pin(3)
-            })
-        );
+        assert_eq!(parse_target(&audio), Some(reference(Medium::Audio, 3)));
+        assert!(reference(Medium::Audio, 3).names(pin(3)));
+        assert!(!reference(Medium::Audio, 3).names(pin(4)));
         assert!(is_audio_target(&audio));
         assert!(!is_audio_target(&target(Medium::Image, pin(3))));
         assert_eq!(parse_target(&format!("{audio} memo")), None);
@@ -258,16 +306,7 @@ mod tests {
         );
         assert_eq!(
             references(&source),
-            vec![
-                Reference {
-                    medium: Medium::Audio,
-                    pin: pin(2)
-                },
-                Reference {
-                    medium: Medium::Image,
-                    pin: pin(4)
-                },
-            ]
+            vec![reference(Medium::Audio, 2), reference(Medium::Image, 4)]
         );
     }
 
@@ -285,14 +324,11 @@ mod tests {
         assert_eq!(corrected.text, "one seventy three");
         assert_eq!(
             corrected.spans,
-            vec![Some(span(0, 2)), Some(span(4, 10)), Some(span(12, 16))]
+            vec![moved(0, 2), moved(4, 10), moved(12, 16)]
         );
         let removed = correct_segment(content, &spans, 0, "").expect("removal");
         assert_eq!(removed.text, " two three");
-        assert_eq!(
-            removed.spans,
-            vec![None, Some(span(1, 3)), Some(span(5, 9))]
-        );
+        assert_eq!(removed.spans, vec![None, moved(1, 3), moved(5, 9)]);
     }
 
     #[test]

@@ -73,8 +73,6 @@ pub struct PassageMatch {
     pub media: mneme_core::SourcePin,
     /// The recognized text revision the passage belongs to.
     pub text: mneme_core::SourcePin,
-    /// The passage's inclusive byte span in that revision.
-    pub span: mneme_core::SourceSpan,
     /// Where the passage lies in the media; absent when it is not aligned.
     pub location: Option<crate::ports::Location>,
     /// A person corrected the text.
@@ -192,19 +190,7 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
             }
         }
     }
-    candidates.sort_by(|left, right| {
-        left.kind
-            .rank()
-            .cmp(&right.kind.rank())
-            .then_with(|| left.entry.title_key.cmp(&right.entry.title_key))
-            .then_with(|| left.entry.summary.path.cmp(&right.entry.summary.path))
-            .then_with(|| {
-                left.entry
-                    .summary
-                    .document
-                    .cmp(&right.entry.summary.document)
-            })
-    });
+    candidates.sort_by(order);
     let is_work_limited = skipped
         .iter()
         .any(|reason| reason.starts_with("search stopped:"));
@@ -230,6 +216,21 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
         skipped,
         truncated: is_truncated,
     })
+}
+
+/// Hits by their matching field, then title, path and identity.
+fn order(left: &Candidate<'_>, right: &Candidate<'_>) -> std::cmp::Ordering {
+    left.kind
+        .rank()
+        .cmp(&right.kind.rank())
+        .then_with(|| left.entry.title_key.cmp(&right.entry.title_key))
+        .then_with(|| left.entry.summary.path.cmp(&right.entry.summary.path))
+        .then_with(|| {
+            left.entry
+                .summary
+                .document
+                .cmp(&right.entry.summary.document)
+        })
 }
 
 /// Match one note: its strongest field, no match, or why its source was not
@@ -454,10 +455,6 @@ mod tests {
         let passage = &hit.passages[0];
         assert_eq!(passage.media, pin(9));
         assert_eq!(passage.text, pin(10));
-        assert_eq!(
-            passage.span,
-            mneme_core::SourceSpan::new(0, 14).expect("span")
-        );
         assert_eq!(passage.location, Some(audio(100, 200)));
         assert_eq!(passage.excerpt, "we chose sqlite");
 

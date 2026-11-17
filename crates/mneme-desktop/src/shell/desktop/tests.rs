@@ -590,13 +590,11 @@ fn the_keyboard_moves_to_a_passage_and_opens_its_correction() {
         document,
         revision,
         media: vec![mneme_desktop::model::media::Medium {
-            reference: mneme_notes::linking::media::Reference {
-                medium: mneme_notes::linking::media::Medium::Audio,
-                pin: mneme_core::SourcePin::new(
-                    mneme_core::RecordId::from_bytes([1; 16]),
-                    mneme_core::RevisionId::from_bytes([1; 16]),
-                ),
-            },
+            kind: mneme_notes::linking::media::Medium::Audio,
+            pin: mneme_core::SourcePin::new(
+                mneme_core::RecordId::from_bytes([1; 16]),
+                mneme_core::RevisionId::from_bytes([1; 16]),
+            ),
             original: mneme_desktop::model::media::Original::Retained,
             media_type: Some("audio/wav".to_owned()),
             extent: None,

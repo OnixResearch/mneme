@@ -155,6 +155,21 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             state.media.playback = state.media.player.poll();
             iced::Task::none()
         }
+        event @ (Event::Edit { .. }
+        | Event::EditFocused
+        | Event::EditChanged(_)
+        | Event::SaveEdit
+        | Event::CancelEdit
+        | Event::Compare(_)
+        | Event::ShowMachineOutput(_)
+        | Event::Choose { .. }) => review(state, event),
+    }
+}
+
+/// Apply one message about the texts shown: corrections, comparisons and
+/// choices.
+fn review(state: &mut State, event: Event) -> iced::Task<Message> {
+    match event {
         Event::Edit {
             capture,
             text,
@@ -187,6 +202,16 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             capture,
             alternative,
         } => choose(state, capture, alternative),
+        // Navigation and playback are applied by `update`.
+        Event::Open(_)
+        | Event::OpenCitation { .. }
+        | Event::Focus { .. }
+        | Event::Step(_)
+        | Event::Play
+        | Event::Stop
+        | Event::Toggle
+        | Event::Loaded { .. }
+        | Event::Tick => iced::Task::none(),
     }
 }
 
@@ -355,8 +380,7 @@ fn step(state: &mut State, is_forward: bool) {
         .iter()
         .flat_map(|medium| {
             medium.selected.iter().flat_map(move |text| {
-                (0..text.segments.len())
-                    .map(move |segment| (medium.reference.pin, text.pin, segment))
+                (0..text.segments.len()).map(move |segment| (medium.pin, text.pin, segment))
             })
         })
         .collect();
