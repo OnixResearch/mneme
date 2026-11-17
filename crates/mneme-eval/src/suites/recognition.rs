@@ -588,6 +588,8 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
         ),
     )?;
     let shown = span(0, last)?;
+    // A correction naming a passage other than the one shown is a conflict.
+    stale_correction_is_refused(&space, capture.0, machine, span(0, last.saturating_sub(1))?)?;
     space
         .vault
         .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
@@ -632,8 +634,8 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
     machine_output_is_pinned(&space, machine, &expectation.transcript)
 }
 
-/// Correcting a text that a correction has replaced is a conflict, not a
-/// second correction.
+/// Correcting a passage or text that changed since it was shown is a
+/// conflict, not a correction of something else.
 fn stale_correction_is_refused(
     space: &Space,
     capture: mneme_core::SourcePin,
@@ -653,7 +655,7 @@ fn stale_correction_is_refused(
         Ok(())
     } else {
         Err(format!(
-            "correcting a replaced text was not refused as a conflict: {stale:?}"
+            "a correction of a changed passage or text was not refused as a conflict: {stale:?}"
         ))
     }
 }

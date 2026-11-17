@@ -32,7 +32,7 @@ pub(super) fn hits(
             continue;
         };
         let units = units(content, &recognized.text.segments);
-        let before = total;
+        let mut matched: Vec<(usize, usize)> = Vec::with_capacity(units.len());
         for unit in &units {
             let Some(text) = content.get(unit.start..unit.end) else {
                 continue;
@@ -44,15 +44,20 @@ pub(super) fn hits(
             if !is_relevant {
                 continue;
             }
+            matched.push((unit.start, unit.end));
             if offset <= total && total < end {
                 passages.extend(passage(&recognized.text, unit, text));
             }
             total = total.saturating_add(1);
         }
-        if total != before {
-            continue;
-        }
+        // A line no matching unit lies in may still match as a whole.
         for line in line_units(content, &units) {
+            let is_covered = matched
+                .iter()
+                .any(|(start, stop)| *start < line.end && line.start < *stop);
+            if is_covered {
+                continue;
+            }
             let Some(text) = content.get(line.start..line.end) else {
                 continue;
             };

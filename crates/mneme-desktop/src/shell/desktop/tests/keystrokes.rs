@@ -344,6 +344,8 @@ fn a_media_read_or_correction_for_another_note_never_reaches_the_open_one() {
         ),
         segment: 0,
         span: mneme_core::SourceSpan::new(0, 6).expect("span"),
+        location: None,
+        is_detached: false,
         buffer: "unsaved".to_owned(),
     });
     let _ = update(&mut state, Message::OpenNote(beta));
@@ -356,7 +358,25 @@ fn a_media_read_or_correction_for_another_note_never_reaches_the_open_one() {
 
 /// A review of the open note with one audio memo whose selected text, at
 /// `text`, has two aligned passages.
+/// One passage of a memo: its span, words and ticks.
+type Passage<'a> = ((u64, u64), &'a str, (u64, u64));
+
+const MEMO: [Passage<'static>; 2] = [
+    ((0, 15), "we picked sqlite", (1000, 4000)),
+    ((17, 26), "then lunch", (4000, 6500)),
+];
+
 fn memo_review(state: &State, text: mneme_core::SourcePin) -> mneme_desktop::model::media::Review {
+    memo_review_with(state, text, &MEMO)
+}
+
+/// A review of the open note with one audio memo whose selected text, at
+/// `text`, has `passages`.
+fn memo_review_with(
+    state: &State,
+    text: mneme_core::SourcePin,
+    passages: &[Passage<'_>],
+) -> mneme_desktop::model::media::Review {
     let review = state.media.review.as_ref().expect("the note's media");
     let time_base = mneme_core::TimeBase::new(1, 1000).expect("time base");
     let segment =
@@ -385,13 +405,17 @@ fn memo_review(state: &State, text: mneme_core::SourcePin) -> mneme_desktop::mod
             frame: None,
             selected: vec![mneme_desktop::model::media::Text {
                 pin: text,
-                content: Ok("we picked sqlite\nthen lunch".to_owned()),
+                content: Ok(passages
+                    .iter()
+                    .map(|(_, words, _)| *words)
+                    .collect::<Vec<_>>()
+                    .join("\n")),
                 is_corrected: false,
                 is_alignment_invalidated: false,
-                segments: vec![
-                    segment((0, 15), "we picked sqlite", (1000, 4000)),
-                    segment((17, 26), "then lunch", (4000, 6500)),
-                ],
+                segments: passages
+                    .iter()
+                    .map(|(span, words, ticks)| segment(*span, words, *ticks))
+                    .collect(),
                 model: "fixture".to_owned(),
                 covers: mneme_core::CapturePart::Whole,
                 coverage: (1, 1),
@@ -506,9 +530,13 @@ fn a_correction_saved_while_another_command_runs_is_kept() {
         .expect("the typed correction is kept");
     assert_eq!(edit.buffer, "we picked postgres");
     assert!(
-        state.media.message.starts_with("the correction is kept"),
-        "{}",
-        state.media.message
+        state
+            .media
+            .save_failure
+            .as_deref()
+            .is_some_and(|reason| reason.ends_with("must finish before it can be saved")),
+        "{:?}",
+        state.media.save_failure
     );
 }
 
@@ -522,4 +550,159 @@ fn a_media_chord_with_the_tab_hidden_only_shows_the_tab() {
     press(&mut state, "e");
     assert_eq!(state.context_tab, ContextTab::Media);
     assert!(state.media.edit.is_none(), "no editor opened off screen");
+}
+
+/// Open the correction of the memo's second passage and type into it.
+fn typed_correction(state: &mut State, typed: &str) {
+    let _ = update(state, Message::SetContextTab(ContextTab::Media));
+    state.media.review = Some(memo_review(state, memo_text(2)));
+    press(state, ".");
+    press(state, ".");
+    press(state, "e");
+    let _ = update(
+        state,
+        Message::Media(editing::media::Event::EditChanged(typed.to_owned())),
+    );
+}
+
+#[test]
+fn a_correction_being_typed_follows_its_text_into_a_new_revision() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    // Someone else corrected the text: a newer read shows a new revision.
+    let newer = memo_review(&state, memo_text(3));
+    editing::media::apply_review(&mut state, Ok(newer));
+    let edit = state.media.edit.as_ref().expect("the correction is kept");
+    assert_eq!((edit.text, edit.segment), (memo_text(3), 1));
+    assert_eq!(edit.buffer, "then dinner");
+    assert!(!edit.is_detached, "it is drawn on its passage");
+}
+
+#[test]
+fn a_moved_passage_is_found_by_where_it_lies_on_the_original() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    // A correction emptied the first passage: the second is now first.
+    let newer = memo_review_with(
+        &state,
+        memo_text(3),
+        &[((0, 9), "then lunch", (4000, 6500))],
+    );
+    editing::media::apply_review(&mut state, Ok(newer));
+    let edit = state.media.edit.as_ref().expect("the correction is kept");
+    let expected_span = mneme_core::SourceSpan::new(0, 9).expect("span");
+    assert_eq!((edit.segment, edit.span), (0, expected_span));
+    let focus = state.media.focus.as_ref().expect("focus");
+    assert_eq!(focus.segment, Some((memo_text(3), 0)));
+}
+
+#[test]
+fn a_correction_whose_passage_is_gone_is_kept_but_not_saved() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    let newer = memo_review_with(
+        &state,
+        memo_text(3),
+        &[((0, 15), "we picked sqlite", (1000, 4000))],
+    );
+    editing::media::apply_review(&mut state, Ok(newer));
+    let edit = state.media.edit.as_ref().expect("the typed text is kept");
+    assert!(edit.is_detached);
+    let _ = update(&mut state, Message::Media(editing::media::Event::SaveEdit));
+    assert!(
+        state.work.command.instruction.is_none(),
+        "nothing was saved"
+    );
+    assert_eq!(
+        state.media.edit.as_ref().map(|edit| edit.buffer.as_str()),
+        Some("then dinner")
+    );
+}
+
+#[test]
+fn text_typed_while_a_save_ran_stays_in_the_editor() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    let edit = state.media.edit.clone().expect("edit");
+    let saved = commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+        commands::ReviewInstruction::CorrectRecognition(mneme_desktop::model::media::SegmentEdit {
+            capture: edit.capture,
+            text: edit.text,
+            segment: edit.segment,
+            span: edit.span,
+            replacement: "then din".to_owned(),
+        }),
+    ));
+    editing::media::committed(&mut state, Some(&saved));
+    assert!(
+        state.media.edit.is_some(),
+        "the newer typing is not discarded"
+    );
+}
+
+#[test]
+fn a_failed_correction_is_kept_and_another_notes_failure_is_ignored() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    let edit = state.media.edit.clone().expect("edit");
+    let failed = |capture| {
+        commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+            commands::ReviewInstruction::ChooseRecognition {
+                capture,
+                alternative: memo_text(9),
+                selected: Vec::new(),
+            },
+        ))
+    };
+    let elsewhere = mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes([7; 16]),
+        mneme_core::RevisionId::from_bytes([7; 16]),
+    );
+    let _ = editing::media::not_committed(&mut state, Some(&failed(elsewhere)), "conflict");
+    assert_eq!(
+        state.media.save_failure, None,
+        "another note's failure stays there"
+    );
+    let _ = editing::media::not_committed(&mut state, Some(&failed(edit.capture)), "conflict");
+    assert_eq!(state.media.save_failure.as_deref(), Some("conflict"));
+    assert!(state.media.edit.is_some());
+}
+
+#[test]
+fn a_citation_placed_after_the_reader_moved_on_opens_nothing() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .document;
+    let capture = mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes([5; 16]),
+        mneme_core::RevisionId::from_bytes([5; 16]),
+    );
+    let resolved = |request| {
+        Message::Media(editing::media::Event::CitationResolved {
+            request,
+            outcome: Ok(Some((
+                capture,
+                mneme_core::MediaLocation::Audio {
+                    start_tick: 0,
+                    end_tick: 10,
+                    time_base: mneme_core::TimeBase::new(1, 1000).expect("time base"),
+                    channel: 0,
+                },
+            ))),
+        })
+    };
+    // No placement was requested, or an older one: the answer is dropped.
+    let _ = update(&mut state, resolved(1));
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .map(|controller| controller.state().document),
+        Some(alpha)
+    );
+    assert!(!state.message.contains("references the cited original"));
 }

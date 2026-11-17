@@ -25,7 +25,24 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     if !state.media.message.is_empty() {
         content = content.push(muted(state.media.message.as_str()));
     }
+    if let (Some(reason), Some(_)) = (state.media.save_failure.as_ref(), state.media.edit.as_ref())
+    {
+        content = content.push(
+            iced::widget::text(format!("The correction is kept: {reason}"))
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
     if let Some(review) = state.media.review.as_ref() {
+        // A detached correction whose original the note no longer embeds.
+        if let Some(edit) = state
+            .media
+            .edit
+            .as_ref()
+            .filter(|edit| edit.is_detached && review.medium(edit.capture).is_none())
+        {
+            content = content.push(detached_editor(edit));
+        }
         for medium in &review.media {
             content = content.push(medium_card(state, medium));
         }
@@ -51,6 +68,14 @@ fn medium_card<'a>(
     }
     for text in &medium.selected {
         card = card.push(text_block(state, medium, text));
+    }
+    if let Some(edit) = state
+        .media
+        .edit
+        .as_ref()
+        .filter(|edit| edit.is_detached && edit.capture == medium.pin)
+    {
+        card = card.push(detached_editor(edit));
     }
     if !medium.alternatives.is_empty() {
         card = card.push(alternatives(state, medium));
@@ -368,6 +393,28 @@ fn labels(text: &mneme_desktop::model::media::Text) -> iced::Element<'_, Message
         .into()
 }
 
+/// A correction whose passage changed under it: the typed text stays to be
+/// copied, but cannot be saved.
+fn detached_editor(edit: &editing::media::Edit) -> iced::Element<'_, Message> {
+    iced::widget::column![
+        iced::widget::text(
+            "The passage changed since this correction began. Copy what you typed, then open the passage again."
+        )
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
+        iced::widget::text_input("Corrected text", &edit.buffer)
+            .id(editing::media::SEGMENT_EDITOR)
+            .on_input(|buffer| Message::Media(editing::media::Event::EditChanged(buffer)))
+            .size(mneme_desktop::design::TEXT_SM),
+        iced::widget::button(iced::widget::text("Cancel").size(mneme_desktop::design::TEXT_XS))
+            .padding([3, 7])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::Media(editing::media::Event::CancelEdit)),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .into()
+}
+
 fn segment_row<'a>(
     state: &'a State,
     (medium, text): (
@@ -379,7 +426,10 @@ fn segment_row<'a>(
 ) -> iced::Element<'a, Message> {
     let capture = medium.pin;
     let editing = state.media.edit.as_ref().filter(|edit| {
-        edit.capture == capture && edit.text == text.pin && edit.segment == position
+        !edit.is_detached
+            && edit.capture == capture
+            && edit.text == text.pin
+            && edit.segment == position
     });
     if let Some(edit) = editing {
         return editor(edit);

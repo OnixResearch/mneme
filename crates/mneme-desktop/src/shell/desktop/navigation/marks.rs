@@ -175,8 +175,10 @@ pub(in crate::shell::desktop) fn handle_more_search_passages(
             state.search_message = format!("could not load more recognized passages for {title}");
         }
         Err(refusal) => {
-            state.search_message =
-                format!("could not load more recognized passages for {title}: {refusal:?}");
+            state.search_message = format!(
+                "could not load more recognized passages for {title}: {}",
+                refusal.reason()
+            );
         }
     }
     iced::Task::none()

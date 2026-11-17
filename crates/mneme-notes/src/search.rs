@@ -532,6 +532,22 @@ mod tests {
     }
 
     #[test]
+    fn every_line_that_matches_counts_even_beside_a_matching_segment() {
+        let mut memo = note(4, "Memo", "");
+        memo.recognized = vec![transcript(
+            9,
+            "sqlite and cache\nsqlite then cache",
+            &[(0, 15, 0, 100), (17, 22, 100, 200), (29, 33, 200, 300)],
+        )];
+        let report = run(&index(vec![memo]), "line:sqlite cache", 10).expect("search");
+        assert_eq!(
+            report.hits[0].passages_total, 2,
+            "{:?}",
+            report.hits[0].passages
+        );
+    }
+
+    #[test]
     fn title_beats_path_beats_source_and_returns_matching_lines() {
         let mut by_path = note(2, "Second", "nothing here");
         by_path.path = Some("quick/second.adoc".to_owned());

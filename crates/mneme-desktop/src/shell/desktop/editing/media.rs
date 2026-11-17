@@ -17,6 +17,8 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) focus: Option<Focus>,
     /// An unsaved correction of one segment.
     pub(in crate::shell::desktop) edit: Option<Edit>,
+    /// Why the correction being written was not saved, while it is kept.
+    pub(in crate::shell::desktop) save_failure: Option<String>,
     /// The capture and alternative compared with its selected text.
     pub(in crate::shell::desktop) compare: Option<(mneme_core::SourcePin, mneme_core::SourcePin)>,
     /// The corrected text whose machine output is shown.
@@ -27,6 +29,10 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) playback: mneme_desktop::model::audio::State,
     /// The newest request for an original's bytes; older answers are dropped.
     playback_generation: u64,
+    /// The recall citation being placed on its capture, by request number;
+    /// an answer for an older request, or after the note changed, is dropped.
+    citation: Option<u64>,
+    citation_generation: u64,
 }
 
 /// A note's medium and a location in it.
@@ -50,7 +56,7 @@ pub(in crate::shell::desktop) struct Focus {
 pub(in crate::shell::desktop) const SEGMENT_EDITOR: &str = "mneme.focus.media-segment";
 
 /// An unsaved correction of one segment of the text shown.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell::desktop) struct Edit {
     pub(in crate::shell::desktop) document: mneme_core::RecordId,
     pub(in crate::shell::desktop) capture: mneme_core::SourcePin,
@@ -58,6 +64,12 @@ pub(in crate::shell::desktop) struct Edit {
     pub(in crate::shell::desktop) segment: usize,
     /// The segment's span as shown, so a changed passage is a conflict.
     pub(in crate::shell::desktop) span: mneme_core::SourceSpan,
+    /// Where the passage lies on the original, to find it again in a newer
+    /// revision of its text.
+    pub(in crate::shell::desktop) location: Option<mneme_core::MediaLocation>,
+    /// The passage could not be found again: the typed text is shown and
+    /// can be copied, but not saved.
+    pub(in crate::shell::desktop) is_detached: bool,
     pub(in crate::shell::desktop) buffer: String,
 }
 
@@ -110,7 +122,10 @@ pub(in crate::shell::desktop) enum Event {
     Compare(Option<(mneme_core::SourcePin, mneme_core::SourcePin)>),
     /// Where a recall citation lies on a capture a note references, or why it
     /// could not be placed.
-    CitationResolved(Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, String>),
+    CitationResolved {
+        request: u64,
+        outcome: Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, String>,
+    },
     /// Choose an alternative as the selected text of its part.
     Choose {
         capture: mneme_core::SourcePin,
@@ -123,7 +138,7 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
     match event {
         Event::Open(target) => open(state, target),
         Event::OpenCitation { capture, location } => open_citation(state, capture, location),
-        Event::CitationResolved(outcome) => citation_resolved(state, outcome),
+        Event::CitationResolved { request, outcome } => citation_resolved(state, request, outcome),
         Event::Focus {
             capture,
             text,
@@ -199,6 +214,7 @@ fn review(state: &mut State, event: Event) -> iced::Task<Message> {
         Event::SaveEdit => save_edit(state),
         Event::CancelEdit => {
             state.media.edit = None;
+            state.media.save_failure = None;
             iced::Task::none()
         }
         Event::Compare(pair) => {
@@ -216,7 +232,7 @@ fn review(state: &mut State, event: Event) -> iced::Task<Message> {
         // Navigation and playback are applied by `update`.
         Event::Open(_)
         | Event::OpenCitation { .. }
-        | Event::CitationResolved(_)
+        | Event::CitationResolved { .. }
         | Event::Focus { .. }
         | Event::Step(_)
         | Event::Play
@@ -266,6 +282,10 @@ fn open_citation(
         // The citation names a processed copy of a capture: place it on the
         // capture a note references.
         (None, Some(vault), Some(location)) => {
+            state.media.citation_generation = state.media.citation_generation.saturating_add(1);
+            let request = state.media.citation_generation;
+            state.media.citation = Some(request);
+            state.message = "placing the citation on its original…".to_owned();
             let captures: Vec<mneme_core::SourcePin> = state
                 .index
                 .as_ref()
@@ -277,7 +297,7 @@ fn open_citation(
                         .citation_on_capture(&captures, capture, &location)
                         .map_err(|error| error.to_string())
                 },
-                |outcome| Message::Media(Event::CitationResolved(outcome)),
+                move |outcome| Message::Media(Event::CitationResolved { request, outcome }),
             )
         }
         (None, _, _) => {
@@ -293,8 +313,12 @@ const UNREFERENCED_ORIGINAL: &str =
 /// Open the note that references the capture a citation was placed on.
 fn citation_resolved(
     state: &mut State,
+    request: u64,
     outcome: Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, String>,
 ) -> iced::Task<Message> {
+    if state.media.citation.take() != Some(request) {
+        return iced::Task::none();
+    }
     match outcome {
         Ok(Some((capture, location))) => {
             let document = state
@@ -351,6 +375,7 @@ pub(in crate::shell::desktop) fn apply_review(
                 .take_if(|target| target.document == review.document);
             state.media.review = Some(review);
             remap_focus(state);
+            remap_edit(state);
             if let Some(target) = pending {
                 focus_location(state, target.capture, target.location);
             }
@@ -362,9 +387,43 @@ pub(in crate::shell::desktop) fn apply_review(
     }
 }
 
-/// Keep the focus on its passage when a newer read shows it in a new text
-/// revision: the same record corrected, or the selected passage at the same
-/// place.
+/// Find a passage again in a newer read: in the same text revision or a
+/// newer revision of the same record, by where it lies on the original,
+/// else by its span.
+fn relocate(
+    medium: &mneme_desktop::model::media::Medium,
+    text: mneme_core::SourcePin,
+    location: Option<&mneme_core::MediaLocation>,
+    span: Option<mneme_core::SourceSpan>,
+) -> Option<(mneme_core::SourcePin, usize)> {
+    let same_pin = medium.selected.iter().filter(|shown| shown.pin == text);
+    let same_record = medium
+        .selected
+        .iter()
+        .filter(|shown| shown.pin != text && shown.pin.source() == text.source());
+    same_pin.chain(same_record).find_map(|shown| {
+        let at_location = location.and_then(|location| {
+            shown
+                .segments
+                .iter()
+                .position(|segment| segment.location.as_ref() == Some(location))
+        });
+        let at_span = || {
+            span.and_then(|span| {
+                shown
+                    .segments
+                    .iter()
+                    .position(|segment| segment.span == span)
+            })
+        };
+        at_location
+            .or_else(at_span)
+            .map(|position| (shown.pin, position))
+    })
+}
+
+/// Keep the focus on its passage when a newer read shows it moved: found by
+/// location first, else at the same position of the same text.
 fn remap_focus(state: &mut State) {
     let (Some(focus), Some(review)) = (state.media.focus.as_ref(), state.media.review.as_ref())
     else {
@@ -377,29 +436,63 @@ fn remap_focus(state: &mut State) {
     let Some((text, segment)) = focus.segment else {
         return;
     };
-    if medium.selected.iter().any(|shown| shown.pin == text) {
-        return;
-    }
-    let same_record = medium
+    let same_position = medium
         .selected
         .iter()
-        .find(|shown| shown.pin.source() == text.source())
-        .filter(|shown| segment < shown.segments.len())
+        .find(|shown| shown.pin == text && segment < shown.segments.len())
         .map(|shown| (shown.pin, segment));
-    let same_place = || {
-        medium.selected.iter().find_map(|shown| {
-            shown
-                .segments
-                .iter()
-                .position(|candidate| {
-                    candidate.location.is_some() && candidate.location == focus.location
-                })
-                .map(|position| (shown.pin, position))
-        })
-    };
-    let remapped = same_record.or_else(same_place);
+    let remapped = relocate(medium, text, focus.location.as_ref(), None).or(same_position);
+    let location = remapped.and_then(|(pin, position)| {
+        medium
+            .selected
+            .iter()
+            .find(|shown| shown.pin == pin)
+            .and_then(|shown| shown.segments.get(position))
+            .map(|segment| segment.location.clone())
+    });
     if let Some(focus) = state.media.focus.as_mut() {
         focus.segment = remapped;
+        if let Some(location) = location {
+            focus.location = location;
+        }
+    }
+}
+
+/// Keep a correction being written on its passage when a newer read shows
+/// the passage moved or its text in a new revision; a passage that cannot
+/// be found again leaves the correction detached.
+fn remap_edit(state: &mut State) {
+    let (Some(edit), Some(review)) = (state.media.edit.as_ref(), state.media.review.as_ref())
+    else {
+        return;
+    };
+    let Some(medium) = review.medium(edit.capture) else {
+        // The note no longer embeds the original: the typed text stays.
+        if let Some(edit) = state.media.edit.as_mut() {
+            edit.is_detached = true;
+        }
+        return;
+    };
+    let found = relocate(medium, edit.text, edit.location.as_ref(), Some(edit.span)).and_then(
+        |(pin, position)| {
+            medium
+                .selected
+                .iter()
+                .find(|shown| shown.pin == pin)
+                .and_then(|shown| shown.segments.get(position))
+                .map(|segment| (pin, position, segment.span))
+        },
+    );
+    if let Some(edit) = state.media.edit.as_mut() {
+        match found {
+            Some((pin, position, span)) => {
+                edit.text = pin;
+                edit.segment = position;
+                edit.span = span;
+                edit.is_detached = false;
+            }
+            None => edit.is_detached = true,
+        }
     }
 }
 
@@ -408,8 +501,10 @@ pub(in crate::shell::desktop) fn reset(state: &mut State) {
     state.media.review = None;
     state.media.focus = None;
     state.media.edit = None;
+    state.media.save_failure = None;
     state.media.compare = None;
     state.media.machine_shown = None;
+    state.media.citation = None;
     state.media.message.clear();
     state.media.player.stop();
     state.media.playback = mneme_desktop::model::audio::State::Idle;
@@ -600,8 +695,11 @@ fn start_edit(
         text,
         segment,
         span: current.span,
+        location: current.location.clone(),
+        is_detached: false,
         buffer: current.text.clone(),
     });
+    state.media.save_failure = None;
 }
 
 /// Start correcting the segment the panel focuses.
@@ -643,16 +741,22 @@ fn save_edit(state: &mut State) -> iced::Task<Message> {
         state.media.message = "the correction belonged to a note that is no longer open".to_owned();
         return iced::Task::none();
     }
+    if edit.is_detached {
+        state.media.message =
+            "the passage changed since the correction began; open it again to correct it"
+                .to_owned();
+        return iced::Task::none();
+    }
     // The edit stays until its commit succeeds, so a refused or failed save
     // keeps what was typed.
     if let Some(running) = state.work.command.instruction.as_ref() {
-        state.media.message = format!(
-            "the correction is kept: {} must finish before it can be saved",
+        state.media.save_failure = Some(format!(
+            "{} must finish before it can be saved",
             running.label()
-        );
+        ));
         return iced::Task::none();
     }
-    let task = commands::begin_command(
+    commands::begin_command(
         state,
         commands::CommandInstruction::Note(commands::NoteInstruction::Review(
             commands::ReviewInstruction::CorrectRecognition(
@@ -665,11 +769,7 @@ fn save_edit(state: &mut State) -> iced::Task<Message> {
                 },
             ),
         )),
-    );
-    if state.work.command.instruction.is_none() {
-        state.media.message = format!("the correction is kept: {}", state.message);
-    }
-    task
+    )
 }
 
 /// A command finished: when it committed the correction being edited, its
@@ -684,11 +784,16 @@ pub(in crate::shell::desktop) fn committed(
     else {
         return;
     };
+    // Text typed while the save ran stays in the editor.
     let is_saved_edit = state.media.edit.as_ref().is_some_and(|edit| {
-        edit.capture == saved.capture && edit.text == saved.text && edit.segment == saved.segment
+        edit.capture == saved.capture
+            && edit.text == saved.text
+            && edit.segment == saved.segment
+            && edit.buffer == saved.replacement
     });
     if is_saved_edit {
         state.media.edit = None;
+        state.media.save_failure = None;
     }
 }
 
@@ -700,24 +805,35 @@ pub(in crate::shell::desktop) fn not_committed(
     finished: Option<&commands::CommandInstruction>,
     reason: &str,
 ) -> iced::Task<Message> {
-    let is_media_review = matches!(
-        finished,
-        Some(commands::CommandInstruction::Note(
-            commands::NoteInstruction::Review(
-                commands::ReviewInstruction::CorrectRecognition(_)
-                    | commands::ReviewInstruction::ChooseRecognition { .. }
-            )
-        ))
-    );
-    if !is_media_review {
+    let capture = if let Some(commands::CommandInstruction::Note(
+        commands::NoteInstruction::Review(commands::ReviewInstruction::CorrectRecognition(edit)),
+    )) = finished
+    {
+        edit.capture
+    } else if let Some(commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+        commands::ReviewInstruction::ChooseRecognition { capture, .. },
+    ))) = finished
+    {
+        *capture
+    } else {
+        return iced::Task::none();
+    };
+    // A failure for media another note shows stays with that note.
+    let is_open_note_media = state
+        .media
+        .review
+        .as_ref()
+        .is_some_and(|review| review.medium(capture).is_some());
+    if !is_open_note_media {
         return iced::Task::none();
     }
-    state.media.message = if state.media.edit.is_some() {
-        format!("the correction is kept: {reason}")
+    let reread = reads::begin_media(state);
+    if state.media.edit.is_some() {
+        state.media.save_failure = Some(reason.to_owned());
     } else {
-        reason.to_owned()
-    };
-    reads::begin_media(state)
+        state.media.message = reason.to_owned();
+    }
+    reread
 }
 
 fn choose(

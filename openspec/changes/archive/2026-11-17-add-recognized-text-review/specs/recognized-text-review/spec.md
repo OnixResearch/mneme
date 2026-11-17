@@ -81,7 +81,7 @@ Choosing an alternative SHALL be a correction of it.
 #### Scenario: Correcting a text that changed
 
 - **WHEN** the passage shown, its text or the selection changed after it was shown, and the reader saves a correction or chooses an alternative
-- **THEN** the save is refused as a conflict, the typed correction stays in its editor, and the tab shows the current text
+- **THEN** the save is refused as a conflict, the tab shows the current text, and the typed correction stays with its passage there, or stays visible to be copied and cannot be saved when the passage is gone
 
 ### Requirement: Late results never overwrite corrections or join another note
 

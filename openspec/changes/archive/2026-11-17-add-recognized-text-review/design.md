@@ -147,10 +147,13 @@ A correction replaces the text of one aligned segment.
   wins the engine's selection.
 - **Stale state.** A correction names the passage's span as shown, and a
   choice names the selection shown; either changed since is a conflict. The
-  typed correction stays in its editor until its commit succeeds, and a
-  failed save reads the note's media again.
-- **Focus.** When a newer read shows a corrected passage in a new text
-  revision, the focus moves to the same passage there.
+  typed correction stays until its commit succeeds, a failed save reads the
+  note's media again, and why it was not saved is shown beside it.
+- **Passages found again.** Every read finds the focused passage and the
+  passage being corrected again: in the same text revision or a newer one of
+  the same record, by where it lies on the original, else by its span. A
+  correction whose passage cannot be found again stays visible with what was
+  typed, to be copied, and cannot be saved.
 - **Machine output.** The machine output a correction replaced stays readable
   at its own pin for every citation that named it. The panel shows it on
   request ("Show machine output"). Search never sees it, because search reads
