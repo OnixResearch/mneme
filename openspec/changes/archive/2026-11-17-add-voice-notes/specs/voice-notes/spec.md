@@ -27,7 +27,7 @@ An import SHALL commit the original's exact bytes, recorded as imported, and a n
 
 ### Requirement: The desktop records voice notes
 
-The desktop SHALL record the default audio input into a 16-bit PCM WAV file that is written as it is made, asking the input for one channel at 16 kHz and keeping the input's own configuration when it supports neither. Stopping SHALL commit the recording as a captured original with a note titled with the local date and time, and remove the file. Voice notes SHALL be reachable with no note open.
+The desktop SHALL record the default audio input into a 16-bit PCM WAV file that is written as it is made, asking the input for one channel at 16 kHz and keeping the input's own configuration when it supports neither. Stopping SHALL commit the recording as a captured original with a note titled with the local date and time, and remove the file, without waiting on the interface. Voice notes SHALL be reachable with no note open.
 
 #### Scenario: Recording a memo
 
@@ -36,7 +36,7 @@ The desktop SHALL record the default audio input into a 16-bit PCM WAV file that
 
 ### Requirement: Interrupted recordings are recovered or discarded
 
-A recording file left behind when the program stopped SHALL be offered for recovery and discard. Recovery SHALL commit its whole frames with a header that counts them and SHALL say that the last moments may be missing; a file without a whole frame SHALL NOT be committed. An input that cannot be opened SHALL be reported with its causes.
+A recording file left behind when the program stopped, or not committed, SHALL be offered for recovery and confirmed discard. Recovery SHALL commit its whole frames under a header that counts them and SHALL say the last moments may be missing; a file without a whole frame SHALL NOT be committed. An input that stops answering, or cannot open, SHALL be reported.
 
 #### Scenario: The program stops while recording
 
@@ -45,7 +45,7 @@ A recording file left behind when the program stopped SHALL be offered for recov
 
 ### Requirement: Transcription waits for a configured recognizer
 
-A recognizer SHALL be configured by an optional `recognizer.json` naming whisper.cpp, a ggml model, an optional VAD model, the language, a vocabulary prompt, threads and the unit length. Without it, capture SHALL work and an original SHALL wait untranscribed; an unusable configuration SHALL be reported with its reason.
+A recognizer SHALL be configured by an optional `recognizer.json` naming whisper.cpp, a ggml model, a Silero VAD model, the language, a vocabulary prompt, threads and the unit length. Without it, capture SHALL work and an original SHALL wait untranscribed; an unusable configuration SHALL be reported with its reason.
 
 #### Scenario: Capture first, transcription later
 
@@ -54,7 +54,7 @@ A recognizer SHALL be configured by an optional `recognizer.json` naming whisper
 
 ### Requirement: A transcription job is identified by its recognizer definition
 
-The recognizer definition SHALL record the model and runtime by the SHA-256 of their files, the adapter, the preprocessing and the configuration. A transcription job's identity SHALL be a digest of the definition, so any change transcribes as a new job whose text sits beside the earlier text.
+The recognizer definition SHALL record the model, runtime and worker by the SHA-256 of their files, the adapter, the preprocessing and the configuration. A job's identity SHALL digest the definition and the plan, so any change is a new job whose text sits beside the earlier text. Jobs SHALL run as one actor, so the CLI and the desktop continue each other's jobs.
 
 #### Scenario: Another configuration
 
@@ -63,12 +63,12 @@ The recognizer definition SHALL record the model and runtime by the SHA-256 of t
 
 ### Requirement: Transcripts are located on the original whatever the chunking
 
-A transcription SHALL run as a durable recognition job over units of the configured length, each answered by a worker that cuts its unit with 1 s margins and keeps only the words whose middles fall in the unit. A unit's words SHALL be grouped into passages that end at a sentence end, a pause over 1 s or 15 s, each located on the original by its first and last words' times. A unit that ends retryably SHALL be retried by a later run.
+A transcription SHALL run as a durable job over units that end in pauses: about every configured length, in the nearest pause up to half a unit away, else at the quietest moment within a second. A unit SHALL be transcribed by speech region, each word located by its region's offset, so no word is heard by two units. Passages SHALL end at a sentence end, a region's end or 15 s. A unit that ends retryably SHALL be retried by a later run.
 
-#### Scenario: A memo longer than one unit
+#### Scenario: A word across a unit's length
 
-- **WHEN** a memo spanning two units is transcribed and a word lies in the second unit's leading margin
-- **THEN** the word is published once, by the first unit, and every passage plays its interval on the original
+- **WHEN** a memo longer than one unit has a word across the point where the unit's length would end it
+- **THEN** the unit ends in the pause before the word, every word is published once and in order, and every passage plays its interval on the original
 
 #### Scenario: A unit that fails once
 
@@ -77,7 +77,7 @@ A transcription SHALL run as a durable recognition job over units of the configu
 
 ### Requirement: Silence, noise, failure and malformed input make no transcript
 
-A unit with no recognized words SHALL publish no text, and the original SHALL be shown as having no speech rather than as transcribed. A recognizer that fails SHALL leave the job failed with no text. Bracketed non-speech markers SHALL NOT be published as speech.
+Speech SHALL be found by VAD first: a unit without speech SHALL NOT reach the recognizer, SHALL publish no text and SHALL be shown as having no speech. A recognizer that fails SHALL leave the job failed with no text and with its reason. Non-speech markers and words the recognizer could not place on the audio SHALL NOT be published.
 
 #### Scenario: Silence
 
@@ -87,7 +87,7 @@ A unit with no recognized words SHALL publish no text, and the original SHALL be
 #### Scenario: A failing recognizer
 
 - **WHEN** the recognizer fails on every attempt
-- **THEN** the job is failed and the memo has no recognized text
+- **THEN** the job is failed with the recognizer's reason, and the memo has no recognized text
 
 ### Requirement: Corrections survive reprocessing, late results and restart
 

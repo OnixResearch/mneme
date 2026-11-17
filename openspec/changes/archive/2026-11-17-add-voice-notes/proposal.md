@@ -25,21 +25,27 @@ they need an adapter, a worker and a surface.
   recording left behind when the program stopped is offered for recovery,
   which commits its whole frames, or discard.
 - **Recognizer.** An optional `recognizer.json` names whisper.cpp, a ggml
-  model, an optional Silero VAD model, the language, a vocabulary prompt,
-  threads and the unit length. Without it, capture works and transcription
+  model, a Silero VAD model, the language, a vocabulary prompt, threads and
+  the unit length. Without it, capture works and transcription
   waits. The recognizer definition records the model, runtime, adapter,
   preprocessing and configuration with file digests; the job's identity is a
   digest of the definition. `packages.voice-recognizer` builds a pinned
   configuration.
-- **Worker.** `mneme audio whisper` answers one unit: it decodes the
-  original, cuts the unit with 1 s margins, runs whisper-cli with word
-  timestamps and VAD, keeps the words whose middles fall in the unit, and
-  groups them into passages located on the original.
+- **Plan.** A capture's units end in pauses: about every unit length, in
+  the nearest pause up to half a unit away, so no word is heard by two
+  units.
+- **Worker.** `mneme audio whisper` answers one unit: it decodes exactly
+  the unit, finds its speech with whisper.cpp's Silero VAD tool, transcribes
+  each speech region with word timestamps in one `whisper-cli` call, places
+  each word by its region's offset, and groups words into passages located
+  on the original.
 - **Transcription.** `mneme audio transcribe` and the desktop run the
   original's recognition job in the background, retry units that ended
   retryably, show progress and stop or continue it; `mneme audio status`
-  reports it. Results are recognized text: searched, played, corrected and
-  compared through recognized text review.
+  reports it, and `mneme audio transcript` prints the selected passages.
+  Both front ends run a capture's job as one actor. Results are recognized
+  text: searched, played, corrected and compared through recognized text
+  review.
 
 ## Capabilities
 
@@ -68,6 +74,8 @@ None.
 - **Evaluation:** the `ui/voice-notes` acceptance suite with six cases, run
   against a stand-in whisper-cli through the real worker.
 - **Packaging:** `packages.voice-recognizer`, outside the default package.
+- **Engine pin:** consumes mneme-core `98d533c`, which adds audio units
+  planned at given ends and quotes a failed worker's last diagnostic line.
 - **Not in this change:** live dictation, speaker separation, per-word
   highlighting, input-device choice and accelerated backends.
 

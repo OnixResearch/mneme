@@ -10,9 +10,9 @@
 ## 2. Recognizer and worker
 
 - [x] 2.1 Read `recognizer.json` with bounded settings and absolute paths, and build the recognizer definition with the files' SHA-256 digests. Verify with the configuration test and the suite's later-transcription case.
-- [x] 2.2 Answer one unit in `mneme audio whisper`: slice with 1 s margins, run whisper-cli with word timestamps and VAD, assign each word to the unit its middle falls in, group passages and drop non-speech markers. Verify with the worker's unit tests and the suite's chunking case.
-- [x] 2.3 Plan the original as units of the configured length in its time base and run, retry, stop and continue its job. Verify with the unit-plan test and the suite's chunking, silence and cancellation cases.
-- [x] 2.4 Qualify a pinned real model: base.en with Silero VAD on whisper.cpp 1.8.4's CPU backend, on natural speech at 16 and 48 kHz, stereo, chunked and whole, on noise and on technical vocabulary with and without a prompt. Record the results in `docs/voice-notes.md`.
+- [x] 2.2 Answer one unit in `mneme audio whisper`: decode exactly the unit, find its speech regions with `whisper-vad-speech-segments`, transcribe them in one `whisper-cli` call, place each word by its region's offset, group passages, and drop non-speech markers and words whisper could not place. Verify with the worker's unit tests and the suite's chunking case.
+- [x] 2.3 Plan the original as units that end in pauses, through mneme-core `98d533c`'s span plans, and run, retry, stop and continue its job as one actor from either front end. Verify with the planner's tests and the suite's chunking, silence and cancellation cases.
+- [x] 2.4 Qualify a pinned real model: base.en with Silero VAD on whisper.cpp 1.8.4's CPU backend, on natural speech at 16 and 48 kHz, stereo, at several unit lengths over 11 s and 66 s of speech, on noise and on technical vocabulary with and without a prompt. Record the results in `docs/voice-notes.md`.
 
 ## 3. Desktop surface
 
@@ -21,6 +21,6 @@
 
 ## 4. Acceptance, packaging and records
 
-- [x] 4.1 Register the `ui/voice-notes` suite (six cases) for `voice-notes`, driving the real worker against a stand-in whisper-cli, and move the recorded evaluation baselines to the new fixture manifest. Verify that strict acceptance passes.
+- [x] 4.1 Register the `ui/voice-notes` suite (six cases) for `voice-notes`, driving the real worker against stand-ins for whisper.cpp's tools that hear tone bursts (`mneme eval stand-in`), and move the recorded evaluation baselines to the new fixture manifest. Verify that strict acceptance passes, and that the chunking case fails when a unit hears the wrong audio or units end at fixed lengths.
 - [x] 4.2 Add `packages.voice-recognizer`, a pinned `recognizer.json` with whisper.cpp from the flake's nixpkgs and models fetched by hash. Verify by building it and transcribing with it.
 - [x] 4.3 Document formats, limits, the recognizer, identities, measured results, licenses and known limitations; add the change to the plan, update the documents and archive it with its baseline.
