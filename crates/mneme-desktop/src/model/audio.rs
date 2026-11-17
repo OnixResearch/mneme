@@ -115,12 +115,14 @@ mod imp {
             };
             let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes))
                 .map_err(|error| format!("the original cannot be decoded: {error}"))?;
+            let start = duration(interval.start_seconds)?;
+            // The source ends at the interval's end, so nothing after it
+            // plays while the next poll is pending.
+            let end = duration(interval.end_seconds)?.max(start);
             let player = rodio::Player::connect_new(device.mixer());
-            player.append(decoder);
+            player.append(rodio::Source::take_duration(decoder, end));
             player
-                .try_seek(std::time::Duration::from_secs_f64(
-                    interval.start_seconds.max(0.0),
-                ))
+                .try_seek(start)
                 .map_err(|error| format!("the original cannot be sought: {error}"))?;
             player.play();
             self.current = Some((interval, player));
@@ -147,6 +149,13 @@ mod imp {
                 position_seconds,
             }
         }
+    }
+
+    /// `seconds` into the original as a duration, refusing a time no decoder
+    /// can reach.
+    fn duration(seconds: f64) -> Result<std::time::Duration, String> {
+        std::time::Duration::try_from_secs_f64(seconds.max(0.0))
+            .map_err(|error| format!("the interval is outside the original: {error}"))
     }
 }
 

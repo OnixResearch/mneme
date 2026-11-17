@@ -49,6 +49,22 @@ pub fn target(medium: Medium, pin: mneme_core::SourcePin) -> String {
     )
 }
 
+/// The medium a whole embed target names, when the target is exactly a
+/// pinned media target.
+pub fn parse_target(text: &str) -> Option<Reference> {
+    [Medium::Image, Medium::Audio]
+        .into_iter()
+        .find_map(|medium| {
+            let pin = parse_pin(text.strip_prefix(medium.prefix())?)?;
+            (target(medium, pin) == text).then_some(Reference { medium, pin })
+        })
+}
+
+/// Whether an embed target is exactly a pinned audio target.
+pub fn is_audio_target(text: &str) -> bool {
+    parse_target(text).is_some_and(|reference| reference.medium == Medium::Audio)
+}
+
 /// The media a note's source references, in source order, each at most once
 /// and at most [`MAX_MEDIA_REFERENCES`] of them.
 pub fn references(source: &str) -> Vec<Reference> {
@@ -210,6 +226,26 @@ mod tests {
 
     fn span(start: u64, end: u64) -> mneme_core::SourceSpan {
         mneme_core::SourceSpan::new(start, end).expect("span")
+    }
+
+    #[test]
+    fn only_a_whole_canonical_target_names_a_medium() {
+        let audio = target(Medium::Audio, pin(3));
+        assert_eq!(
+            parse_target(&audio),
+            Some(Reference {
+                medium: Medium::Audio,
+                pin: pin(3)
+            })
+        );
+        assert!(is_audio_target(&audio));
+        assert!(!is_audio_target(&target(Medium::Image, pin(3))));
+        assert_eq!(parse_target(&format!("{audio} memo")), None);
+        assert_eq!(parse_target(&format!("see {audio}")), None);
+        assert_eq!(
+            parse_target(&audio.replace("mneme-audio:", "mneme-video:")),
+            None
+        );
     }
 
     #[test]

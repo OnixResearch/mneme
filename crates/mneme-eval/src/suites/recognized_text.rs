@@ -607,6 +607,13 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
     {
         return Err("the media review does not show the correction".to_owned());
     }
+    if selected
+        .machine_output
+        .as_ref()
+        .is_none_or(|output| output.as_deref() != Ok(expectation.transcript.as_str()))
+    {
+        return Err("the media review does not keep the machine output it replaced".to_owned());
+    }
     // The machine output stays pinned for every citation that named it.
     let mut workspace = space.workspace()?;
     let view = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
@@ -682,6 +689,19 @@ fn late_case(case: &crate::cases::Case) -> Result<(), String> {
         .is_empty()
     {
         return Err("another note shows the memo's media".to_owned());
+    }
+    // Choosing the late result deliberately makes it the corrected text.
+    space
+        .vault
+        .choose_recognized_text(capture.0, late)
+        .map_err(err)?;
+    let review = space.vault.media_review(document).map_err(err)?;
+    let medium = review.medium(capture.0).ok_or("the memo lost its medium")?;
+    let is_chosen = medium.selected.len() == 1
+        && medium.selected[0].is_corrected
+        && medium.selected[0].content.as_deref() == Ok(expectation.late_transcript.as_str());
+    if !is_chosen || space.search(&expectation.late_word)?.hits.is_empty() {
+        return Err("the chosen result is not the memo's searched text".to_owned());
     }
     Ok(())
 }

@@ -343,7 +343,16 @@ impl<M: Messages> iced::widget::canvas::Program<M> for DiagramCanvas<'_> {
     }
 }
 
-fn canvas_frame(renderer: &iced::Renderer, bounds: iced::Rectangle) -> iced::widget::canvas::Frame {
+/// A frame for drawing a canvas at `bounds` in canvas coordinates.
+///
+/// The pinned tiny-skia backend records a canvas's clip translated by the
+/// canvas origin and translates it again when drawing, so a frame clipped to
+/// the canvas's own size draws nothing away from the window origin. A clip
+/// reaching back to the window origin covers the whole canvas.
+pub fn canvas_frame(
+    renderer: &iced::Renderer,
+    bounds: iced::Rectangle,
+) -> iced::widget::canvas::Frame {
     iced::widget::canvas::Frame::with_bounds(
         renderer,
         iced::Rectangle::new(

@@ -19,6 +19,8 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) edit: Option<Edit>,
     /// The capture and alternative compared with its selected text.
     pub(in crate::shell::desktop) compare: Option<(mneme_core::SourcePin, mneme_core::SourcePin)>,
+    /// The corrected text whose machine output is shown.
+    pub(in crate::shell::desktop) machine_shown: Option<mneme_core::SourcePin>,
     /// A location to show once the note it belongs to is open and read.
     pub(in crate::shell::desktop) pending: Option<Target>,
     pub(in crate::shell::desktop) player: mneme_desktop::model::audio::Player,
@@ -43,6 +45,9 @@ pub(in crate::shell::desktop) struct Focus {
     pub(in crate::shell::desktop) location: Option<mneme_core::MediaLocation>,
     pub(in crate::shell::desktop) segment: Option<(mneme_core::SourcePin, usize)>,
 }
+
+/// The input that corrects a segment, focused when a correction starts.
+pub(in crate::shell::desktop) const SEGMENT_EDITOR: &str = "mneme.focus.media-segment";
 
 /// An unsaved correction of one segment of the text shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +78,8 @@ pub(in crate::shell::desktop) enum Event {
     },
     /// Move the focus to the next or previous segment.
     Step(bool),
+    /// Start correcting the focused segment, from the keyboard.
+    EditFocused,
     /// Play the focused audio location.
     Play,
     Stop,
@@ -95,6 +102,8 @@ pub(in crate::shell::desktop) enum Event {
     EditChanged(String),
     SaveEdit,
     CancelEdit,
+    /// Show the machine output a corrected text replaced, or hide it.
+    ShowMachineOutput(Option<mneme_core::SourcePin>),
     /// Compare an alternative with the selected text, or stop comparing.
     Compare(Option<(mneme_core::SourcePin, mneme_core::SourcePin)>),
     /// Choose an alternative as the selected text of its part.
@@ -152,8 +161,9 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             segment,
         } => {
             start_edit(state, capture, text, segment);
-            iced::Task::none()
+            focus_editor(state)
         }
+        Event::EditFocused => edit_focused(state),
         Event::EditChanged(buffer) => {
             if let Some(edit) = state.media.edit.as_mut() {
                 edit.buffer = buffer;
@@ -167,6 +177,10 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
         }
         Event::Compare(pair) => {
             state.media.compare = pair;
+            iced::Task::none()
+        }
+        Event::ShowMachineOutput(text) => {
+            state.media.machine_shown = text;
             iced::Task::none()
         }
         Event::Choose {
@@ -263,6 +277,7 @@ pub(in crate::shell::desktop) fn reset(state: &mut State) {
     state.media.focus = None;
     state.media.edit = None;
     state.media.compare = None;
+    state.media.machine_shown = None;
     state.media.message.clear();
     state.media.player.stop();
     state.media.playback = mneme_desktop::model::audio::State::Idle;
@@ -455,6 +470,30 @@ fn start_edit(
         segment,
         buffer: current.text.clone(),
     });
+}
+
+/// Start correcting the segment the panel focuses.
+fn edit_focused(state: &mut State) -> iced::Task<Message> {
+    let Some((capture, (text, segment))) = state
+        .media
+        .focus
+        .as_ref()
+        .and_then(|focus| focus.segment.map(|segment| (focus.capture, segment)))
+    else {
+        state.media.message = "move to a recognized passage first".to_owned();
+        return iced::Task::none();
+    };
+    start_edit(state, capture, text, segment);
+    focus_editor(state)
+}
+
+/// Put the keyboard in the segment editor when a correction is open.
+fn focus_editor(state: &State) -> iced::Task<Message> {
+    if state.media.edit.is_some() {
+        iced::widget::operation::focus(SEGMENT_EDITOR)
+    } else {
+        iced::Task::none()
+    }
 }
 
 /// Commit the correction being written, when it still belongs to the open

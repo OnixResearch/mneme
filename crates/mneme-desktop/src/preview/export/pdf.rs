@@ -62,11 +62,18 @@ pub(super) fn render(
 ) -> Result<super::PdfDocument, String> {
     let mut lines = Vec::with_capacity(source.lines().count().min(MAX_TEXT_LINES));
     let mut omitted_images = 0usize;
+    let mut omitted_audio = 0usize;
     let mut omitted_views = 0usize;
     append_wrapped(&mut lines, title, LineStyle::new(Font::Bold, 20, 0))?;
     blank(&mut lines)?;
     for block in crate::preview::parse_in(format, source) {
-        append_block(&mut lines, &block, &mut omitted_images, &mut omitted_views)?;
+        append_block(
+            &mut lines,
+            &block,
+            &mut omitted_images,
+            &mut omitted_audio,
+            &mut omitted_views,
+        )?;
     }
     let page_count = lines.len().saturating_add(PAGE_LINES - 1) / PAGE_LINES;
     let first_font = page_count.saturating_add(3);
@@ -89,6 +96,7 @@ pub(super) fn render(
         bytes,
         replacements: replacements.into_iter().collect(),
         omitted_images,
+        omitted_audio,
         omitted_views,
     })
 }
@@ -97,6 +105,7 @@ fn append_block(
     lines: &mut Vec<TextLine>,
     block: &crate::preview::Block,
     omitted_images: &mut usize,
+    omitted_audio: &mut usize,
     omitted_views: &mut usize,
 ) -> Result<(), String> {
     match block {
@@ -115,8 +124,14 @@ fn append_block(
         crate::preview::Block::Admonition { kind, spans } => {
             append_admonition(lines, kind.label(), spans)
         }
-        crate::preview::Block::Image { caption, .. } => {
-            append_image(lines, caption, omitted_images)
+        crate::preview::Block::Image {
+            target, caption, ..
+        } => {
+            if mneme_notes::linking::media::is_audio_target(target) {
+                append_audio(lines, caption, omitted_audio)
+            } else {
+                append_image(lines, caption, omitted_images)
+            }
         }
         crate::preview::Block::Rule => append_text_block(
             lines,
@@ -212,6 +227,16 @@ fn append_image(
 ) -> Result<(), String> {
     *omitted_images = omitted_images.saturating_add(1);
     let notice = format!("[Image omitted: PDF writer does not embed raster images. {caption}]");
+    append_text_block(lines, &notice, LineStyle::new(Font::Regular, 10, 0))
+}
+
+fn append_audio(
+    lines: &mut Vec<TextLine>,
+    caption: &str,
+    omitted_audio: &mut usize,
+) -> Result<(), String> {
+    *omitted_audio = omitted_audio.saturating_add(1);
+    let notice = format!("[Audio omitted: a PDF does not carry audio. {caption}]");
     append_text_block(lines, &notice, LineStyle::new(Font::Regular, 10, 0))
 }
 

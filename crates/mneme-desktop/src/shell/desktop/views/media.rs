@@ -190,7 +190,7 @@ fn image_original<'a>(
         .as_ref()
         .filter(|focus| focus.capture == medium.reference.pin)
         .and_then(|focus| focus.location.as_ref())
-        .and_then(|location| normalized_region(location, medium.frame));
+        .and_then(normalized_region);
     iced::widget::stack![
         iced::widget::image(handle.clone())
             .width(ORIGINAL_WIDTH)
@@ -203,10 +203,7 @@ fn image_original<'a>(
 }
 
 /// A page region as fractions of the page.
-fn normalized_region(
-    location: &mneme_core::MediaLocation,
-    frame: Option<mneme_core::CoordinateFrame>,
-) -> Option<(f32, f32, f32, f32)> {
+fn normalized_region(location: &mneme_core::MediaLocation) -> Option<(f32, f32, f32, f32)> {
     let mneme_core::MediaLocation::PageRegion {
         frame: used,
         x,
@@ -218,7 +215,6 @@ fn normalized_region(
     else {
         return None;
     };
-    let _declared = frame;
     let (page_width, page_height) = frame_size(*used);
     if page_width <= 0.0 || page_height <= 0.0 {
         return None;
@@ -261,7 +257,10 @@ impl iced::widget::canvas::Program<Message> for Highlight {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
+        let mut frame = mneme_desktop::preview::view::canvas_frame(renderer, bounds);
+        // A clear rectangle over the page repaints all of it when the focus
+        // moves, so no edge of the previous outline is left behind.
+        frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), iced::Color::TRANSPARENT);
         if let Some((x, y, width, height)) = self.region {
             let accent = theme.palette().primary;
             let top_left = iced::Point::new(x * bounds.width, y * bounds.height);
@@ -299,7 +298,50 @@ fn text_block<'a>(
     for (position, segment) in text.segments.iter().enumerate() {
         block = block.push(segment_row(state, (medium, text), position, segment));
     }
+    if let Some(output) = &text.machine_output {
+        block = block.push(machine_output(state, text.pin, output));
+    }
     block.into()
+}
+
+/// The recognizer's output a correction replaced, behind a toggle.
+fn machine_output<'a>(
+    state: &'a State,
+    text: mneme_core::SourcePin,
+    output: &'a Result<String, String>,
+) -> iced::Element<'a, Message> {
+    let is_shown = state.media.machine_shown == Some(text);
+    let toggle = iced::widget::button(
+        iced::widget::text(if is_shown {
+            "Hide machine output"
+        } else {
+            "Show machine output"
+        })
+        .size(mneme_desktop::design::TEXT_XS),
+    )
+    .padding([2, 6])
+    .style(mneme_desktop::design::ghost_button)
+    .on_press(Message::Media(editing::media::Event::ShowMachineOutput(
+        (!is_shown).then_some(text),
+    )));
+    if !is_shown {
+        return toggle.into();
+    }
+    let body = match output {
+        Ok(content) => content.as_str(),
+        Err(reason) => reason.as_str(),
+    };
+    iced::widget::column![
+        toggle,
+        iced::widget::text("machine output, before the correction")
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
+        iced::widget::text(body)
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS)
+    .into()
 }
 
 fn labels(text: &mneme_desktop::model::media::Text) -> iced::Element<'_, Message> {
@@ -376,6 +418,7 @@ fn segment_row<'a>(
 fn editor(edit: &editing::media::Edit) -> iced::Element<'_, Message> {
     iced::widget::column![
         iced::widget::text_input("Corrected text", &edit.buffer)
+            .id(editing::media::SEGMENT_EDITOR)
             .on_input(|buffer| Message::Media(editing::media::Event::EditChanged(buffer)))
             .on_submit(Message::Media(editing::media::Event::SaveEdit))
             .size(mneme_desktop::design::TEXT_SM),

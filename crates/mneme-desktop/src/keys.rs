@@ -27,6 +27,7 @@ pub const DEFAULT_SHORTCUTS: &[(&str, &str)] = &[
     ("media_next", "Alt+."),
     ("media_previous", "Alt+,"),
     ("media_play", "Alt+L"),
+    ("media_edit", "Alt+E"),
     ("accept_proposal", "Alt+A"),
     ("reject_proposal", "Alt+R"),
     ("graph_next", "Alt+J"),

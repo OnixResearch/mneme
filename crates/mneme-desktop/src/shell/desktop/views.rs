@@ -3934,7 +3934,13 @@ pub(super) fn block_element<'a>(
             target,
             is_pinned,
             caption,
-        }) => preview_image(state, target, is_pinned, caption),
+        }) => {
+            if mneme_notes::linking::media::is_audio_target(target) {
+                preview_audio(caption)
+            } else {
+                preview_image(state, target, is_pinned, caption)
+            }
+        }
         Err(mneme_desktop::preview::view::ShellBlock::Embed(target)) => embed_block(state, target),
         Err(mneme_desktop::preview::view::ShellBlock::View(definition)) => {
             view_block(state, definition)
@@ -4292,6 +4298,40 @@ fn embed_link<'a>(target: &'a str, reason: &str) -> iced::Element<'a, Message> {
     .padding([2, 4])
     .style(mneme_desktop::design::ghost_button)
     .on_press(Message::OpenLink(target.to_owned()))
+    .into()
+}
+
+/// An audio memo the note references. Its recognized text, playback and
+/// corrections are in the Media tab.
+fn preview_audio<'a>(caption: &str) -> iced::Element<'a, Message> {
+    let title = if caption.is_empty() {
+        "Audio memo"
+    } else {
+        caption
+    };
+    iced::widget::container(
+        iced::widget::row![
+            iced::widget::column![
+                iced::widget::text("Audio")
+                    .size(mneme_desktop::design::TEXT_SM)
+                    .style(mneme_desktop::design::muted_text),
+                iced::widget::text(title.to_owned()).size(mneme_desktop::design::TEXT_BODY),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS)
+            .width(iced::Length::Fill),
+            iced::widget::button(
+                iced::widget::text("Open in Media").size(mneme_desktop::design::TEXT_SM)
+            )
+            .padding([2, 6])
+            .style(mneme_desktop::design::ghost_button)
+            .on_press(Message::SetContextTab(ContextTab::Media)),
+        ]
+        .spacing(mneme_desktop::design::SPACE_SM)
+        .align_y(iced::alignment::Vertical::Center),
+    )
+    .padding(mneme_desktop::design::SPACE_SM)
+    .width(iced::Length::Fill)
+    .style(mneme_desktop::design::raised_surface)
     .into()
 }
 

@@ -1,6 +1,6 @@
 //! HTML rendering for the export core.
 
-const STYLE: &str = "body{max-width:52rem;margin:3rem auto;padding:0 1.5rem;color:#20242b;background:#fff;font:17px/1.65 system-ui,sans-serif}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:2em 0 .65em}p{margin:1em 0}a{color:#2454a6}pre,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}pre{overflow:auto;padding:1rem;background:#f2f4f7;border-radius:.35rem}blockquote,aside{margin:1rem 0;padding:.25rem 1rem;border-left:3px solid #91a4bf;background:#f7f8fa}aside{border-color:#bf9c53}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d9df;padding:.4rem .6rem;text-align:left}img{max-width:100%;height:auto}li{padding-left:.2rem}.site-path{color:#687386;font-size:.85em}.image-missing{color:#687386;font-style:italic}hr{border:0;border-top:1px solid #d5d9df;margin:2rem 0}";
+const STYLE: &str = "body{max-width:52rem;margin:3rem auto;padding:0 1.5rem;color:#20242b;background:#fff;font:17px/1.65 system-ui,sans-serif}h1,h2,h3,h4,h5,h6{line-height:1.25;margin:2em 0 .65em}p{margin:1em 0}a{color:#2454a6}pre,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}pre{overflow:auto;padding:1rem;background:#f2f4f7;border-radius:.35rem}blockquote,aside{margin:1rem 0;padding:.25rem 1rem;border-left:3px solid #91a4bf;background:#f7f8fa}aside{border-color:#bf9c53}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5d9df;padding:.4rem .6rem;text-align:left}img{max-width:100%;height:auto}li{padding-left:.2rem}.site-path{color:#687386;font-size:.85em}.image-missing,.audio-missing{color:#687386;font-style:italic}hr{border:0;border-top:1px solid #d5d9df;margin:2rem 0}";
 
 struct Page<'a> {
     document: mneme_core::RecordId,
@@ -196,8 +196,16 @@ fn render_block(
         crate::preview::Block::Admonition { kind, spans } => {
             render_admonition(*kind, spans, context, html);
         }
-        crate::preview::Block::Image { pin, caption, .. } => {
-            render_image(*pin, caption, context, html)
+        crate::preview::Block::Image {
+            target,
+            pin,
+            caption,
+        } => {
+            if mneme_notes::linking::media::is_audio_target(target) {
+                render_audio(caption, html);
+            } else {
+                render_image(*pin, caption, context, html);
+            }
         }
         crate::preview::Block::Rule => html.push_str("<hr>"),
         crate::preview::Block::Embed { target } => render_embed(target, context, html),
@@ -501,6 +509,16 @@ fn render_image(
         html.push_str("</figcaption>");
     }
     html.push_str("</figure>");
+}
+
+/// An audio memo: the export carries its caption, never the recording.
+fn render_audio(caption: &str, html: &mut String) {
+    html.push_str("<p class=\"audio-missing\">Audio not exported");
+    if !caption.is_empty() {
+        html.push_str(": ");
+        escape(caption, html);
+    }
+    html.push_str("</p>");
 }
 
 fn missing_image(caption: &str, html: &mut String) {

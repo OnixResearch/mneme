@@ -43,6 +43,9 @@ pub struct PdfDocument {
     /// Number of parsed pinned image blocks represented by omission notices.
     #[allow(unknown_lints, usize_in_public_api)] // bounded parsed image blocks
     pub omitted_images: usize,
+    /// Number of pinned audio references represented by omission notices.
+    #[allow(unknown_lints, usize_in_public_api)] // bounded parsed audio blocks
+    pub omitted_audio: usize,
     /// Number of dynamic vault-view blocks represented by omission notices.
     #[allow(unknown_lints, usize_in_public_api)] // bounded parsed view blocks
     pub omitted_views: usize,
@@ -239,6 +242,32 @@ mod tests {
             .expect("note page");
         let html = String::from_utf8(page.bytes.clone()).expect("HTML text");
         assert!(html.contains(&image.path));
+    }
+
+    #[test]
+    fn an_audio_memo_is_named_as_not_exported_rather_than_a_missing_image() {
+        let target = mneme_notes::linking::media::target(
+            mneme_notes::linking::media::Medium::Audio,
+            mneme_core::SourcePin::new(
+                mneme_core::RecordId::from_bytes([6; 16]),
+                mneme_core::RevisionId::from_bytes([7; 16]),
+            ),
+        );
+        let source = format!("# Standup\n\n![Standup memo]({target})\n");
+        let index = catalog(&[("Standup", "standup.md", &source, 6)]);
+        let selected = super::select(&index, &super::Selection::Folder(String::new()))
+            .expect("folder selection");
+        let files = super::site(&index, &selected, &[]).expect("site");
+        let page = files
+            .iter()
+            .find(|file| file.path.ends_with(".html") && file.path != "index.html")
+            .expect("note page");
+        let html = String::from_utf8(page.bytes.clone()).expect("HTML text");
+        assert!(html.contains("Audio not exported: Standup memo"), "{html}");
+        assert!(!html.contains("Image unavailable"), "{html}");
+        assert!(!files.iter().any(|file| file.path.starts_with("images/")));
+        let pdf = super::pdf(&index, mneme_core::RecordId::from_bytes([6; 16])).expect("pdf");
+        assert_eq!((pdf.omitted_audio, pdf.omitted_images), (1, 0));
     }
 
     #[test]

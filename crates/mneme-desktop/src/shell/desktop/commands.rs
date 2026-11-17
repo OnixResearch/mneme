@@ -201,6 +201,12 @@ fn write_pdf(
             output.omitted_images
         ));
     }
+    if output.omitted_audio > 0 {
+        notices.push(format!(
+            "{} audio memo(s) omitted because a PDF does not carry audio",
+            output.omitted_audio
+        ));
+    }
     if output.omitted_views > 0 {
         notices.push(format!(
             "{} dynamic vault view(s) not expanded",

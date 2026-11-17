@@ -38,6 +38,9 @@ pub struct Text {
     pub covers: mneme_core::CapturePart,
     /// Units recognized of the units the run attempted.
     pub coverage: (u64, u64),
+    /// For a corrected text, the recognizer's output the correction replaced:
+    /// an earlier revision, shown on request and never searched.
+    pub machine_output: Option<Result<String, String>>,
 }
 
 /// Whether a medium's original bytes can be shown.
@@ -417,24 +420,7 @@ fn shown(
     capture: mneme_core::SourcePin,
     text: &mneme_memory::beliefs::captures::Text,
 ) -> Text {
-    let content =
-        view.source_at(text.pin.source(), text.pin.revision())
-            .map_err(|error| error.to_string())
-            .and_then(|source| {
-                view.source_status_for(&source)
-                    .map_err(|error| error.to_string())
-            })
-            .and_then(|status| match status {
-                mneme_memory::SourceStatus::Retained(bytes) => String::from_utf8(bytes)
-                    .map_err(|_| "the recognized text is not UTF-8".to_owned()),
-                status @ (mneme_memory::SourceStatus::Pruned
-                | mneme_memory::SourceStatus::Erased
-                | mneme_memory::SourceStatus::Inaccessible(_)
-                | mneme_memory::SourceStatus::Corrupt(_)) => Err(format!(
-                    "the recognized text is {}",
-                    unavailable_reason(&status)
-                )),
-            });
+    let content = read_text(view, text.pin);
     let mut segments: Vec<Segment> = text
         .segments
         .iter()
@@ -459,7 +445,31 @@ fn shown(
         model: text.run.model.clone(),
         covers: text.run.covers,
         coverage: (text.run.coverage.completed(), text.run.coverage.total()),
+        machine_output: (text.is_corrected && text.run.output != text.pin)
+            .then(|| read_text(view, text.run.output)),
     }
+}
+
+/// The bytes of one recognized text revision, or why they cannot be shown.
+fn read_text(view: &mneme_memory::View, pin: mneme_core::SourcePin) -> Result<String, String> {
+    view.source_at(pin.source(), pin.revision())
+        .map_err(|error| error.to_string())
+        .and_then(|source| {
+            view.source_status_for(&source)
+                .map_err(|error| error.to_string())
+        })
+        .and_then(|status| match status {
+            mneme_memory::SourceStatus::Retained(bytes) => {
+                String::from_utf8(bytes).map_err(|_| "the recognized text is not UTF-8".to_owned())
+            }
+            status @ (mneme_memory::SourceStatus::Pruned
+            | mneme_memory::SourceStatus::Erased
+            | mneme_memory::SourceStatus::Inaccessible(_)
+            | mneme_memory::SourceStatus::Corrupt(_)) => Err(format!(
+                "the recognized text is {}",
+                unavailable_reason(&status)
+            )),
+        })
 }
 
 fn span_text(content: &str, span: mneme_core::SourceSpan) -> Option<&str> {
