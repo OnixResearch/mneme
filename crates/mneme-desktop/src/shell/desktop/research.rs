@@ -53,7 +53,7 @@ pub(super) enum Event {
 
 #[derive(Clone, Debug)]
 pub(super) enum Output {
-    List(domain::Listing), Projection(domain::Projection), Edit(domain::Edit),
+    List(domain::Listing), Projection(domain::Projection), Edit(domain::Edit), Reconciled(domain::Edit),
     Selected(String, domain::passage::Selection), Saved(domain::Saved),
     Opened(domain::passage::Opened), Copied(String), LiveUrlCopied(String),
     Evidence(domain::EvidenceSource),
@@ -172,7 +172,7 @@ pub(super) fn update(state: &mut State, event: Event) -> iced::Task<Message> {
                 let mut next = vault.prepare_research(Some(&edit.id), None).map_err(|e| e.to_string())?;
                 proposal.preserves(&next.proposal)?;
                 next.proposal = proposal;
-                Ok(Output::Edit(next))
+                Ok(Output::Reconciled(next))
             });
         }
         Event::ResultQuery(query) => {
@@ -201,6 +201,10 @@ pub(super) fn update(state: &mut State, event: Event) -> iced::Task<Message> {
             return start(state, move |vault| vault.copy_passage(&selection, &selection.view, selection.view_generation).map(Output::Copied).map_err(|e| e.to_string()));
         }
         Event::Attach => {
+            if state.research.dirty {
+                state.research.message = "save/reconcile or explicitly discard the proposed edit before attaching; your text is retained".to_owned();
+                return iced::Task::none();
+            }
             let Some((_, selection)) = selected(state) else { return iced::Task::none(); };
             let Some(projection) = state.research.projection.as_ref() else { state.research.message = "select an investigation before attaching".to_owned(); return iced::Task::none(); };
             let key_bytes = match serde_json::to_vec(&(&projection.pin, &selection, &state.research.target,
@@ -361,9 +365,9 @@ fn finish(state: &mut State, result: &Result<Output, String>) -> iced::Task<Mess
         Err(error) => { state.research.copy_after_select = false; state.research.message = error.clone(); }
         Ok(Output::List(listing)) => { state.research.listing = Some(listing.clone()); state.research.message = "Investigation list loaded; Alt+Shift+Right/Left selects, Alt+Enter opens".to_owned(); }
         Ok(Output::Projection(projection)) => { state.research.projection = Some(projection.clone()); state.research.message = "Selected committed investigation; support is evaluated at the labelled current revision".to_owned(); }
-        Ok(Output::Edit(edit)) => {
+        Ok(Output::Edit(edit) | Output::Reconciled(edit)) => {
             match serde_json::to_string_pretty(&edit.proposal) {
-                Ok(text) => { state.research.editor = iced::widget::text_editor::Content::with_text(&text); state.research.edit = Some(edit.clone()); state.research.dirty = false; return iced::widget::operation::focus(EDITOR); }
+                Ok(text) => { state.research.editor = iced::widget::text_editor::Content::with_text(&text); state.research.edit = Some(edit.clone()); state.research.dirty = matches!(result, Ok(Output::Reconciled(_))); return iced::widget::operation::focus(EDITOR); }
                 Err(error) => state.research.message = error.to_string(),
             }
         }
@@ -565,6 +569,25 @@ pub(super) fn intercept(state: &mut State, message: &Message) -> Option<iced::Ta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reconciled_proposal_cannot_be_discarded_by_an_attachment() -> Result<(), String> {
+        let mut state = super::State::default();
+        let edit = mneme_desktop::model::research::Edit {
+            id: "01010101010101010101010101010101".to_owned(), base: "synthetic-base-not-submitted".to_owned(), generation: 0,
+            expected: None, operation_key: "retained-user-intent".to_owned(),
+            proposal: mneme_desktop::model::research::Investigation::new("Preserve my reconciled proposal".to_owned()),
+        };
+        let _focus = super::finish(&mut state, &Ok(super::Output::Reconciled(edit)));
+        let proposed = state.research.editor.text();
+        let _not_dispatched = super::update(&mut state, super::Event::Attach);
+        if !state.research.dirty || state.research.editor.text() != proposed
+            || !state.research.message.contains("your text is retained")
+            || state.research.edit.as_ref().map(|e| e.operation_key.as_str()) != Some("retained-user-intent") {
+            return Err("attachment discarded or submitted an unsaved reconciled proposal".to_owned());
+        }
+        Ok(())
+    }
+
     #[test]
     fn unicode_byte_cursors_select_the_exact_repeated_passage() -> Result<(), String> {
         let source = "# Capture\n\né é repeated · é é repeated\n```rust\nlet s = \"é\";\n```\n";
