@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-six changes (sixty-two product
+The admitted plan is complete: all seventy-seven changes (sixty-three product
 capabilities and fourteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -415,6 +415,13 @@ retrieval on OBLIQ-Bench tasks from a local dataset copy, with per-query
 exclusions applied before scoring and gold and pooled judgments kept as
 separate conditions. Five full-corpus runs are reported in
 [benchmarks.md](benchmarks.md#obliq-bench-2026-11-17).
+
+`add-recognized-text-review` (#50): vault search finds the recognized text of
+a note's audio memos and pages at its time interval or page region, and the
+Media tab plays a passage, outlines a region, compares alternatives and
+corrects a passage in place, keeping the machine output it replaced. Media
+still transferring between devices waits for large media exchange
+(mneme-core #5).
 
 ## Deferred decisions
 

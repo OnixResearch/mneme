@@ -875,6 +875,22 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-17-add-obliq-benchmark"
+    },
+    {
+      "id": "add-recognized-text-review",
+      "capability": "recognized-text-review",
+      "phase": 15,
+      "dependencies": [
+        "add-workspace-ui",
+        "add-notes-vault",
+        "add-vault-index",
+        "add-search-operators",
+        "add-keyboard-access",
+        "add-export-publish",
+        "add-evidence-memory"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-17-add-recognized-text-review"
     }
   ]
 }

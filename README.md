@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-six implemented and archived changes: sixty-two product
+lists seventy-seven implemented and archived changes: sixty-three product
 capabilities and fourteen tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -115,7 +115,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-six archived baselines are under
+and an implementation task list. The seventy-seven archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -194,6 +194,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-phone-reading](openspec/changes/archive/2026-11-15-add-phone-reading/proposal.md) | Rendering notes, following links and scrolling by dragging on the Android companion |
 | [add-plugin-host](openspec/changes/archive/2026-11-15-add-plugin-host/proposal.md) | Sandboxed WebAssembly plugins with per-vault grants: palette commands, view layouts and importers |
 | [add-comment-records](openspec/changes/archive/2026-11-15-add-comment-records/proposal.md) | Comments and mentions as records beside a note, reviewed in the Inbox and shared by scope |
+| [add-recognized-text-review](openspec/changes/archive/2026-11-17-add-recognized-text-review/proposal.md) | Recognized text of a note's audio and pages searched at its location, played, outlined and corrected next to its original |
 | [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
 | [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 | [add-obliq-benchmark](openspec/changes/archive/2026-11-17-add-obliq-benchmark/proposal.md) | OBLIQ-Bench latent-attribute retrieval with per-query exclusions and separate gold and pooled judgments |

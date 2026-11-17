@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-six changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-seven changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1367,6 +1367,27 @@ implements [#47](https://github.com/OnixResearch/mneme/issues/47).
 | Comments from others are reviewed first | the exchange's proposed comments; the agent API's `refuse_unreviewed_comment`; `Status::decided`; `Vault::decide_comment` and the Inbox's waiting comments | engine `signed_import_turns_open_comment_into_proposed`, `record_admits_only_proposed_comments_by_the_caller`; `only_an_accepted_resolution_resolves`; `ui/comments` cases `an-imported-comment-waits-for-the-reader`, `an-agent-comment-waits-for-the-reader`, `an-imported-resolution-resolves-only-when-accepted`; under Xvfb a comment written in an independent vault and carried by `mneme exchange` waited in the Inbox marked as mentioning the reader, and **Accept** showed it beside the receiving vault's copy of the note | passed |
 | Scopes decide what is shared | engine `export_workspace` with scopes, `Peer::scopes` and `Error::ScopeNotAccepted`; `mneme exchange export --scope`, `trust --scope` and the version-two trust file | engine `a_bundle_in_a_scope_the_peer_is_not_trusted_for_is_refused_by_name`, `records_in_unshared_scopes_stay_on_the_device`; `ui/comments` case `a-bundle-from-an-unaccepted-scope-is-refused`; `mneme exchange import` refused a peer trusted only for `project:other` with the scope `user:default` named, and a version-one trust file with the instruction to trust peers again | passed |
 
+## Recognized text review (`add-recognized-text-review`, archived)
+
+Archived 2026-11-17 as
+`openspec/changes/archive/2026-11-17-add-recognized-text-review`; the baseline
+is [`openspec/specs/recognized-text-review/spec.md`](../openspec/specs/recognized-text-review/spec.md).
+The engine change is mneme-core `5cd68ef` (recognized-text selection and the
+part of a capture each run covers), and the change implements
+[#50](https://github.com/OnixResearch/mneme/issues/50) apart from media still
+transferring, which needs mneme-core #5.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Notes reference media by pinned targets | `linking::media::{references, parse_target, target}`; the preview's audio block; `render_audio` and `append_audio` in the exports | `references_are_found_in_source_order_once_each`, `a_target_continued_by_another_hex_digit_is_not_a_reference`, `only_a_whole_canonical_target_names_a_medium`, `an_audio_memo_is_named_as_not_exported_rather_than_a_missing_image`; under Xvfb the memo's note showed an audio block that opened the Media tab | passed |
+| Vault search finds recognized text at its location | `CatalogNote.recognized` read by `CatalogRecognition` from a full-history view at the catalog's revision; `search::passages` | `a_recognized_passage_is_found_with_its_media_location`, `terms_of_one_clause_may_match_the_note_and_its_recognized_text`, `unavailable_recognized_text_makes_a_report_incomplete`; engine `searchable_recognition_quotes_return_typed_locations_under_scope`; `ui/recognized-text` cases `a-transcript-phrase-is-found-by-search-and-recall-at-one-interval`, `a-handwritten-page-phrase-locates-its-page-region`, `machine-text-is-searched-without-accepting-claims`; under Xvfb a search for a transcript phrase listed the passage at 0:01–0:04 and opened it in the Media tab | passed |
+| The Media tab shows originals, texts and locations truthfully | `Vault::media_review`; `views::media` with the region canvas drawn through `preview::view::canvas_frame` | `an_invalidated_alignment_yields_passages_without_locations`; `ui/recognized-text` case `invalidated-alignment-and-unavailable-originals-are-reported-truthfully`; under Xvfb the focused page region was outlined (accent stroke at its edge, tinted interior, the rest of the page unchanged) | passed |
+| Audio plays one passage | `model::audio::Player` over rodio with the source cut at the passage end | under Xvfb, with the stream routed to a private PipeWire null sink, a capture of the sink's monitor held exactly 3.0 s of the passage's 440 Hz tone (1.0–4.0 s) and none of the 660 Hz tone after it | passed |
+| Corrections become the selected text and keep the machine output | `linking::media::correct_segment`; `Vault::{correct_recognized_segment, choose_recognized_text}`; `Text::machine_output` | `a_correction_moves_later_segments_by_the_edit_length`, `a_correction_refuses_spans_it_cannot_move_faithfully`; engine `a_corrected_text_stays_selected_until_a_reprocessed_result_is_chosen`, `recognition_and_correction_keep_exact_pins_and_shared_evidence_roots`; `ui/recognized-text` case `a-correction-becomes-the-searched-text-and-old-citations-stay-pinned`; under Xvfb a correction typed with Alt+E was found by search, the replaced wording was not, **Show machine output** showed the replaced text, and **Use this recognition** made a later machine result the corrected text | passed |
+| Late results never overwrite corrections or join another note | the engine's selection; `apply_review` and `save_edit` keyed by document; the panel reset on note change | `a_media_read_or_correction_for_another_note_never_reaches_the_open_one`; engine `choosing_a_partial_reprocess_selects_it_over_an_earlier_correction`; `ui/recognized-text` case `a-late-result-never-replaces-a-correction-or-joins-another-note`; under Xvfb a later machine result was listed as an alternative while the correction stayed selected | passed |
+| Scope, forgetting and partial recognition are explicit | scope filtering in `capture_selections`; forgotten captures' texts suppressed; coverage labels | engine `texts_of_different_parts_are_selected_side_by_side`, `page_parts_are_selected_page_by_page`; `ui/recognized-text` case `scope-denial-forgetting-and-partial-recognition-are-explicit` | passed |
+| The review is usable from the keyboard | `media_*` commands in `keys.rs` and `navigation::chords`; the segment editor focused when a correction opens | `the_keyboard_moves_to_a_passage_and_opens_its_correction`; under Xvfb Alt+7, Alt+., Alt+L and Alt+E opened, focused, played and corrected a passage without the pointer | passed |
+
 ### Admitted work assurance (`project-admitted-baselines-and-native-gates`)
 
 | Obligation | Implementation | Evidence | Status |
@@ -1390,9 +1411,9 @@ implements [#47](https://github.com/OnixResearch/mneme/issues/47).
 
 ## Open items and limits
 
-All sixty-two product capabilities in
+All sixty-three product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-six changes are implemented and
+have a registered required suite set. All seventy-seven changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1481,6 +1502,9 @@ Open rows in this file, with the reason each is not a pass:
 | comment-records | Exchange from the desktop | Records travel with `mneme exchange` on the command line; the desktop has no exchange controls |
 | admitted-work-assurance | External intake, trusted capture and acceptance | Kiln and Lattice own them (#1, #2); the projection and candidate gates are local observations |
 | reader-candidate-qualification | No live Qwen run | The owner did not authorize a live model run (#19); the report stays `INCONCLUSIVE` |
+| recognized-text-review | Media still transferring | Large media exchange (mneme-core #5) is not built, so no capture can be partly transferred and the tab has no transferring state |
+| recognized-text-review | Playback on the phone | The Android companion reports playback as unavailable |
+| recognized-text-review | Recognizers | No speech or handwriting recognizer runs in the application yet (#51, #52); recognized text comes from the engine's records |
 | obliq-benchmark | Writing queries over recall's query bound | 95 of the Writing task's 512 queries exceed recall's 4,096-byte query bound, so Mneme's arms fail on them and that run is reported incomplete |
 
 ## Verification log (2026-11-11)
