@@ -568,6 +568,23 @@ pub(crate) enum BenchmarkCmd {
         #[command(flatten)]
         common: BenchmarkArgs,
     },
+    /// OBLIQ-Bench: rank one named task against gold or pooled judgments.
+    Obliq {
+        /// Local root of the OBLIQ-Bench dataset repository.
+        #[arg(long)]
+        data_dir: std::path::PathBuf,
+        /// One task: math, writing, twitter, wildchat or congress.
+        #[arg(long)]
+        task: String,
+        /// One scoring condition: gold or pooled (not combined).
+        #[arg(long, default_value = "gold")]
+        judgements: String,
+        /// Declared corpus scope; use reduced only for an intentional subset.
+        #[arg(long, default_value = "full")]
+        corpus_scope: String,
+        #[command(flatten)]
+        common: BenchmarkArgs,
+    },
 }
 
 #[derive(clap::Args)]

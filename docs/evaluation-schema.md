@@ -517,7 +517,7 @@ benchmark claim.
 
 ## Benchmark reports
 
-`mneme eval benchmark longmemeval`, `lmeb` and `beir` write
+`mneme eval benchmark longmemeval`, `lmeb`, `beir` and `obliq` write
 `mneme.benchmark-report` version `1`, compact JSON, through a temporary file;
 a run removes the previous report before it starts. The report holds:
 
@@ -527,8 +527,13 @@ a run removes the previous report before it starts. The report holds:
 - `inputs` — path, size and SHA-256 of every file the run read;
 - `binaryVersion`, `sourceRevision` (when the build recorded one),
   `generatedAt`, `granularity` (LongMemEval granularity or BEIR split),
-  `task` (LMEB task or BEIR directory name), `kValues`,
-  `rankedDepth` and `limit`;
+  `task` (LMEB task, BEIR directory or OBLIQ task), optional OBLIQ
+  `condition` (`gold` or `pooled`) and `corpusScope` (`full` or `reduced`),
+  `kValues`, `rankedDepth` and `limit`;
+- OBLIQ `preprocessingSha256`, `exclusionsSha256` and
+  `candidateInputSha256`; the candidate digest binds revision, task, scope,
+  corpus/query bytes and preprocessing, but deliberately excludes qrels and
+  exclusions so labels cannot affect index construction or candidate ranking;
 - `datasetQueries`, `complete` and `incompleteReasons`: a run is complete only
   when it ranked every dataset query and every retriever answered every query
   completely;
@@ -561,6 +566,28 @@ without positive relevance are refused. Only qrel-named queries are scored,
 against the full corpus, with graded nDCG and positive-label recall/capped
 recall. Qrels never select candidate documents. `--limit` is explicitly
 incomplete and exits unsuccessfully unless `--allow-incomplete` is selected.
+
+OBLIQ uses `mneme eval benchmark obliq --data-dir ROOT --task TASK
+--dataset-revision SHA`, where `TASK` is one of `math`, `writing`, `twitter`,
+`wildchat` or `congress` and `SHA` is the immutable 40-character lowercase
+Hugging Face commit. `--judgements gold|pooled` selects exactly one qrels file
+per report; pooled files exist only for math, twitter and wildchat. The report
+records every selected file's size and SHA-256, and records the canonical empty
+exclusion-map digest for tasks without an upstream exclusion file. Math and
+writing use `per_query_excluded_ids.json`; wildchat uses `excluded_ids.json`.
+Exclusions filter the complete candidate order before metrics and
+`rankedDepth` truncation, while original `_id` strings are retained in results.
+
+OBLIQ reports `Recall@10/50/100` and `nDCG@10/50` for every task query. On the
+pinned current revision, every scope checks the upstream query count and full
+scope also checks the corpus count. `--corpus-scope reduced` explicitly labels
+a reduced-corpus experiment; it remains a separate report identity even if its
+data hashes match a full run.
+`candidateInputSha256` omits both qrels and exclusions because neither enters
+candidate generation or index construction. Failed and incomplete retrievals
+remain per-query statuses (and lower the reported metrics); they are not
+reported as semantic misses. The adapter runs no oracle-evidence diagnostic,
+reader, judge or learned model.
 
 ## Report observations
 

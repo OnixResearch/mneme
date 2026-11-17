@@ -13,6 +13,7 @@ pub(crate) mod bm25;
 pub mod lmeb;
 pub mod longmemeval;
 pub(crate) mod metrics;
+pub mod obliq;
 pub(crate) mod recall;
 
 use serde::Serialize;
@@ -294,6 +295,21 @@ pub struct Report {
     pub inputs: Vec<InputFile>,
     pub granularity: Option<String>,
     pub task: Option<String>,
+    /// Separate judgement condition, such as OBLIQ gold or pooled qrels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// Declared full or reduced corpus identity when the adapter supports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corpus_scope: Option<String>,
+    /// Digest of the canonical preprocessing protocol description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preprocessing_sha256: Option<String>,
+    /// Digest of the selected exclusion file or canonical empty exclusions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclusions_sha256: Option<String>,
+    /// Digest of retrieval inputs, deliberately independent of qrels/exclusions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate_input_sha256: Option<String>,
     pub k_values: Vec<usize>,
     pub ranked_depth: usize,
     pub limit: Option<usize>,
@@ -375,13 +391,24 @@ impl Report {
             .iter()
             .map(|(reason, count)| format!("{reason} {count}"))
             .collect();
+        let identity = self
+            .condition
+            .as_deref()
+            .map(|condition| {
+                format!(
+                    " [{condition} judgments, {} corpus]",
+                    self.corpus_scope.as_deref().unwrap_or("unspecified")
+                )
+            })
+            .unwrap_or_default();
         format!(
-            "{} {}: {} of {} queries averaged ({} mean); excluded: {}\n",
+            "{} {}{}: {} of {} queries averaged ({} mean); excluded: {}\n",
             self.benchmark,
             self.granularity
                 .as_deref()
                 .or(self.task.as_deref())
                 .unwrap_or_default(),
+            identity,
             averaged,
             self.dataset_queries,
             match self.averaging {

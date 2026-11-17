@@ -375,6 +375,8 @@ pub enum ExternalBenchmark {
     Lmeb,
     #[serde(rename = "beir")]
     Beir,
+    #[serde(rename = "obliq")]
+    Obliq,
 }
 /// What an external run measures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

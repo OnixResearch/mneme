@@ -3,6 +3,8 @@
 //! The adapters live in `mneme_eval::benchmark`; this module parses options,
 //! reports progress on stderr, writes the report and decides the exit status.
 
+type BenchmarkOutcome = Result<mneme_eval::benchmark::Report, String>;
+
 /// Run one benchmark command.
 pub(crate) fn run(command: crate::BenchmarkCmd) -> Result<std::process::ExitCode, crate::CliError> {
     let (common, outcome) = match command {
@@ -54,7 +56,24 @@ pub(crate) fn run(command: crate::BenchmarkCmd) -> Result<std::process::ExitCode
             );
             (common, outcome)
         }
+        crate::BenchmarkCmd::Obliq {
+            data_dir,
+            task,
+            judgements,
+            corpus_scope,
+            common,
+        } => {
+            let outcome = obliq_outcome(&data_dir, &task, &judgements, &corpus_scope, &common)?;
+            (common, outcome)
+        }
     };
+    finish(common, outcome)
+}
+
+fn finish(
+    common: crate::BenchmarkArgs,
+    outcome: BenchmarkOutcome,
+) -> Result<std::process::ExitCode, crate::CliError> {
     let report = outcome.map_err(crate::CliError::Message)?;
     report.write_atomic(&common.report).map_err(|error| {
         crate::CliError::Message(format!("cannot write {}: {error}", common.report.display()))
@@ -66,6 +85,45 @@ pub(crate) fn run(command: crate::BenchmarkCmd) -> Result<std::process::ExitCode
     } else {
         Ok(std::process::ExitCode::FAILURE)
     }
+}
+
+fn obliq_outcome(
+    data_dir: &std::path::Path,
+    task: &str,
+    judgements: &str,
+    corpus_scope: &str,
+    common: &crate::BenchmarkArgs,
+) -> Result<BenchmarkOutcome, crate::CliError> {
+    let task = mneme_eval::benchmark::obliq::Task::parse(task).ok_or_else(|| {
+        crate::CliError::Message(format!(
+            "--task {task:?} is not one of math, writing, twitter, wildchat or congress"
+        ))
+    })?;
+    let judgements =
+        mneme_eval::benchmark::obliq::Judgements::parse(judgements).ok_or_else(|| {
+            crate::CliError::Message(format!(
+                "--judgements {judgements:?} is neither gold nor pooled"
+            ))
+        })?;
+    let corpus_scope =
+        mneme_eval::benchmark::obliq::CorpusScope::parse(corpus_scope).ok_or_else(|| {
+            crate::CliError::Message(format!(
+                "--corpus-scope {corpus_scope:?} is neither full nor reduced"
+            ))
+        })?;
+    let options = options(common)?;
+    invalidate(&common.report)?;
+    let mut progress = Progress::new("obliq");
+    Ok(mneme_eval::benchmark::obliq::run(
+        mneme_eval::benchmark::obliq::RunRequest {
+            data_dir,
+            task,
+            judgements,
+            corpus_scope,
+            options: &options,
+        },
+        &mut |done, total| progress.update(done, total),
+    ))
 }
 
 fn options(

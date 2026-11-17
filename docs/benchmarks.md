@@ -612,3 +612,69 @@ tables.
 | LMEB TMD | 0.203 | 0.173 | 0.210 |
 | LMEB ConvoMem | 0.559 | 0.631 | 0.644 |
 | LMEB MemBench | 0.544 | 0.440 | 0.502 |
+
+## OBLIQ-Bench (2026-11-16)
+
+OBLIQ-Bench measures retrieval of latent or implicit attributes, not answer
+accuracy. The local snapshot is the dataset's current v1.1 revision
+`dianetc/OBLIQ-Bench@e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c` (CC-BY-4.0;
+Tchuindjo, Shah and Khattab, [OBLIQ-Bench](https://arxiv.org/abs/2605.06235),
+2026). This run covers the full Math analogue corpus (3,508 documents) and all
+151 task queries. Its per-query exclusion list was applied before scoring and
+ranked-depth truncation. Both selected rankers returned complete results for
+all 151 queries; no query was excluded from the denominator. Only this task
+was downloaded and measured; these numbers do not imply a cross-task average.
+
+Gold and pooled qrels are **separate conditions**, not combined judgments.
+The rows below are query means; values are Recall@10/50/100 and nDCG@10/50.
+Each condition used the same corpus, queries and candidate order, but its own
+qrels file and metrics. The candidate-input digest and retained top-100 ranked
+IDs are identical between conditions; the preprocessing and qrels digests
+differ.
+
+| Judgment condition | Retriever | Queries (complete) | Recall@10 | Recall@50 | Recall@100 | nDCG@10 | nDCG@50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gold | BM25 (`bm25-mneme-terms`) | 151 (151) | 0.0415 | 0.1343 | 0.1858 | 0.0489 | 0.0783 |
+| Gold | Mneme native (`mneme-lexical`) | 151 (151) | 0.0465 | 0.1183 | 0.1840 | 0.0482 | 0.0694 |
+| Pooled | BM25 (`bm25-mneme-terms`) | 151 (151) | 0.0467 | 0.1443 | 0.1964 | 0.0592 | 0.0917 |
+| Pooled | Mneme native (`mneme-lexical`) | 151 (151) | 0.0471 | 0.1282 | 0.1926 | 0.0535 | 0.0792 |
+
+Both lexical rankers are weak on top-ranked Math analogues: gold nDCG@10 is
+0.0482–0.0489 and gold Recall@100 is 0.1840–0.1858. Pooled scores are higher
+because they use a different expanded judgment set; they are not an algorithm
+improvement and must not be compared as if the labels were unchanged.
+
+The reports retain the full per-query rows, retriever statuses, hashes and
+ranked identifiers at depth 100:
+`/tmp/mneme-bench/obliq-math-gold-final-2026-11-16.json` and
+`/tmp/mneme-bench/obliq-math-pooled-final-2026-11-16.json`. The source corpus
+and queries remain only in `~/.cache/mneme-obliq-data/`; no corpus text is
+checked in. The input SHA-256 values are:
+
+| Input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `analogues/math/corpus/corpus.jsonl` | 1,363,398 | `f487cec2c6f202c592efdeb46ba8ba7419e13ad362168a6566ffee01fc71a3ec` |
+| `analogues/math/queries+qrels/queries.jsonl` | 99,623 | `09b8e953f923add73c07d809a9e3b4292c45cc60f41d090eb7351e4baee21d12` |
+| `analogues/math/queries+qrels/qrels.tsv` (gold) | 72,732 | `b60ffca5f8d6c692d460f305a0f2d3d52c32f8c630031ad6d9ed6df527417aba` |
+| `analogues/math/queries+qrels/qrels_pool.tsv` (pooled) | 76,947 | `2fafccb24804ae09f3ec239ecb2fb5bc74208a32aea7394b2c787f7a39197293` |
+| `analogues/math/queries+qrels/per_query_excluded_ids.json` | 9,094 | `945de7a423bdc390d247056c01f3790678f325a7406b52a2a06cf695cfd4f765` |
+
+The shared candidate-input digest is
+`sha256:5cfb5941cc00b0a5258c1f82a11d835e915d5cfbfffc50333d2a703194246bc0`;
+the gold and pooled preprocessing digests are respectively
+`sha256:acd0b6fe7d05ad95652af10c5e9b64bd81ce26d652ef77f3adeec8e7f1397b5c`
+and `sha256:9966e39113ba1d7b42b18793e9af1eff0ccc5d345af377a7078da6030de9ea0a`.
+
+To reproduce from the repository root in the pinned Nix development shell,
+using `CARGO_TARGET_DIR=$HOME/.cache/mneme-wt-obliq-target`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`,
+`CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_BUILD_JOBS=8`, run these exact commands
+(the only difference is the selected judgment file and report destination):
+
+```bash
+cargo run --locked --offline -q -p mneme-cli -- eval benchmark obliq --data-dir /home/brittonr/.cache/mneme-obliq-data/e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --task math --judgements gold --corpus-scope full --dataset-revision e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --retrievers bm25-mneme-terms,mneme-lexical --ranked-depth 100 --report /tmp/mneme-bench/obliq-math-gold-final-2026-11-16.json
+cargo run --locked --offline -q -p mneme-cli -- eval benchmark obliq --data-dir /home/brittonr/.cache/mneme-obliq-data/e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --task math --judgements pooled --corpus-scope full --dataset-revision e5014c0371b0a8d03ce6c2a5b5ccbd4c0df5023c --retrievers bm25-mneme-terms,mneme-lexical --ranked-depth 100 --report /tmp/mneme-bench/obliq-math-pooled-final-2026-11-16.json
+```
+
+The two commands each reported `result: complete` and 151/151 averaged
+queries. They make no reader, judge, model or oracle-evidence call.
