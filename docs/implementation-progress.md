@@ -3751,6 +3751,38 @@ ALSA, which only the development shell supplies.
 Next slice: voice notes
 ([#51](https://github.com/OnixResearch/mneme/issues/51)).
 
+## Voice notes: 2026-11-17
+
+`add-voice-notes` (#51) is the sixty-fourth product capability. A WAV,
+FLAC, MP3 or Ogg Vorbis file imported with `mneme audio import` or the
+desktop's Media tab, or a recording of the default input, is kept byte for
+byte with its note before anything is recognized; a recording interrupted
+by the program stopping is offered for recovery or a confirmed discard.
+With a recognizer configured, a pinned local whisper.cpp transcribes it
+through the engine's durable recognition jobs (mneme-core `98d533c`): units
+end in pauses planned from the original's loudness at exact frame edges,
+each unit's Silero speech regions go to one `whisper-cli` call and every
+word is placed by its region's offset, so no word is heard by two units.
+Silence never reaches the recognizer, a failed unit says why, and the CLI
+and the desktop run a capture's job as one actor. Imports and recordings
+commit while a transcription publishes, trying for up to two minutes.
+Five independent review rounds' findings are fixed or documented; real
+whisper reproduced the reference transcript at most unit lengths and at
+16, 22.05 and 48 kHz.
+
+The controller run
+`.mneme-loop/verification/2026-11-17T15-12-35-580Z-f214ec7d/` passed all ten
+gates and recorded `complete` at `2026-11-17T15:41:58.488Z`, bound to source
+fingerprint
+`fc31657d1954546cabb29b1e7dd8ab36101856080241c26e01c1615f38f329bf`: 721 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 461 cases, the Nix package and the flake checks with both
+Octet profiles. The gates ran inside `nix develop`.
+
+Next slice: media exchange
+([#50](https://github.com/OnixResearch/mneme/issues/50),
+[mneme-core#5](https://github.com/OnixResearch/mneme-core/issues/5)).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
