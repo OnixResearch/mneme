@@ -842,6 +842,7 @@ mod tests {
                 path: Some(format!("{title}.md")),
                 text: mneme_notes::ports::NoteText::Text((*source).to_owned()),
                 has_draft: false,
+                recognized: Vec::new(),
             })
             .collect();
         std::sync::Arc::new(mneme_notes::vault::NoteIndex::build(

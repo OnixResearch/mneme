@@ -160,6 +160,7 @@ mod tests {
                         path: Some((*path).to_owned()),
                         text: mneme_notes::ports::NoteText::Text((*source).to_owned()),
                         has_draft: false,
+                        recognized: Vec::new(),
                     },
                 )
                 .collect(),

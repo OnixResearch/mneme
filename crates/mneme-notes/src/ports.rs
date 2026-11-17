@@ -37,6 +37,49 @@ pub struct CatalogNote {
     pub text: NoteText,
     /// Whether a recoverable UI draft exists for this note.
     pub has_draft: bool,
+    /// The selected recognized text of the media the note references, in the
+    /// order the note references the media.
+    pub recognized: Vec<RecognizedText>,
+}
+
+/// A media location in its canonical encoding, so locations compare exactly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location(mneme_core::Value);
+
+impl Location {
+    /// Wrap a typed media location.
+    pub fn new(location: &mneme_core::MediaLocation) -> Self {
+        Location(location.to_value())
+    }
+
+    /// The typed location, or `None` if the encoding is not a valid one.
+    pub fn media(&self) -> Option<mneme_core::MediaLocation> {
+        mneme_core::MediaLocation::from_value(&self.0, &mneme_core::Path::root()).ok()
+    }
+}
+
+/// One aligned span of recognized text and where it lies in its media.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    /// Inclusive byte span in the recognized text.
+    pub span: mneme_core::SourceSpan,
+    pub location: Location,
+}
+
+/// The text selected for one part of a media capture a note references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecognizedText {
+    /// The capture the note references.
+    pub media: mneme_core::SourcePin,
+    /// The selected text at its current revision.
+    pub text: mneme_core::SourcePin,
+    pub content: NoteText,
+    /// A person corrected the text.
+    pub is_corrected: bool,
+    /// A correction declared the text's alignment to its media invalidated.
+    pub is_alignment_invalidated: bool,
+    /// Aligned spans in text order.
+    pub segments: Vec<Segment>,
 }
 
 /// Every authorized note of one scope at one committed revision.

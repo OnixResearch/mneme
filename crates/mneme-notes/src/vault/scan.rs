@@ -169,6 +169,7 @@ mod tests {
             path: Some(path.to_owned()),
             text,
             has_draft: false,
+            recognized: Vec::new(),
         }
     }
 

@@ -1971,6 +1971,7 @@ fn catalog_note(
         title: source.title,
         path: source.path,
         text,
+        recognized: Vec::new(),
     }
 }
 

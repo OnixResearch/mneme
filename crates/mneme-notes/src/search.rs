@@ -4,6 +4,7 @@
 //! were cut at the requested limit, a source was skipped, or the index itself
 //! was bounded. A bounded report never claims that a phrase is absent.
 
+mod passages;
 mod query;
 mod regex;
 
@@ -23,6 +24,8 @@ pub enum MatchKind {
     Title,
     Path,
     Source,
+    /// Only the recognized text of a medium the note references matched.
+    Recognized,
     Filter,
 }
 
@@ -33,6 +36,7 @@ impl MatchKind {
             MatchKind::Title => "title",
             MatchKind::Path => "path",
             MatchKind::Source => "content",
+            MatchKind::Recognized => "recognized",
             MatchKind::Filter => "filter",
         }
     }
@@ -42,7 +46,8 @@ impl MatchKind {
             MatchKind::Title => 0,
             MatchKind::Path => 1,
             MatchKind::Source => 2,
-            MatchKind::Filter => 3,
+            MatchKind::Recognized => 3,
+            MatchKind::Filter => 4,
         }
     }
 }
@@ -56,6 +61,27 @@ pub struct Hit {
     pub matches: usize,
     pub lines: Vec<LineMatch>,
     pub lines_total: usize,
+    /// The first page of matching passages of recognized media text.
+    pub passages: Vec<PassageMatch>,
+    pub passages_total: usize,
+}
+
+/// One matching passage of the recognized text of a medium a note references.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassageMatch {
+    /// The capture the passage was recognized from.
+    pub media: mneme_core::SourcePin,
+    /// The recognized text revision the passage belongs to.
+    pub text: mneme_core::SourcePin,
+    /// The passage's inclusive byte span in that revision.
+    pub span: mneme_core::SourceSpan,
+    /// Where the passage lies in the media; absent when it is not aligned.
+    pub location: Option<crate::ports::Location>,
+    /// A person corrected the text.
+    pub is_corrected: bool,
+    /// A correction invalidated the text's alignment to its media.
+    pub is_alignment_invalidated: bool,
+    pub excerpt: String,
 }
 
 /// One matching source line. Its line number starts at one.
@@ -123,6 +149,8 @@ struct Candidate<'a> {
     matches: usize,
     lines: Vec<LineMatch>,
     lines_total: usize,
+    passages: Vec<PassageMatch>,
+    passages_total: usize,
 }
 
 /// Search every indexed note using the bounded query language.
@@ -143,6 +171,7 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
             continue;
         }
         scanned = scanned.saturating_add(1);
+        skipped.extend(unsearched_recognition(entry));
         match candidate(entry, &parsed, work) {
             Ok((found, next_work)) => {
                 work = next_work;
@@ -189,6 +218,8 @@ pub fn run(index: &crate::vault::NoteIndex, query: &str, limit: usize) -> Result
             matches: found.matches,
             lines: found.lines,
             lines_total: found.lines_total,
+            passages: found.passages,
+            passages_total: found.passages_total,
         })
         .collect();
     Ok(Report {
@@ -213,12 +244,16 @@ fn candidate<'a>(
         return Ok((None, work));
     }
     let (lines, lines_total, work) = line_hits(entry, parsed, 0, SEARCH_LINE_PAGE_SIZE, work)?;
+    let (passages, passages_total, work) =
+        passages::hits(entry, parsed, (0, SEARCH_LINE_PAGE_SIZE), work)?;
     let kind = if query::title_matches(entry, parsed) {
         MatchKind::Title
     } else if query::path_matches(entry, parsed) {
         MatchKind::Path
     } else if lines_total > 0 {
         MatchKind::Source
+    } else if passages_total > 0 {
+        MatchKind::Recognized
     } else {
         MatchKind::Filter
     };
@@ -226,9 +261,11 @@ fn candidate<'a>(
         Some(Candidate {
             entry,
             kind,
-            matches: lines_total.max(1),
+            matches: lines_total.saturating_add(passages_total).max(1),
             lines,
             lines_total,
+            passages,
+            passages_total,
         }),
         work,
     ))
@@ -280,6 +317,45 @@ fn line_excerpt(line: &str) -> String {
     excerpt
 }
 
+/// Why each of a note's recognized texts that cannot be searched is left out.
+fn unsearched_recognition(entry: &crate::vault::Entry) -> impl Iterator<Item = String> + '_ {
+    entry.recognized.iter().filter_map(|recognized| {
+        recognized
+            .lower
+            .as_ref()
+            .err()
+            .map(|reason| format!("{}: recognized text: {reason}", entry.summary.title))
+    })
+}
+
+/// Read another page of matching passages of one note's recognized media text.
+#[allow(unknown_lints, usize_in_public_api)] // passage paging mirrors source line paging
+pub fn passages_for(
+    index: &crate::vault::NoteIndex,
+    document: mneme_core::RecordId,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<PassageMatch>, Refusal> {
+    let query = validated_query(query)?;
+    let parsed = query::parse(&query)?;
+    let entry = index
+        .entries()
+        .iter()
+        .find(|entry| entry.summary.document == document)
+        .ok_or_else(|| Refusal::Syntax("the note is no longer in this index".to_owned()))?;
+    let limit = limit.min(SEARCH_LINE_PAGE_SIZE);
+    let (passages, _, _) =
+        passages::hits(entry, &parsed, (offset, limit), 0).map_err(|(error, _)| match error {
+            query::MatchError::Source(reason) => Refusal::Syntax(reason),
+            query::MatchError::RegexWork => Refusal::Syntax(format!(
+                "regular-expression work bound of {} checks was reached",
+                regex::WORK_LIMIT
+            )),
+        })?;
+    Ok(passages)
+}
+
 /// Read another page of matching source lines for one indexed note.
 #[allow(unknown_lints, usize_in_public_api)] // source line paging mirrors the index
 pub fn lines_for(
@@ -318,6 +394,116 @@ mod tests {
 
     fn index(notes: Vec<crate::ports::CatalogNote>) -> crate::vault::NoteIndex {
         crate::vault::tests::index(notes)
+    }
+
+    fn pin(byte: u8) -> mneme_core::SourcePin {
+        mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([byte; 16]),
+            mneme_core::RevisionId::from_bytes([byte; 16]),
+        )
+    }
+
+    fn audio(start_tick: u64, end_tick: u64) -> crate::ports::Location {
+        crate::ports::Location::new(&mneme_core::MediaLocation::Audio {
+            start_tick,
+            end_tick,
+            time_base: mneme_core::TimeBase::new(1, 1000).expect("time base"),
+            channel: 0,
+        })
+    }
+
+    /// Recognized text of medium `byte` with segments `(span start, span end,
+    /// start tick, end tick)`.
+    fn transcript(
+        byte: u8,
+        content: &str,
+        segments: &[(u64, u64, u64, u64)],
+    ) -> crate::ports::RecognizedText {
+        crate::ports::RecognizedText {
+            media: pin(byte),
+            text: pin(byte.wrapping_add(1)),
+            content: crate::ports::NoteText::Text(content.to_owned()),
+            is_corrected: false,
+            is_alignment_invalidated: false,
+            segments: segments
+                .iter()
+                .map(|(start, end, from, to)| crate::ports::Segment {
+                    span: mneme_core::SourceSpan::new(*start, *end).expect("span"),
+                    location: audio(*from, *to),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_recognized_passage_is_found_with_its_media_location() {
+        let mut memo = note(4, "Memo", "Recorded at the standup.");
+        memo.recognized = vec![transcript(
+            9,
+            "we chose sqlite\nfor the cache\nthen lunch",
+            &[(0, 14, 100, 200), (16, 28, 200, 300)],
+        )];
+        let index = index(vec![memo, note(5, "Other", "nothing here")]);
+
+        let report = run(&index, "sqlite", 10).expect("search");
+        assert_eq!(report.hits.len(), 1);
+        let hit = &report.hits[0];
+        assert_eq!(hit.kind, MatchKind::Recognized);
+        assert_eq!(hit.lines_total, 0);
+        assert_eq!(hit.passages_total, 1);
+        let passage = &hit.passages[0];
+        assert_eq!(passage.media, pin(9));
+        assert_eq!(passage.text, pin(10));
+        assert_eq!(
+            passage.span,
+            mneme_core::SourceSpan::new(0, 14).expect("span")
+        );
+        assert_eq!(passage.location, Some(audio(100, 200)));
+        assert_eq!(passage.excerpt, "we chose sqlite");
+
+        // A phrase outside every segment is found but has no location.
+        let report = run(&index, "lunch", 10).expect("search");
+        assert_eq!(report.hits[0].passages[0].location, None);
+        assert_eq!(report.hits[0].passages[0].excerpt, "then lunch");
+    }
+
+    #[test]
+    fn terms_of_one_clause_may_match_the_note_and_its_recognized_text() {
+        let mut memo = note(4, "Memo", "Recorded at the standup.");
+        memo.recognized = vec![transcript(9, "we chose sqlite", &[(0, 14, 100, 200)])];
+        let report = run(&index(vec![memo]), "standup sqlite", 10).expect("search");
+        assert_eq!(report.hits.len(), 1);
+        assert_eq!(report.hits[0].kind, MatchKind::Source);
+        assert_eq!(report.hits[0].passages_total, 1);
+    }
+
+    #[test]
+    fn an_invalidated_alignment_yields_passages_without_locations() {
+        let mut memo = note(4, "Memo", "");
+        let mut corrected = transcript(9, "we chose Postgres", &[]);
+        corrected.is_corrected = true;
+        corrected.is_alignment_invalidated = true;
+        memo.recognized = vec![corrected];
+        let report = run(&index(vec![memo]), "postgres", 10).expect("search");
+        let passage = &report.hits[0].passages[0];
+        assert!(passage.is_corrected);
+        assert!(passage.is_alignment_invalidated);
+        assert_eq!(passage.location, None);
+    }
+
+    #[test]
+    fn unavailable_recognized_text_makes_a_report_incomplete() {
+        let mut memo = note(4, "Memo", "Recorded at the standup.");
+        let mut pruned = transcript(9, "", &[]);
+        pruned.content = crate::ports::NoteText::Unavailable("the text was pruned".to_owned());
+        memo.recognized = vec![pruned];
+        let report = run(&index(vec![memo]), "anything", 10).expect("search");
+        assert!(report.hits.is_empty());
+        assert!(!report.exhaustive);
+        assert_eq!(
+            report.skipped,
+            vec!["Memo: recognized text: the text was pruned".to_owned()]
+        );
     }
 
     #[test]

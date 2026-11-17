@@ -417,7 +417,10 @@ fn matches_predicate(
 }
 
 fn text_matches(entry: &crate::vault::Entry, term: &str) -> Result<bool, MatchError> {
-    if entry.lower_title.contains(term) || entry.lower_path.contains(term) {
+    if entry.lower_title.contains(term)
+        || entry.lower_path.contains(term)
+        || recognized_lower(entry).any(|lower| lower.contains(term))
+    {
         return Ok(true);
     }
     match &entry.body {
@@ -449,6 +452,12 @@ fn task_matches(entry: &crate::vault::Entry, is_done: bool) -> Result<bool, Matc
 }
 
 fn line_group_matches(entry: &crate::vault::Entry, terms: &[String]) -> Result<bool, MatchError> {
+    let is_recognized_match = recognized_lower(entry)
+        .flat_map(str::lines)
+        .any(|lowercase| terms.iter().all(|term| lowercase.contains(term)));
+    if is_recognized_match {
+        return Ok(true);
+    }
     let (source, lower) = body(entry)?;
     Ok(source
         .lines()
@@ -461,6 +470,13 @@ fn regex_matches(
     pattern: &super::regex::Pattern,
     mut work: usize,
 ) -> Result<(bool, usize), (MatchError, usize)> {
+    for line in recognized_content(entry).flat_map(str::lines) {
+        match super::regex::is_match(pattern, line, work) {
+            Ok((true, next_work)) => return Ok((true, next_work)),
+            Ok((false, next_work)) => work = next_work,
+            Err((_, next_work)) => return Err((MatchError::RegexWork, next_work)),
+        }
+    }
     let (source, _) = body(entry).map_err(|error| (error, work))?;
     for line in source.lines() {
         match super::regex::is_match(pattern, line, work) {
@@ -470,6 +486,26 @@ fn regex_matches(
         }
     }
     Ok((false, work))
+}
+
+/// Lowercase copies of the note's searchable recognized texts.
+fn recognized_lower(entry: &crate::vault::Entry) -> impl Iterator<Item = &str> {
+    entry
+        .recognized
+        .iter()
+        .filter_map(|recognized| recognized.lower.as_deref().ok())
+}
+
+/// The note's searchable recognized texts as recognized.
+fn recognized_content(entry: &crate::vault::Entry) -> impl Iterator<Item = &str> {
+    entry
+        .recognized
+        .iter()
+        .filter(|recognized| recognized.lower.is_ok())
+        .filter_map(|recognized| match &recognized.text.content {
+            crate::ports::NoteText::Text(content) => Some(content.as_str()),
+            crate::ports::NoteText::Unavailable(_) => None,
+        })
 }
 
 fn body(entry: &crate::vault::Entry) -> Result<(&str, &str), MatchError> {

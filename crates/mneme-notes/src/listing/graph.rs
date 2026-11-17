@@ -491,6 +491,7 @@ mod tests {
                 path: Some("garden/beds/bed.adoc".to_owned()),
                 text: crate::ports::NoteText::Text("[[Kale]]\n".to_owned()),
                 has_draft: false,
+                recognized: Vec::new(),
             },
         ]);
         let by_tag = whole(

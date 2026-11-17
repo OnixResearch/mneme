@@ -8,6 +8,7 @@
 
 pub mod blocks;
 pub mod comments;
+pub mod media;
 pub mod mentions;
 pub mod rewrite;
 pub mod tags;

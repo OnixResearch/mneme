@@ -3490,6 +3490,8 @@ fn window_renders_each_panel_content_the_acceptance_suite_credits() {
                     text: "a snippet".to_owned(),
                 }],
                 lines_total: 1,
+                passages: Vec::new(),
+                passages_total: 0,
             }],
             scanned: 1,
             total: 1,

@@ -26,6 +26,11 @@ pub const INDEX_NOTE_LIMIT: usize = 100_000;
 /// incomplete instead of treating the note as linkless.
 pub const INDEX_SOURCE_LIMIT: usize = 512 * 1024;
 
+/// Recognized-text bytes of one note's media searched in total. A text beyond
+/// the bound is kept with a stated reason, so a search that depends on it is
+/// labelled incomplete.
+pub const RECOGNIZED_SOURCE_LIMIT: usize = 512 * 1024;
+
 /// One note as the vault lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteSummary {
@@ -52,6 +57,14 @@ pub(crate) enum Body {
     Skipped(String),
 }
 
+/// One recognized text of a medium a note references, as indexed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Recognized {
+    pub(crate) text: crate::ports::RecognizedText,
+    /// A lowercase copy of the content for search, or why it is not searched.
+    pub(crate) lower: Result<String, String>,
+}
+
 /// One indexed note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -73,6 +86,8 @@ pub(crate) struct Entry {
     pub(crate) properties: Vec<properties::Property>,
     /// Whether the parsed source holds an unfinished git merge.
     pub(crate) is_unmerged: bool,
+    /// Recognized text of the media the note references.
+    pub(crate) recognized: Vec<Recognized>,
 }
 
 /// The outgoing links and backlinks of one note.
@@ -552,6 +567,7 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         path,
         text,
         has_draft,
+        recognized: texts,
     } = note;
     let display_path = path.clone().unwrap_or_else(|| format!("<{document}>"));
     let format = crate::Format::of_path(path.as_deref().unwrap_or_default());
@@ -602,7 +618,30 @@ fn entry(note: crate::ports::CatalogNote) -> Entry {
         aliases,
         properties,
         is_unmerged,
+        recognized: recognized(texts),
     }
+}
+
+/// Index recognized texts in order until their content reaches
+/// [`RECOGNIZED_SOURCE_LIMIT`]; later texts keep the reason they are not
+/// searched.
+fn recognized(texts: Vec<crate::ports::RecognizedText>) -> Vec<Recognized> {
+    let mut remaining = RECOGNIZED_SOURCE_LIMIT;
+    let mut indexed = Vec::with_capacity(texts.len());
+    for text in texts {
+        let lower = match &text.content {
+            crate::ports::NoteText::Text(content) if content.len() <= remaining => {
+                remaining = remaining.saturating_sub(content.len());
+                Ok(content.to_lowercase())
+            }
+            crate::ports::NoteText::Text(_) => {
+                Err("recognized text exceeds the index byte bound".to_owned())
+            }
+            crate::ports::NoteText::Unavailable(reason) => Err(reason.clone()),
+        };
+        indexed.push(Recognized { text, lower });
+    }
+    indexed
 }
 
 /// The property values a note answers to; a parsed list contributes each item.
@@ -740,6 +779,7 @@ pub(crate) mod tests {
             path: Some(format!("{}.adoc", crate::linking::slug(title))),
             text: crate::ports::NoteText::Text(text.to_owned()),
             has_draft: false,
+            recognized: Vec::new(),
         }
     }
 
