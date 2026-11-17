@@ -136,6 +136,52 @@ pub(in crate::shell::desktop) fn remove_bookmark(
     iced::Task::none()
 }
 
+/// Load the next page of a search hit's recognized passages.
+pub(in crate::shell::desktop) fn handle_more_search_passages(
+    state: &mut State,
+    document: mneme_core::RecordId,
+) -> iced::Task<Message> {
+    let (Some(search), Some(index)) = (state.search.as_ref(), state.index.as_ref()) else {
+        state.search_message = "search results are no longer available".to_owned();
+        return iced::Task::none();
+    };
+    let Some(hit) = search.hits.iter().find(|hit| hit.note.document == document) else {
+        state.search_message = "that note is not in the current search results".to_owned();
+        return iced::Task::none();
+    };
+    if hit.passages.len() >= hit.passages_total {
+        return iced::Task::none();
+    }
+    let page = mneme_notes::search::passages_for(
+        index,
+        document,
+        &search.query,
+        hit.passages.len(),
+        mneme_notes::search::SEARCH_LINE_PAGE_SIZE,
+    );
+    let title = hit.note.title.clone();
+    match page {
+        Ok(passages) if !passages.is_empty() => {
+            if let Some(hit) = state.search.as_mut().and_then(|search| {
+                search
+                    .hits
+                    .iter_mut()
+                    .find(|hit| hit.note.document == document)
+            }) {
+                hit.passages.extend(passages);
+            }
+        }
+        Ok(_) => {
+            state.search_message = format!("could not load more recognized passages for {title}");
+        }
+        Err(refusal) => {
+            state.search_message =
+                format!("could not load more recognized passages for {title}: {refusal:?}");
+        }
+    }
+    iced::Task::none()
+}
+
 pub(in crate::shell::desktop) fn handle_more_search_lines(
     state: &mut State,
     document: mneme_core::RecordId,

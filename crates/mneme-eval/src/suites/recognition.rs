@@ -71,7 +71,7 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
         "a-correction-becomes-the-searched-text-and-old-citations-stay-pinned" => {
             correction_case(case)
         }
-        "a-late-result-never-replaces-a-correction-or-joins-another-note" => late_case(case),
+        "a-late-result-never-replaces-a-correction-until-chosen" => late_case(case),
         "invalidated-alignment-and-unavailable-originals-are-reported-truthfully" => {
             truthful_case(case)
         }
@@ -587,15 +587,18 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
             vec![(span(0, last)?, audio(0, 2000)?)],
         ),
     )?;
+    let shown = span(0, last)?;
     space
         .vault
         .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
             capture: capture.0,
             text: machine,
             segment: 0,
+            span: shown,
             replacement: expectation.replacement.clone(),
         })
         .map_err(err)?;
+    stale_correction_is_refused(&space, capture.0, machine, shown)?;
     if !space.search(&expectation.old_word)?.hits.is_empty() {
         return Err("the replaced machine wording is still searched".to_owned());
     }
@@ -629,6 +632,32 @@ fn correction_case(case: &crate::cases::Case) -> Result<(), String> {
     machine_output_is_pinned(&space, machine, &expectation.transcript)
 }
 
+/// Correcting a text that a correction has replaced is a conflict, not a
+/// second correction.
+fn stale_correction_is_refused(
+    space: &Space,
+    capture: mneme_core::SourcePin,
+    replaced: mneme_core::SourcePin,
+    shown: mneme_core::SourceSpan,
+) -> Result<(), String> {
+    let stale = space
+        .vault
+        .correct_recognized_segment(&mneme_desktop::model::media::SegmentEdit {
+            capture,
+            text: replaced,
+            segment: 0,
+            span: shown,
+            replacement: "a second correction".to_owned(),
+        });
+    if matches!(stale, Err(mneme_desktop::model::UiError::Conflict(_))) {
+        Ok(())
+    } else {
+        Err(format!(
+            "correcting a replaced text was not refused as a conflict: {stale:?}"
+        ))
+    }
+}
+
 /// The machine output stays readable at its pin for every citation that
 /// named it.
 fn machine_output_is_pinned(
@@ -660,10 +689,6 @@ fn late_case(case: &crate::cases::Case) -> Result<(), String> {
         mneme_notes::linking::media::Medium::Audio,
         capture.0,
     )?;
-    let other = space
-        .vault
-        .create_note("Another note", mneme_notes::Format::Markdown)
-        .map_err(err)?;
     let last = u64::try_from(expectation.transcript.len())
         .map_err(err)?
         .saturating_sub(1);
@@ -682,6 +707,7 @@ fn late_case(case: &crate::cases::Case) -> Result<(), String> {
             capture: capture.0,
             text: machine,
             segment: 0,
+            span: span(0, last)?,
             replacement: expectation.replacement.clone(),
         })
         .map_err(err)?;
@@ -701,17 +727,14 @@ fn late_case(case: &crate::cases::Case) -> Result<(), String> {
     if !space.search(&expectation.late_word)?.hits.is_empty() {
         return Err("the late result is searched as the memo's text".to_owned());
     }
-    // The late result belongs to the capture, never to another note.
-    if !space
-        .vault
-        .media_review(other)
-        .map_err(err)?
-        .media
-        .is_empty()
-    {
-        return Err("another note shows the memo's media".to_owned());
-    }
-    choosing_makes_it_the_text(&space, document, (capture.0, late), &expectation)
+    let selected: Vec<mneme_core::SourcePin> =
+        medium.selected.iter().map(|text| text.pin).collect();
+    choosing_makes_it_the_text(
+        &space,
+        document,
+        (capture.0, late),
+        (&selected, &expectation),
+    )
 }
 
 /// Choosing the late result deliberately makes it the corrected, searched
@@ -720,11 +743,18 @@ fn choosing_makes_it_the_text(
     space: &Space,
     document: mneme_core::RecordId,
     (capture, late): (mneme_core::SourcePin, mneme_core::SourcePin),
-    expectation: &LateCase,
+    (selected, expectation): (&[mneme_core::SourcePin], &LateCase),
 ) -> Result<(), String> {
+    // A choice made against a selection that is no longer current is refused.
+    let stale = space.vault.choose_recognized_text(capture, late, &[late]);
+    if !matches!(stale, Err(mneme_desktop::model::UiError::Conflict(_))) {
+        return Err(format!(
+            "a choice against a stale selection was not a conflict: {stale:?}"
+        ));
+    }
     space
         .vault
-        .choose_recognized_text(capture, late)
+        .choose_recognized_text(capture, late, selected)
         .map_err(err)?;
     let review = space.vault.media_review(document).map_err(err)?;
     let medium = review.medium(capture).ok_or("the memo lost its medium")?;
@@ -859,7 +889,9 @@ fn claims_case(case: &crate::cases::Case) -> Result<(), String> {
             segments(&expectation.segments)?,
         ),
     )?;
-    only_passage(&space.search(&expectation.query)?)?;
+    if only_passage(&space.search(&expectation.query)?)?.is_corrected {
+        return Err("machine text is labelled as a person's correction".to_owned());
+    }
     if space
         .agent_citations(&expectation.query, capture.0)?
         .is_empty()

@@ -14,6 +14,12 @@
 pub const MAX_MEDIA_REFERENCES: usize = 64;
 /// Hexadecimal characters of a record or revision identity.
 const IDENTITY_HEX_CHARS: usize = 32;
+/// Characters that may come right before a target: a link's or macro's
+/// opening, a quote or whitespace.
+const BEFORE_TARGET: &[char] = &['(', ':', '<', '[', '"', '\'', ' ', '\t', '\n', '\r'];
+/// Characters that may come right after a target: a link's or macro's
+/// closing, a quote or whitespace.
+const AFTER_TARGET: &[char] = &[')', '[', ']', '>', '"', '\'', ' ', '\t', '\n', '\r'];
 
 /// The kind of medium a reference names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +100,14 @@ pub fn references(source: &str) -> Vec<Reference> {
             source
                 .match_indices(medium.prefix())
                 .filter_map(move |(at, prefix)| {
+                    let is_bounded = source
+                        .get(..at)?
+                        .chars()
+                        .next_back()
+                        .is_none_or(|before| BEFORE_TARGET.contains(&before));
+                    if !is_bounded {
+                        return None;
+                    }
                     let rest = source.get(at.saturating_add(prefix.len())..)?;
                     parse_pin(rest).map(|(source, revision)| {
                         (
@@ -114,15 +128,18 @@ pub fn references(source: &str) -> Vec<Reference> {
         if references.len() == MAX_MEDIA_REFERENCES {
             break;
         }
-        if !references.contains(&reference) {
+        let is_known = references
+            .iter()
+            .any(|known| known.source == reference.source && known.revision == reference.revision);
+        if !is_known {
             references.push(reference);
         }
     }
     references
 }
 
-/// `<source-hex>/<revision-hex>` at the start of `text`, followed by a
-/// character that cannot continue an identity.
+/// `<source-hex>/<revision-hex>` at the start of `text`, followed by the end
+/// of the text or a character that closes a target.
 fn parse_pin(text: &str) -> Option<(mneme_core::RecordId, mneme_core::RevisionId)> {
     let source = text.get(..IDENTITY_HEX_CHARS)?;
     let rest = text.get(IDENTITY_HEX_CHARS..)?.strip_prefix('/')?;
@@ -131,7 +148,7 @@ fn parse_pin(text: &str) -> Option<(mneme_core::RecordId, mneme_core::RevisionId
         .get(IDENTITY_HEX_CHARS..)?
         .chars()
         .next()
-        .is_none_or(|next| !next.is_ascii_hexdigit());
+        .is_none_or(|next| AFTER_TARGET.contains(&next));
     if !is_terminated {
         return None;
     }
@@ -314,6 +331,37 @@ mod tests {
     fn a_target_continued_by_another_hex_digit_is_not_a_reference() {
         let source = format!("![x]({}0)", target(Medium::Image, pin(6)));
         assert!(references(&source).is_empty());
+    }
+
+    #[test]
+    fn a_reference_is_bounded_by_link_or_macro_syntax() {
+        let audio = target(Medium::Audio, pin(7));
+        for unbounded in [
+            format!("![Memo]({audio}zz)"),
+            format!("see x{audio} here"),
+            format!("https://example.org/{audio}"),
+        ] {
+            assert!(references(&unbounded).is_empty(), "{unbounded}");
+        }
+        for bounded in [
+            format!("![Memo]({audio})"),
+            format!("![Memo]({audio} \"title\")"),
+            format!("audio::{audio}[Memo]"),
+            format!("<{audio}>"),
+            audio.clone(),
+        ] {
+            assert_eq!(references(&bounded).len(), 1, "{bounded}");
+        }
+    }
+
+    #[test]
+    fn one_capture_counts_once_whatever_it_is_embedded_as() {
+        let source = format!(
+            "![Memo]({})\n![Again]({})",
+            target(Medium::Audio, pin(8)),
+            target(Medium::Image, pin(8))
+        );
+        assert_eq!(references(&source), vec![reference(Medium::Audio, 8)]);
     }
 
     #[test]

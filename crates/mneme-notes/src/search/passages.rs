@@ -31,7 +31,9 @@ pub(super) fn hits(
         else {
             continue;
         };
-        for unit in units(content, &recognized.text.segments) {
+        let units = units(content, &recognized.text.segments);
+        let before = total;
+        for unit in &units {
             let Some(text) = content.get(unit.start..unit.end) else {
                 continue;
             };
@@ -43,9 +45,26 @@ pub(super) fn hits(
                 continue;
             }
             if offset <= total && total < end {
-                passages.extend(passage(&recognized.text, &unit, text));
+                passages.extend(passage(&recognized.text, unit, text));
             }
             total = total.saturating_add(1);
+        }
+        if total != before {
+            continue;
+        }
+        for line in line_units(content, &units) {
+            let Some(text) = content.get(line.start..line.end) else {
+                continue;
+            };
+            let (is_relevant, next_work) =
+                super::query::relevant_line(&text.to_lowercase(), text, parsed, &eligible, work)?;
+            work = next_work;
+            if is_relevant {
+                if offset <= total && total < end {
+                    passages.extend(passage(&recognized.text, &line, text));
+                }
+                total = total.saturating_add(1);
+            }
         }
     }
     Ok((passages, total, work))
@@ -112,14 +131,35 @@ fn lines<'a>(content: &str, start: usize, end: usize) -> Vec<Unit<'a>> {
     let mut offset = start;
     for line in stretch.split_inclusive('\n') {
         let line_end = offset.saturating_add(line.len());
+        // A unit ends before its line break, as a line of `str::lines` does.
+        let content_end = offset.saturating_add(line.trim_end_matches(['\n', '\r']).len());
         if !line.trim().is_empty() {
             units.push(Unit {
                 start: offset,
-                end: line_end,
+                end: content_end,
                 location: None,
             });
         }
         offset = line_end;
     }
     units
+}
+
+/// The lines of a text as units, each located where exactly one aligned
+/// segment overlaps it: for a match no single segment or stretch holds,
+/// such as two terms of one line in neighbouring segments.
+fn line_units<'a>(content: &str, units: &[Unit<'a>]) -> Vec<Unit<'a>> {
+    lines(content, 0, content.len())
+        .into_iter()
+        .map(|line| {
+            let mut overlapping = units.iter().filter(|unit| {
+                unit.location.is_some() && unit.start < line.end && line.start < unit.end
+            });
+            let location = match (overlapping.next(), overlapping.next()) {
+                (Some(only), None) => only.location,
+                (Some(_), Some(_)) | (None, _) => None,
+            };
+            Unit { location, ..line }
+        })
+        .collect()
 }

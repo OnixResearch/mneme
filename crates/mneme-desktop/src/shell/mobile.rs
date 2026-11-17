@@ -747,8 +747,15 @@ impl State {
         for block in &self.rendered {
             column = column.push(match crate::preview::view::block(block) {
                 Ok(element) => element,
-                Err(crate::preview::view::ShellBlock::Image { caption, .. }) => {
-                    iced::widget::text(format!("Image: {caption}"))
+                Err(crate::preview::view::ShellBlock::Image {
+                    caption, target, ..
+                }) => {
+                    let kind = if mneme_notes::linking::media::is_audio_target(target) {
+                        "Audio"
+                    } else {
+                        "Image"
+                    };
+                    iced::widget::text(format!("{kind}: {caption}"))
                         .size(crate::design::TEXT_SM)
                         .style(crate::design::muted_text)
                         .into()

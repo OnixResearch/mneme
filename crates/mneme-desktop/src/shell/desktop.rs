@@ -1106,6 +1106,7 @@ enum Message {
     },
     RemoveBookmark(usize),
     MoreSearchLines(mneme_core::RecordId),
+    MoreSearchPassages(mneme_core::RecordId),
     SearchResultsPage(bool),
     ReplacementReviewPage(bool),
     OpenSearchLine {
@@ -2861,6 +2862,9 @@ fn update_search(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::SearchNotes => handle_search_notes(state).unwrap_or_else(iced::Task::none),
         Message::MoreSearchLines(document) => {
             navigation::marks::handle_more_search_lines(state, document)
+        }
+        Message::MoreSearchPassages(document) => {
+            navigation::marks::handle_more_search_passages(state, document)
         }
         Message::SearchResultsPage(forward) => {
             navigation::marks::handle_search_results_page(state, forward)

@@ -34,7 +34,9 @@ A note embeds a medium as `![title](mneme-audio:<source>/<revision>)` or
 `image::mneme-image:<source>/<revision>[title]`.
 
 - **Parsing.** `mneme_notes::linking::media` parses references in source
-  order, each pin once, at most 64 per note. `parse_target` accepts a whole
+  order, each capture once whatever it is embedded as, at most 64 per note.
+  A reference is bounded by link or macro syntax, a quote or whitespace on
+  both sides, so a target inside a word or URL names nothing. `parse_target` accepts a whole
   embed target only in its canonical form, so a target followed by other text
   names no medium.
 - **Preview.** The preview reuses its image block for both kinds and renders
@@ -77,6 +79,11 @@ A note matches through its body or its recognized text.
   - the location of the segment on the capture (time interval, page region or
     ink strokes);
   - whether it is a correction.
+- **Lines.** Unaligned stretches are searched line by line, as note text is.
+  A line whose match no single segment holds, such as two terms of a
+  `line:` query in neighbouring segments, is a passage of its own, located
+  only when exactly one segment overlaps it. **Show more passages** pages
+  them.
 - **Unaligned matches.** A text whose alignment was invalidated still
   matches, with passages that have no location. The UI then has nothing to
   seek to or outline.
@@ -96,7 +103,9 @@ original's availability, extent, pixel frame, selected texts and alternatives.
 **Navigation.**
 
 - A search passage or a recall citation opens the note when needed, then
-  focuses the passage at its location.
+  focuses the passage at its location. A citation of a passage aligned to a
+  processed copy of the capture is placed on the capture a note references
+  through the copy's transforms.
 - Alt+. and Alt+, step through the selected passages in capture order.
 
 **Page originals.**
@@ -112,7 +121,7 @@ original's availability, extent, pixel frame, selected texts and alternatives.
 Audio plays through rodio on the default output device, opened on first use.
 
 - **Bounds.** Playback seeks to the passage start, and the source is cut at
-  the passage end, so nothing after the passage plays while the 100 ms
+  the passage end, so nothing after the passage plays while the 200 ms
   position poll is pending.
 - **Failures.** A time no decoder can reach is refused rather than
   converted with a panic. A machine without an output device reports it.
@@ -136,6 +145,12 @@ A correction replaces the text of one aligned segment.
   conflict, and the correction is kept for the person to retry.
 - **Alternatives.** Choosing an alternative commits it as a correction, so it
   wins the engine's selection.
+- **Stale state.** A correction names the passage's span as shown, and a
+  choice names the selection shown; either changed since is a conflict. The
+  typed correction stays in its editor until its commit succeeds, and a
+  failed save reads the note's media again.
+- **Focus.** When a newer read shows a corrected passage in a new text
+  revision, the focus moves to the same passage there.
 - **Machine output.** The machine output a correction replaced stays readable
   at its own pin for every citation that named it. The panel shows it on
   request ("Show machine output"). Search never sees it, because search reads

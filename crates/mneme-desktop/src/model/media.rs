@@ -91,6 +91,9 @@ pub struct SegmentEdit {
     pub text: mneme_core::SourcePin,
     /// The segment's position in that revision, in text order.
     pub segment: usize,
+    /// The segment's span as the editor showed it; a different segment at
+    /// that position is a conflict.
+    pub span: mneme_core::SourceSpan,
     pub replacement: String,
 }
 
@@ -127,16 +130,40 @@ impl crate::notes::Vault {
         let bytes = reads.source_bytes(document)?;
         let source = String::from_utf8(bytes)
             .map_err(|_| super::UiError::State("the note source is not UTF-8".to_owned()))?;
-        let view = recognition_view(&mut workspace, &reads)?;
-        let media = mneme_notes::linking::media::references(&source)
-            .into_iter()
-            .map(|reference| medium(&view, self.scope(), reference))
-            .collect();
+        let references = mneme_notes::linking::media::references(&source);
+        // A note without media needs no history view.
+        let media = if references.is_empty() {
+            Vec::new()
+        } else {
+            let view = recognition_view(&mut workspace, &reads)?;
+            references
+                .into_iter()
+                .map(|reference| medium(&view, self.scope(), reference))
+                .collect()
+        };
         Ok(Review {
             document,
             revision: reads.revision(),
             media,
         })
+    }
+
+    /// Where a recall citation lies on one of `captures`, the captures notes
+    /// reference: a citation names the media its passage was aligned to,
+    /// which may be a processed copy of the capture.
+    pub fn citation_on_capture(
+        &self,
+        captures: &[mneme_core::SourcePin],
+        media: mneme_core::SourcePin,
+        location: &mneme_core::MediaLocation,
+    ) -> Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, super::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let view =
+            mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
+        Ok(captures.iter().find_map(|capture| {
+            view.location_on_capture(*capture, media, location)
+                .map(|mapped| (*capture, mapped))
+        }))
     }
 
     /// The original bytes of a retained medium in the vault's scope.
@@ -173,6 +200,15 @@ impl crate::notes::Vault {
         let view =
             mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
         let shown = shown_text(&view, self.scope(), edit.capture, edit.text)?;
+        let is_same_passage = shown
+            .segments
+            .get(edit.segment)
+            .is_some_and(|segment| segment.text_span == edit.span);
+        if !is_same_passage {
+            return Err(super::UiError::Conflict(
+                "the passage changed since it was shown; read it again".to_owned(),
+            ));
+        }
         let spans: Vec<mneme_core::SourceSpan> = shown
             .segments
             .iter()
@@ -184,7 +220,7 @@ impl crate::notes::Vault {
             edit.segment,
             &edit.replacement,
         )
-        .map_err(|refusal| super::UiError::State(format!("{refusal:?}")))?;
+        .map_err(|refusal| super::UiError::State(refusal_message(&refusal).to_owned()))?;
         let seed = format!(
             "recognition-correction:{}:{}:{}:{}",
             edit.text.source().to_hex(),
@@ -214,16 +250,26 @@ impl crate::notes::Vault {
     }
 
     /// Make an alternative the selected text of its part: a correction of it
-    /// with the same text and alignment.
+    /// with the same text and alignment. `selected` is the selection the
+    /// reviewer saw; a different selection now is a conflict.
     pub fn choose_recognized_text(
         &self,
         capture: mneme_core::SourcePin,
         alternative: mneme_core::SourcePin,
+        selected: &[mneme_core::SourcePin],
     ) -> Result<String, super::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         let base = workspace.current_revision()?;
         let view =
             mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
+        let current = view.capture_texts(capture, self.scope()).selected;
+        let is_same_selection = current.len() == selected.len()
+            && current.iter().all(|text| selected.contains(&text.pin));
+        if !is_same_selection {
+            return Err(super::UiError::Conflict(
+                "the selected text changed since it was shown; read it again".to_owned(),
+            ));
+        }
         let shown = shown_text(&view, self.scope(), capture, alternative)?;
         let correction = Correction {
             seed: format!(
@@ -323,6 +369,21 @@ struct Correction<'a> {
 struct Shown {
     content: String,
     segments: Vec<mneme_memory::RecognitionSegmentView>,
+}
+
+/// Why a correction cannot keep the text's alignment, for the reader.
+const fn refusal_message(refusal: &mneme_notes::linking::media::Refusal) -> &'static str {
+    match refusal {
+        mneme_notes::linking::media::Refusal::NoSuchSegment => {
+            "the passage is no longer in the text"
+        }
+        mneme_notes::linking::media::Refusal::SpanOutsideText => {
+            "a passage lies outside the text or splits a character"
+        }
+        mneme_notes::linking::media::Refusal::OverlappingSegments => {
+            "two passages share text, so one cannot be corrected without moving the other"
+        }
+    }
 }
 
 fn shown_text(

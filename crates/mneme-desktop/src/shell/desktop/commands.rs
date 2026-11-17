@@ -316,7 +316,7 @@ pub(super) enum ImageOrigin {
 
 impl CommandInstruction {
     /// The label the shell shows while this command runs.
-    fn label(&self) -> &'static str {
+    pub(super) fn label(&self) -> &'static str {
         match self {
             CommandInstruction::Document(instruction) => instruction.label(),
             CommandInstruction::Note(instruction) => instruction.label(),
@@ -559,6 +559,8 @@ pub(super) enum ReviewInstruction {
     ChooseRecognition {
         capture: mneme_core::SourcePin,
         alternative: mneme_core::SourcePin,
+        /// The selection the reader saw.
+        selected: Vec<mneme_core::SourcePin>,
     },
 }
 
@@ -1428,7 +1430,8 @@ fn review_command(
         ReviewInstruction::ChooseRecognition {
             capture,
             alternative,
-        } => vault.choose_recognized_text(capture, alternative),
+            selected,
+        } => vault.choose_recognized_text(capture, alternative, &selected),
     };
     committed
         .map(CommandOutcome::NoteUpdated)
@@ -2356,7 +2359,10 @@ fn apply_command_result(
         Ok(CommandOutcome::PropertySet(message)) | Ok(CommandOutcome::TaskToggled(message)) => {
             apply_other_note_change(state, message)
         }
-        Ok(CommandOutcome::NoteUpdated(message)) => apply_note_updated(state, message),
+        Ok(CommandOutcome::NoteUpdated(message)) => {
+            editing::media::committed(state, finished.as_ref());
+            apply_note_updated(state, message)
+        }
         Ok(CommandOutcome::FolderChanged { settled, message }) => {
             apply_folder_change(state, settled, message)
         }
@@ -2370,6 +2376,10 @@ fn apply_command_result(
             documents,
             revision,
         }) => apply_replacement_commit(state, documents, revision),
-        Err(error) => apply_command_failure(state, error, finished.as_ref(), label, subject),
+        Err(error) => {
+            let media = editing::media::not_committed(state, finished.as_ref(), &error.message);
+            let failure = apply_command_failure(state, error, finished.as_ref(), label, subject);
+            iced::Task::batch([media, failure])
+        }
     }
 }

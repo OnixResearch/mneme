@@ -800,12 +800,13 @@ fn search_hit_lines<'a>(
         }
         if hit.passages.len() < hit.passages_total {
             hits = hits.push(
-                iced::widget::text(format!(
-                    "{} more recognized passage(s) in this note",
+                iced::widget::button(iced::widget::text(format!(
+                    "Show more passages ({} remaining)",
                     hit.passages_total.saturating_sub(hit.passages.len())
-                ))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
+                )))
+                .padding([3, 7])
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(Message::MoreSearchPassages(hit.note.document)),
             );
         }
     }
@@ -3399,7 +3400,13 @@ fn card_block<'a>(
             .into()
     };
     match block {
-        mneme_desktop::preview::Block::Image { caption, .. } => named(format!("Image: {caption}")),
+        mneme_desktop::preview::Block::Image {
+            caption, target, ..
+        } => named(if mneme_notes::linking::media::is_audio_target(target) {
+            format!("Audio: {caption}")
+        } else {
+            format!("Image: {caption}")
+        }),
         mneme_desktop::preview::Block::Embed { target } => {
             named(format!("Embedded note: {target}"))
         }

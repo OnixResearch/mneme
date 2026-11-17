@@ -19,7 +19,7 @@
 - [x] 2.3 Open search passages and recall citations at their location; add Alt+7, Alt+., Alt+, and Alt+E. Verify with the shell's keyboard test and on the running desktop.
 - [x] 2.4 Play one audio passage and stop at its end, on Linux and other non-Android desktops. Verify on the running desktop: a capture of a private PipeWire sink holds exactly the passage's 1.0–4.0 s tone.
 - [x] 2.5 Correct a segment, or choose an alternative, against the revision shown, and keep the replaced machine output readable. Verify with the suite's correction case and on the running desktop, where the corrected wording is found and the replaced wording is not.
-- [x] 2.6 Drop review reads and corrections that belong to another note. Verify with the shell test and the suite's late-result case.
+- [x] 2.6 Drop review reads and corrections that belong to another note. Verify with the shell tests for another note's reads, a refused save and a corrected passage's new revision.
 - [x] 2.7 Show an audio reference as an audio block in the preview, and name it as not exported in HTML and PDF exports. Verify with the export test and on the running desktop.
 
 ## 3. Acceptance and records

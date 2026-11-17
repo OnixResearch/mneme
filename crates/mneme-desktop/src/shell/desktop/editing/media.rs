@@ -56,6 +56,8 @@ pub(in crate::shell::desktop) struct Edit {
     pub(in crate::shell::desktop) capture: mneme_core::SourcePin,
     pub(in crate::shell::desktop) text: mneme_core::SourcePin,
     pub(in crate::shell::desktop) segment: usize,
+    /// The segment's span as shown, so a changed passage is a conflict.
+    pub(in crate::shell::desktop) span: mneme_core::SourceSpan,
     pub(in crate::shell::desktop) buffer: String,
 }
 
@@ -106,6 +108,9 @@ pub(in crate::shell::desktop) enum Event {
     ShowMachineOutput(Option<mneme_core::SourcePin>),
     /// Compare an alternative with the selected text, or stop comparing.
     Compare(Option<(mneme_core::SourcePin, mneme_core::SourcePin)>),
+    /// Where a recall citation lies on a capture a note references, or why it
+    /// could not be placed.
+    CitationResolved(Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, String>),
     /// Choose an alternative as the selected text of its part.
     Choose {
         capture: mneme_core::SourcePin,
@@ -118,6 +123,7 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
     match event {
         Event::Open(target) => open(state, target),
         Event::OpenCitation { capture, location } => open_citation(state, capture, location),
+        Event::CitationResolved(outcome) => citation_resolved(state, outcome),
         Event::Focus {
             capture,
             text,
@@ -125,6 +131,9 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
         } => {
             focus_segment(state, capture, (text, segment));
             iced::Task::none()
+        }
+        Event::Step(_) | Event::EditFocused if state.context_tab != ContextTab::Media => {
+            super::super::handle_context_tab(state, ContextTab::Media)
         }
         Event::Step(is_forward) => {
             step(state, is_forward);
@@ -136,11 +145,13 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             iced::Task::none()
         }
         Event::Toggle => {
-            if state.media.playback == mneme_desktop::model::audio::State::Idle {
-                play(state)
-            } else {
+            if state.media.playback != mneme_desktop::model::audio::State::Idle {
                 stop(state);
                 iced::Task::none()
+            } else if state.context_tab == ContextTab::Media {
+                play(state)
+            } else {
+                super::super::handle_context_tab(state, ContextTab::Media)
             }
         }
         Event::Loaded {
@@ -205,6 +216,7 @@ fn review(state: &mut State, event: Event) -> iced::Task<Message> {
         // Navigation and playback are applied by `update`.
         Event::Open(_)
         | Event::OpenCitation { .. }
+        | Event::CitationResolved(_)
         | Event::Focus { .. }
         | Event::Step(_)
         | Event::Play
@@ -242,8 +254,8 @@ fn open_citation(
         .index
         .as_ref()
         .and_then(|index| index.referencing(capture).first().map(|note| note.document));
-    match document {
-        Some(document) => open(
+    match (document, state.vault.clone(), location) {
+        (Some(document), _, location) => open(
             state,
             Target {
                 document,
@@ -251,10 +263,63 @@ fn open_citation(
                 location,
             },
         ),
-        None => {
-            state.message =
-                "no note in this vault references the cited original; open it from a note that embeds it"
-                    .to_owned();
+        // The citation names a processed copy of a capture: place it on the
+        // capture a note references.
+        (None, Some(vault), Some(location)) => {
+            let captures: Vec<mneme_core::SourcePin> = state
+                .index
+                .as_ref()
+                .map(|index| index.recognized_media().into_iter().collect())
+                .unwrap_or_default();
+            iced::Task::perform(
+                async move {
+                    vault
+                        .citation_on_capture(&captures, capture, &location)
+                        .map_err(|error| error.to_string())
+                },
+                |outcome| Message::Media(Event::CitationResolved(outcome)),
+            )
+        }
+        (None, _, _) => {
+            state.message = UNREFERENCED_ORIGINAL.to_owned();
+            iced::Task::none()
+        }
+    }
+}
+
+const UNREFERENCED_ORIGINAL: &str =
+    "no note in this vault references the cited original; open it from a note that embeds it";
+
+/// Open the note that references the capture a citation was placed on.
+fn citation_resolved(
+    state: &mut State,
+    outcome: Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, String>,
+) -> iced::Task<Message> {
+    match outcome {
+        Ok(Some((capture, location))) => {
+            let document = state
+                .index
+                .as_ref()
+                .and_then(|index| index.referencing(capture).first().map(|note| note.document));
+            let Some(document) = document else {
+                state.message = UNREFERENCED_ORIGINAL.to_owned();
+                return iced::Task::none();
+            };
+            open(
+                state,
+                Target {
+                    document,
+                    capture,
+                    location: Some(location),
+                },
+            )
+        }
+        Ok(None) => {
+            state.message = UNREFERENCED_ORIGINAL.to_owned();
+            iced::Task::none()
+        }
+        Err(error) => {
+            state.message = format!("the citation could not be placed: {error}");
             iced::Task::none()
         }
     }
@@ -285,6 +350,7 @@ pub(in crate::shell::desktop) fn apply_review(
                 .pending
                 .take_if(|target| target.document == review.document);
             state.media.review = Some(review);
+            remap_focus(state);
             if let Some(target) = pending {
                 focus_location(state, target.capture, target.location);
             }
@@ -293,6 +359,47 @@ pub(in crate::shell::desktop) fn apply_review(
             state.media.review = None;
             state.media.message = format!("media unavailable: {error}");
         }
+    }
+}
+
+/// Keep the focus on its passage when a newer read shows it in a new text
+/// revision: the same record corrected, or the selected passage at the same
+/// place.
+fn remap_focus(state: &mut State) {
+    let (Some(focus), Some(review)) = (state.media.focus.as_ref(), state.media.review.as_ref())
+    else {
+        return;
+    };
+    let Some(medium) = review.medium(focus.capture) else {
+        state.media.focus = None;
+        return;
+    };
+    let Some((text, segment)) = focus.segment else {
+        return;
+    };
+    if medium.selected.iter().any(|shown| shown.pin == text) {
+        return;
+    }
+    let same_record = medium
+        .selected
+        .iter()
+        .find(|shown| shown.pin.source() == text.source())
+        .filter(|shown| segment < shown.segments.len())
+        .map(|shown| (shown.pin, segment));
+    let same_place = || {
+        medium.selected.iter().find_map(|shown| {
+            shown
+                .segments
+                .iter()
+                .position(|candidate| {
+                    candidate.location.is_some() && candidate.location == focus.location
+                })
+                .map(|position| (shown.pin, position))
+        })
+    };
+    let remapped = same_record.or_else(same_place);
+    if let Some(focus) = state.media.focus.as_mut() {
+        focus.segment = remapped;
     }
 }
 
@@ -492,6 +599,7 @@ fn start_edit(
         capture,
         text,
         segment,
+        span: current.span,
         buffer: current.text.clone(),
     });
 }
@@ -523,7 +631,7 @@ fn focus_editor(state: &State) -> iced::Task<Message> {
 /// Commit the correction being written, when it still belongs to the open
 /// note.
 fn save_edit(state: &mut State) -> iced::Task<Message> {
-    let Some(edit) = state.media.edit.take() else {
+    let Some(edit) = state.media.edit.clone() else {
         return iced::Task::none();
     };
     let is_current_note = state
@@ -531,10 +639,20 @@ fn save_edit(state: &mut State) -> iced::Task<Message> {
         .as_ref()
         .is_some_and(|controller| controller.state().document == edit.document);
     if !is_current_note {
+        state.media.edit = None;
         state.media.message = "the correction belonged to a note that is no longer open".to_owned();
         return iced::Task::none();
     }
-    commands::begin_command(
+    // The edit stays until its commit succeeds, so a refused or failed save
+    // keeps what was typed.
+    if let Some(running) = state.work.command.instruction.as_ref() {
+        state.media.message = format!(
+            "the correction is kept: {} must finish before it can be saved",
+            running.label()
+        );
+        return iced::Task::none();
+    }
+    let task = commands::begin_command(
         state,
         commands::CommandInstruction::Note(commands::NoteInstruction::Review(
             commands::ReviewInstruction::CorrectRecognition(
@@ -542,11 +660,64 @@ fn save_edit(state: &mut State) -> iced::Task<Message> {
                     capture: edit.capture,
                     text: edit.text,
                     segment: edit.segment,
+                    span: edit.span,
                     replacement: edit.buffer,
                 },
             ),
         )),
-    )
+    );
+    if state.work.command.instruction.is_none() {
+        state.media.message = format!("the correction is kept: {}", state.message);
+    }
+    task
+}
+
+/// A command finished: when it committed the correction being edited, its
+/// editor closes.
+pub(in crate::shell::desktop) fn committed(
+    state: &mut State,
+    finished: Option<&commands::CommandInstruction>,
+) {
+    let Some(commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+        commands::ReviewInstruction::CorrectRecognition(saved),
+    ))) = finished
+    else {
+        return;
+    };
+    let is_saved_edit = state.media.edit.as_ref().is_some_and(|edit| {
+        edit.capture == saved.capture && edit.text == saved.text && edit.segment == saved.segment
+    });
+    if is_saved_edit {
+        state.media.edit = None;
+    }
+}
+
+/// A command failed: when it was a correction or choice, the typed
+/// correction stays and the tab reads the note's media again, so a newer
+/// text shows.
+pub(in crate::shell::desktop) fn not_committed(
+    state: &mut State,
+    finished: Option<&commands::CommandInstruction>,
+    reason: &str,
+) -> iced::Task<Message> {
+    let is_media_review = matches!(
+        finished,
+        Some(commands::CommandInstruction::Note(
+            commands::NoteInstruction::Review(
+                commands::ReviewInstruction::CorrectRecognition(_)
+                    | commands::ReviewInstruction::ChooseRecognition { .. }
+            )
+        ))
+    );
+    if !is_media_review {
+        return iced::Task::none();
+    }
+    state.media.message = if state.media.edit.is_some() {
+        format!("the correction is kept: {reason}")
+    } else {
+        reason.to_owned()
+    };
+    reads::begin_media(state)
 }
 
 fn choose(
@@ -555,12 +726,20 @@ fn choose(
     alternative: mneme_core::SourcePin,
 ) -> iced::Task<Message> {
     state.media.compare = None;
+    let selected = state
+        .media
+        .review
+        .as_ref()
+        .and_then(|review| review.medium(capture))
+        .map(|medium| medium.selected.iter().map(|text| text.pin).collect())
+        .unwrap_or_default();
     commands::begin_command(
         state,
         commands::CommandInstruction::Note(commands::NoteInstruction::Review(
             commands::ReviewInstruction::ChooseRecognition {
                 capture,
                 alternative,
+                selected,
             },
         )),
     )

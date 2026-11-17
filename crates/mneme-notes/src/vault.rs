@@ -519,6 +519,14 @@ impl NoteIndex {
     }
 
     /// Every indexed note, for the search and listing modules.
+    /// The captures notes reference that carry recognized text, each once.
+    pub fn recognized_media(&self) -> std::collections::BTreeSet<mneme_core::SourcePin> {
+        self.entries
+            .iter()
+            .flat_map(|entry| entry.recognized.iter().map(|known| known.text.media))
+            .collect()
+    }
+
     pub(crate) fn entries(&self) -> &[Entry] {
         &self.entries
     }

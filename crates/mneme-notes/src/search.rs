@@ -489,6 +489,34 @@ mod tests {
     }
 
     #[test]
+    fn a_line_anchored_pattern_matches_an_unaligned_line() {
+        let mut memo = note(4, "Memo", "");
+        memo.recognized = vec![transcript(9, "we chose lunch\nthen coffee", &[])];
+        let report = run(&index(vec![memo]), "/lunch$/", 10).expect("search");
+        let hit = &report.hits[0];
+        assert_eq!((hit.kind, hit.passages_total), (MatchKind::Recognized, 1));
+        assert_eq!(hit.passages[0].excerpt, "we chose lunch");
+    }
+
+    #[test]
+    fn a_line_query_across_segments_yields_the_line() {
+        let mut memo = note(4, "Memo", "");
+        memo.recognized = vec![transcript(
+            9,
+            "sqlite then cache\nlunch",
+            &[(0, 5, 0, 100), (12, 16, 200, 300)],
+        )];
+        let report = run(&index(vec![memo]), "line:sqlite cache", 10).expect("search");
+        let hit = &report.hits[0];
+        assert_eq!((hit.kind, hit.passages_total), (MatchKind::Recognized, 1));
+        assert_eq!(hit.passages[0].excerpt, "sqlite then cache");
+        assert_eq!(
+            hit.passages[0].location, None,
+            "the line spans two segments"
+        );
+    }
+
+    #[test]
     fn unavailable_recognized_text_makes_a_report_incomplete() {
         let mut memo = note(4, "Memo", "Recorded at the standup.");
         let mut pruned = transcript(9, "", &[]);

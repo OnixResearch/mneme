@@ -53,8 +53,8 @@
       }
     },
     {
-      "id": "a-late-result-never-replaces-a-correction-or-joins-another-note",
-      "expect": "a-late-result-never-replaces-a-correction-or-joins-another-note",
+      "id": "a-late-result-never-replaces-a-correction-until-chosen",
+      "expect": "a-late-result-never-replaces-a-correction-until-chosen",
       "value": {
         "title": "Late memo",
         "transcript": "kickoff moved to tuesday",

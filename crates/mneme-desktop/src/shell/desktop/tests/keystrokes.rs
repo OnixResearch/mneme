@@ -1,5 +1,7 @@
-//! Shell tests for typing in the source editor: undo, find and replace, link
-//! completion, checklist toggles, autosave and highlighting.
+//! Shell tests for the keyboard: typing in the source editor (undo, find and
+//! replace, link completion, checklist toggles, autosave and highlighting),
+//! and reviewing and correcting recognized media text, with reads and
+//! corrections that belong to another note and saves that do not commit.
 
 use super::*;
 
@@ -293,4 +295,231 @@ fn the_source_highlighter_resumes_block_state_from_a_changed_line() {
             mneme_notes::editing::highlight::Category::Strong
         ]
     );
+}
+
+#[test]
+fn a_media_read_or_correction_for_another_note_never_reaches_the_open_one() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .document;
+    let beta = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Beta")
+        .expect("beta")
+        .document;
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Media));
+    let revision = state.media.review.as_ref().expect("alpha's media").revision;
+    assert_eq!(
+        state.media.review.as_ref().map(|review| review.document),
+        Some(alpha)
+    );
+    // A read that finishes for another note is dropped.
+    editing::media::apply_review(
+        &mut state,
+        Ok(mneme_desktop::model::media::Review {
+            document: beta,
+            revision,
+            media: Vec::new(),
+        }),
+    );
+    assert_eq!(
+        state.media.review.as_ref().map(|review| review.document),
+        Some(alpha)
+    );
+    // A correction being written does not survive opening another note.
+    state.media.edit = Some(editing::media::Edit {
+        document: alpha,
+        capture: mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([1; 16]),
+            mneme_core::RevisionId::from_bytes([1; 16]),
+        ),
+        text: mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([2; 16]),
+            mneme_core::RevisionId::from_bytes([2; 16]),
+        ),
+        segment: 0,
+        span: mneme_core::SourceSpan::new(0, 6).expect("span"),
+        buffer: "unsaved".to_owned(),
+    });
+    let _ = update(&mut state, Message::OpenNote(beta));
+    assert!(state.media.edit.is_none());
+    assert_eq!(
+        state.media.review.as_ref().map(|review| review.document),
+        Some(beta)
+    );
+}
+
+/// A review of the open note with one audio memo whose selected text, at
+/// `text`, has two aligned passages.
+fn memo_review(state: &State, text: mneme_core::SourcePin) -> mneme_desktop::model::media::Review {
+    let review = state.media.review.as_ref().expect("the note's media");
+    let time_base = mneme_core::TimeBase::new(1, 1000).expect("time base");
+    let segment =
+        |(start, end), words: &str, (start_tick, end_tick)| mneme_desktop::model::media::Segment {
+            span: mneme_core::SourceSpan::new(start, end).expect("span"),
+            text: words.to_owned(),
+            location: Some(mneme_core::MediaLocation::Audio {
+                start_tick,
+                end_tick,
+                time_base,
+                channel: 0,
+            }),
+        };
+    mneme_desktop::model::media::Review {
+        document: review.document,
+        revision: review.revision,
+        media: vec![mneme_desktop::model::media::Medium {
+            kind: mneme_notes::linking::media::Medium::Audio,
+            pin: mneme_core::SourcePin::new(
+                mneme_core::RecordId::from_bytes([1; 16]),
+                mneme_core::RevisionId::from_bytes([1; 16]),
+            ),
+            original: mneme_desktop::model::media::Original::Retained,
+            media_type: Some("audio/wav".to_owned()),
+            extent: None,
+            frame: None,
+            selected: vec![mneme_desktop::model::media::Text {
+                pin: text,
+                content: Ok("we picked sqlite\nthen lunch".to_owned()),
+                is_corrected: false,
+                is_alignment_invalidated: false,
+                segments: vec![
+                    segment((0, 15), "we picked sqlite", (1000, 4000)),
+                    segment((17, 26), "then lunch", (4000, 6500)),
+                ],
+                model: "fixture".to_owned(),
+                covers: mneme_core::CapturePart::Whole,
+                coverage: (1, 1),
+                machine_output: None,
+            }],
+            alternatives: Vec::new(),
+        }],
+    }
+}
+
+fn memo_text(revision: u8) -> mneme_core::SourcePin {
+    mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes([2; 16]),
+        mneme_core::RevisionId::from_bytes([revision; 16]),
+    )
+}
+
+/// The message an Alt chord sends under the default keymap.
+fn alt(state: &State, key: &str) -> Message {
+    navigation::chords::shortcut_for_keymap(
+        &key_event(
+            iced::keyboard::Key::Character(key.into()),
+            iced::keyboard::Modifiers::ALT,
+        ),
+        &state.keymap,
+        false,
+    )
+    .expect("media chord")
+}
+
+/// Press an Alt chord.
+fn press(state: &mut State, key: &str) {
+    let message = alt(state, key);
+    let _ = update(state, message);
+}
+
+#[test]
+fn the_keyboard_moves_to_a_passage_and_opens_its_correction() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Media));
+    state.media.review = Some(memo_review(&state, memo_text(2)));
+    // Before a passage is focused there is nothing to correct.
+    press(&mut state, "e");
+    assert!(state.media.edit.is_none());
+    assert_eq!(state.media.message, "move to a recognized passage first");
+    press(&mut state, ".");
+    press(&mut state, ".");
+    press(&mut state, "e");
+    let edit = state
+        .media
+        .edit
+        .as_ref()
+        .expect("a correction of the focused passage");
+    assert_eq!((edit.segment, edit.buffer.as_str()), (1, "then lunch"));
+    // Stepping back past the first passage stays on it.
+    press(&mut state, ",");
+    press(&mut state, ",");
+    press(&mut state, "e");
+    let edit = state
+        .media
+        .edit
+        .as_ref()
+        .expect("a correction of the first passage");
+    assert_eq!(
+        (edit.segment, edit.buffer.as_str()),
+        (0, "we picked sqlite")
+    );
+}
+
+#[test]
+fn the_focus_follows_a_corrected_passage_into_its_new_revision() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Media));
+    state.media.review = Some(memo_review(&state, memo_text(2)));
+    press(&mut state, ".");
+    press(&mut state, ".");
+    // The read after a correction shows the text at a new revision.
+    let corrected = memo_review(&state, memo_text(3));
+    editing::media::apply_review(&mut state, Ok(corrected));
+    press(&mut state, "e");
+    let edit = state
+        .media
+        .edit
+        .as_ref()
+        .expect("the focused passage opens");
+    assert_eq!((edit.text, edit.segment), (memo_text(3), 1));
+}
+
+#[test]
+fn a_correction_saved_while_another_command_runs_is_kept() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Media));
+    state.media.review = Some(memo_review(&state, memo_text(2)));
+    press(&mut state, ".");
+    press(&mut state, "e");
+    let _ = update(
+        &mut state,
+        Message::Media(editing::media::Event::EditChanged(
+            "we picked postgres".to_owned(),
+        )),
+    );
+    state.work.command.instruction = Some(commands::CommandInstruction::Note(
+        commands::NoteInstruction::Review(commands::ReviewInstruction::ResolveComment(
+            mneme_core::RecordId::from_bytes([9; 16]),
+        )),
+    ));
+    let _ = update(&mut state, Message::Media(editing::media::Event::SaveEdit));
+    let edit = state
+        .media
+        .edit
+        .as_ref()
+        .expect("the typed correction is kept");
+    assert_eq!(edit.buffer, "we picked postgres");
+    assert!(
+        state.media.message.starts_with("the correction is kept"),
+        "{}",
+        state.media.message
+    );
+}
+
+#[test]
+fn a_media_chord_with_the_tab_hidden_only_shows_the_tab() {
+    let (_temp, mut state) = demo_state();
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Media));
+    state.media.review = Some(memo_review(&state, memo_text(2)));
+    press(&mut state, ".");
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Links));
+    press(&mut state, "e");
+    assert_eq!(state.context_tab, ContextTab::Media);
+    assert!(state.media.edit.is_none(), "no editor opened off screen");
 }

@@ -81,6 +81,11 @@ Choosing an alternative SHALL be a correction of it.
 - **WHEN** the reader corrects a passage and searches for the corrected wording
 - **THEN** the note is found with the passage labelled as a correction at its original location, the replaced wording is no longer found, and citations of the machine output still resolve at its pin
 
+#### Scenario: Correcting a text that changed
+
+- **WHEN** the passage shown, its text or the selection changed after it was shown, and the reader saves a correction or chooses an alternative
+- **THEN** the save is refused as a conflict, the typed correction stays in its editor, and the tab shows the current text
+
 ### Requirement: Late results never overwrite corrections or join another note
 
 A recognition result that completes after a correction SHALL NOT displace the correction.
