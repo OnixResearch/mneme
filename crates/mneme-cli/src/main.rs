@@ -20,6 +20,7 @@ mod documentcmd;
 mod exchangecmd;
 mod imagecmd;
 mod implementationcmd;
+mod inetcmd;
 mod memorycmd;
 mod modelconfig;
 mod prologcmd;
@@ -488,6 +489,8 @@ enum RecordCommand {
 
 #[derive(Subcommand)]
 enum EvalCommand {
+    /// Run one explicitly selected, synthetic bounded Noble I64-net request.
+    Inet(inetcmd::InetArgs),
     /// Run matched model-reader arms; report status, not exit zero, determines availability.
     Reader(readercmd::ReaderArgs),
     /// Evaluate source-only model extraction against hidden labels after invocation.
@@ -876,6 +879,7 @@ fn validate_files(files: &[String]) -> Result<bool, CliError> {
 
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
+        EvalCommand::Inet(args) => inetcmd::run(args),
         EvalCommand::Reader(args) => readercmd::reader(args),
         EvalCommand::Extractor(args) => readercmd::extractor(args),
         EvalCommand::ConsolidationExperiment(args) => readercmd::consolidation(args),

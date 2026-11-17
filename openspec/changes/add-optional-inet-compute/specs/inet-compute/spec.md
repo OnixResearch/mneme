@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Evaluate an optional bounded numerical backend over eligible snapshot inputs while preserving host authority, exact arithmetic, complete outcomes, and reproducible evidence. The Mneme application repository owns consumer contracts and fixtures; the independently pinned private `OnixResearch/mneme-core` engine owns headless backend libraries and kernel proofs. This proposal adds neither runtime code nor a duplicate engine implementation.
+Evaluate an optional bounded numerical backend over synthetic snapshot-shaped inputs while preserving host authority, exact arithmetic, complete outcomes, and reproducible evidence. The application owns the `mneme-eval` adapter and explicit benchmark command; the pinned Noble CLI remains a separate process, and the private `OnixResearch/mneme-core` engine and its pin are unchanged. This experiment does not enable runtime adoption.
 
 ## ADDED Requirements
 
@@ -24,18 +24,18 @@ Until profile admission and conformance pass, inet compute MUST stay disabled. M
 
 ### Requirement: Versioned pure integer program admission
 
-The first profile SHALL admit only finite acyclic programs with exactly two I64 inputs, one I64 output, constants, and wrapping add/subtract/multiply modulo 2^64. It MUST bind program/arithmetic versions, preserve all 64 bits through the existing versioned `mneme-core` Preserves/tagged-JSON transport, reject unsupported values or operations without coercion, and forbid retrieved content from installing executable programs.
+The first profile SHALL admit only finite acyclic graphs with exactly two I64 inputs, one I64 output, constants, and wrapping add/subtract/multiply modulo 2^64. It MUST bind program/arithmetic versions, preserve all 64 bits through the versioned Rust-I64 request and Noble `noble-ngraph-vectors/0` decimal-I64 format, reject unsupported operations without coercion, and forbid retrieved content from installing programs.
 
 #### Scenario: Arithmetic wraps at the signed boundary
 
 - GIVEN an admitted program `x + y` with inputs `9223372036854775807` and `1`
-- WHEN a future qualified backend completes under the wrapping-I64 profile
+- WHEN the pinned synthetic adapter completes under the wrapping-I64 profile
 - THEN its sole numerical output is `-9223372036854775808`, independently of host debug or release overflow settings.
 
 #### Scenario: Transport carries integers beyond JSON's exact-number range
 
 - GIVEN distinct I64 values `9007199254740992` and `9007199254740993`
-- WHEN they pass through the supported Preserves or tagged-JSON request/result mapping
+- WHEN they pass through the Rust `i64` request and Noble's versioned decimal vector/result mapping
 - THEN they remain distinct exact integers, and an ambiguous or lossy encoding is rejected before execution.
 
 #### Scenario: An unsupported component is not observable in the output
@@ -56,15 +56,15 @@ Admission MUST bind the selected `ngraph-net-i64/3` contract and vendored inets 
 
 #### Scenario: A backend uses a different runtime or operation subset
 
-- GIVEN [Noble's pinned revision-3 contract](https://github.com/OnixResearch/noble-lang/blob/8698dca070e2d89e0bc23ea4050fc79b9fa230b6/docs/i64-net-contract-v3.md) and its vendored [inets revision `98bbb01070664e4462a35efa5d62de6f27143572`](https://github.com/OnixResearch/inets/tree/98bbb01070664e4462a35efa5d62de6f27143572)
+- GIVEN Noble source revision `62bc01091fea653e2f9e6df7572e7989944c71c6`, its revision-3 contract, and vendored [inets revision `98bbb01070664e4462a35efa5d62de6f27143572`](https://github.com/OnixResearch/inets/tree/98bbb01070664e4462a35efa5d62de6f27143572)
 - WHEN a candidate changes the inets revision or uses equality or broader ordered output shapes supported by revision 3
 - THEN a runtime change requires explicit rebinding, and operations outside Mneme's declared subset remain refused.
 
-#### Scenario: Contracts exist without executable qualification
+#### Scenario: The executable exists without universal runtime refinement
 
-- GIVEN Noble #37 owns the executable producer and Noble #124 owns its refinement to shared rewriting results or an explicit simulation
-- WHEN only contracts or formal models are available
-- THEN they do not qualify an executable backend or discharge the required actual-artifact relations.
+- GIVEN the pinned executable and the model-only Noble #124 proof, which makes no Rust/runtime correspondence claim
+- WHEN concrete differential controls agree with the independent oracle
+- THEN sample agreement remains concrete evidence, does not establish universal graph-to-net refinement, and does not override the NO-GO runtime decision.
 
 #### Scenario: A well-formed net swaps subtraction operands
 
@@ -226,15 +226,15 @@ Receipts MUST bind actual artifacts, snapshot/scope, ordered inputs, versions, l
 - WHEN the operation receipt is reported
 - THEN access remains suppressed, cleanup is marked incomplete, and diagnostics do not copy forbidden values into another record.
 
-#### Scenario: No real backend run has occurred
+#### Scenario: Runtime adoption remains NO-GO
 
-- GIVEN only the revision-3 contract, formal models, consumer documents, and a passing specification check without a qualified executable producer
+- GIVEN Noble's NO-GO source decision, finite synthetic measurements, and no universal executable-refinement claim
 - WHEN experiment status is reported
-- THEN runtime, correctness, and benchmark evidence remain unavailable, and no task or receipt claims an executed result.
+- THEN product runtime adoption remains disabled and reports distinguish concrete test/benchmark evidence from universal or real-workload claims.
 
 ### Requirement: Matched independent evaluation and continuation decision
 
-Evaluation SHALL freeze computation, inputs, observation relation, toolchain, and policy before scoring. It MUST use an independent arithmetic oracle and matched direct-Rust baseline, include setup/reset/readback/cleanup and failures, distinguish cold/repeated use and logical/measured parallelism, and apply predeclared continue/stop criteria without requiring a speedup. This requirement describes future evidence only; it does not authorize a toy oracle or net runtime in this planning change.
+Evaluation SHALL freeze computation, inputs, observation relation, toolchain, and policy before scoring. It MUST use an independent arithmetic oracle and matched optimized direct-Rust baseline, include setup/input preparation/readback and failures, distinguish first/repeated fresh-process use from OS-cache-cold timing, and apply the recorded NO-GO continue/stop decision without requiring a speedup. The current synthetic report explicitly identifies construction subphases, cleanup, RSS, Compiler Lab/LLVM, and real Mneme workloads as unavailable when unmeasured.
 
 #### Scenario: A benchmark reuses a normalized net
 

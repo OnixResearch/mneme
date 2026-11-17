@@ -2,14 +2,14 @@
 
 Some repeated, pure computations over eligible memory candidates may be useful experiments for an interaction-net representation. Mneme needs a narrow way to compare such a backend with ordinary Rust without transferring source authority, evidence identity, retention policy, or effects into a graph reducer. No Mneme workload has demonstrated that interaction nets improve performance.
 
-The first experiment is a finite integer scoring or feature-transform kernel over two precomputed inputs per candidate. Candidate selection, feature extraction, sorting, evidence interpretation, and writes remain ordinary host operations. The experiment consumes Noble's selected I64-net contract and Compiler Lab's existing comparison work; it does not add another logic engine or campaign controller.
+The implemented experiment is a finite integer score over two precomputed inputs per candidate. Its library API binds caller-provided snapshot authority and rechecks it before release; the explicit CLI command runs synthetic measurements only. Candidate selection, feature extraction, sorting, evidence interpretation, and writes remain ordinary host operations. It uses Noble's selected I64-net contract without adding another logic engine or campaign controller.
 
 # What Changes
 
-- Define an explicitly selected, optional `inet-compute` capability with versioned admission and result contracts.
+- Define an explicitly selected, optional `inet-compute` consumer and a versioned admission/result contract in `mneme-eval`.
 - Limit the first profile to a finite acyclic program with two I64 inputs, one I64 output, constants, and wrapping add/subtract/multiply.
 - Bind each invocation to a checked program, authorized immutable snapshot, ordered candidate/input mapping, current eligibility generations, and explicit limits.
-- Require complete results, independent semantic evidence appropriate to the declared policy, and truthful failure, fallback, replay, and retention behavior.
+- Require complete results, artifact identity checks, a separate mathematical oracle, explicit whole-batch fallback, and truthful terminal outcomes. Replay and persistent computation-artifact retention are not implemented.
 - Preserve host-owned fact IDs, provenance, independent support, effects, and source truth. Net duplication does not create independent evidence; net erasure does not perform forgetting.
 - Compare identical work against direct Rust and compatible checked backends, retaining costs and losses before a continue/stop decision.
 
@@ -25,13 +25,13 @@ None. Required baseline contracts remain unchanged. This proposal does not add i
 
 # Impact
 
-Mneme's application repository owns the desktop, CLI, evaluation fixtures, consumer specifications, and acceptance integration. Headless engine libraries and kernel proofs belong to the separately pinned private [OnixResearch/mneme-core engine](https://github.com/OnixResearch/mneme-core); any future implementation must follow that boundary rather than duplicate backend code in the application repository. The engine has effectful storage/service adapters; only `mneme-kernel` is the dependency-free decision core. This planning package does not edit the engine, change its pin, add runtime code, or add an executable net.
+Mneme's application repository owns this optional `mneme-eval` consumer, synthetic fixture, and CLI measurement entry point. The Noble executable remains a separate pinned process. Headless engine libraries and kernel proofs remain in the separately pinned private [OnixResearch/mneme-core engine](https://github.com/OnixResearch/mneme-core); this change does not edit that engine or change its pin.
 
-The proposed computation uses the existing versioned `mneme-core` Preserves/tagged-JSON transport for exact I64 values. It introduces no unversioned JSON-number exchange. The Rats/Ratcore and native Iced UI boundary is unchanged.
+The versioned request is deserialized directly into Rust `i64`; Noble's separate `noble-ngraph-vectors/0` file carries canonical decimal I64 values and result rows are parsed as exact I64 strings. No floating-point or JavaScript-number conversion occurs. The Rats/Ratcore and native Iced UI boundary is unchanged.
 
 Register this change in [the optional experiment inventory](../../../docs/experiments.json) with `completionScope: optional`. Keep [the required plan](../../../docs/plan.json), its owners, and all verification gates unchanged. Documentation and completion checks validate both scopes; required completion excludes only a registered optional path whose inventory and artifacts validate. Required work cannot depend on optional work, and optional source/profile edits continue to invalidate repository-wide completion evidence.
 
-This proposal supplies intended behavior and unchecked implementation tasks only. There is no qualified net producer, Mneme runtime, proof of end-to-end correspondence, benchmark result, production adoption decision, GPU integration, or speedup claim.
+The pinned executable and concrete synthetic comparison are implemented. No universal graph-to-net/runtime correspondence, actual Mneme workload, cold OS-page-cache measurement, LLVM arm, or persistent replay contract is claimed. The upstream source decision remains **NO-GO for runtime adoption** because Noble's packed evaluator is materially faster; Mneme keeps this consumer optional and explicitly invoked.
 
 Implementation and review tracking: [Mneme #5](https://github.com/OnixResearch/mneme/issues/5).
 
@@ -50,11 +50,11 @@ The optional inventory records these exact direct prerequisites:
 
 ## External work and evidence gates
 
-- [Noble #37](https://github.com/OnixResearch/noble-lang/issues/37) owns the selected [`ngraph-net-i64/3` contract](https://github.com/OnixResearch/noble-lang/blob/8698dca070e2d89e0bc23ea4050fc79b9fa230b6/docs/i64-net-contract-v3.md), reviewed at Noble source commit `8698dca070e2d89e0bc23ea4050fc79b9fa230b6`, and its sequential bounded producer, source correspondence, arithmetic semantics, and readback. The graph input profile is `ngraph-i64/0`; the Lafont agent family is `num`, `op2`, `op1`, `dup`, and `era`. Although revision 3 also permits equality and broader ordered output shapes, Mneme's first profile remains the narrower two-input/one-output wrapping Add/Sub/Mul subset. The contract is not an executable qualified backend. Producer execution, correspondence evidence, and the required correctness/measurement results remain blockers.
-- [Noble #124](https://github.com/OnixResearch/noble-lang/issues/124) owns refinement of that producer to the shared interaction-net results or an explicit simulation. Mneme must not invent a parallel rule system if this evidence is absent.
+- [Noble #37](https://github.com/OnixResearch/noble-lang/issues/37) is closed and provides the selected [`ngraph-net-i64/3` contract](https://github.com/OnixResearch/noble-lang/blob/62bc01091fea653e2f9e6df7572e7989944c71c6/docs/i64-net-contract-v3.md) and bounded checked producer at source commit `62bc01091fea653e2f9e6df7572e7989944c71c6`. The graph input profile is `ngraph-i64/0`; Mneme uses only the two-input/one-output wrapping Add/Sub/Mul subset.
+- [Noble #124](https://github.com/OnixResearch/noble-lang/issues/124) is closed with model-only schedule-independence and interaction-count evidence. Its own recorded boundary makes no Rust/runtime correspondence claim.
 - For the current consumer evidence binding, use the `inets` revision vendored by the selected Noble source, [`98bbb01070664e4462a35efa5d62de6f27143572`](https://github.com/OnixResearch/inets/tree/98bbb01070664e4462a35efa5d62de6f27143572). The earlier Mneme issue citation `01bd554a` and moving `inets` HEAD `e11edc0` are different revisions, not substitutes. A later change must bind its exact source, theorem identities and hypotheses, representation/rules, and executable bridge.
-- [Compiler Lab #176](https://github.com/brittonr/compiler-lab/issues/176) owns the retained common graph comparison and Mneme consumer fixture; [#172](https://github.com/brittonr/compiler-lab/issues/172) owns cost/scaling conventions. Reuse their interfaces rather than create another benchmark system. [#177](https://github.com/brittonr/compiler-lab/issues/177) is a later optional specialization of the actual retained net into LLVM.
+- Compiler Lab [#176](https://github.com/brittonr/compiler-lab/issues/176) and [#172](https://github.com/brittonr/compiler-lab/issues/172) are not integrated into this standalone consumer; the local report labels their metrics/LLVM arm unavailable rather than claiming equivalence.
 - [Lattice #14](https://github.com/OnixResearch/lattice/issues/14) owns an optional pure-worker profile over its existing bounded operation-pack route. Local execution does not require a second campaign scheduler.
 - Compiler Lab [#168](https://github.com/brittonr/compiler-lab/issues/168) and [#169](https://github.com/brittonr/compiler-lab/issues/169) own the separate Vine/IVM comparison and parallel failure qualification. That broader profile is neither this narrow I64 contract nor an implicit product runtime/fallback.
 
-The producer is currently unqualified and Noble #37's acceptance remains unmet. A document, formal model, structurally valid net, passing specification check, or issue status cannot qualify the executable. This change remains blocked until those external producer/refinement gates are met. See the [optional experiment overview](../../../docs/inets.md), [reuse assessment](../../../docs/reuse.md), [architecture](../../../docs/architecture.md), and [Rats contract](../../../docs/rats-integration.md) for repository boundaries.
+The producer can be exercised, but the model proof and concrete controls do not provide a universal executable-refinement claim. The upstream NO-GO runtime decision stands; this app change is a synthetic experiment, not a product backend adoption. See the [optional experiment overview](../../../docs/inets.md), [reuse assessment](../../../docs/reuse.md), [architecture](../../../docs/architecture.md), and [Rats contract](../../../docs/rats-integration.md) for repository boundaries.
