@@ -3688,6 +3688,36 @@ Next slice: the OBLIQ benchmark
 review surface ([#50](https://github.com/OnixResearch/mneme/issues/50)) over
 durable recognition jobs (mneme-core #4).
 
+## OBLIQ benchmark and engine pin mneme-core 5cd68ef: 2026-11-17
+
+`add-obliq-benchmark` (#48) is the fourteenth tooling capability:
+`mneme eval benchmark obliq` reads a local OBLIQ-Bench copy at a pinned
+revision, applies per-query exclusions before scoring, keeps gold and pooled
+judgments as separate conditions and records failed rankings apart from
+misses. Five retained full-corpus runs (math and twitter under both
+judgments, writing under gold) are reported in
+[benchmarks.md](benchmarks.md#obliq-bench-2026-11-17); writing is incomplete
+for Mneme's arms because 95 of its 512 queries exceed recall's 4,096-byte
+query bound.
+
+The engine moves to mneme-core `5cd68ef`, which closes engine issues #4, #6
+and #7: durable recognition jobs, the filtered-ANN NO-GO record, an opt-in
+entity-seeded expansion profile with Datalog work in mode reports, and
+recognized-text selection (runs declare the part of a capture they cover;
+recall searches only each part's selected text).
+
+The controller run
+`.mneme-loop/verification/2026-11-17T07-32-42-514Z-a7bf968e/` passed all ten
+gates and recorded `complete` at `2026-11-17T07:48:14.782Z`, bound to source
+fingerprint
+`ec007b65c6c595ab38c68a7f6e993e09890db007b10823d76f2a2110f5a3e1f7`: 667 Rust
+tests, the pinned engine's checks and 128 kernel-proof theorems, strict
+acceptance with 448 cases, the Nix package and the flake checks with both
+Octet profiles.
+
+Next slice: the media review surface
+([#50](https://github.com/OnixResearch/mneme/issues/50)).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
