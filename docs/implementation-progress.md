@@ -3783,6 +3783,38 @@ Next slice: media exchange
 ([#50](https://github.com/OnixResearch/mneme/issues/50),
 [mneme-core#5](https://github.com/OnixResearch/mneme-core/issues/5)).
 
+## Media exchange: 2026-11-17
+
+`add-media-exchange` (#50, mneme-core#5) is the sixty-fifth product
+capability. The existing signed folder transport carries originals up to
+256 MiB as authenticated 1 MiB chunks, through the reviewed engine revision
+`9f17d7e59ff954dab7390c4db7f655f5e6fb011d`. Partial originals stay outside
+the ledger; their sources, recognized text and dependent records wait until
+the original is complete and its digest checks out. The Media tab names
+only this vault's arriving originals and reports received/total parts.
+Out-of-order and repeated chunks resume without duplicate records; corrupt,
+oversized or nonregular chunk files are reported without stopping other
+imports. The transfer bound does not prevent existing transfers finishing
+or independent records importing. Forgetting cleans pending transfers and
+sender chunks and fences delayed originals and dependent text. See
+[media exchange](media-exchange.md) for quotas, cleanup and migration rules.
+
+The controller run
+`.mneme-loop/verification/2026-11-17T20-03-18-768Z-d035ddc3/` passed all ten
+gates and recorded `complete` at `2026-11-17T20:43:00.379Z`, bound to source
+fingerprint
+`f75e492c5837754bc83bf5ec7537691c75cc9b0cc0271217c199bc66d875758e`:
+721 Rust tests, the exact pinned engine's checks and 128 kernel-proof
+theorems, strict acceptance with 466 cases, the Nix package and flake
+checks with both Octet profiles. The gates ran inside `nix develop`; the
+`ui/media-exchange` suite exercises the real CLI folder transport between
+separate workspaces. This completes #50's outstanding transferring-media
+criterion, not Android transport or handwriting recognition.
+
+Next slice: handwriting recognition
+([#52](https://github.com/OnixResearch/mneme/issues/52)); ink, dictation,
+Android capture and capture evaluation remain separate open capabilities.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
