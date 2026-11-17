@@ -148,7 +148,7 @@ async function findSavedNote(directory, sourceText, depth = 0, budget = { entrie
   return null;
 }
 
-async function findCreatedNote(directory, depth = 0, budget = { entries: 0 }) {
+async function findCreatedNote(directory, expectedName, depth = 0, budget = { entries: 0 }) {
   if (depth > 12 || budget.entries > 4_000) return null;
   let entries;
   try {
@@ -163,9 +163,9 @@ async function findCreatedNote(directory, depth = 0, budget = { entries: 0 }) {
     const candidate = path.join(directory, entry.name);
     if (entry.isDirectory()) {
       if (entry.name.startsWith('.')) continue;
-      const found = await findCreatedNote(candidate, depth + 1, budget);
+      const found = await findCreatedNote(candidate, expectedName, depth + 1, budget);
       if (found) return found;
-    } else if (entry.isFile() && /\.(md|adoc)$/i.test(entry.name) && entry.name !== 'Seed note.md') {
+    } else if (entry.isFile() && entry.name === expectedName) {
       return candidate;
     }
   }
@@ -208,15 +208,20 @@ async function driveDesktop(vault, desktopBinary) {
     if (!window || !/^\d+$/.test(window)) throw new Error('Mneme window identity is missing');
     await xdotool(['windowfocus', '--sync', window]);
     await xdotool(['key', '--clearmodifiers', 'ctrl+n']);
+    await delay(250);
     await xdotool(['type', '--clearmodifiers', '--delay', '20', noteTitle]);
     await xdotool(['key', 'Return']);
     const notePath = await waitFor(
-      () => findCreatedNote(vault),
+      () => findCreatedNote(vault, 'mneme-xvfb-draft-probe.md'),
       'the new Markdown note file',
       20_000,
     );
+    // The file is committed before the UI finishes opening it and its panes.
+    await delay(15_000);
     await xdotool(['key', '--clearmodifiers', 'ctrl+e']);
+    await delay(100);
     await xdotool(['key', '--clearmodifiers', 'ctrl+1']);
+    await delay(100);
     await xdotool(['key', 'ctrl+a']);
     await xdotool(['type', '--clearmodifiers', '--delay', '8', draftText]);
     const draftPath = await waitFor(

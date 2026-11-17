@@ -8,7 +8,9 @@
         "change:project-admitted-baselines-and-native-gates:spec:versioned-work-projection#requirement:Complete archived baseline history",
         "change:project-admitted-baselines-and-native-gates:spec:versioned-work-projection#requirement:Complete archived baseline history/scenario:Fully archived plan has no ready baseline work",
         "change:project-admitted-baselines-and-native-gates:spec:versioned-work-projection#requirement:Complete archived baseline history/scenario:All capability baselines are represented exactly once",
-        "change:project-admitted-baselines-and-native-gates:spec:versioned-work-projection#requirement:Complete archived baseline history/scenario:Changed archived task or baseline specification invalidates its version"
+        "change:project-admitted-baselines-and-native-gates:spec:versioned-work-projection#requirement:Complete archived baseline history/scenario:Changed archived task or baseline specification invalidates its version",
+        "change:project-admitted-baselines-and-native-gates:spec:admitted-work-assurance#requirement:Source-complete admitted-work assurance",
+        "change:project-admitted-baselines-and-native-gates:spec:admitted-work-assurance#requirement:Source-complete admitted-work assurance/scenario:Archived work remains historical while candidate gates are profile-bound"
       ],
       "prerequisites": [],
       "verificationProfile": "slice"

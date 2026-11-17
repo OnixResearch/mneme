@@ -36,6 +36,27 @@ struct PlanChange {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
+struct ExperimentInventorySource {
+    format_version: u32,
+    state: String,
+    completion_scope: String,
+    changes: Vec<OptionalExperiment>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+struct OptionalExperiment {
+    id: String,
+    capability: String,
+    dependencies: Vec<String>,
+    status: String,
+    archive_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct SliceMap {
     schema: String,
     version: u32,
@@ -178,6 +199,7 @@ struct WorkDocument {
     capability_inventory_path: String,
     capability_inventory_sha256: String,
     admitted_capabilities: Vec<CapabilityBinding>,
+    optional_experiments: OptionalExperiments,
     plan_state: String,
     verification_profile: ProfileBinding,
     baseline_history: BaselineHistory,
@@ -234,6 +256,17 @@ struct CapabilityBinding {
     change: String,
     capability: String,
     kind: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OptionalExperiments {
+    format_version: u32,
+    state: String,
+    completion_scope: String,
+    source_path: String,
+    source_sha256: String,
+    changes: Vec<OptionalExperiment>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -323,6 +356,7 @@ struct PlanInputs {
     plan_digest: String,
     capability_inventory_sha256: String,
     admitted_capabilities: Vec<CapabilityBinding>,
+    optional_experiments: OptionalExperiments,
     profile: super::profile::VerificationContract,
 }
 
@@ -331,6 +365,7 @@ struct WorkDocumentParts {
     plan_digest: String,
     capability_inventory_sha256: String,
     admitted_capabilities: Vec<CapabilityBinding>,
+    optional_experiments: OptionalExperiments,
     profile: super::profile::VerificationContract,
     baseline_obligations: Vec<Obligation>,
     packages: Vec<PackageSource>,
@@ -359,7 +394,12 @@ pub(crate) fn project(root: &std::path::Path) -> (serde_json::Value, bool) {
 fn project_inner(root: &std::path::Path) -> Result<WorkDocument, (String, String)> {
     let mut budget = ReadBudget { used: 0 };
     let inputs = load_plan_inputs(root, &mut budget)?;
-    let packages = load_packages(root, &inputs.plan, &mut budget)?;
+    let packages = load_packages(
+        root,
+        &inputs.plan,
+        &inputs.optional_experiments,
+        &mut budget,
+    )?;
     let (baseline_obligations, diagnostics) =
         validate_loaded_packages(root, &inputs.plan, &packages, &mut budget)?;
     let slices = build_slices(root, &packages, &inputs.profile.digest)
@@ -375,6 +415,7 @@ fn project_inner(root: &std::path::Path) -> Result<WorkDocument, (String, String
         plan_digest: inputs.plan_digest,
         capability_inventory_sha256: inputs.capability_inventory_sha256,
         admitted_capabilities: inputs.admitted_capabilities,
+        optional_experiments: inputs.optional_experiments,
         profile: inputs.profile,
         baseline_obligations,
         packages,
@@ -429,6 +470,8 @@ fn load_plan_inputs(
             kind: change.kind.clone().unwrap_or_else(|| "product".to_owned()),
         })
         .collect::<Vec<_>>();
+    let optional_experiments = load_optional_experiments(root, &plan, budget)
+        .map_err(|detail| ("optional-inventory-invalid".to_owned(), detail))?;
     let profile = super::profile::build(root, super::profile::VerificationMode::Slice)
         .map_err(|detail| ("profile-invalid".to_owned(), detail))?;
     Ok(PlanInputs {
@@ -436,15 +479,172 @@ fn load_plan_inputs(
         plan_digest,
         capability_inventory_sha256,
         admitted_capabilities,
+        optional_experiments,
         profile,
     })
+}
+
+fn load_optional_experiments(
+    root: &std::path::Path,
+    plan: &Plan,
+    budget: &mut ReadBudget,
+) -> Result<OptionalExperiments, String> {
+    let (text, _, source_sha256) =
+        read_bounded(root, "docs/experiments.json", MAX_PLAN_BYTES, budget)?;
+    let source: ExperimentInventorySource =
+        serde_json::from_str(&text).map_err(|error| format!("docs/experiments.json: {error}"))?;
+    validate_optional_experiments(&source, plan)?;
+    Ok(OptionalExperiments {
+        format_version: source.format_version,
+        state: source.state,
+        completion_scope: source.completion_scope,
+        source_path: "docs/experiments.json".to_owned(),
+        source_sha256,
+        changes: source.changes,
+    })
+}
+
+fn validate_optional_experiments(
+    source: &ExperimentInventorySource,
+    plan: &Plan,
+) -> Result<(), String> {
+    if source.format_version != 1
+        || source.completion_scope != "optional"
+        || !["proposal-only", "active", "complete"].contains(&source.state.as_str())
+        || source.changes.len() > MAX_CHANGES
+    {
+        return Err(
+            "docs/experiments.json has an unsupported scope, state, version, or size".to_owned(),
+        );
+    }
+    let required_ids: std::collections::HashSet<&str> = plan
+        .changes
+        .iter()
+        .map(|change| change.id.as_str())
+        .collect();
+    let required_capabilities: std::collections::HashSet<&str> = plan
+        .changes
+        .iter()
+        .map(|change| change.capability.as_str())
+        .collect();
+    let optional_ids = source
+        .changes
+        .iter()
+        .map(|change| change.id.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let optional_capabilities = source
+        .changes
+        .iter()
+        .map(|change| change.capability.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    if optional_ids.len() != source.changes.len()
+        || optional_capabilities.len() != source.changes.len()
+        || optional_ids.iter().any(|id| required_ids.contains(id))
+        || optional_capabilities
+            .iter()
+            .any(|capability| required_capabilities.contains(capability))
+    {
+        return Err(
+            "optional changes must have unique IDs and capabilities outside required scope"
+                .to_owned(),
+        );
+    }
+    for change in &source.changes {
+        validate_optional_experiment(change, &source.state, &required_ids, &optional_ids)?;
+    }
+    Ok(())
+}
+
+fn validate_optional_experiment(
+    change: &OptionalExperiment,
+    inventory_state: &str,
+    required_ids: &std::collections::HashSet<&str>,
+    optional_ids: &std::collections::HashSet<&str>,
+) -> Result<(), String> {
+    if !valid_id(&change.id) || !valid_id(&change.capability) {
+        return Err(format!(
+            "optional change {} has an invalid ID or capability",
+            change.id
+        ));
+    }
+    if !["planned", "in_progress", "implemented"].contains(&change.status.as_str())
+        || (inventory_state == "proposal-only" && change.status != "planned")
+        || (inventory_state == "complete" && change.status != "implemented")
+    {
+        return Err(format!(
+            "optional change {} has an unsupported status",
+            change.id
+        ));
+    }
+    validate_optional_archive_path(change)?;
+    validate_optional_dependencies(change, required_ids, optional_ids)
+}
+
+fn validate_optional_archive_path(change: &OptionalExperiment) -> Result<(), String> {
+    match (change.status.as_str(), change.archive_path.as_deref()) {
+        ("implemented", Some(path)) => {
+            let name = path
+                .strip_prefix("openspec/changes/archive/")
+                .ok_or_else(|| {
+                    format!("optional change {} has an unsafe archivePath", change.id)
+                })?;
+            if !valid_archive_name(name, &change.id) {
+                return Err(format!(
+                    "optional change {} has an invalid archivePath",
+                    change.id
+                ));
+            }
+        }
+        ("implemented", None) => {
+            return Err(format!(
+                "implemented optional change {} has no archivePath",
+                change.id
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(format!(
+                "unfinished optional change {} declares an archivePath",
+                change.id
+            ));
+        }
+        (_, None) => {}
+    }
+    Ok(())
+}
+
+fn validate_optional_dependencies(
+    change: &OptionalExperiment,
+    required_ids: &std::collections::HashSet<&str>,
+    optional_ids: &std::collections::HashSet<&str>,
+) -> Result<(), String> {
+    let mut dependencies = std::collections::HashSet::with_capacity(change.dependencies.len());
+    for dependency in &change.dependencies {
+        if dependency == &change.id
+            || !valid_id(dependency)
+            || (!required_ids.contains(dependency.as_str())
+                && !optional_ids.contains(dependency.as_str()))
+            || !dependencies.insert(dependency.as_str())
+        {
+            return Err(format!(
+                "optional change {} has an invalid dependency",
+                change.id
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn load_package_directories(
     root: &std::path::Path,
     plan: &Plan,
+    optional_experiments: &OptionalExperiments,
 ) -> Result<PackageDirectories, (String, String)> {
     let change_ids = plan
+        .changes
+        .iter()
+        .map(|change| change.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let optional_change_ids = optional_experiments
         .changes
         .iter()
         .map(|change| change.id.as_str())
@@ -456,7 +656,7 @@ fn load_package_directories(
         .into_iter()
         .filter(|name| name != "archive")
         .collect::<std::collections::BTreeSet<_>>();
-    let expected_archives = plan
+    let mut expected_archives = plan
         .changes
         .iter()
         .filter_map(|change| {
@@ -466,21 +666,26 @@ fn load_package_directories(
                 .map(|path| path.trim_start_matches("openspec/changes/archive/"))
         })
         .collect::<std::collections::BTreeSet<_>>();
+    for change in &optional_experiments.changes {
+        if let Some(path) = &change.archive_path {
+            expected_archives.insert(path.trim_start_matches("openspec/changes/archive/"));
+        }
+    }
     for archive in &archive_names {
         if !expected_archives.contains(archive.as_str()) {
             return Err((
                 "archive-orphan".to_owned(),
                 format!(
-                    "archive directory openspec/changes/archive/{archive} is not mapped by docs/plan.json"
+                    "archive directory openspec/changes/archive/{archive} is not mapped by the admitted inventories"
                 ),
             ));
         }
     }
     for active in &active_names {
-        if !change_ids.contains(active.as_str()) {
+        if !change_ids.contains(active.as_str()) && !optional_change_ids.contains(active.as_str()) {
             return Err((
                 "unregistered-change".to_owned(),
-                format!("active OpenSpec change {active} is absent from docs/plan.json"),
+                format!("active OpenSpec change {active} is absent from admitted inventories"),
             ));
         }
     }
@@ -579,9 +784,10 @@ fn resolve_archived_source(
 fn load_packages(
     root: &std::path::Path,
     plan: &Plan,
+    optional_experiments: &OptionalExperiments,
     budget: &mut ReadBudget,
 ) -> Result<Vec<PackageSource>, (String, String)> {
-    let directories = load_package_directories(root, plan)?;
+    let directories = load_package_directories(root, plan, optional_experiments)?;
     let mut packages = Vec::with_capacity(plan.changes.len());
     for change in &plan.changes {
         let (package_path, source_status) = resolve_package_source(change, &directories)?;
@@ -658,9 +864,12 @@ fn validate_loaded_packages(
 
 fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (String, String)> {
     let is_projection_valid = parts.diagnostics.is_empty();
-    let status = if is_projection_valid { "projected" } else { "blocked" };
-    let baseline_history =
-        build_baseline_history(&parts.packages, &parts.baseline_obligations);
+    let status = if is_projection_valid {
+        "projected"
+    } else {
+        "blocked"
+    };
+    let baseline_history = build_baseline_history(&parts.packages, &parts.baseline_obligations);
     let changes = parts
         .packages
         .into_iter()
@@ -676,6 +885,7 @@ fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (Str
         capability_inventory_path: "scripts/required-capabilities.mjs".to_owned(),
         capability_inventory_sha256: parts.capability_inventory_sha256,
         admitted_capabilities: parts.admitted_capabilities,
+        optional_experiments: parts.optional_experiments,
         plan_state: parts.plan.state,
         verification_profile: ProfileBinding {
             id: parts.profile.id,
@@ -1092,8 +1302,8 @@ fn read_package_documents(
         path: tasks_path.clone(),
         sha256: task_file_sha256.clone(),
     });
-    documents.task_file_sha256 = task_file_sha256;
     documents.tasks = parse_tasks(&tasks_text, change, &tasks_path, &task_file_sha256)?;
+    documents.task_file_sha256 = task_file_sha256;
     load_package_specifications(root, change, package_path, budget, &mut documents)?;
     Ok(documents)
 }
@@ -1194,33 +1404,7 @@ fn parse_tasks(
         if !line.trim_start().starts_with("- [") {
             continue;
         }
-        let trimmed = line.trim_start();
-        if trimmed.len() < 7
-            || !trimmed.starts_with("- [")
-            || trimmed.as_bytes().get(4) != Some(&b']')
-        {
-            return Err(format!(
-                "{path}:{} has an unsupported task checkbox",
-                index + 1
-            ));
-        }
-        let status = match trimmed.as_bytes()[3] {
-            b' ' => "unchecked",
-            b'x' | b'X' => "checked",
-            _ => {
-                return Err(format!(
-                    "{path}:{} has an unsupported task checkbox state",
-                    index + 1
-                ));
-            }
-        };
-        if trimmed.as_bytes().get(5) != Some(&b' ') {
-            return Err(format!(
-                "{path}:{} task checkbox must be followed by a space",
-                index + 1
-            ));
-        }
-        let task_text = trimmed[6..].trim();
+        let (status, task_text) = task_checkbox(line.trim_start(), path, index + 1)?;
         let (task_id, description) = task_text.split_once(' ').ok_or_else(|| {
             format!(
                 "{path}:{} task requires a numbered identity and description",
@@ -1248,11 +1432,7 @@ fn parse_tasks(
         tasks.push(TaskRecord {
             id,
             identity_sha256: identity_sha256.clone(),
-            version_sha256: task_version_sha256(
-                &identity_sha256,
-                &line_sha256,
-                source_sha256,
-            ),
+            version_sha256: task_version_sha256(&identity_sha256, &line_sha256, source_sha256),
             line: index + 1,
             status: status.to_owned(),
             text: description.trim().to_owned(),
@@ -1264,6 +1444,37 @@ fn parse_tasks(
         return Err(format!("{path} contains no numbered task checkboxes"));
     }
     Ok(tasks)
+}
+
+/// The status and text of one task checkbox line, which must read
+/// `- [ ] <text>` or `- [x] <text>`.
+fn task_checkbox<'a>(
+    trimmed: &'a str,
+    path: &str,
+    line: usize,
+) -> Result<(&'static str, &'a str), String> {
+    if trimmed.len() < 7 || !trimmed.starts_with("- [") || trimmed.as_bytes().get(4) != Some(&b']')
+    {
+        return Err(format!("{path}:{line} has an unsupported task checkbox"));
+    }
+    let status = match trimmed.as_bytes().get(3) {
+        Some(b' ') => "unchecked",
+        Some(b'x' | b'X') => "checked",
+        _ => {
+            return Err(format!(
+                "{path}:{line} has an unsupported task checkbox state"
+            ));
+        }
+    };
+    if trimmed.as_bytes().get(5) != Some(&b' ') {
+        return Err(format!(
+            "{path}:{line} task checkbox must be followed by a space"
+        ));
+    }
+    let text = trimmed
+        .get(6..)
+        .ok_or_else(|| format!("{path}:{line} has an unsupported task checkbox"))?;
+    Ok((status, text.trim()))
 }
 
 fn parse_spec(
@@ -2058,6 +2269,14 @@ fn invalid_value(code: &str, detail: String) -> serde_json::Value {
         "capabilityInventoryPath": "scripts/required-capabilities.mjs",
         "capabilityInventorySha256": null,
         "admittedCapabilities": [],
+        "optionalExperiments": {
+            "formatVersion": 1,
+            "state": "unavailable",
+            "completionScope": "optional",
+            "sourcePath": "docs/experiments.json",
+            "sourceSha256": null,
+            "changes": []
+        },
         "baselineHistory": { "archivedChanges": [], "capabilitySpecifications": [] },
         "baselineObligations": [],
         "changes": [],
@@ -2145,6 +2364,7 @@ mod tests {
             "active",
             &[change("active-change", "in_progress", &[], None)],
         );
+        write_empty_optional_inventory(fixture_root);
         temp
     }
 
@@ -2294,8 +2514,106 @@ mod tests {
         std::fs::write(path, bytes).expect("fixture file");
     }
 
+    fn write_empty_optional_inventory(root: &std::path::Path) {
+        write(
+            root,
+            "docs/experiments.json",
+            br#"{"formatVersion":1,"state":"proposal-only","completionScope":"optional","changes":[]}"#,
+        );
+    }
+
     fn project_fixture(root: &std::path::Path) -> (serde_json::Value, bool) {
         super::project(root)
+    }
+
+    #[test]
+    fn optional_experiments_stay_outside_admitted_work_and_allow_their_own_paths() {
+        let temp = fixture();
+        let root = temp.path();
+        let optional_archive = "openspec/changes/archive/2026-11-14-optional-archived";
+        std::fs::create_dir_all(root.join("openspec/changes/optional-active"))
+            .expect("optional active directory");
+        std::fs::create_dir_all(root.join(optional_archive)).expect("optional archive");
+        let inventory = serde_json::json!({
+            "formatVersion": 1,
+            "state": "active",
+            "completionScope": "optional",
+            "changes": [
+                {
+                    "id": "optional-active",
+                    "capability": "optional-active-capability",
+                    "dependencies": ["active-change"],
+                    "status": "planned"
+                },
+                {
+                    "id": "optional-archived",
+                    "capability": "optional-archived-capability",
+                    "dependencies": [],
+                    "status": "implemented",
+                    "archivePath": optional_archive
+                }
+            ]
+        });
+        write(
+            root,
+            "docs/experiments.json",
+            &serde_json::to_vec(&inventory).expect("optional experiment inventory"),
+        );
+
+        let (value, valid) = project_fixture(root);
+
+        assert!(
+            valid,
+            "optional experiments must not invalidate required projection"
+        );
+        assert_eq!(value["changes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(value["changes"][0]["change"]["id"], "active-change");
+        assert_eq!(value["slices"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["optionalExperiments"]["completionScope"], "optional");
+        let inventory_bytes =
+            std::fs::read(root.join("docs/experiments.json")).expect("optional inventory bytes");
+        let inventory_digest =
+            super::super::source::inventory_bytes(&inventory_bytes, "docs/experiments.json")
+                .expect("optional inventory digest");
+        assert_eq!(
+            value["optionalExperiments"]["sourceSha256"],
+            inventory_digest
+        );
+        assert_eq!(
+            value["optionalExperiments"]["changes"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            value["optionalExperiments"]["changes"][0]["id"],
+            "optional-active"
+        );
+        assert!(
+            value["baselineHistory"]["archivedChanges"]
+                .as_array()
+                .expect("archived history")
+                .iter()
+                .all(|change| change["change"] != "optional-archived")
+        );
+    }
+
+    #[test]
+    fn unknown_active_change_is_not_silently_treated_as_optional() {
+        let temp = fixture();
+        std::fs::create_dir_all(temp.path().join("openspec/changes/unregistered"))
+            .expect("unregistered change directory");
+
+        let (value, valid) = project_fixture(temp.path());
+
+        assert!(!valid);
+        assert!(
+            value["diagnostics"]
+                .as_array()
+                .expect("diagnostics")
+                .iter()
+                .any(|diagnostic| diagnostic["code"] == "unregistered-change")
+        );
     }
 
     #[test]
@@ -2441,12 +2759,21 @@ mod tests {
             .as_array()
             .expect("archived change history");
         assert_eq!(archived.len(), 1);
-        assert_eq!(archived[0]["taskIdentities"].as_array().map(Vec::len), Some(2));
-        assert_eq!(archived[0]["taskFileSha256"], value["changes"][0]["taskFileSha256"]);
+        assert_eq!(
+            archived[0]["taskIdentities"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            archived[0]["taskFileSha256"],
+            value["changes"][0]["taskFileSha256"]
+        );
         let baseline = &value["baselineHistory"]["capabilitySpecifications"];
         assert_eq!(baseline.as_array().map(Vec::len), Some(1));
         assert_eq!(baseline[0]["capability"], "active-change-capability");
-        assert_eq!(baseline[0]["obligationIds"].as_array().map(Vec::len), Some(2));
+        assert_eq!(
+            baseline[0]["obligationIds"].as_array().map(Vec::len),
+            Some(2)
+        );
     }
 
     fn historical_twelve_change_fixture() -> tempfile::TempDir {
@@ -2490,6 +2817,7 @@ mod tests {
             changes.push(entry);
         }
         write_plan(root, "complete", &changes);
+        write_empty_optional_inventory(root);
         temp
     }
 
@@ -2546,12 +2874,19 @@ mod tests {
             let digest = super::super::source::hex(&sha2::Sha256::digest(task_source));
             assert_eq!(entry["taskFileSha256"], digest);
             for task in entry["taskIdentities"].as_array().expect("task identities") {
-                assert!(task_identities.insert(
-                    task["identitySha256"].as_str().expect("task identity digest")
-                ));
+                assert!(
+                    task_identities.insert(
+                        task["identitySha256"]
+                            .as_str()
+                            .expect("task identity digest")
+                    )
+                );
                 assert_eq!(task["versionSha256"].as_str().map(str::len), Some(64));
             }
-            for id in entry["obligationIds"].as_array().expect("change obligation IDs") {
+            for id in entry["obligationIds"]
+                .as_array()
+                .expect("change obligation IDs")
+            {
                 assert!(obligation_ids.insert(id.as_str().expect("obligation ID")));
             }
             let package = changes
@@ -2610,7 +2945,10 @@ mod tests {
         let source = std::fs::read_to_string(&task_path).expect("archived task source");
         std::fs::write(
             &task_path,
-            source.replace("Retain first mapped behavior.", "Revised first mapped behavior."),
+            source.replace(
+                "Retain first mapped behavior.",
+                "Revised first mapped behavior.",
+            ),
         )
         .expect("update archived task source");
         let (after, after_valid) = project_fixture(root);
@@ -2622,7 +2960,10 @@ mod tests {
             .iter()
             .find(|entry| entry["change"] == before_change["change"])
             .expect("reprojected archived change");
-        assert_ne!(before_change["taskFileSha256"], after_change["taskFileSha256"]);
+        assert_ne!(
+            before_change["taskFileSha256"],
+            after_change["taskFileSha256"]
+        );
         assert_ne!(
             before_change["taskIdentities"][0]["versionSha256"],
             after_change["taskIdentities"][0]["versionSha256"]
@@ -2640,7 +2981,10 @@ mod tests {
         let source = std::fs::read_to_string(&path).expect("baseline specification");
         std::fs::write(
             &path,
-            source.replace("The baseline remains represented.", "The baseline is revised."),
+            source.replace(
+                "The baseline remains represented.",
+                "The baseline is revised.",
+            ),
         )
         .expect("update baseline specification");
         let (after, after_valid) = project_fixture(temp.path());

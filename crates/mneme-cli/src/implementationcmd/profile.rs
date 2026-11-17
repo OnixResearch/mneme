@@ -405,7 +405,9 @@ fn parse_gate_section(
     format_scope: &[String],
 ) -> Result<Vec<Gate>, String> {
     if source_text.matches(start_marker).count() != 1 {
-        return Err(format!("loop-state source must declare one {start_marker:?} array"));
+        return Err(format!(
+            "loop-state source must declare one {start_marker:?} array"
+        ));
     }
     let start = source_text
         .find(start_marker)
@@ -431,7 +433,9 @@ fn parse_gate_section(
             argv.splice(spread..=spread, format_scope.iter().cloned());
         }
         if gates.len() >= expected_count {
-            return Err(format!("gate section exceeds its {expected_count}-gate bound"));
+            return Err(format!(
+                "gate section exceeds its {expected_count}-gate bound"
+            ));
         }
         gates.push(Gate {
             id,

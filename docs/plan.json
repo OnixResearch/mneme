@@ -25,6 +25,17 @@
       "archivePath": "openspec/changes/archive/2026-11-14-verify-candidate-work-slices"
     },
     {
+      "id": "project-admitted-baselines-and-native-gates",
+      "capability": "admitted-work-assurance",
+      "kind": "tooling",
+      "phase": 15,
+      "dependencies": [
+        "project-versioned-openspec-work",
+        "verify-candidate-work-slices"
+      ],
+      "status": "in_progress"
+    },
+    {
       "id": "add-authenticated-import",
       "capability": "authenticated-import",
       "phase": 12,

@@ -1,3 +1,5 @@
+# Project admitted baselines and add native candidate gates
+
 ## Why
 
 The work projection currently exposes slices only for packages that carry slice maps, so archived product capabilities can disappear from its historical view. The candidate verifier also lacks the real desktop/UI and installed-package checks needed to exercise the shipped application and its runtime environment.
@@ -15,6 +17,10 @@ The work projection currently exposes slices only for packages that carry slice 
 
 - `versioned-work-projection`: complete archived capability and baseline history without invented work.
 - `candidate-slice-local-verification`: native UI and installed-package gates in candidate profiles.
+
+### Added Capabilities
+
+- `admitted-work-assurance`: keep archived capability history complete while binding candidate UI and installed-package evidence to source-specific verification profiles.
 
 ## Impact
 

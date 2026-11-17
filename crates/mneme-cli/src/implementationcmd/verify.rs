@@ -477,6 +477,7 @@ fn preflight_gate(prepared: &PreparedExecution, gate: &super::profile::Gate) -> 
     None
 }
 
+#[allow(unknown_lints, ambient_env)] // the preflight checks the operator's PATH for the display tools
 fn unavailable_gate_detail(gate: &super::profile::Gate) -> Option<&'static str> {
     unavailable_gate_detail_for_path(gate, std::env::var_os("PATH").as_deref())
 }
@@ -491,9 +492,7 @@ fn unavailable_gate_detail_for_path(
         Some("kernel proof replay is only available on x86_64-linux")
     } else if gate.id == "native-ui" && std::env::consts::OS != "linux" {
         Some("native UI gate is only available on Linux/X11")
-    } else if gate.id == "native-ui"
-        && !missing_native_ui_tools(search_path).is_empty()
-    {
+    } else if gate.id == "native-ui" && !missing_native_ui_tools(search_path).is_empty() {
         Some("native UI gate requires Nix-provided Xvfb, xvfb-run, and xdotool on PATH")
     } else if !cfg!(unix) {
         Some("the local runner requires Unix process-group termination and reaping")
@@ -508,7 +507,7 @@ fn missing_native_ui_tools(search_path: Option<&std::ffi::OsStr>) -> Vec<&'stati
     REQUIRED_TOOLS
         .iter()
         .copied()
-        .filter(|tool| !native_ui_tool_is_executable(search_path, *tool))
+        .filter(|tool| !native_ui_tool_is_executable(search_path, tool))
         .collect()
 }
 
@@ -2638,6 +2637,11 @@ mod tests {
             "scripts/required-capabilities.mjs",
             b"export const expectedCapabilities = {\n  'base-change': 'base-capability',\n  'blocked-change': 'blocked-capability',\n};\n",
         );
+        write_fixture_file(
+            root,
+            "docs/experiments.json",
+            br#"{"formatVersion":1,"state":"proposal-only","completionScope":"optional","changes":[]}"#,
+        );
     }
 
     fn commit_candidate_fixture(root: &std::path::Path) {
@@ -3150,7 +3154,10 @@ mod tests {
                 Some("native UI gate requires Nix-provided Xvfb, xvfb-run, and xdotool on PATH")
             );
         } else {
-            assert_eq!(unavailable, Some("native UI gate is only available on Linux/X11"));
+            assert_eq!(
+                unavailable,
+                Some("native UI gate is only available on Linux/X11")
+            );
         }
     }
 
