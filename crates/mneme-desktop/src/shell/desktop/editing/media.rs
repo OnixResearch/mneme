@@ -17,8 +17,9 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) focus: Option<Focus>,
     /// An unsaved correction of one segment.
     pub(in crate::shell::desktop) edit: Option<Edit>,
-    /// Why the correction being written was not saved, while it is kept.
-    pub(in crate::shell::desktop) save_failure: Option<String>,
+    /// Why the last correction or choice was not saved, as shown; a re-read
+    /// of the tab keeps it.
+    pub(in crate::shell::desktop) failure: Option<String>,
     /// The capture and alternative compared with its selected text.
     pub(in crate::shell::desktop) compare: Option<(mneme_core::SourcePin, mneme_core::SourcePin)>,
     /// The corrected text whose machine output is shown.
@@ -70,6 +71,8 @@ pub(in crate::shell::desktop) struct Edit {
     /// The passage could not be found again: the typed text is shown and
     /// can be copied, but not saved.
     pub(in crate::shell::desktop) is_detached: bool,
+    /// The passage's wording when the correction began, to show a newer one.
+    pub(in crate::shell::desktop) started_from: String,
     pub(in crate::shell::desktop) buffer: String,
 }
 
@@ -214,7 +217,7 @@ fn review(state: &mut State, event: Event) -> iced::Task<Message> {
         Event::SaveEdit => save_edit(state),
         Event::CancelEdit => {
             state.media.edit = None;
-            state.media.save_failure = None;
+            state.media.failure = None;
             iced::Task::none()
         }
         Event::Compare(pair) => {
@@ -316,9 +319,10 @@ fn citation_resolved(
     request: u64,
     outcome: Result<Option<(mneme_core::SourcePin, mneme_core::MediaLocation)>, String>,
 ) -> iced::Task<Message> {
-    if state.media.citation.take() != Some(request) {
+    if state.media.citation != Some(request) {
         return iced::Task::none();
     }
+    state.media.citation = None;
     match outcome {
         Ok(Some((capture, location))) => {
             let document = state
@@ -439,7 +443,7 @@ fn remap_focus(state: &mut State) {
     let same_position = medium
         .selected
         .iter()
-        .find(|shown| shown.pin == text && segment < shown.segments.len())
+        .find(|shown| shown.pin.source() == text.source() && segment < shown.segments.len())
         .map(|shown| (shown.pin, segment));
     let remapped = relocate(medium, text, focus.location.as_ref(), None).or(same_position);
     let location = remapped.and_then(|(pin, position)| {
@@ -501,7 +505,7 @@ pub(in crate::shell::desktop) fn reset(state: &mut State) {
     state.media.review = None;
     state.media.focus = None;
     state.media.edit = None;
-    state.media.save_failure = None;
+    state.media.failure = None;
     state.media.compare = None;
     state.media.machine_shown = None;
     state.media.citation = None;
@@ -697,9 +701,10 @@ fn start_edit(
         span: current.span,
         location: current.location.clone(),
         is_detached: false,
+        started_from: current.text.clone(),
         buffer: current.text.clone(),
     });
-    state.media.save_failure = None;
+    state.media.failure = None;
 }
 
 /// Start correcting the segment the panel focuses.
@@ -750,8 +755,8 @@ fn save_edit(state: &mut State) -> iced::Task<Message> {
     // The edit stays until its commit succeeds, so a refused or failed save
     // keeps what was typed.
     if let Some(running) = state.work.command.instruction.as_ref() {
-        state.media.save_failure = Some(format!(
-            "{} must finish before it can be saved",
+        state.media.failure = Some(format!(
+            "The correction is kept: {} must finish before it can be saved.",
             running.label()
         ));
         return iced::Task::none();
@@ -787,13 +792,12 @@ pub(in crate::shell::desktop) fn committed(
     // Text typed while the save ran stays in the editor.
     let is_saved_edit = state.media.edit.as_ref().is_some_and(|edit| {
         edit.capture == saved.capture
-            && edit.text == saved.text
-            && edit.segment == saved.segment
+            && edit.text.source() == saved.text.source()
             && edit.buffer == saved.replacement
     });
     if is_saved_edit {
         state.media.edit = None;
-        state.media.save_failure = None;
+        state.media.failure = None;
     }
 }
 
@@ -805,16 +809,16 @@ pub(in crate::shell::desktop) fn not_committed(
     finished: Option<&commands::CommandInstruction>,
     reason: &str,
 ) -> iced::Task<Message> {
-    let capture = if let Some(commands::CommandInstruction::Note(
+    let (capture, is_choice) = if let Some(commands::CommandInstruction::Note(
         commands::NoteInstruction::Review(commands::ReviewInstruction::CorrectRecognition(edit)),
     )) = finished
     {
-        edit.capture
+        (edit.capture, false)
     } else if let Some(commands::CommandInstruction::Note(commands::NoteInstruction::Review(
         commands::ReviewInstruction::ChooseRecognition { capture, .. },
     ))) = finished
     {
-        *capture
+        (*capture, true)
     } else {
         return iced::Task::none();
     };
@@ -828,11 +832,11 @@ pub(in crate::shell::desktop) fn not_committed(
         return iced::Task::none();
     }
     let reread = reads::begin_media(state);
-    if state.media.edit.is_some() {
-        state.media.save_failure = Some(reason.to_owned());
+    state.media.failure = Some(if is_choice {
+        format!("The choice was not saved: {reason}")
     } else {
-        state.media.message = reason.to_owned();
-    }
+        format!("The correction is kept: {reason}")
+    });
     reread
 }
 
@@ -842,6 +846,7 @@ fn choose(
     alternative: mneme_core::SourcePin,
 ) -> iced::Task<Message> {
     state.media.compare = None;
+    state.media.failure = None;
     let selected = state
         .media
         .review

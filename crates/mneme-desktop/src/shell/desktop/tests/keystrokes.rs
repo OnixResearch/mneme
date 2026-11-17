@@ -346,6 +346,7 @@ fn a_media_read_or_correction_for_another_note_never_reaches_the_open_one() {
         span: mneme_core::SourceSpan::new(0, 6).expect("span"),
         location: None,
         is_detached: false,
+        started_from: "unsaved".to_owned(),
         buffer: "unsaved".to_owned(),
     });
     let _ = update(&mut state, Message::OpenNote(beta));
@@ -532,11 +533,11 @@ fn a_correction_saved_while_another_command_runs_is_kept() {
     assert!(
         state
             .media
-            .save_failure
+            .failure
             .as_deref()
-            .is_some_and(|reason| reason.ends_with("must finish before it can be saved")),
+            .is_some_and(|reason| reason.ends_with("must finish before it can be saved.")),
         "{:?}",
-        state.media.save_failure
+        state.media.failure
     );
 }
 
@@ -660,11 +661,14 @@ fn a_failed_correction_is_kept_and_another_notes_failure_is_ignored() {
     );
     let _ = editing::media::not_committed(&mut state, Some(&failed(elsewhere)), "conflict");
     assert_eq!(
-        state.media.save_failure, None,
+        state.media.failure, None,
         "another note's failure stays there"
     );
     let _ = editing::media::not_committed(&mut state, Some(&failed(edit.capture)), "conflict");
-    assert_eq!(state.media.save_failure.as_deref(), Some("conflict"));
+    assert_eq!(
+        state.media.failure.as_deref(),
+        Some("The choice was not saved: conflict")
+    );
     assert!(state.media.edit.is_some());
 }
 
@@ -705,4 +709,79 @@ fn a_citation_placed_after_the_reader_moved_on_opens_nothing() {
         Some(alpha)
     );
     assert!(!state.message.contains("references the cited original"));
+}
+
+#[test]
+fn a_newer_citation_is_not_lost_to_an_older_answer() {
+    let (_temp, mut state) = demo_state();
+    let unreferenced = mneme_core::SourcePin::new(
+        mneme_core::RecordId::from_bytes([6; 16]),
+        mneme_core::RevisionId::from_bytes([6; 16]),
+    );
+    let location = mneme_core::MediaLocation::Audio {
+        start_tick: 0,
+        end_tick: 10,
+        time_base: mneme_core::TimeBase::new(1, 1000).expect("time base"),
+        channel: 0,
+    };
+    let click = || {
+        Message::Media(editing::media::Event::OpenCitation {
+            capture: unreferenced,
+            location: Some(location.clone()),
+        })
+    };
+    // Two clicks before either is placed: only the second is current.
+    let _ = update(&mut state, click());
+    let _ = update(&mut state, click());
+    let answer = |request| {
+        Message::Media(editing::media::Event::CitationResolved {
+            request,
+            outcome: Ok(None),
+        })
+    };
+    let _ = update(&mut state, answer(1));
+    assert!(
+        state.message.contains("placing the citation"),
+        "{}",
+        state.message
+    );
+    let _ = update(&mut state, answer(2));
+    assert!(
+        state.message.contains("references the cited original"),
+        "{}",
+        state.message
+    );
+}
+
+#[test]
+fn a_save_answered_after_a_reread_still_closes_its_editor() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    let edit = state.media.edit.clone().expect("edit");
+    // A read lands first and shows the saved text's new revision.
+    let newer = memo_review(&state, memo_text(3));
+    editing::media::apply_review(&mut state, Ok(newer));
+    let saved = commands::CommandInstruction::Note(commands::NoteInstruction::Review(
+        commands::ReviewInstruction::CorrectRecognition(mneme_desktop::model::media::SegmentEdit {
+            capture: edit.capture,
+            text: edit.text,
+            segment: edit.segment,
+            span: edit.span,
+            replacement: "then dinner".to_owned(),
+        }),
+    ));
+    editing::media::committed(&mut state, Some(&saved));
+    assert!(state.media.edit.is_none());
+}
+
+#[test]
+fn a_failed_read_keeps_the_correction_being_written() {
+    let (_temp, mut state) = demo_state();
+    typed_correction(&mut state, "then dinner");
+    editing::media::apply_review(&mut state, Err("the workspace is busy".to_owned()));
+    assert_eq!(
+        state.media.edit.as_ref().map(|edit| edit.buffer.as_str()),
+        Some("then dinner"),
+        "it is drawn detached until the tab can be read again"
+    );
 }

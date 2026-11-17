@@ -51,13 +51,7 @@ pub(super) fn hits(
             total = total.saturating_add(1);
         }
         // A line no matching unit lies in may still match as a whole.
-        for line in line_units(content, &units) {
-            let is_covered = matched
-                .iter()
-                .any(|(start, stop)| *start < line.end && line.start < *stop);
-            if is_covered {
-                continue;
-            }
+        for line in uncovered_lines(content, &units, &matched) {
             let Some(text) = content.get(line.start..line.end) else {
                 continue;
             };
@@ -150,21 +144,50 @@ fn lines<'a>(content: &str, start: usize, end: usize) -> Vec<Unit<'a>> {
     units
 }
 
-/// The lines of a text as units, each located where exactly one aligned
-/// segment overlaps it: for a match no single segment or stretch holds,
-/// such as two terms of one line in neighbouring segments.
-fn line_units<'a>(content: &str, units: &[Unit<'a>]) -> Vec<Unit<'a>> {
-    lines(content, 0, content.len())
-        .into_iter()
-        .map(|line| {
-            let mut overlapping = units.iter().filter(|unit| {
-                unit.location.is_some() && unit.start < line.end && line.start < unit.end
-            });
-            let location = match (overlapping.next(), overlapping.next()) {
-                (Some(only), None) => only.location,
-                (Some(_), Some(_)) | (None, _) => None,
-            };
-            Unit { location, ..line }
-        })
-        .collect()
+/// The lines of a text no matching unit lies in, as units located where
+/// exactly one aligned segment overlaps them: for a match no single segment
+/// or stretch holds, such as two terms of one line in neighbouring segments.
+///
+/// Lines, units and matches are all in text order, so one walk over the
+/// three finds every line's overlaps.
+fn uncovered_lines<'a>(
+    content: &str,
+    units: &[Unit<'a>],
+    matched: &[(usize, usize)],
+) -> Vec<Unit<'a>> {
+    let lines = lines(content, 0, content.len());
+    let mut uncovered = Vec::with_capacity(lines.len());
+    let (mut next_unit, mut next_match) = (0_usize, 0_usize);
+    for line in lines {
+        while units
+            .get(next_unit)
+            .is_some_and(|unit| unit.end <= line.start)
+        {
+            next_unit = next_unit.saturating_add(1);
+        }
+        while matched
+            .get(next_match)
+            .is_some_and(|(_, stop)| *stop <= line.start)
+        {
+            next_match = next_match.saturating_add(1);
+        }
+        let is_covered = matched
+            .get(next_match)
+            .is_some_and(|(start, _)| *start < line.end);
+        if is_covered {
+            continue;
+        }
+        let mut overlapping = units
+            .get(next_unit..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|unit| unit.start < line.end)
+            .filter(|unit| unit.location.is_some());
+        let location = match (overlapping.next(), overlapping.next()) {
+            (Some(only), None) => only.location,
+            (Some(_), Some(_)) | (None, _) => None,
+        };
+        uncovered.push(Unit { location, ..line });
+    }
+    uncovered
 }

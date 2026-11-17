@@ -25,13 +25,16 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     if !state.media.message.is_empty() {
         content = content.push(muted(state.media.message.as_str()));
     }
-    if let (Some(reason), Some(_)) = (state.media.save_failure.as_ref(), state.media.edit.as_ref())
-    {
+    if let Some(failure) = state.media.failure.as_ref() {
         content = content.push(
-            iced::widget::text(format!("The correction is kept: {reason}"))
+            iced::widget::text(failure.as_str())
                 .size(mneme_desktop::design::TEXT_SM)
                 .style(mneme_desktop::design::danger_text),
         );
+    }
+    // A kept correction stays visible while the tab cannot be read.
+    if let (None, Some(edit)) = (state.media.review.as_ref(), state.media.edit.as_ref()) {
+        content = content.push(detached_editor(edit));
     }
     if let Some(review) = state.media.review.as_ref() {
         // A detached correction whose original the note no longer embeds.
@@ -432,7 +435,7 @@ fn segment_row<'a>(
             && edit.segment == position
     });
     if let Some(edit) = editing {
-        return editor(edit);
+        return editor(edit, &segment.text);
     }
     let is_focused = state.media.focus.as_ref().is_some_and(|focus| {
         focus.capture == capture && focus.segment == Some((text.pin, position))
@@ -470,28 +473,43 @@ fn segment_row<'a>(
     .into()
 }
 
-fn editor(edit: &editing::media::Edit) -> iced::Element<'_, Message> {
-    iced::widget::column![
-        iced::widget::text_input("Corrected text", &edit.buffer)
-            .id(editing::media::SEGMENT_EDITOR)
-            .on_input(|buffer| Message::Media(editing::media::Event::EditChanged(buffer)))
-            .on_submit(Message::Media(editing::media::Event::SaveEdit))
-            .size(mneme_desktop::design::TEXT_SM),
-        iced::widget::row![
-            iced::widget::button(
-                iced::widget::text("Save correction").size(mneme_desktop::design::TEXT_XS)
-            )
-            .padding([3, 8])
-            .on_press(Message::Media(editing::media::Event::SaveEdit)),
-            iced::widget::button(iced::widget::text("Cancel").size(mneme_desktop::design::TEXT_XS))
-                .padding([3, 8])
-                .style(mneme_desktop::design::ghost_button)
-                .on_press(Message::Media(editing::media::Event::CancelEdit)),
-        ]
-        .spacing(mneme_desktop::design::SPACE_XS),
-    ]
-    .spacing(mneme_desktop::design::SPACE_XS)
-    .into()
+/// A correction being written; when the passage now reads otherwise than
+/// when the correction began, its newer wording is shown above.
+fn editor<'a>(edit: &'a editing::media::Edit, current: &str) -> iced::Element<'a, Message> {
+    let mut column = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    if current != edit.started_from {
+        column = column.push(
+            iced::widget::text(format!("This passage now reads: {current}"))
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
+    column
+        .push(
+            iced::widget::column![
+                iced::widget::text_input("Corrected text", &edit.buffer)
+                    .id(editing::media::SEGMENT_EDITOR)
+                    .on_input(|buffer| Message::Media(editing::media::Event::EditChanged(buffer)))
+                    .on_submit(Message::Media(editing::media::Event::SaveEdit))
+                    .size(mneme_desktop::design::TEXT_SM),
+                iced::widget::row![
+                    iced::widget::button(
+                        iced::widget::text("Save correction").size(mneme_desktop::design::TEXT_XS)
+                    )
+                    .padding([3, 8])
+                    .on_press(Message::Media(editing::media::Event::SaveEdit)),
+                    iced::widget::button(
+                        iced::widget::text("Cancel").size(mneme_desktop::design::TEXT_XS)
+                    )
+                    .padding([3, 8])
+                    .style(mneme_desktop::design::ghost_button)
+                    .on_press(Message::Media(editing::media::Event::CancelEdit)),
+                ]
+                .spacing(mneme_desktop::design::SPACE_XS),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS),
+        )
+        .into()
 }
 
 /// Other recognitions of the same parts: compared on request and chosen only
