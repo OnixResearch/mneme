@@ -2184,8 +2184,15 @@ fn apply_loaded_note(
         // generation changed (DesktopAudit-1).
         state.recall = mneme_desktop::model::RecallSession::new();
         state.recall_message = "recall responses cleared: erasure generation changed".to_owned();
-        // Search results are the vault's, kept while their notes are opened,
-        // but their snippets were read before the generation changed.
+    }
+    // Search results are the vault's, kept while their notes are opened, but
+    // not past an erasure: they are compared with their own generation, since
+    // no note may have been open when the generation moved on.
+    let is_search_erased = state
+        .search
+        .as_ref()
+        .is_some_and(|search| search.metadata.generation != generation);
+    if is_search_erased {
         state.search = None;
         state.search_message = "search results cleared: erasure generation changed".to_owned();
     }

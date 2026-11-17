@@ -1573,6 +1573,36 @@ fn a_note_load_across_an_erasure_barrier_clears_search_results() {
     );
 }
 
+#[test]
+fn a_deleted_notes_snippets_are_cleared_when_the_next_note_loads() {
+    let (_temp, mut state) = demo_state();
+    let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
+    let _ = update(&mut state, Message::OpenNote(alpha));
+    navigate(&mut state, navigation::Action::ArmDelete);
+    navigate(&mut state, navigation::Action::ConfirmDelete);
+    state.note_filter = "beta".to_owned();
+    let _ = update(&mut state, Message::SearchNotes);
+    let shows_beta = |state: &State| {
+        state
+            .search
+            .as_ref()
+            .is_some_and(|search| search.hits.iter().any(|hit| hit.note.document == beta))
+    };
+    assert!(shows_beta(&state), "the search must find Beta first");
+    // Deleting the last note leaves none open, so the next load cannot
+    // compare generations with an open note.
+    navigate(&mut state, navigation::Action::ArmDelete);
+    navigate(&mut state, navigation::Action::ConfirmDelete);
+    state.new_note_title = "Gamma".to_owned();
+    let _ = update(&mut state, Message::CreateNote);
+    assert!(state.controller.is_some(), "Gamma opened");
+    assert!(
+        !shows_beta(&state),
+        "a deleted note's snippet outlived its erasure"
+    );
+}
+
 fn parse(items: &[&str]) -> Result<Startup, String> {
     parse_arguments(items.iter().map(|item| (*item).to_owned()))
 }
