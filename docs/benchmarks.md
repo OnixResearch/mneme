@@ -476,6 +476,60 @@ development data, followed by a fresh held-out run. Deterministic consolidation
 did not change downstream answers relative to source-only recall on these
 fixtures.
 
+## Optional interaction-net experiment (2026-11-16)
+
+**Decision (#5): NO-GO.** Noble's interaction net computes Mneme's frozen score
+exactly, but it is slower than Noble's own packed evaluator on the same rows
+and four orders of magnitude slower than direct Rust. No backend is enabled;
+recall, ranking and memory operations never call the adapter.
+
+The score is `7*x + 3*y` over features in `0..=1_000_000`
+([`fixtures/inet/`](../fixtures/inet/request.json)). The executable is Noble
+`62bc01091fea653e2f9e6df7572e7989944c71c6`, built from its flake's
+`packages.noble` with the check phase disabled (its `live_slot_capture_legacy`
+test stats `$HOME`, which the build sandbox lacks), at
+`/nix/store/s6qivi81m0a6lpjfzmip7a3mrqvkj1wr-noble-0.0.0/bin/noble`, SHA-256
+`97e98ca72e6ac02d1ef3bfc7319d261b70a2c959cc594d091f35a0165865acf3`. Each arm
+scored the same rows; every attempt was timed until its scores existed, and
+every result matched an independent `i128` oracle. Each Noble attempt is a
+fresh process, so it includes process start, graph loading, evaluation and
+readback; the direct arm runs in process. Median of four repeated attempts,
+in microseconds:
+
+| Rows | Direct Rust | Noble packed | Noble net | Net ÷ packed |
+|-----:|------------:|-------------:|----------:|-------------:|
+| 4 | 0 | 2,181 | 2,195 | 1.0 |
+| 256 | 1 | 2,609 | 5,743 | 2.2 |
+| 8,192 | 12 | 25,796 | 113,327 | 4.4 |
+
+At 4 rows process start dominates both Noble arms. The net performed 6
+interactions per row. An earlier, unretained run of the same harness on a
+busier host measured the net at 6.1 times the packed evaluator's cost at
+8,192 rows; the host load was 16 for the retained run.
+
+Full-width controls (wrapping add, `y - x`, wrapping multiply and a fan-out
+composition, on rows whose sums, differences and products overflow and on the
+pair `2^53`, `2^53 + 1`) returned exactly the modulo-2^64 results on both Noble
+evaluators. Every probe reported its own outcome: a missing executable
+`unavailable`, one unit of fuel `exhausted` (exit 5), a one-millisecond
+deadline `timeout`, cancellation `cancelled`, a one-byte output cap
+`invalid`, and at the host's admission an out-of-domain feature `refused` and
+an unsupported operation `unsupported`.
+
+```sh
+mneme eval inet --request fixtures/inet/request.json \
+  --noble-bin /nix/store/s6qivi81m0a6lpjfzmip7a3mrqvkj1wr-noble-0.0.0/bin/noble \
+  --repetitions 5 --report inet-measurement.json
+```
+
+The retained report is
+`/home/brittonr/.cache/mneme-bench/inet/2026-11-16/inet-measurement.json`
+(SHA-256 `26d8fee71f5dc10a9dc085768079fc6a23d5260cb87ce2f634553416445d5a34`),
+from a release build of `47088235afa850c10cbeafeeb0be84c018aabcfd`. Not
+measured: peak process RSS, Noble's per-phase timings, an OS-page-cache-cold
+start, an LLVM arm and a real Mneme workload. The finite controls do not prove
+a universal graph-to-net correspondence.
+
 ## Measurement limits
 
 - Ranking only. Answer accuracy needs a reader and a judge, which these runs

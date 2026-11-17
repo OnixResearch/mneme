@@ -42,7 +42,7 @@ Controls whose sums, differences and products overflow, and the pair `2^53`, `2^
 
 ## 6. Decide
 
-Noble's upstream decision was already NO-GO, and the experiment's plan was that this measurement could confirm or contest it but not promote it on its own. A backend would be worth adopting only if the net were complete, exact and cheaper than the packed evaluator on the same rows. It is complete and exact, but slower at every size, and much slower than direct Rust: the decision stays NO-GO. The report and numbers are in `docs/benchmarks.md`.
+Noble's upstream decision was already NO-GO, and the experiment's plan was that this measurement could confirm or contest it but not promote it on its own. A backend would be worth adopting only if the net were complete, exact and cheaper than the packed evaluator on the same rows. It is complete and exact, but no faster at 4 rows, where process start dominates both, and 2.2 and 4.4 times the packed evaluator's cost at 256 and 8,192 rows in the retained run, and far slower than direct Rust: the decision stays NO-GO. The report and numbers are in `docs/benchmarks.md`.
 
 # Risks / Trade-offs
 
