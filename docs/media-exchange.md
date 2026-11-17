@@ -91,8 +91,9 @@ chunk or cannot be read; the rest of the import goes on.
 A recording's transcript and recognition records wait with it: text never
 shows without the original it was recognized from. Only originals of the
 vault's own scope are ever named as arriving. A record that needs an original
-still arriving waits with it even when its own original is here; its chunks
-stay until both can be published. An original whose bytes the vault already
+still arriving waits with it. An original derived from another, such as a
+crop of a scan, is not received before the one it needs is here whole, so it
+never takes room that one needs; an import offers originals in that order. An original whose bytes the vault already
 holds for another source arrives without any chunks.
 
 ## Trust and forgetting
@@ -100,8 +101,9 @@ holds for another source arrives without any chunks.
 - Chunks are kept only for bundles a trusted device signed for scopes this
   device accepts from it. Each chunk must hash to the digest the bundle signed
   for its place, and the whole original to its own digest. An import removes
-  the transfers of devices no longer trusted and reports how many as
-  `releasedTransfers`.
+  the transfers of devices no longer trusted, and those none of a device's
+  current bundles names, as when a bundle left the folder before its original
+  arrived, and reports how many as `releasedTransfers`.
 - A bundle's barriers are applied before any chunk is offered. A chunk of an
   original forgotten on its device is refused, what was received of it is
   removed, even when the bundle that named it is gone, and no later import,

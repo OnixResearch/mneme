@@ -99,6 +99,11 @@ impl Devices {
     /// Export the first device's records and the chunks of its large
     /// sources.
     fn export(&self) -> Result<serde_json::Value, String> {
+        self.export_scope(&self.scope)
+    }
+
+    /// Export what the first device holds in one scope.
+    fn export_scope(&self, scope: &mneme_core::ScopeId) -> Result<serde_json::Value, String> {
         Self::mneme(
             self.a_config.path(),
             &[
@@ -109,7 +114,7 @@ impl Devices {
                 "--device",
                 DEVICE_A,
                 "--scope",
-                &self.scope.to_string(),
+                &scope.to_string(),
             ],
         )
     }
@@ -239,8 +244,9 @@ impl Devices {
     }
 
     /// Fill the second device's pending transfers to their bound with a
-    /// sparse leftover beside the first device's transfer, and return it.
-    fn leftover_at_bound(&self) -> Result<std::path::PathBuf, String> {
+    /// sparse leftover inside the transfer of the asset with `digest`, as a
+    /// crashed write would leave it, and return the leftover.
+    fn leftover_at_bound(&self, digest: &str) -> Result<std::path::PathBuf, String> {
         let transfers = self.b.temp.path().join("transfers");
         let owners = std::fs::read_dir(&transfers)
             .map_err(super::voicenotes::err)?
@@ -252,10 +258,9 @@ impl Devices {
                 owners.len()
             ));
         };
-        // Under the trusted device's directory, so no import releases it.
-        let leftover = owner.path().join("0".repeat(64));
-        std::fs::create_dir(&leftover).map_err(super::voicenotes::err)?;
-        std::fs::File::create(leftover.join("0.chunk"))
+        // A transfer a bundle names, of a trusted device: no import releases it.
+        let leftover = owner.path().join(digest).join(".incoming-crashed");
+        std::fs::File::create(&leftover)
             .and_then(|file| file.set_len(mneme_memory::exchange::MAX_TRANSFER_BYTES))
             .map_err(super::voicenotes::err)?;
         Ok(leftover)
@@ -386,7 +391,13 @@ fn bound_stops_a_new_transfer(
     chunks: &[std::path::PathBuf],
     held: &[Vec<u8>],
 ) -> Result<(), String> {
-    let leftover = devices.leftover_at_bound()?;
+    let digest = chunks
+        .first()
+        .and_then(|chunk| chunk.parent())
+        .and_then(std::path::Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or("the chunks have no asset directory")?;
+    let leftover = devices.leftover_at_bound(digest)?;
     let count = chunks.len().saturating_sub(1);
     put_chunks(
         chunks.get(..count).unwrap_or_default(),
@@ -401,7 +412,7 @@ fn bound_stops_a_new_transfer(
             "the pending bound did not hold the transfer back: {bounded}"
         ));
     }
-    std::fs::remove_dir_all(&leftover).map_err(super::voicenotes::err)
+    std::fs::remove_file(&leftover).map_err(super::voicenotes::err)
 }
 
 /// An original of a scope the second vault does not show is never named as
@@ -494,6 +505,7 @@ fn resumption_case(transfer: &TransferCase) -> Result<(), String> {
             "the damaged, grown and missing chunks were not reported: {interrupted}"
         ));
     }
+    bundle_left_mid_transfer(&devices, &interrupted)?;
     // The next export puts the vault's bytes back in all three places.
     let repaired = devices.export()?;
     if repaired["assets"][0]["writtenChunks"].as_u64() != Some(3) {
@@ -504,11 +516,36 @@ fn resumption_case(transfer: &TransferCase) -> Result<(), String> {
     devices.import()?;
     devices.arrived(&shared)?;
     let repeated = devices.import()?;
-    let bundle = &repeated["bundles"][0];
-    if bundle["imported"].as_u64() != Some(0) || bundle["alreadyPresent"].as_u64() == Some(0) {
+    let total_of = |key: &str| {
+        repeated["bundles"].as_array().map_or(0, |bundles| {
+            bundles
+                .iter()
+                .filter_map(|bundle| bundle[key].as_u64())
+                .sum::<u64>()
+        })
+    };
+    if total_of("imported") != 0 || total_of("alreadyPresent") == 0 {
         return Err(format!("a repeated import changed the vault: {repeated}"));
     }
     devices.arrived(&shared)
+}
+
+/// A bundle leaves the folder before its recording arrived, and the device's
+/// newer bundle no longer names it: what arrived of it is released.
+fn bundle_left_mid_transfer(
+    devices: &Devices,
+    interrupted: &serde_json::Value,
+) -> Result<(), String> {
+    let bundle = interrupted["bundles"][0]["bundle"]
+        .as_str()
+        .ok_or("the import named no bundle")?;
+    std::fs::remove_file(bundle).map_err(super::voicenotes::err)?;
+    devices.export_scope(&super::ui::other_scope()?)?;
+    let released = devices.import()?;
+    if released["releasedTransfers"].as_u64() != Some(1) || !pending(&released).is_empty() {
+        return Err(format!("a transfer no bundle names was kept: {released}"));
+    }
+    Ok(())
 }
 
 fn forgetting_case(transfer: &TransferCase) -> Result<(), String> {
@@ -647,7 +684,7 @@ fn bound_case(transfer: &TransferCase) -> Result<(), String> {
     devices.trust(&export)?;
     // The import offers the assets in digest order: the first cannot start.
     let assets = devices.asset_chunk_files(&export)?;
-    let [(_, blocked), (_, started)] = assets.as_slice() else {
+    let [(blocked_digest, blocked), (_, started)] = assets.as_slice() else {
         return Err(format!("the export did not carry two assets: {export}"));
     };
     let blocked_held = take_chunks(blocked)?;
@@ -659,7 +696,7 @@ fn bound_case(transfer: &TransferCase) -> Result<(), String> {
         started_held.get(..count).unwrap_or_default(),
     )?;
     devices.import()?;
-    let leftover = devices.leftover_at_bound()?;
+    let leftover = devices.leftover_at_bound(blocked_digest)?;
     put_chunks(started, &started_held)?;
     put_chunks(blocked, &blocked_held)?;
     let report = devices.import()?;
@@ -671,7 +708,7 @@ fn bound_case(transfer: &TransferCase) -> Result<(), String> {
             "a transfer that could not start held back another: {report}"
         ));
     }
-    std::fs::remove_dir_all(&leftover).map_err(super::voicenotes::err)?;
+    std::fs::remove_file(&leftover).map_err(super::voicenotes::err)?;
     let finished = devices.import()?;
     if !pending(&finished).is_empty() {
         return Err(format!("a recording is still pending: {finished}"));

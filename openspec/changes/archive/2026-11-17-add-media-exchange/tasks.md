@@ -2,7 +2,7 @@
 
 ## 1. Engine
 
-- [x] 1.1 Pin mneme-core `78cb367`, which signs asset manifests in version 2 bundles, receives verified chunks outside the store, defers and publishes originals with their dependents, and removes transfers on forgetting. Verify with the engine's tests and flake checks at that revision.
+- [x] 1.1 Pin mneme-core `9f17d7e`, which signs asset manifests in version 2 bundles, receives verified chunks outside the store, defers and publishes originals with their dependents, and removes transfers on forgetting. Verify with the engine's tests and flake checks at that revision.
 - [x] 1.2 Read the bundle from `export_workspace`'s export in the exchange and comment suites. Verify that both suites pass.
 
 ## 2. Transport

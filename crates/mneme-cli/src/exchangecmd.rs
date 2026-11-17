@@ -193,9 +193,14 @@ fn import(
     });
     let mut workspace = crate::open_workspace(root)?;
     apply_barriers(&mut workspace, &bundles)?;
-    // Chunks from a device no longer trusted can never be published.
-    let released =
-        mneme_memory::exchange::release_untrusted(&workspace, &policy).map_err(exchange_error)?;
+    // Chunks from a device no longer trusted, or that none of a device's
+    // bundles names any more, can never be published.
+    let named = bundles.iter().map(|file| &file.bundle).collect::<Vec<_>>();
+    let released = mneme_memory::exchange::release_untrusted(&workspace, &policy)
+        .map_err(exchange_error)?
+        .saturating_add(
+            mneme_memory::exchange::release_unnamed(&workspace, &named).map_err(exchange_error)?,
+        );
     let mut is_bound_reached = false;
     let mut outcomes = Vec::with_capacity(bundles.len());
     for file in bundles {
@@ -455,7 +460,8 @@ impl Received {
 /// peer's directory; it keeps those that match the signed manifest. A chunk
 /// file that does not is reported and left for the peer to replace, one not
 /// there yet is waited for, and an asset whose transfer cannot start within
-/// the pending bound waits while every started transfer goes on.
+/// the pending bound, or before an asset it needs is here whole, waits while
+/// every started transfer goes on.
 fn receive_assets(
     workspace: &mneme_store::Workspace,
     folder: &std::path::Path,
@@ -512,6 +518,8 @@ fn receive_assets(
                     received.is_bound_reached = true;
                     break;
                 }
+                // It waits for an asset it needs; a later import takes it.
+                Err(mneme_memory::exchange::Error::AssetWaiting) => break,
                 Err(error) => return Err(exchange_error(error)),
             }
         }
