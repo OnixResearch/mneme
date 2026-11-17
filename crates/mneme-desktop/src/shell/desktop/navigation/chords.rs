@@ -149,6 +149,14 @@ pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Messa
         Message::Editor(editing::EditorMessage::Outline(command))
     };
     match command {
+        "research_open" => Some(Message::Research(research::Event::Open)),
+        "passage_select" => Some(Message::Research(research::Event::SelectPassage)),
+        "passage_copy" => Some(Message::Research(research::Event::Copy)),
+        "passage_attach" => Some(Message::Research(research::Event::Attach)),
+        "research_edit" => Some(Message::Research(research::Event::Edit)),
+        "research_next" => Some(Message::Research(research::Event::Step(true))),
+        "research_previous" => Some(Message::Research(research::Event::Step(false))),
+        "research_evidence" => Some(Message::Research(research::Event::FirstEvidence)),
         "back" => Some(Message::Navigation(navigation::Action::Back)),
         "forward" => Some(Message::Navigation(navigation::Action::Forward)),
         "open_today" => Some(Message::Navigation(navigation::Action::OpenToday)),

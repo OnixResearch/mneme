@@ -1,0 +1,29 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/research",
+  "cases": [
+    {"id": "retained-attempts-decisions-and-stale-edits", "expect": "retained-attempts-decisions-and-stale-edits"},
+    {"id": "decisive-assumption-and-independent-support", "expect": "decisive-assumption-and-independent-support"},
+    {"id": "summaries-share-one-ancestry-root", "expect": "summaries-share-one-ancestry-root"},
+    {"id": "typed-edges-do-not-borrow-authority", "expect": "typed-edges-do-not-borrow-authority"},
+    {"id": "native-adr-owner-lifecycle-is-not-locally-accepted", "expect": "native-adr-owner-lifecycle-is-not-locally-accepted", "value": {
+      "schema": "cairn.adr-status-receipt.v1", "command": "adr status", "kind": "adr",
+      "document_id": "synthetic-adr", "state_identity": "synthetic-owner-state", "content_identity": "synthetic-owner-content",
+      "lifecycle": {"status": "accepted", "actor": "synthetic-approver", "reason": "Synthetic fixture; not a live Cairn receipt"},
+      "conflicted": false, "conflicts": [], "publication": null
+    }},
+    {"id": "native-work-cues-remain-separate-from-owner-reports", "expect": "native-work-cues-remain-separate-from-owner-reports"},
+    {"id": "passage-restart-edit-rename-and-exact-capture", "expect": "passage-restart-edit-rename-and-exact-capture", "value": {
+      "html": "<html><title>Synthetic retained article</title><article><h1>Capture</h1><p>é é repeated.</p><p>é é repeated.</p><pre>let value = 7;</pre></article></html>",
+      "url": "https://example.invalid/synthetic-article", "captured": "2026-11-17T12:00:00Z", "quote": "é é repeated."
+    }},
+    {"id": "passage-view-revision-scope-and-forget-fences", "expect": "passage-view-revision-scope-and-forget-fences", "value": {
+      "html": "<html><title>Synthetic fenced article</title><article><p>Retained repeated passage.</p><p>Retained repeated passage.</p></article></html>",
+      "url": "https://example.invalid/fenced", "captured": "2026-11-17T12:00:00Z", "quote": "Retained repeated passage."
+    }},
+    {"id": "checked-unicode-repeated-markup-and-code-maps", "expect": "checked-unicode-repeated-markup-and-code-maps", "value": {
+      "source": "# Captured source\n\n**é é** then **é é**.\n\n```rust\nlet value = 7;\n```\n", "quote": "é é"
+    }}
+  ]
+}

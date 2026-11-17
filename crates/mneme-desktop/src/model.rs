@@ -10,6 +10,7 @@ mod drafts;
 pub mod media;
 pub use drafts::{Draft, DraftArtifact, DraftCandidate, DraftInventory};
 pub(crate) mod opening;
+pub mod research;
 pub mod review;
 
 /// Rule version for a direct workspace view (no derived rule bundle is used).

@@ -1,0 +1,247 @@
+use super::*;
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Evidence {
+    pub pin: RecordPin,
+    pub source: RecordPin,
+    pub relation: String,
+    pub availability: String,
+    pub withdrawn: bool,
+    pub eligible: bool,
+    pub changed: bool,
+    pub start: Option<u64>,
+    /// Engine source spans use INCLUSIVE ends.
+    pub end_inclusive: Option<u64>,
+    pub excerpt: Option<String>,
+    pub excerpt_truncated: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Derivation {
+    pub id: String,
+    pub eligible: bool,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Support {
+    pub expected: RecordPin,
+    pub current: Option<RecordPin>,
+    pub lifecycle: String,
+    pub eligible: bool,
+    pub changed: bool,
+    pub evidence: Vec<Evidence>,
+    pub alternatives: Vec<Derivation>,
+    pub independent_supports: usize,
+    pub shared_ancestry: bool,
+    pub roots: Vec<RecordPin>,
+    pub truncated: bool,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Impact {
+    pub decision: String,
+    pub reconsider: bool,
+    pub reasons: Vec<String>,
+    pub surviving_claims: Vec<RecordPin>,
+    pub unresolved: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PassageStatus {
+    pub id: String,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Projection {
+    pub pin: RecordPin,
+    pub revision: String,
+    pub current_revision: String,
+    pub generation: u64,
+    pub scope: String,
+    pub data: Investigation,
+    /// Current evidence eligibility, distinct from selected historical workflow.
+    pub supports: Vec<Support>,
+    pub impacts: Vec<Impact>,
+    pub passages: Vec<PassageStatus>,
+    /// Exact captured owner reports. Cues never stand in for fences/results.
+    pub work: Vec<super::WorkSource>,
+    pub limit: usize,
+    pub omitted: usize,
+    pub coverage: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct EvidenceSource {
+    pub evidence: RecordPin,
+    pub source_pin: RecordPin,
+    pub generation: u64,
+    pub revision: String,
+    pub source: String,
+    pub start: u64,
+    pub end: u64,
+    pub availability: String,
+    pub withdrawn: bool,
+}
+
+impl crate::notes::Vault {
+    pub fn open_research_evidence(&self, pin: &RecordPin) -> Result<EvidenceSource, crate::model::UiError> {
+        let workspace = self.open_workspace_handle()?;
+        let view = view_at(&workspace, self.scope(), None)?;
+        let (id, expected) = pin.ids().map_err(invalid)?;
+        let owner = scoped_record(&view, id, self.scope())?;
+        if owner.revision_id != expected { return Err(crate::model::UiError::Conflict("evidence changed; reload its investigation".to_owned())); }
+        let evidence = view.evidence(id)?;
+        let source = view.evidence_source(&evidence)?;
+        if source.record.scope != *self.scope() { return Err(crate::model::UiError::Denied); }
+        let bytes = match view.source_status_for(&source)? {
+            mneme_memory::SourceStatus::Retained(bytes) if bytes.len() <= passage::MAX_SOURCE => bytes,
+            status => return Err(invalid(format!("evidence source unavailable: {:?}", status.availability()))),
+        };
+        let text = String::from_utf8(bytes).map_err(|_| invalid("evidence is not UTF-8 text"))?;
+        let (start, end) = match evidence.span { Some(span) => (span.start(), span.end().checked_add(1).ok_or_else(|| invalid("evidence span overflows"))?), None => (0, text.len() as u64) };
+        let a = usize::try_from(start).map_err(|e| invalid(e.to_string()))?;
+        let b = usize::try_from(end).map_err(|e| invalid(e.to_string()))?;
+        if text.get(a..b).is_none() { return Err(invalid("evidence span is not on retained UTF-8 boundaries")); }
+        workspace.recheck(view.snapshot())?;
+        Ok(EvidenceSource {
+            evidence: pin.clone(), source_pin: RecordPin::new(source.record.record_id, source.record.revision_id),
+            generation: view.snapshot().eligibility_generation, revision: view.revision().to_hex(),
+            source: text, start, end, availability: "retained".to_owned(), withdrawn: view.is_withdrawn(id),
+        })
+    }
+
+    pub fn research_projection(&self, id: mneme_core::RecordId,
+        revision: Option<mneme_core::WorkspaceRevisionId>, limit: usize,
+    ) -> Result<Projection, crate::model::UiError> {
+        if limit == 0 || limit > MAX_PAGE { return Err(invalid("support limit must be 1–32")); }
+        let workspace = self.open_workspace_handle()?;
+        let selected = view_at(&workspace, self.scope(), revision)?;
+        let current = view_at(&workspace, self.scope(), None)?;
+        let record = scoped_record(&selected, id, self.scope())?;
+        scoped_record(&current, id, self.scope())?;
+        let data = decode(record)?;
+        current_access(&data, &workspace, &current, self.scope())?;
+        let mut pins = std::collections::BTreeMap::new();
+        for pin in data.assumptions.iter().map(|a| &a.claim).chain(data.decisions.iter().flat_map(|d| &d.claims)) {
+            pins.insert((pin.record.clone(), pin.revision.clone()), pin);
+        }
+        let omitted = pins.len().saturating_sub(limit) + data.work.len().saturating_sub(limit);
+        let supports = pins.values().take(limit).map(|pin| inspect(&selected, &current, self.scope(), pin)).collect::<Result<Vec<_>, _>>()?;
+        let impacts = data.decisions.iter().map(|d| impact(d, &data, &supports)).collect();
+        let passages: Vec<_> = data.passages.iter().map(|attachment| {
+            match self.open_passage(&attachment.citation) {
+                Ok(_) => PassageStatus { id: attachment.id.clone(), available: true, reason: None },
+                Err(_) => PassageStatus { id: attachment.id.clone(), available: false, reason: Some("retained passage unavailable; no current-text fallback".to_owned()) },
+            }
+        }).collect();
+        workspace.recheck(selected.snapshot())?;
+        workspace.recheck(current.snapshot())?;
+        if workspace.current_revision()? != current.revision() {
+            return Err(crate::model::UiError::Conflict("workspace moved during research projection; reload".to_owned()));
+        }
+        let work: Vec<_> = data.work.iter().take(limit).map(|w| super::work::inspect(w, &workspace, &current, self.scope())).collect();
+        workspace.recheck(current.snapshot())?;
+        if workspace.current_revision()? != current.revision() { return Err(crate::model::UiError::Conflict("workspace moved during native owner inspection; reload".to_owned())); }
+        let partial = omitted > 0 || supports.iter().any(|s| s.truncated || s.unavailable.is_some())
+            || work.iter().any(|w| w.unavailable.is_some()) || passages.iter().any(|p| !p.available);
+        Ok(Projection {
+            pin: RecordPin::new(record.record_id, record.revision_id), revision: selected.revision().to_hex(),
+            current_revision: current.revision().to_hex(), generation: current.snapshot().eligibility_generation,
+            scope: self.scope().to_string(), data, supports, impacts, passages, work, limit, omitted,
+            coverage: if partial { "partial: bounded support or unavailable inputs; consequences unresolved" }
+                else { "complete for this bounded investigation; not a world-completeness claim" }.to_owned(),
+        })
+    }
+}
+
+fn inspect(selected: &mneme_memory::View, view: &mneme_memory::View, scope: &mneme_core::ScopeId, expected: &RecordPin) -> Result<Support, crate::model::UiError> {
+    let (id, revision) = expected.ids().map_err(invalid)?;
+    let record = scoped_record(view, id, scope)?;
+    let explanation = view.explain(id, mneme_memory::Policy { max_explanation_nodes: 32, max_excerpt_bytes: 2048 })?;
+    // The engine evaluates independent derivation alternatives and root ancestry.
+    // The application does not infer support by counting links or summaries.
+    let mut evidence = Vec::new();
+    for e in &explanation.evidence {
+        if e.inaccessible { continue; }
+        let owner = view.evidence(e.evidence)?;
+        if owner.record.scope != *scope { continue; }
+        evidence.push(Evidence {
+            pin: RecordPin::new(e.evidence, owner.record.revision_id),
+            source: RecordPin::new(e.source, e.source_revision),
+            relation: match owner.relation { mneme_memory::SupportRelation::Supports => "supports", mneme_memory::SupportRelation::Challenges => "challenges" }.to_owned(),
+            availability: format!("{:?}", e.availability), withdrawn: e.withdrawn, eligible: e.eligible,
+            changed: selected.evidence(e.evidence).is_ok_and(|old| old.record.revision_id != owner.record.revision_id)
+                || view.current_source_revision(e.source).is_ok_and(|revision| revision != e.source_revision),
+            start: e.span_start, end_inclusive: e.span_end,
+            excerpt: e.excerpt.as_ref().map(|x| String::from_utf8_lossy(&x.bytes).into_owned()),
+            excerpt_truncated: e.excerpt.as_ref().is_some_and(|x| x.truncated),
+        });
+    }
+    let evidence_changed = evidence.iter().any(|e| e.changed);
+    Ok(Support {
+        expected: expected.clone(), current: Some(RecordPin::new(id, record.revision_id)),
+        lifecycle: format!("{:?}", explanation.assertion.lifecycle), eligible: view.assertion_eligible(id), changed: revision != record.revision_id || evidence_changed,
+        evidence, alternatives: explanation.derivations.iter().map(|d| Derivation {
+            id: d.derivation.to_hex(), eligible: d.eligible, reasons: d.reasons.clone(),
+        }).collect(),
+        independent_supports: explanation.corroboration.independent_supports,
+        shared_ancestry: explanation.corroboration.shared_ancestry,
+        roots: explanation.corroboration.roots.iter().map(|(id, revision)| RecordPin::new(*id, *revision)).collect(),
+        truncated: explanation.truncated, unavailable: None,
+    })
+}
+
+fn impact(decision: &Decision, data: &Investigation, supports: &[Support]) -> Impact {
+    let mut reasons = Vec::new();
+    let mut unresolved = false;
+    for assumption in &decision.assumptions {
+        if let Some(a) = data.assumptions.iter().find(|a| a.id == *assumption) {
+            match supports.iter().find(|s| s.expected == a.claim) {
+                Some(s) => {
+                    if s.changed { reasons.push(format!("decisive assumption {assumption} changed from revision {}", a.claim.revision)); }
+                    if !s.eligible { reasons.push(format!("decisive assumption {assumption} is not currently eligible ({})", s.lifecycle)); }
+                    if s.evidence.iter().any(|e| e.withdrawn) {
+                        reasons.push(format!("decisive assumption {assumption} has withdrawn justification; {} independent supports survive", s.independent_supports));
+                    }
+                    if s.evidence.iter().any(|e| e.relation == "challenges" && e.eligible) {
+                        reasons.push(format!("decisive assumption {assumption} has a conflicting observation (not withdrawal)"));
+                    }
+                    if s.evidence.iter().any(|e| e.availability != "Retained") {
+                        reasons.push(format!("decisive assumption {assumption} has uninspectable evidence, not a false value"));
+                        unresolved = true;
+                    }
+                    if s.truncated { unresolved = true; }
+                }
+                None => { unresolved = true; reasons.push(format!("assumption {assumption} omitted by support bound")); }
+            }
+        }
+    }
+    let mut surviving_claims = Vec::new();
+    for pin in &decision.claims {
+        match supports.iter().find(|s| s.expected == *pin) {
+            Some(s) => {
+                if s.eligible && let Some(current) = &s.current { surviving_claims.push(current.clone()); }
+                if s.changed { reasons.push(format!("claim {} revision changed", pin.record)); }
+                if !s.eligible { reasons.push(format!("claim {} lost eligible support ({})", pin.record, s.lifecycle)); }
+                if s.evidence.iter().any(|e| e.withdrawn) {
+                    reasons.push(format!("claim {} has withdrawn justification; {} eligible alternatives survive", pin.record,
+                        s.alternatives.iter().filter(|a| a.eligible).count()));
+                }
+                if s.evidence.iter().any(|e| e.relation == "challenges" && e.eligible) {
+                    reasons.push(format!("claim {} has an eligible conflicting observation (not withdrawal)", pin.record));
+                }
+                if s.evidence.iter().any(|e| e.availability != "Retained") {
+                    reasons.push(format!("claim {} has uninspectable/pruned evidence; this does not assert false", pin.record));
+                    unresolved = true;
+                }
+                unresolved |= s.truncated;
+            }
+            None => { unresolved = true; reasons.push(format!("claim {} omitted by support bound", pin.record)); }
+        }
+    }
+    Impact { decision: decision.id.clone(), reconsider: !reasons.is_empty(), reasons, surviving_claims, unresolved }
+}

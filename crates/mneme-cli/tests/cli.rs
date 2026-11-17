@@ -1296,3 +1296,55 @@ fn memory_prove_can_keep_a_local_goal_variable_out_of_readback() {
     assert!(!duplicate_local.status.success());
     assert!(stderr(&duplicate_local).contains("local variable was declared more than once"));
 }
+
+#[test]
+fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage() {
+    use mneme_desktop::model::research as research;
+    let temporary = tempfile::tempdir().expect("temporary workspace");
+    let root = temporary.path().join("workspace");
+    let root_text = root.to_str().expect("UTF-8 workspace path");
+    let initialized = run(&["workspace", "init", root_text]);
+    assert!(initialized.status.success(), "{}", stderr(&initialized));
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+    let vault = mneme_desktop::notes::Vault::open(&root, "cli", scope);
+    let source = "# Captured source\n\nFirst é é. Second é é.\n";
+    let document = vault.create_note_from_source("CLI citation", mneme_notes::Format::Markdown, source).expect("capture");
+    let prepared = run(&["research", "prepare", root_text, "--scope", "project:cedar", "--question", "What should be retained?"]);
+    assert!(prepared.status.success(), "{}", stderr(&prepared));
+    let edit: research::Edit = serde_json::from_str(&stdout(&prepared)).expect("edit intent");
+    let edit_file = temporary.path().join("intent.json");
+    std::fs::write(&edit_file, stdout(&prepared)).expect("retain edit intent");
+    let put = run(&["research", "put", root_text, "--scope", "project:cedar", edit_file.to_str().expect("intent path")]);
+    assert!(put.status.success(), "{}", stderr(&put));
+    let saved: serde_json::Value = serde_json::from_str(&stdout(&put)).expect("saved result");
+    let shown = run(&["research", "show", root_text, "--scope", "project:cedar", &edit.id]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    let shared = vault.research_projection(mneme_core::RecordId::from_hex(&edit.id).expect("id"), None, 32).expect("shared projection");
+    let cli: serde_json::Value = serde_json::from_str(&stdout(&shown)).expect("CLI projection");
+    assert_eq!(cli, serde_json::to_value(&shared).expect("library projection"));
+    assert_eq!(cli["revision"], saved["workspace_revision"]);
+    let request_file = temporary.path().join("selection-request.json");
+    let start = source.rfind("é é").expect("second Unicode quotation");
+    let workspace = vault.open_workspace_handle().expect("workspace handle");
+    let request = research::Select { document: document.to_hex(), view: "cli-source".to_owned(), view_generation: 4,
+        workspace_revision: workspace.current_revision().expect("revision").to_hex(), generation: workspace.eligibility_generation().expect("generation"), start: start as u64, end: (start + "é é".len()) as u64 };
+    std::fs::write(&request_file, serde_json::to_vec(&request).expect("request JSON")).expect("request file");
+    let selected = run(&["research", "select", root_text, "--scope", "project:cedar", request_file.to_str().expect("request path")]);
+    assert!(selected.status.success(), "{}", stderr(&selected));
+    let selection: research::passage::Selection = serde_json::from_str(&stdout(&selected)).expect("selection");
+    let opened = run(&["research", "open", root_text, "--scope", "project:cedar", &selection.citation.uri()]);
+    assert!(opened.status.success(), "{}", stderr(&opened));
+    let opened: serde_json::Value = serde_json::from_str(&stdout(&opened)).expect("reopened source");
+    assert_eq!(opened["source"], source);
+    assert_eq!(opened["quote"], "é é");
+    let retained = std::fs::read(&edit_file).expect("retained intent");
+    let mut stale: research::Edit = serde_json::from_slice(&retained).expect("retained intent JSON");
+    stale.operation_key.push_str("-stale");
+    stale.proposal.interpretation = "Keep my proposed text".to_owned();
+    std::fs::write(&edit_file, serde_json::to_vec(&stale).expect("stale proposal")).expect("retain proposed edit");
+    let refused = run(&["research", "put", root_text, "--scope", "project:cedar", edit_file.to_str().expect("intent path")]);
+    assert!(!refused.status.success());
+    assert!(stderr(&refused).contains("proposed edit remains"));
+    let preserved: research::Edit = serde_json::from_slice(&std::fs::read(&edit_file).expect("preserved proposal")).expect("proposal JSON");
+    assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
+}

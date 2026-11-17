@@ -9,6 +9,7 @@ mod editing;
 mod navigation;
 mod plugins;
 mod reads;
+mod research;
 mod views;
 
 const FOCUS_EDITOR: &str = "mneme.focus.editor";
@@ -494,6 +495,7 @@ struct CanvasPane {
 
 #[derive(Default)]
 struct State {
+    research: research::Panel,
     dark: bool,
     vault_created: bool,
     vault: Option<mneme_desktop::notes::Vault>,
@@ -1057,6 +1059,7 @@ impl mneme_desktop::preview::view::Messages for Message {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Research(research::Event),
     NoteFilter(String),
     SidebarScrolled(iced::widget::scrollable::Viewport),
     NewNoteTitle(String),
@@ -2356,6 +2359,7 @@ fn save_failure_message(
 /// table and the graph all came from the previous generation
 /// (DesktopAudit-1, DesktopAudit-15, SnapshotCompleteness-12).
 fn invalidate_content_caches(state: &mut State, reason: &str) {
+    research::invalidate(state, reason);
     // A read that started before the invalidation must not repopulate a pane
     // with content from the superseded generation: this covers the note and
     // panel load and every background read.
@@ -2739,6 +2743,12 @@ fn update(state: &mut State, message: Message) -> iced::Task<Message> {
 }
 
 fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
+    if let Message::Research(event) = message {
+        return research::update(state, event);
+    }
+    if let Some(task) = research::intercept(state, &message) {
+        return task;
+    }
     if let Message::ExportFinished(result) = message {
         commands::finish_export(state, result);
         return iced::Task::none();
@@ -3972,6 +3982,7 @@ fn handle_edit(
 /// Typing, undo and redo, replacements, completions and checklist toggles all
 /// change the text through this one path.
 fn persist_editor_text(state: &mut State) -> iced::Task<Message> {
+    research::source_changed(state);
     // A command in flight compares this counter, not the text: an edit made
     // while it ran must never be replaced by the command result (DesktopAudit-11).
     state.edit_sequence = state.edit_sequence.saturating_add(1);

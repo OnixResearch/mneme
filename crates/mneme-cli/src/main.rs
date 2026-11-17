@@ -26,6 +26,7 @@ mod memorycmd;
 mod modelconfig;
 mod prologcmd;
 mod readercmd;
+mod researchcmd;
 mod workspacecmd;
 
 #[derive(Parser)]
@@ -41,6 +42,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Bounded engineering investigations and revision-pinned passage citations.
+    Research {
+        #[command(subcommand)]
+        command: researchcmd::Command,
+    },
     /// Evidence and belief inspection.
     Memory {
         #[command(subcommand)]
@@ -805,6 +811,7 @@ pub(crate) fn now_timestamp() -> Result<mneme_core::Timestamp, CliError> {
 
 fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
     match cli.command {
+        Command::Research { command } => researchcmd::run(command),
         Command::Memory { command } => memorycmd::run(command),
         Command::Workspace { command } => workspacecmd::run(command),
         Command::Transport { command } => transport(command),

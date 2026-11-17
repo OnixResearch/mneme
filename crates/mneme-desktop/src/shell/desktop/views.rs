@@ -969,6 +969,9 @@ pub(super) fn main_pane(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    if state.research.is_open {
+        return super::research::pane(state);
+    }
     if state.canvas.mode != CanvasMode::Closed {
         return canvas_pane(state);
     }
@@ -1872,6 +1875,7 @@ fn note_heading<'a>(
             .font(bold_font()),
     );
     heading = heading.push(active_note_actions(state));
+    heading = heading.push(super::research::toolbar());
     heading = heading.extend(navigation::delete_confirmation(state));
     let is_attaching = state.navigation.is_attach_form_shown
         || !state.attachments.path.is_empty()
