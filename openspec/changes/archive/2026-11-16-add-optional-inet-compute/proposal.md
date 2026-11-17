@@ -25,5 +25,6 @@ The adapter lives in the application's `mneme-eval` crate and runs the pinned No
 
 # Dependencies
 
+- `add-memory-evaluation`: the adapter is an `mneme eval` command in the evaluation crate. It uses no recall, retention or agent API path.
 - Noble source `62bc01091fea653e2f9e6df7572e7989944c71c6` and its revision-3 net contract `ngraph-net-i64/3`.
 - No Mneme capability depends on this experiment.

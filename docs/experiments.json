@@ -7,9 +7,6 @@
       "id": "add-optional-inet-compute",
       "capability": "inet-compute",
       "dependencies": [
-        "add-hybrid-recall",
-        "add-retention-and-retraction",
-        "add-agent-memory-api",
         "add-memory-evaluation"
       ],
       "status": "implemented",
