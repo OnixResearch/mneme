@@ -306,6 +306,8 @@ fn store_code(error: &mneme_store::Failure) -> &'static str {
         mneme_store::Failure::InvalidCandidate { .. } => "invalid-candidate",
         mneme_store::Failure::SourceLengthMismatch { .. } => "source-length-mismatch",
         mneme_store::Failure::BindingConflict(_) => "binding-conflict",
+        mneme_store::Failure::JobBusy => "job-busy",
+        mneme_store::Failure::JobBound => "job-bound",
         mneme_store::Failure::Integrity { .. } => "integrity",
         mneme_store::Failure::InjectedFault(_) => "injected-fault",
         mneme_store::Failure::Validation(_) => "validation",

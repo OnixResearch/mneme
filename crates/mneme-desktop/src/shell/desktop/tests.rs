@@ -2280,6 +2280,7 @@ fn recall_panel_labels_cover_cut_text_and_candidate_counts() {
         origins: std::collections::BTreeSet::new(),
         score: 0.5,
         score_components: std::collections::BTreeMap::new(),
+        media_locations: Vec::new(),
     };
     let response = mneme_recall::Response {
         context: mneme_recall::Context {

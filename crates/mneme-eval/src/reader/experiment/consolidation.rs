@@ -2612,6 +2612,7 @@ fn failure_code_for(error: &mneme_consolidation::adapter::Failure) -> &'static s
         mneme_consolidation::adapter::Failure::StaleBase => "consolidation-stale-base",
         mneme_consolidation::adapter::Failure::Memory(_) => "consolidation-memory-failed",
         mneme_consolidation::adapter::Failure::Store(_) => "consolidation-store-failed",
+        mneme_consolidation::adapter::Failure::Busy(_) => "consolidation-job-busy",
     }
 }
 

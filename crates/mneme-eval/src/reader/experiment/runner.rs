@@ -3086,6 +3086,7 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
                 origins: std::collections::BTreeSet::new(),
                 score: 0.0,
                 score_components: std::collections::BTreeMap::new(),
+                media_locations: Vec::new(),
             },
             mneme_recall::Candidate {
                 id: "non-source-claim".to_owned(),
@@ -3109,6 +3110,7 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
                 origins: std::collections::BTreeSet::new(),
                 score: 0.0,
                 score_components: std::collections::BTreeMap::new(),
+                media_locations: Vec::new(),
             },
         ];
         let returned_candidate_text_bytes = candidates
@@ -3189,6 +3191,7 @@ printf '%s' '{"model":"fixture-reader","choices":[{"finish_reason":"stop","messa
             origins: std::collections::BTreeSet::new(),
             score: 0.0,
             score_components: std::collections::BTreeMap::new(),
+            media_locations: Vec::new(),
         });
         assert!(context_sources(&forged_response, &session.sources, &session.events).is_err());
     }
