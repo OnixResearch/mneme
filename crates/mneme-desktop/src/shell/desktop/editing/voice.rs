@@ -10,7 +10,6 @@
 use super::*;
 
 /// Most bytes an imported audio file may hold, read before admission.
-const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 /// How often progress is read and the recording's length is shown.
 pub(in crate::shell::desktop) const VOICE_TICK: std::time::Duration =
     std::time::Duration::from_millis(500);
@@ -133,9 +132,10 @@ pub(in crate::shell::desktop) enum Event {
 }
 
 /// Read the recognizer configuration and the recordings left behind.
-pub(in crate::shell::desktop) fn load(state: &mut State, directory: Option<&std::path::Path>) {
+pub(in crate::shell::desktop) fn load(state: &mut State) {
+    let directory = state.settings_dir.clone();
     state.voice.recognizer =
-        match mneme_desktop::notes::workers::recognizer::Settings::load(directory) {
+        match mneme_desktop::notes::workers::recognizer::Settings::load(directory.as_deref()) {
             Ok(Some(settings)) => Recognizer::Configured {
                 settings: Box::new(settings),
                 identities: None,
@@ -598,7 +598,7 @@ fn import_file(
     let length = std::fs::metadata(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?
         .len();
-    if length > MAX_IMPORT_BYTES {
+    if length > mneme_desktop::model::audio::MAX_AUDIO_FILE_BYTES {
         return Err(format!("{} is larger than the audio bound", path.display()));
     }
     let bytes =

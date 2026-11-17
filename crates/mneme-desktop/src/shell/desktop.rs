@@ -1543,7 +1543,6 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     state.message.clear();
     state.vault_created = result.was_missing;
     state.recovery = vault.recovery().map(str::to_owned);
-
     let synced = result
         .synced
         .map(|synced| apply_folder_report(state, synced));
@@ -1555,19 +1554,17 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     let spell_problem = navigation::remembered::recall_spelling(state);
     editing::outliner::recall(state);
     state.vault = Some(vault);
-    let settings_dir = state.settings_dir.clone();
-    editing::voice::load(state, settings_dir.as_deref());
+    editing::voice::load(state);
     let inbox = reads::apply_notes(state, index);
     let first = state
         .notes
         .iter()
         .find(|note| !mneme_notes::vault::templates::is_path(&note.path))
         .map(|note| note.document);
-    let has_note = first.is_some();
     let Some(document) = result.requested.or(first) else {
         let headline = if result.was_missing {
             format!("workspace created at {}", root.display())
-        } else if !has_note {
+        } else if first.is_none() {
             "no notes yet".to_owned()
         } else {
             state.notes_message.clone()

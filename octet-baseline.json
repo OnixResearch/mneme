@@ -10,7 +10,7 @@
     "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:169812a4c069a8f343039b6ea62b6b75f70e2e93a557fa3ca7bd2e824c49e4ae",
+  "baseline_hash": "b3:dc0f67435f0affdfbfda5418e2f3b60a5d2b074b8d1e4d51044bf9431f37438c",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -150,7 +150,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 580,
+      "line": 588,
       "column": 5,
       "message": "`replacement_offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -631,7 +631,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1957,
+      "line": 1966,
       "column": 26,
       "message": "function `begin_note_load` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -878,7 +878,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3960,
+      "line": 3961,
       "column": 88,
       "message": "function `view_block` has 0 assertion(s) in 42 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -923,6 +923,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:04ceb8579f265808",
+      "semantic_id": "b3:04ceb8579f265808",
+      "identity_status": "computed",
+      "lint": "allocation_in_loop",
+      "group": "tigerstyle::performance",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 437,
+      "column": 77,
+      "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:04dfcac64c189c24",
       "semantic_id": "b3:04dfcac64c189c24",
       "identity_status": "computed",
@@ -947,6 +960,19 @@
       "column": 37,
       "message": "function `job_failure_observation` has 0 assertion(s) in 61 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:04ffe5b00d062fa1",
+      "semantic_id": "b3:04ffe5b00d062fa1",
+      "identity_status": "computed",
+      "lint": "allocation_in_loop",
+      "group": "tigerstyle::performance",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 444,
+      "column": 57,
+      "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:050c2cfb377816f9",
@@ -1086,7 +1112,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3367,
+      "line": 3379,
       "column": 72,
       "message": "function `open_link` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -1190,7 +1216,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2029,
+      "line": 2038,
       "column": 82,
       "message": "function `begin_panel_load` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -1372,7 +1398,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1726,
+      "line": 1727,
       "column": 33,
       "message": "function `inbox_activity` has 0 assertion(s) in 45 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -1463,7 +1489,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2077,
+      "line": 2078,
       "column": 74,
       "message": "function `active_note_actions` has 0 assertion(s) in 47 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -1671,7 +1697,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 634,
+      "line": 643,
       "column": 5,
       "message": "`table_limit` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -1879,9 +1905,22 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 197,
+      "line": 199,
       "column": 100,
       "message": "function `correct_recognized_segment` has 0 assertion(s) in 54 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:09a39b349b4d7e1d",
+      "semantic_id": "b3:09a39b349b4d7e1d",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 606,
+      "column": 17,
+      "message": "same-crate enum `model::media::intake::AudioOrigin` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
     },
     {
@@ -1970,7 +2009,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1450,
+      "line": 1451,
       "column": 26,
       "message": "function `step_part` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -2126,7 +2165,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4085,
+      "line": 4097,
       "column": 5,
       "message": "same-crate enum `notes::intake::transfer::Dropped` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -2207,6 +2246,19 @@
       "line": 1907,
       "column": 40,
       "message": "function `access_check` has 0 assertion(s) in 29 lines (need 2+)",
+      "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:0b5cdf803b6b1c79",
+      "semantic_id": "b3:0b5cdf803b6b1c79",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 350,
+      "column": 59,
+      "message": "function `correction_case` has 0 assertion(s) in 46 lines (need 2+)",
       "crate_name": "mneme_eval"
     },
     {
@@ -2496,19 +2548,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:0ce6d0e680403bcd",
-      "semantic_id": "b3:0ce6d0e680403bcd",
-      "identity_status": "computed",
-      "lint": "type_accumulation",
-      "group": "tigerstyle::structure",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/notes/workers/plugins.rs",
-      "line": 725,
-      "column": 1,
-      "message": "type `notes::Vault` has more than 4 inherent impl blocks; split responsibilities or consolidate cohesive behavior",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:0d05e313dbf12adc",
       "semantic_id": "b3:0d05e313dbf12adc",
       "identity_status": "computed",
@@ -2568,7 +2607,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4459,
+      "line": 4471,
       "column": 72,
       "message": "function `handle_run_recall` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -2698,7 +2737,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1397,
+      "line": 1407,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -2893,7 +2932,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3039,
+      "line": 3051,
       "column": 67,
       "message": "function `handle_history_older` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -2932,7 +2971,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 164,
+      "line": 165,
       "column": 38,
       "message": "same-crate enum `shell::desktop::navigation::SidebarMode` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -3003,6 +3042,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:0fe456c11a9e52eb",
+      "semantic_id": "b3:0fe456c11a9e52eb",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 559,
+      "column": 61,
+      "message": "function `stop_recording` has 0 assertion(s) in 30 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:0ffd3bcdc6848f40",
       "semantic_id": "b3:0ffd3bcdc6848f40",
       "identity_status": "computed",
@@ -3049,7 +3101,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1293,
+      "line": 1294,
       "column": 40,
       "message": "function `review_card_claim` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -3504,7 +3556,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 394,
+      "line": 396,
       "column": 36,
       "message": "function `shown_text` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -3621,10 +3673,23 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 692,
+      "line": 693,
       "column": 1,
       "message": "3 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:13d1ac567f924711",
+      "semantic_id": "b3:13d1ac567f924711",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 403,
+      "column": 84,
+      "message": "function `wav_bytes` has 0 assertion(s) in 32 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:14183595499ac3a9",
@@ -3725,7 +3790,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 599,
+      "line": 600,
       "column": 47,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -3881,7 +3946,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2421,
+      "line": 2422,
       "column": 33,
       "message": "function `draft_inventory_content` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -4011,7 +4076,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 232,
+      "line": 242,
       "column": 92,
       "message": "function `normalized_region` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -4310,7 +4375,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3814,
+      "line": 3826,
       "column": 65,
       "message": "function `handle_clip_submit` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -4444,19 +4509,6 @@
       "column": 50,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_eval"
-    },
-    {
-      "stable_id": "b3:1877312dfdc8f577",
-      "semantic_id": "b3:1877312dfdc8f577",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 520,
-      "column": 33,
-      "message": "function `alternatives` has 0 assertion(s) in 41 lines (need 2+)",
-      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:18832fd744d83825",
@@ -4700,7 +4752,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 318,
+      "line": 328,
       "column": 33,
       "message": "function `text_block` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5038,7 +5090,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1038,
+      "line": 1039,
       "column": 19,
       "message": "same-crate enum `shell::desktop::editing::History` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -5077,7 +5129,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 898,
+      "line": 899,
       "column": 85,
       "message": "function `perform` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5090,7 +5142,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 119,
+      "line": 120,
       "column": 33,
       "message": "function `sidebar` has 0 assertion(s) in 69 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5168,7 +5220,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3343,
+      "line": 3344,
       "column": 33,
       "message": "function `glance_card` has 0 assertion(s) in 45 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5220,7 +5272,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2048,
+      "line": 2057,
       "column": 5,
       "message": "same-crate enum `shell::desktop::LoadDispatch` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -5363,7 +5415,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4345,
+      "line": 4346,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -5402,7 +5454,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 537,
+      "line": 538,
       "column": 76,
       "message": "function `delete_characters` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5441,7 +5493,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3260,
+      "line": 3261,
       "column": 33,
       "message": "function `link_row` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5454,7 +5506,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 2804,
+      "line": 2855,
       "column": 3,
       "message": "function `heading_state` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5597,7 +5649,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 598,
+      "line": 599,
       "column": 19,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -5805,7 +5857,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 106,
+      "line": 501,
       "column": 33,
       "message": "function `play` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5818,7 +5870,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1042,
+      "line": 1043,
       "column": 64,
       "message": "function `graph_controls` has 0 assertion(s) in 61 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5883,7 +5935,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 651,
+      "line": 660,
       "column": 5,
       "message": "`checkpoint_limit` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -5896,7 +5948,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3614,
+      "line": 3615,
       "column": 75,
       "message": "function `property_settings_section` has 0 assertion(s) in 70 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -5909,7 +5961,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4139,
+      "line": 4140,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -6065,7 +6117,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2932,
+      "line": 2933,
       "column": 38,
       "message": "function `history_diff` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -6186,6 +6238,19 @@
       "column": 92,
       "message": "function `report` has 0 assertion(s) in 44 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:205d4fe3c0be870c",
+      "semantic_id": "b3:205d4fe3c0be870c",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 630,
+      "column": 53,
+      "message": "function `import` has 0 assertion(s) in 26 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:2064367d9818d4ad",
@@ -6455,7 +6520,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1474,
+      "line": 1475,
       "column": 58,
       "message": "function `replace_one` has 0 assertion(s) in 38 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -6637,7 +6702,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2576,
+      "line": 2577,
       "column": 33,
       "message": "function `context_pane` has 0 assertion(s) in 37 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -6767,7 +6832,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3395,
+      "line": 3396,
       "column": 33,
       "message": "function `card_block` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -6858,7 +6923,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 4562,
+      "line": 4613,
       "column": 76,
       "message": "function `forget_document` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -6897,7 +6962,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 990,
+      "line": 991,
       "column": 68,
       "message": "function `graph_heading` has 0 assertion(s) in 49 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -7131,7 +7196,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 298,
+      "line": 300,
       "column": 37,
       "message": "function `commit_correction` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -7248,7 +7313,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1136,
+      "line": 1137,
       "column": 60,
       "message": "function `graph_pane` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -7274,7 +7339,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3692,
+      "line": 3704,
       "column": 23,
       "message": "same-crate enum `shell::desktop::DraftAction` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -7287,7 +7352,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1909,
+      "line": 1910,
       "column": 33,
       "message": "function `image_attachment_controls` has 0 assertion(s) in 49 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -7449,6 +7514,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:2759aea7a9f38b1c",
+      "semantic_id": "b3:2759aea7a9f38b1c",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 480,
+      "column": 5,
+      "message": "2 `u64` parameters are easy to swap by accident",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:2785a8f15ffa1596",
       "semantic_id": "b3:2785a8f15ffa1596",
       "identity_status": "computed",
@@ -7599,7 +7677,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 484,
+      "line": 486,
       "column": 11,
       "message": "function `shown` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -7729,7 +7807,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 642,
+      "line": 651,
       "column": 5,
       "message": "`graph_detail_limit` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -7800,6 +7878,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:29ae1e1912a91560",
+      "semantic_id": "b3:29ae1e1912a91560",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 513,
+      "column": 39,
+      "message": "function `start_recording` has 0 assertion(s) in 31 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:29b60059e477ff2e",
       "semantic_id": "b3:29b60059e477ff2e",
       "identity_status": "computed",
@@ -7833,7 +7924,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2031,
+      "line": 2040,
       "column": 9,
       "message": "same-crate enum `shell::desktop::PanelScope` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -7859,7 +7950,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 626,
+      "line": 627,
       "column": 9,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -8132,7 +8223,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 69,
+      "line": 70,
       "column": 47,
       "message": "same-crate enum `design::ShellLayout` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -8301,7 +8392,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1351,
+      "line": 1352,
       "column": 93,
       "message": "function `review_card_actions` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -8385,6 +8476,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:2c9046770b185ea3",
+      "semantic_id": "b3:2c9046770b185ea3",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 250,
+      "column": 56,
+      "message": "function `words` has 0 assertion(s) in 41 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:2c909b4c10d134cd",
       "semantic_id": "b3:2c909b4c10d134cd",
       "identity_status": "computed",
@@ -8392,7 +8496,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 274,
+      "line": 280,
       "column": 9,
       "message": "same-crate enum `ProveModeArg` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -8489,6 +8593,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:2d2be69bdc3ef209",
+      "semantic_id": "b3:2d2be69bdc3ef209",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 178,
+      "column": 49,
+      "message": "function `wav` has 0 assertion(s) in 25 lines (need 2+)",
+      "crate_name": "mneme_eval"
+    },
+    {
       "stable_id": "b3:2d34d726578079a1",
       "semantic_id": "b3:2d34d726578079a1",
       "identity_status": "computed",
@@ -8574,7 +8691,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1079,
+      "line": 1080,
       "column": 9,
       "message": "`length` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -9048,6 +9165,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:3070facee1c31363",
+      "semantic_id": "b3:3070facee1c31363",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd.rs",
+      "line": 126,
+      "column": 54,
+      "message": "function `transcribe` has 0 assertion(s) in 36 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:30904153d859c7c4",
       "semantic_id": "b3:30904153d859c7c4",
       "identity_status": "computed",
@@ -9172,7 +9302,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 876,
+      "line": 883,
       "column": 22,
       "message": "same-crate enum `Batch` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -9189,6 +9319,19 @@
       "column": 61,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:3130001790148279",
+      "semantic_id": "b3:3130001790148279",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/intake.rs",
+      "line": 39,
+      "column": 55,
+      "message": "function `import_audio` has 0 assertion(s) in 20 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:31308d198402af38",
@@ -9237,7 +9380,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1866,
+      "line": 1875,
       "column": 5,
       "message": "same-crate enum `shell::desktop::PanelScope` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -9861,7 +10004,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1400,
+      "line": 1410,
       "column": 5,
       "message": "`offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -9932,19 +10075,6 @@
       "crate_name": "mneme_eval"
     },
     {
-      "stable_id": "b3:35e727583b37ea76",
-      "semantic_id": "b3:35e727583b37ea76",
-      "identity_status": "computed",
-      "lint": "type_accumulation",
-      "group": "tigerstyle::structure",
-      "severity": "warning",
-      "file": "crates/mneme-eval/src/lib.rs",
-      "line": 28,
-      "column": 1,
-      "message": "module exposes 77 public items (limit: 12) — split unrelated public surface into focused modules",
-      "crate_name": "mneme_eval"
-    },
-    {
       "stable_id": "b3:35f72b5e7defdacb",
       "semantic_id": "b3:35f72b5e7defdacb",
       "identity_status": "computed",
@@ -9997,6 +10127,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:36854b35b2dfb402",
+      "semantic_id": "b3:36854b35b2dfb402",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 399,
+      "column": 57,
+      "message": "function `truthful_case` has 0 assertion(s) in 61 lines (need 2+)",
+      "crate_name": "mneme_eval"
+    },
+    {
       "stable_id": "b3:36974067bddbe228",
       "semantic_id": "b3:36974067bddbe228",
       "identity_status": "computed",
@@ -10043,7 +10186,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 660,
+      "line": 661,
       "column": 33,
       "message": "function `search_results` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -10095,7 +10238,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 3633,
+      "line": 3684,
       "column": 3,
       "message": "function `deliver_command_from` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -10192,6 +10335,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:37e26695eddd2199",
+      "semantic_id": "b3:37e26695eddd2199",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
+      "line": 11,
+      "column": 68,
+      "message": "function `section` has 0 assertion(s) in 49 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:37f7d2eadf95afbb",
       "semantic_id": "b3:37f7d2eadf95afbb",
       "identity_status": "computed",
@@ -10199,7 +10355,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1133,
+      "line": 1140,
       "column": 9,
       "message": "same-crate enum `CliError` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -10407,7 +10563,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 816,
+      "line": 825,
       "column": 7,
       "message": "function `load_property_form_from` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -10953,7 +11109,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4350,
+      "line": 4362,
       "column": 9,
       "message": "foreign enum `std::option::Option` uses a `_` catch-all arm; handle new variants explicitly or document the fallback",
       "crate_name": "mneme_desktop"
@@ -11018,7 +11174,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2461,
+      "line": 2462,
       "column": 9,
       "message": "same-crate enum `model::drafts::DraftArtifact` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -11044,7 +11200,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2783,
+      "line": 2784,
       "column": 62,
       "message": "function `history_page` has 0 assertion(s) in 41 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -11310,6 +11466,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:3db95c3958e15394",
+      "semantic_id": "b3:3db95c3958e15394",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 482,
+      "column": 5,
+      "message": "same-crate enum `shell::desktop::editing::voice::Event` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:3dc3e956a512f01e",
       "semantic_id": "b3:3dc3e956a512f01e",
       "identity_status": "computed",
@@ -11356,7 +11525,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 489,
+      "line": 490,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -11473,7 +11642,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2340,
+      "line": 2351,
       "column": 63,
       "message": "function `invalidate_content_caches` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -11568,19 +11737,6 @@
       "column": 27,
       "message": "Vec allocation constructor runs inside a loop",
       "crate_name": "mneme_notes"
-    },
-    {
-      "stable_id": "b3:3f804879d6b018a8",
-      "semantic_id": "b3:3f804879d6b018a8",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 300,
-      "column": 63,
-      "message": "function `subscription` has 0 assertion(s) in 32 lines (need 2+)",
-      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:3f87b7b44c85931c",
@@ -12123,7 +12279,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2698,
+      "line": 2709,
       "column": 23,
       "message": "same-crate enum `shell::desktop::NoteSettingsAction` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -12201,7 +12357,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 93,
+      "line": 103,
       "column": 87,
       "message": "function `header` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12214,7 +12370,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 442,
+      "line": 443,
       "column": 9,
       "message": "`offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -12227,7 +12383,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1032,
+      "line": 1033,
       "column": 77,
       "message": "function `step_history` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12344,7 +12500,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 2336,
+      "line": 2387,
       "column": 48,
       "message": "function `model_state` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12539,7 +12695,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 2102,
+      "line": 2103,
       "column": 60,
       "message": "function `source_format` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12669,7 +12825,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1645,
+      "line": 1654,
       "column": 3,
       "message": "function `find_hunspell_dictionary` has 0 assertion(s) in 57 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12682,7 +12838,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 3931,
+      "line": 3982,
       "column": 78,
       "message": "function `select_authored_cell` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12760,7 +12916,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2614,
+      "line": 2615,
       "column": 67,
       "message": "function `assistant_section` has 0 assertion(s) in 55 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -12777,6 +12933,19 @@
       "column": 68,
       "message": "function `commit_refresh` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:46eacb0b710efead",
+      "semantic_id": "b3:46eacb0b710efead",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 135,
+      "column": 58,
+      "message": "function `load` has 0 assertion(s) in 27 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:46f71df6d35053bb",
@@ -13143,19 +13312,6 @@
       "crate_name": "sustained"
     },
     {
-      "stable_id": "b3:48f182b6fdee8669",
-      "semantic_id": "b3:48f182b6fdee8669",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop/reads.rs",
-      "line": 751,
-      "column": 88,
-      "message": "function `apply_read` has 0 assertion(s) in 59 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:48faf024bb0e3399",
       "semantic_id": "b3:48faf024bb0e3399",
       "identity_status": "computed",
@@ -13163,7 +13319,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 145,
+      "line": 155,
       "column": 19,
       "message": "same-crate enum `model::audio::State` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -13293,7 +13449,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3626,
+      "line": 3638,
       "column": 78,
       "message": "function `handle_return_to_result` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -13583,6 +13739,19 @@
       "column": 19,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
+    },
+    {
+      "stable_id": "b3:4b78e53ef0f26a09",
+      "semantic_id": "b3:4b78e53ef0f26a09",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/workers/recognizer.rs",
+      "line": 252,
+      "column": 60,
+      "message": "function `job` has 0 assertion(s) in 43 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:4b8091c307315135",
@@ -14066,6 +14235,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:4d989cbaf04e4263",
+      "semantic_id": "b3:4d989cbaf04e4263",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 271,
+      "column": 29,
+      "message": "function `statuses` has 0 assertion(s) in 20 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:4d9fa24b24a66e25",
       "semantic_id": "b3:4d9fa24b24a66e25",
       "identity_status": "computed",
@@ -14103,19 +14285,6 @@
       "column": 64,
       "message": "function `grant_case` has 0 assertion(s) in 44 lines (need 2+)",
       "crate_name": "mneme_eval"
-    },
-    {
-      "stable_id": "b3:4db1551479131a50",
-      "semantic_id": "b3:4db1551479131a50",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2163,
-      "column": 26,
-      "message": "function `apply_loaded_note` has 0 assertion(s) in 42 lines (need 2+)",
-      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:4dcf2a2f2e39a065",
@@ -14164,7 +14333,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2454,
+      "line": 2455,
       "column": 33,
       "message": "function `draft_candidate_row` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -14177,7 +14346,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 845,
+      "line": 846,
       "column": 87,
       "message": "function `add_dictionary_word` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -14203,7 +14372,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 728,
+      "line": 729,
       "column": 78,
       "message": "function `spelling_target_at_caret` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -14255,7 +14424,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1104,
+      "line": 1111,
       "column": 27,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme"
@@ -14307,7 +14476,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 555,
+      "line": 556,
       "column": 66,
       "message": "function `sidebar_new_note` has 0 assertion(s) in 69 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -14385,7 +14554,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1741,
+      "line": 1742,
       "column": 43,
       "message": "function `vim_command_press` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -14450,9 +14619,22 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 811,
+      "line": 812,
       "column": 26,
       "message": "function `replace_spelling` has 0 assertion(s) in 33 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:4f5509e59c5fbbe4",
+      "semantic_id": "b3:4f5509e59c5fbbe4",
+      "identity_status": "computed",
+      "lint": "type_accumulation",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model.rs",
+      "line": 6,
+      "column": 1,
+      "message": "module exposes 15 public items (limit: 12) — split unrelated public surface into focused modules",
       "crate_name": "mneme_desktop"
     },
     {
@@ -14489,7 +14671,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1144,
+      "line": 1145,
       "column": 75,
       "message": "function `search` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -14918,7 +15100,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3402,
+      "line": 3403,
       "column": 5,
       "message": "same-crate enum `preview::Block` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -15230,7 +15412,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 845,
+      "line": 852,
       "column": 26,
       "message": "same-crate enum `Batch` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -15366,6 +15548,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:5483781b8a6c4741",
+      "semantic_id": "b3:5483781b8a6c4741",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/workers/recognizer.rs",
+      "line": 72,
+      "column": 90,
+      "message": "function `load` has 0 assertion(s) in 21 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:548edf92125934eb",
       "semantic_id": "b3:548edf92125934eb",
       "identity_status": "computed",
@@ -15412,7 +15607,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2637,
+      "line": 2648,
       "column": 33,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -15607,7 +15802,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3327,
+      "line": 3339,
       "column": 88,
       "message": "function `open_note` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -15659,7 +15854,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2878,
+      "line": 2879,
       "column": 68,
       "message": "function `history_comparison` has 0 assertion(s) in 51 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -15711,7 +15906,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 120,
+      "line": 122,
       "column": 98,
       "message": "function `media_review` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -16166,7 +16361,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 593,
+      "line": 594,
       "column": 73,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -16406,6 +16601,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:59d563045af693bd",
+      "semantic_id": "b3:59d563045af693bd",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 293,
+      "column": 1,
+      "message": "2 `u64` parameters are easy to swap by accident",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:59d8a9b5f5e085c0",
       "semantic_id": "b3:59d8a9b5f5e085c0",
       "identity_status": "computed",
@@ -16465,7 +16673,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4261,
+      "line": 4273,
       "column": 77,
       "message": "function `handle_commit_property` has 0 assertion(s) in 50 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -16504,7 +16712,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1675,
+      "line": 1676,
       "column": 12,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme_desktop"
@@ -16686,7 +16894,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4083,
+      "line": 4084,
       "column": 33,
       "message": "function `task_line` has 0 assertion(s) in 38 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -16725,7 +16933,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2637,
+      "line": 2648,
       "column": 34,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -16829,7 +17037,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2577,
+      "line": 2578,
       "column": 19,
       "message": "same-crate enum `shell::desktop::ContextTab` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -16894,7 +17102,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4263,
+      "line": 4264,
       "column": 85,
       "message": "function `embed_block` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -17056,19 +17264,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:5d7b7184a7a9268e",
-      "semantic_id": "b3:5d7b7184a7a9268e",
-      "identity_status": "computed",
-      "lint": "fragile_exhaustive_enum_match",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/main.rs",
-      "line": 780,
-      "column": 5,
-      "message": "same-crate enum `Command` is matched exhaustively without a fallback; adding a variant will force this site to change",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:5d87e73f31b538f9",
       "semantic_id": "b3:5d87e73f31b538f9",
       "identity_status": "computed",
@@ -17180,7 +17375,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3064,
+      "line": 3065,
       "column": 33,
       "message": "function `mention_row` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -17219,7 +17414,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 685,
+      "line": 686,
       "column": 36,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -17544,7 +17739,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1856,
+      "line": 1857,
       "column": 33,
       "message": "function `note_heading` has 0 assertion(s) in 47 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -17730,6 +17925,19 @@
       "column": 27,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:60929c552427903f",
+      "semantic_id": "b3:60929c552427903f",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/intake.rs",
+      "line": 117,
+      "column": 24,
+      "message": "same-crate enum `model::media::intake::AudioOrigin` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:609e51b3c59e951e",
@@ -17921,7 +18129,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4004,
+      "line": 4016,
       "column": 66,
       "message": "function `handle_attach_image` has 0 assertion(s) in 65 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -17973,7 +18181,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 293,
+      "line": 294,
       "column": 78,
       "message": "function `bookmarks_section` has 0 assertion(s) in 71 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -18025,7 +18233,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3676,
+      "line": 3688,
       "column": 10,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -18337,7 +18545,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 301,
+      "line": 302,
       "column": 26,
       "message": "function `vim_motion` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -18428,7 +18636,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 260,
+      "line": 262,
       "column": 41,
       "message": "function `choose_recognized_text` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -18531,8 +18739,8 @@
       "lint": "unjustified_allow",
       "group": "tigerstyle::structure",
       "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/profile.rs",
-      "line": 764,
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 476,
       "column": 1,
       "message": "`#[allow(...)]` without justification comment",
       "crate_name": "mneme"
@@ -18727,7 +18935,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1083,
+      "line": 1084,
       "column": 13,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -18766,7 +18974,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1164,
+      "line": 1165,
       "column": 28,
       "message": "same-crate enum `shell::desktop::editing::Direction` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -18792,7 +19000,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3837,
+      "line": 3838,
       "column": 97,
       "message": "function `draft_controls` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -18844,7 +19052,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2065,
+      "line": 2074,
       "column": 93,
       "message": "function `panel_load_input` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -19390,7 +19598,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1728,
+      "line": 1737,
       "column": 9,
       "message": "`capacity` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -19406,6 +19614,19 @@
       "line": 374,
       "column": 1,
       "message": "2 `f32` parameters are easy to swap by accident",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:6870c5936d925bce",
+      "semantic_id": "b3:6870c5936d925bce",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/workers/recognizer.rs",
+      "line": 102,
+      "column": 43,
+      "message": "function `check` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -19432,6 +19653,19 @@
       "line": 1149,
       "column": 5,
       "message": "same-crate enum `shell::desktop::navigation::Action` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:689be1f0ef696f09",
+      "semantic_id": "b3:689be1f0ef696f09",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/intake.rs",
+      "line": 63,
+      "column": 80,
+      "message": "function `free_title` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -19498,6 +19732,19 @@
       "column": 24,
       "message": "same-crate enum `model::drafts::DraftArtifact` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:690e6bccf337586c",
+      "semantic_id": "b3:690e6bccf337586c",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/main.rs",
+      "line": 786,
+      "column": 5,
+      "message": "same-crate enum `Command` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:692e12d989a00a20",
@@ -19875,6 +20122,19 @@
       "column": 5,
       "message": "2 `u32` parameters are easy to swap by accident",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:6ae9c0c2ca5c7f80",
+      "semantic_id": "b3:6ae9c0c2ca5c7f80",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 169,
+      "column": 5,
+      "message": "same-crate enum `shell::desktop::editing::voice::Event` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:6afd7f1946a6d93c",
@@ -20384,6 +20644,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:6d6724b26a248876",
+      "semantic_id": "b3:6d6724b26a248876",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 333,
+      "column": 89,
+      "message": "function `transcribe` has 0 assertion(s) in 71 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:6d6ec6a91e2f7b9e",
       "semantic_id": "b3:6d6ec6a91e2f7b9e",
       "identity_status": "computed",
@@ -20408,6 +20681,19 @@
       "column": 64,
       "message": "function `render` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:6d7d12e96a9ecbdb",
+      "semantic_id": "b3:6d7d12e96a9ecbdb",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 469,
+      "column": 63,
+      "message": "function `stopped_while_recognizing` has 0 assertion(s) in 23 lines (need 2+)",
+      "crate_name": "mneme_eval"
     },
     {
       "stable_id": "b3:6d86f3b26c67bc4a",
@@ -20670,6 +20956,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:6ef3238c601a6c6e",
+      "semantic_id": "b3:6ef3238c601a6c6e",
+      "identity_status": "computed",
+      "lint": "type_accumulation",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/intake/import.rs",
+      "line": 28,
+      "column": 1,
+      "message": "type `notes::Vault` has more than 4 inherent impl blocks; split responsibilities or consolidate cohesive behavior",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:6f08960fc9d05bc3",
       "semantic_id": "b3:6f08960fc9d05bc3",
       "identity_status": "computed",
@@ -20716,7 +21015,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2847,
+      "line": 2848,
       "column": 38,
       "message": "function `history_entry` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -20768,7 +21067,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4299,
+      "line": 4300,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -20781,7 +21080,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4368,
+      "line": 4380,
       "column": 12,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -20859,7 +21158,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4153,
+      "line": 4154,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -21067,7 +21366,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 749,
+      "line": 750,
       "column": 33,
       "message": "function `search_hit_lines` has 0 assertion(s) in 66 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -21145,7 +21444,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2381,
+      "line": 2382,
       "column": 72,
       "message": "function `draft_recovery_section` has 0 assertion(s) in 37 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -21366,7 +21665,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1041,
+      "line": 1048,
       "column": 76,
       "message": "function `digest_json` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme"
@@ -21483,7 +21782,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2334,
+      "line": 2335,
       "column": 61,
       "message": "function `part_editor` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -21539,6 +21838,19 @@
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:73b0f620211729db",
+      "semantic_id": "b3:73b0f620211729db",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/reads.rs",
+      "line": 756,
+      "column": 5,
+      "message": "same-crate enum `shell::desktop::reads::ReadOutcome` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:73b749195c8cba79",
@@ -21645,6 +21957,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:7453489d5cf72d44",
+      "semantic_id": "b3:7453489d5cf72d44",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 326,
+      "column": 66,
+      "message": "function `append` has 0 assertion(s) in 37 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:7458076757e38700",
       "semantic_id": "b3:7458076757e38700",
       "identity_status": "computed",
@@ -21656,6 +21981,19 @@
       "column": 34,
       "message": "Vec allocation constructor runs inside a loop",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:745c0941a0853a16",
+      "semantic_id": "b3:745c0941a0853a16",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd.rs",
+      "line": 75,
+      "column": 54,
+      "message": "function `import` has 0 assertion(s) in 46 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:747586ffe92bdc5d",
@@ -21678,7 +22016,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3590,
+      "line": 3591,
       "column": 68,
       "message": "function `properties_section` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -21918,6 +22256,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:754678b07e371fcf",
+      "semantic_id": "b3:754678b07e371fcf",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/workers/recognizer.rs",
+      "line": 315,
+      "column": 79,
+      "message": "function `transcription_job` has 0 assertion(s) in 24 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:75477deaedfacc84",
       "semantic_id": "b3:75477deaedfacc84",
       "identity_status": "computed",
@@ -22016,7 +22367,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3072,
+      "line": 3084,
       "column": 69,
       "message": "function `handle_history_restore` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22074,6 +22425,19 @@
       "crate_name": "mneme"
     },
     {
+      "stable_id": "b3:7628cee7a4feeeaf",
+      "semantic_id": "b3:7628cee7a4feeeaf",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 318,
+      "column": 56,
+      "message": "function `silence_case` has 0 assertion(s) in 31 lines (need 2+)",
+      "crate_name": "mneme_eval"
+    },
+    {
       "stable_id": "b3:763a1d894d124299",
       "semantic_id": "b3:763a1d894d124299",
       "identity_status": "computed",
@@ -22081,7 +22445,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 845,
+      "line": 854,
       "column": 35,
       "message": "function `refresh_preview` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22263,7 +22627,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2090,
+      "line": 2091,
       "column": 30,
       "message": "same-crate enum `shell::desktop::editing::Writing` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -22315,7 +22679,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 268,
+      "line": 269,
       "column": 64,
       "message": "function `sidebar_search` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22432,7 +22796,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 821,
+      "line": 822,
       "column": 38,
       "message": "function `search_passage` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22471,7 +22835,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3742,
+      "line": 3743,
       "column": 68,
       "message": "function `property_edit_form` has 0 assertion(s) in 41 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22588,7 +22952,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 674,
+      "line": 675,
       "column": 94,
       "message": "function `paste_vim_register` has 0 assertion(s) in 53 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22744,7 +23108,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2132,
+      "line": 2141,
       "column": 26,
       "message": "function `apply_note_load` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22822,7 +23186,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1861,
+      "line": 1870,
       "column": 48,
       "message": "function `read_panels` has 0 assertion(s) in 38 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -22939,7 +23303,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1384,
+      "line": 1385,
       "column": 63,
       "message": "function `inbox_heading` has 0 assertion(s) in 67 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -23030,7 +23394,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4168,
+      "line": 4169,
       "column": 99,
       "message": "function `board` has 0 assertion(s) in 45 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -23264,7 +23628,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2487,
+      "line": 2488,
       "column": 68,
       "message": "function `empty_note_content` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -23281,6 +23645,19 @@
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:7c33bac9aec26ff8",
+      "semantic_id": "b3:7c33bac9aec26ff8",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 204,
+      "column": 57,
+      "message": "function `retained_case` has 0 assertion(s) in 36 lines (need 2+)",
+      "crate_name": "mneme_eval"
     },
     {
       "stable_id": "b3:7c511e0fe373be72",
@@ -23810,7 +24187,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3409,
+      "line": 3421,
       "column": 26,
       "message": "function `open_block_reference` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -23875,7 +24252,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3062,
+      "line": 3074,
       "column": 9,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -24057,7 +24434,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 2975,
+      "line": 3026,
       "column": 74,
       "message": "function `propose_from_an_agent` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -24070,7 +24447,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2750,
+      "line": 2751,
       "column": 13,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -24113,6 +24490,19 @@
       "column": 11,
       "message": "function `replace_bookmarks` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:8086d8946394f08a",
+      "semantic_id": "b3:8086d8946394f08a",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 445,
+      "column": 64,
+      "message": "function `heard` has 0 assertion(s) in 29 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:80a45bdb54d1b341",
@@ -24161,7 +24551,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2999,
+      "line": 3000,
       "column": 63,
       "message": "function `links_section` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -24200,7 +24590,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4396,
+      "line": 4408,
       "column": 79,
       "message": "function `handle_commit_table_cell` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -24291,7 +24681,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1662,
+      "line": 1663,
       "column": 33,
       "message": "function `inbox_proposals` has 0 assertion(s) in 59 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -24343,7 +24733,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1106,
+      "line": 1113,
       "column": 27,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -24590,7 +24980,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4213,
+      "line": 4225,
       "column": 64,
       "message": "function `handle_revalidate` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -24798,7 +25188,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 4191,
+      "line": 4242,
       "column": 20,
       "message": "same-crate enum `shell::desktop::LoadWait` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -24889,7 +25279,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3431,
+      "line": 3432,
       "column": 73,
       "message": "function `note_properties_section` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25110,7 +25500,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1824,
+      "line": 1833,
       "column": 18,
       "message": "same-crate enum `shell::desktop::EnginePanels` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -25123,7 +25513,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3755,
+      "line": 3767,
       "column": 78,
       "message": "function `handle_inspect_selected` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25149,7 +25539,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1994,
+      "line": 1995,
       "column": 75,
       "message": "function `feature_status` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25214,7 +25604,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2434,
+      "line": 2445,
       "column": 37,
       "message": "function `refresh_links` has 0 assertion(s) in 50 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25383,7 +25773,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 436,
+      "line": 437,
       "column": 69,
       "message": "function `sidebar_folder_rows` has 0 assertion(s) in 51 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25474,7 +25864,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 143,
+      "line": 153,
       "column": 33,
       "message": "function `transport` has 0 assertion(s) in 51 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25701,6 +26091,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:89fb10263b889528",
+      "semantic_id": "b3:89fb10263b889528",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/voice.rs",
+      "line": 10,
+      "column": 33,
+      "message": "function `transcription` has 0 assertion(s) in 30 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:8a11ba4e800119aa",
       "semantic_id": "b3:8a11ba4e800119aa",
       "identity_status": "computed",
@@ -25734,7 +26137,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1546,
+      "line": 1547,
       "column": 33,
       "message": "function `differences` has 0 assertion(s) in 69 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25799,7 +26202,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1960,
+      "line": 1961,
       "column": 82,
       "message": "function `export_dialog` has 0 assertion(s) in 65 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -25955,7 +26358,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 2067,
+      "line": 2068,
       "column": 68,
       "message": "function `highlight_line` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -26010,6 +26413,19 @@
       "line": 2025,
       "column": 41,
       "message": "function `recognized_text` has 0 assertion(s) in 43 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:8b76850b420786f9",
+      "semantic_id": "b3:8b76850b420786f9",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/workers/recognizer.rs",
+      "line": 175,
+      "column": 54,
+      "message": "function `worker_args` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -26163,7 +26579,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1239,
+      "line": 1249,
       "column": 55,
       "message": "function `change_zoom` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -26176,7 +26592,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 476,
+      "line": 477,
       "column": 31,
       "message": "`offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -26267,7 +26683,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2578,
+      "line": 2589,
       "column": 56,
       "message": "function `select_graph_node` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -26345,7 +26761,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 478,
+      "line": 507,
       "column": 92,
       "message": "function `editor` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -26709,7 +27125,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 3082,
+      "line": 3133,
       "column": 3,
       "message": "function `board_state` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -26761,7 +27177,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 576,
+      "line": 584,
       "column": 5,
       "message": "`search_offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -26865,7 +27281,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/notes/workers.rs",
-      "line": 9,
+      "line": 11,
       "column": 1,
       "message": "module exposes 27 public items (limit: 12) — split unrelated public surface into focused modules",
       "crate_name": "mneme_desktop"
@@ -26956,7 +27372,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 795,
+      "line": 802,
       "column": 5,
       "message": "same-crate enum `TransportCommand` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -26986,6 +27402,19 @@
       "column": 69,
       "message": "function `anchor` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:9046ba6855ebe45a",
+      "semantic_id": "b3:9046ba6855ebe45a",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 302,
+      "column": 45,
+      "message": "function `passages` has 0 assertion(s) in 22 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:90512e34cb564c1f",
@@ -27099,7 +27528,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1108,
+      "line": 1109,
       "column": 70,
       "message": "function `graph_legend` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -27232,19 +27661,6 @@
       "line": 373,
       "column": 60,
       "message": "function `parse_sequence` has 0 assertion(s) in 31 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
-      "stable_id": "b3:914a2fd28c72723d",
-      "semantic_id": "b3:914a2fd28c72723d",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 66,
-      "column": 33,
-      "message": "function `medium_card` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -27489,7 +27905,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 692,
+      "line": 693,
       "column": 38,
       "message": "`offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -27528,7 +27944,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2288,
+      "line": 2289,
       "column": 33,
       "message": "function `rendered_part` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -27567,7 +27983,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1240,
+      "line": 1250,
       "column": 16,
       "message": "same-crate enum `shell::desktop::ZoomChange` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -27645,7 +28061,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 3119,
+      "line": 3170,
       "column": 3,
       "message": "function `tasks_state` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -27687,6 +28103,19 @@
       "line": 123,
       "column": 16,
       "message": "function `open_folder_with_scope` has 0 assertion(s) in 27 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:93545c8982b537e3",
+      "semantic_id": "b3:93545c8982b537e3",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 225,
+      "column": 1,
+      "message": "2 `u32` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
     },
     {
@@ -27807,6 +28236,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:93ff1ef9d8ff0070",
+      "semantic_id": "b3:93ff1ef9d8ff0070",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/voice.rs",
+      "line": 124,
+      "column": 68,
+      "message": "function `section` has 0 assertion(s) in 62 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:9419c4bbc03f97de",
       "semantic_id": "b3:9419c4bbc03f97de",
       "identity_status": "computed",
@@ -27905,7 +28347,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1472,
+      "line": 1482,
       "column": 39,
       "message": "function `boot` has 0 assertion(s) in 49 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -28139,7 +28581,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2607,
+      "line": 2618,
       "column": 54,
       "message": "function `move_table_cell` has 0 assertion(s) in 49 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -28191,7 +28633,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2763,
+      "line": 2774,
       "column": 91,
       "message": "function `update_background` has 0 assertion(s) in 40 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -28275,6 +28717,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:97a4d9ce8b6a2669",
+      "semantic_id": "b3:97a4d9ce8b6a2669",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 231,
+      "column": 84,
+      "message": "function `refresh` has 0 assertion(s) in 23 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:97c423701f725c32",
       "semantic_id": "b3:97c423701f725c32",
       "identity_status": "computed",
@@ -28282,7 +28737,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1611,
+      "line": 1620,
       "column": 85,
       "message": "function `apply_empty_boot` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -28392,6 +28847,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:9874340a0a769e24",
+      "semantic_id": "b3:9874340a0a769e24",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd.rs",
+      "line": 55,
+      "column": 5,
+      "message": "same-crate enum `audiocmd::Command` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:987e78c6b2c2235f",
       "semantic_id": "b3:987e78c6b2c2235f",
       "identity_status": "computed",
@@ -28441,19 +28909,6 @@
       "line": 1361,
       "column": 42,
       "message": "unprotected unsigned addition may overflow",
-      "crate_name": "mneme_desktop"
-    },
-    {
-      "stable_id": "b3:98cd79001c731915",
-      "semantic_id": "b3:98cd79001c731915",
-      "identity_status": "computed",
-      "lint": "fragile_exhaustive_enum_match",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop/reads.rs",
-      "line": 756,
-      "column": 5,
-      "message": "same-crate enum `shell::desktop::reads::ReadOutcome` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
     },
     {
@@ -28507,6 +28962,19 @@
       "column": 51,
       "message": "function `spellcheck_line` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:993a59441a92a447",
+      "semantic_id": "b3:993a59441a92a447",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 242,
+      "column": 54,
+      "message": "function `later_case` has 0 assertion(s) in 30 lines (need 2+)",
+      "crate_name": "mneme_eval"
     },
     {
       "stable_id": "b3:99411385cf3aa793",
@@ -28672,7 +29140,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1457,
+      "line": 1458,
       "column": 73,
       "message": "function `inbox_conflicts` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -28724,7 +29192,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 439,
+      "line": 440,
       "column": 40,
       "message": "function `move_to_word_end` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -28951,19 +29419,6 @@
       "crate_name": "mneme_notes"
     },
     {
-      "stable_id": "b3:9c6249f0eae78a66",
-      "semantic_id": "b3:9c6249f0eae78a66",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2262,
-      "column": 41,
-      "message": "function `reset_note_panels` has 0 assertion(s) in 22 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:9c7357d92570b8ae",
       "semantic_id": "b3:9c7357d92570b8ae",
       "identity_status": "computed",
@@ -29101,7 +29556,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1305,
+      "line": 1306,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -29140,7 +29595,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4350,
+      "line": 4351,
       "column": 33,
       "message": "function `preview_image` has 0 assertion(s) in 48 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -29393,6 +29848,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:9ef15e0d2446878d",
+      "semantic_id": "b3:9ef15e0d2446878d",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 657,
+      "column": 80,
+      "message": "function `recover` has 0 assertion(s) in 24 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:9f13355e867e7574",
       "semantic_id": "b3:9f13355e867e7574",
       "identity_status": "computed",
@@ -29595,7 +30063,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3674,
+      "line": 3686,
       "column": 9,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -29712,7 +30180,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 962,
+      "line": 963,
       "column": 53,
       "message": "function `refresh_completion` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -29777,7 +30245,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4313,
+      "line": 4314,
       "column": 67,
       "message": "function `preview_audio` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -29829,7 +30297,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 716,
+      "line": 717,
       "column": 38,
       "message": "function `search_completeness` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -29920,7 +30388,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 766,
+      "line": 775,
       "column": 9,
       "message": "same-crate enum `shell::desktop::LoadDispatch` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -30011,7 +30479,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 2841,
+      "line": 2892,
       "column": 27,
       "message": "same-crate enum `preview::transclusion::Embedded` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -30082,6 +30550,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:a279e0d578f35aa2",
+      "semantic_id": "b3:a279e0d578f35aa2",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop.rs",
+      "line": 2275,
+      "column": 41,
+      "message": "function `reset_note_panels` has 0 assertion(s) in 20 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:a27a4f6bb4415606",
       "semantic_id": "b3:a27a4f6bb4415606",
       "identity_status": "computed",
@@ -30128,7 +30609,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 625,
+      "line": 626,
       "column": 67,
       "message": "function `sidebar_clip_form` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -30154,7 +30635,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1561,
+      "line": 1562,
       "column": 78,
       "message": "function `accept_completion` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -30258,7 +30739,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1513,
+      "line": 1514,
       "column": 58,
       "message": "function `replace_all` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -30388,7 +30869,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1105,
+      "line": 1112,
       "column": 27,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme"
@@ -30622,7 +31103,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 515,
+      "line": 516,
       "column": 38,
       "message": "function `sidebar_note_row` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -31025,7 +31506,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 600,
+      "line": 608,
       "column": 5,
       "message": "`backlink_limit` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -31265,6 +31746,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:a858f2e14df1cb87",
+      "semantic_id": "b3:a858f2e14df1cb87",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/reads.rs",
+      "line": 751,
+      "column": 88,
+      "message": "function `apply_read` has 0 assertion(s) in 59 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:a8701be4aa1b4ac5",
       "semantic_id": "b3:a8701be4aa1b4ac5",
       "identity_status": "computed",
@@ -31445,6 +31939,19 @@
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:a98b1db81f0a4a9c",
+      "semantic_id": "b3:a98b1db81f0a4a9c",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
+      "line": 73,
+      "column": 33,
+      "message": "function `medium_card` has 0 assertion(s) in 29 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:a98bd699a728eb6d",
@@ -31636,7 +32143,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1678,
+      "line": 1679,
       "column": 18,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -31662,7 +32169,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1105,
+      "line": 1112,
       "column": 27,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -31731,6 +32238,19 @@
       "column": 1,
       "message": "3 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
+    },
+    {
+      "stable_id": "b3:aaf40be7d015182a",
+      "semantic_id": "b3:aaf40be7d015182a",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/intake.rs",
+      "line": 97,
+      "column": 63,
+      "message": "function `commit_audio` has 0 assertion(s) in 64 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:aaf8f34c6e4063ca",
@@ -31896,7 +32416,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 4597,
+      "line": 4648,
       "column": 83,
       "message": "function `erased_phrase_state` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -31913,6 +32433,19 @@
       "column": 29,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:abd40e6599fee60f",
+      "semantic_id": "b3:abd40e6599fee60f",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/voice.rs",
+      "line": 45,
+      "column": 62,
+      "message": "function `configured` has 0 assertion(s) in 22 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:abd8531f9bbc8054",
@@ -32130,7 +32663,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 399,
+      "line": 400,
       "column": 67,
       "message": "function `sidebar_note_rows` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -32273,7 +32806,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3556,
+      "line": 3568,
       "column": 34,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -32338,7 +32871,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2636,
+      "line": 2647,
       "column": 32,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -32377,7 +32910,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 191,
+      "line": 192,
       "column": 75,
       "message": "function `sidebar_inbox_button` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -32650,7 +33183,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2737,
+      "line": 2748,
       "column": 92,
       "message": "function `update_export_form` has 0 assertion(s) in 25 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -33014,7 +33547,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 429,
+      "line": 431,
       "column": 13,
       "message": "function `medium` has 0 assertion(s) in 50 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -33131,7 +33664,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 2360,
+      "line": 2411,
       "column": 100,
       "message": "function `entity_workspace` has 0 assertion(s) in 47 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -33313,7 +33846,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 834,
+      "line": 841,
       "column": 5,
       "message": "same-crate enum `RecordCommand` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -33430,7 +33963,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1360,
+      "line": 1361,
       "column": 74,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -33547,7 +34080,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3888,
+      "line": 3900,
       "column": 29,
       "message": "same-crate enum `shell::desktop::editing::Writing` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -33709,6 +34242,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:b60f8c0acf593e61",
+      "semantic_id": "b3:b60f8c0acf593e61",
+      "identity_status": "computed",
+      "lint": "numeric_units",
+      "group": "tigerstyle::naming",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd.rs",
+      "line": 77,
+      "column": 9,
+      "message": "`length` looks like a raw numeric quantity but has no unit suffix",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:b6193667407e123e",
       "semantic_id": "b3:b6193667407e123e",
       "identity_status": "computed",
@@ -33746,6 +34292,19 @@
       "column": 33,
       "message": "function `block` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:b65089acfa43031d",
+      "semantic_id": "b3:b65089acfa43031d",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 406,
+      "column": 55,
+      "message": "function `progress` has 0 assertion(s) in 33 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:b65423f1c645ddd7",
@@ -33872,7 +34431,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2733,
+      "line": 2734,
       "column": 38,
       "message": "function `assistant_source_rows` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -33911,7 +34470,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 901,
+      "line": 908,
       "column": 5,
       "message": "same-crate enum `EvalCommand` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme"
@@ -33924,7 +34483,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2220,
+      "line": 2221,
       "column": 94,
       "message": "function `rendered_parts` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -34223,7 +34782,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3038,
+      "line": 3039,
       "column": 33,
       "message": "function `unlinked_mentions` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -34392,7 +34951,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2538,
+      "line": 2549,
       "column": 63,
       "message": "function `apply_checkpoints` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -34418,7 +34977,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 579,
+      "line": 580,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -34457,7 +35016,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3955,
+      "line": 3967,
       "column": 66,
       "message": "function `persist_editor_text` has 0 assertion(s) in 45 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -34483,7 +35042,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1813,
+      "line": 1822,
       "column": 49,
       "message": "function `load_note` has 0 assertion(s) in 37 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -34513,19 +35072,6 @@
       "column": 60,
       "message": "function `lex` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_notes"
-    },
-    {
-      "stable_id": "b3:ba9d39825823d13d",
-      "semantic_id": "b3:ba9d39825823d13d",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 10,
-      "column": 68,
-      "message": "function `section` has 0 assertion(s) in 43 lines (need 2+)",
-      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:babad947751ce790",
@@ -34616,6 +35162,19 @@
       "line": 658,
       "column": 40,
       "message": "unprotected unsigned addition may overflow",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:bb1224e028c75037",
+      "semantic_id": "b3:bb1224e028c75037",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/intake.rs",
+      "line": 122,
+      "column": 29,
+      "message": "same-crate enum `model::media::intake::AudioOrigin` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
     },
     {
@@ -34749,6 +35308,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:bb860be65d5205b3",
+      "semantic_id": "b3:bb860be65d5205b3",
+      "identity_status": "computed",
+      "lint": "fragile_exhaustive_enum_match",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/voice.rs",
+      "line": 11,
+      "column": 28,
+      "message": "same-crate enum `shell::desktop::editing::voice::Recognizer` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:bba37201ae25daec",
       "semantic_id": "b3:bba37201ae25daec",
       "identity_status": "computed",
@@ -34860,7 +35432,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2215,
+      "line": 2228,
       "column": 26,
       "message": "function `finish_note_load` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -34912,7 +35484,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1962,
+      "line": 1963,
       "column": 34,
       "message": "same-crate enum `shell::desktop::ExportKind` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -34990,7 +35562,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 579,
+      "line": 580,
       "column": 91,
       "message": "function `delete_lines_from` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35146,7 +35718,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1810,
+      "line": 1811,
       "column": 71,
       "message": "function `completion_key` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35198,7 +35770,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1049,
+      "line": 1050,
       "column": 29,
       "message": "same-crate enum `shell::desktop::editing::History` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -35250,7 +35822,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 869,
+      "line": 876,
       "column": 63,
       "message": "function `validate_files` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme"
@@ -35263,7 +35835,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 871,
+      "line": 872,
       "column": 33,
       "message": "function `replacement_review` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35276,7 +35848,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3685,
+      "line": 3686,
       "column": 83,
       "message": "function `property_metadata_section` has 0 assertion(s) in 37 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35308,6 +35880,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:bf108f53f754229b",
+      "semantic_id": "b3:bf108f53f754229b",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 225,
+      "column": 76,
+      "message": "function `wav_header` has 0 assertion(s) in 21 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:bf2bf9072ddf9955",
       "semantic_id": "b3:bf2bf9072ddf9955",
       "identity_status": "computed",
@@ -35319,6 +35904,19 @@
       "column": 24,
       "message": "function `time_arm` has 0 assertion(s) in 52 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:bf45fbd39feaf633",
+      "semantic_id": "b3:bf45fbd39feaf633",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop.rs",
+      "line": 1533,
+      "column": 77,
+      "message": "function `apply_boot` has 0 assertion(s) in 72 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:bf52bfad677948c0",
@@ -35393,7 +35991,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3545,
+      "line": 3557,
       "column": 87,
       "message": "function `handle_focus_next` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35410,6 +36008,19 @@
       "column": 16,
       "message": "same-crate enum `ports::NoteText` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:bf8297bac2dff1c7",
+      "semantic_id": "b3:bf8297bac2dff1c7",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 52,
+      "column": 53,
+      "message": "function `probe` has 0 assertion(s) in 32 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:bf839fb4dea72392",
@@ -35432,7 +36043,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4143,
+      "line": 4155,
       "column": 66,
       "message": "function `start_queued_images` has 0 assertion(s) in 42 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35900,7 +36511,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 2409,
+      "line": 2460,
       "column": 95,
       "message": "function `import_notes_document` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -35943,6 +36554,19 @@
       "column": 57,
       "message": "function `publications` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:c34db0288ed2f498",
+      "semantic_id": "b3:c34db0288ed2f498",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 292,
+      "column": 81,
+      "message": "function `apply_statuses` has 0 assertion(s) in 21 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:c35cfd69f53b9b4c",
@@ -35997,6 +36621,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:c3b67c9e593dc757",
+      "semantic_id": "b3:c3b67c9e593dc757",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
+      "line": 549,
+      "column": 33,
+      "message": "function `alternatives` has 0 assertion(s) in 44 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:c3e6b9460edb2042",
       "semantic_id": "b3:c3e6b9460edb2042",
       "identity_status": "computed",
@@ -36004,7 +36641,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2688,
+      "line": 2699,
       "column": 94,
       "message": "function `apply_note_settings` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -36017,7 +36654,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 1960,
+      "line": 2011,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -36095,7 +36732,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3569,
+      "line": 3570,
       "column": 33,
       "message": "function `text_property_input` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -36329,7 +36966,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2702,
+      "line": 2703,
       "column": 25,
       "message": "same-crate enum `notes::workers::assistant::ProposalKind` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -36537,7 +37174,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 1106,
+      "line": 1113,
       "column": 27,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme"
@@ -36608,6 +37245,19 @@
       "crate_name": "mneme"
     },
     {
+      "stable_id": "b3:c68750a07e129d19",
+      "semantic_id": "b3:c68750a07e129d19",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop.rs",
+      "line": 2172,
+      "column": 26,
+      "message": "function `apply_loaded_note` has 0 assertion(s) in 44 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:c691e1c7214a1eff",
       "semantic_id": "b3:c691e1c7214a1eff",
       "identity_status": "computed",
@@ -36615,7 +37265,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3649,
+      "line": 3661,
       "column": 76,
       "message": "function `open_next_note` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -36901,7 +37551,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1194,
+      "line": 1195,
       "column": 60,
       "message": "function `inbox_pane` has 0 assertion(s) in 51 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -36979,7 +37629,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 875,
+      "line": 876,
       "column": 9,
       "message": "`offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -37135,7 +37785,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3785,
+      "line": 3786,
       "column": 73,
       "message": "function `property_value_controls` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -37161,7 +37811,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1545,
+      "line": 1546,
       "column": 31,
       "message": "same-crate enum `shell::desktop::editing::Direction` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -37226,7 +37876,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-cli/src/main.rs",
-      "line": 317,
+      "line": 323,
       "column": 16,
       "message": "`limit` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme"
@@ -37239,7 +37889,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 285,
+      "line": 295,
       "column": 46,
       "message": "function `draw` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -37408,7 +38058,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4043,
+      "line": 4044,
       "column": 33,
       "message": "function `task_agenda` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -37449,6 +38099,19 @@
       "file": "crates/mneme-desktop/src/shell/desktop/navigation.rs",
       "line": 2493,
       "column": 29,
+      "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:cb044846484da564",
+      "semantic_id": "b3:cb044846484da564",
+      "identity_status": "computed",
+      "lint": "allocation_in_loop",
+      "group": "tigerstyle::performance",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/intake.rs",
+      "line": 68,
+      "column": 17,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
     },
@@ -37551,7 +38214,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 429,
+      "line": 458,
       "column": 33,
       "message": "function `segment_row` has 0 assertion(s) in 46 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -37681,7 +38344,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 366,
+      "line": 367,
       "column": 69,
       "message": "function `sidebar_search_mode` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -37798,7 +38461,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2672,
+      "line": 2673,
       "column": 33,
       "message": "function `assistant_output` has 0 assertion(s) in 58 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -37902,7 +38565,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1679,
+      "line": 1680,
       "column": 18,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -38123,9 +38786,22 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media.rs",
-      "line": 170,
+      "line": 172,
       "column": 99,
       "message": "function `medium_bytes` has 0 assertion(s) in 24 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:ce5888d3d5932c3a",
+      "semantic_id": "b3:ce5888d3d5932c3a",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop.rs",
+      "line": 300,
+      "column": 63,
+      "message": "function `subscription` has 0 assertion(s) in 38 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -38201,7 +38877,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 4010,
+      "line": 4061,
       "column": 61,
       "message": "function `state_with_cached_phrase` has 1 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -38344,7 +39020,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 384,
+      "line": 385,
       "column": 44,
       "message": "function `set_visual_selection` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -38361,6 +39037,19 @@
       "column": 23,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:d00933865eea39b2",
+      "semantic_id": "b3:d00933865eea39b2",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd.rs",
+      "line": 185,
+      "column": 88,
+      "message": "function `report_json` has 0 assertion(s) in 32 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:d0139a2f9e1fae37",
@@ -38491,6 +39180,19 @@
       "column": 38,
       "message": "function `run_gate` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme"
+    },
+    {
+      "stable_id": "b3:d07696068d273d73",
+      "semantic_id": "b3:d07696068d273d73",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/views/voice.rs",
+      "line": 71,
+      "column": 62,
+      "message": "function `settled` has 0 assertion(s) in 45 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:d077117b1b575793",
@@ -38656,7 +39358,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3187,
+      "line": 3188,
       "column": 33,
       "message": "function `backlinks` has 0 assertion(s) in 68 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -38786,7 +39488,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1614,
+      "line": 1615,
       "column": 55,
       "message": "function `autosave` has 0 assertion(s) in 42 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -38825,7 +39527,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1583,
+      "line": 1584,
       "column": 26,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -38877,7 +39579,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 684,
+      "line": 685,
       "column": 15,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -38890,7 +39592,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 748,
+      "line": 757,
       "column": 93,
       "message": "function `with_dispatch` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -38929,7 +39631,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2358,
+      "line": 2359,
       "column": 61,
       "message": "function `end_of_note` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -39039,6 +39741,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:d2de00acf645278e",
+      "semantic_id": "b3:d2de00acf645278e",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 597,
+      "column": 43,
+      "message": "function `import_file` has 0 assertion(s) in 32 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:d2e8d21ebd6bf525",
       "semantic_id": "b3:d2e8d21ebd6bf525",
       "identity_status": "computed",
@@ -39137,7 +39852,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3892,
+      "line": 3904,
       "column": 5,
       "message": "same-crate enum `shell::desktop::editing::Writing` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -39219,6 +39934,19 @@
       "column": 97,
       "message": "function `transport_malformed` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:d43d90384f2a0d2b",
+      "semantic_id": "b3:d43d90384f2a0d2b",
+      "identity_status": "computed",
+      "lint": "allocation_in_loop",
+      "group": "tigerstyle::performance",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 348,
+      "column": 31,
+      "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:d44810f2a1b3d1fc",
@@ -39319,7 +40047,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3132,
+      "line": 3133,
       "column": 33,
       "message": "function `outgoing_links` has 0 assertion(s) in 46 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -39371,7 +40099,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3482,
+      "line": 3494,
       "column": 5,
       "message": "same-crate enum `shell::desktop::ContextTab` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -39384,7 +40112,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4107,
+      "line": 4119,
       "column": 90,
       "message": "function `open_dropped_note` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -39514,7 +40242,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1809,
+      "line": 1810,
       "column": 33,
       "message": "function `note_pane` has 0 assertion(s) in 41 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -39735,7 +40463,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 534,
+      "line": 563,
       "column": 13,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -39826,7 +40554,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3172,
+      "line": 3173,
       "column": 36,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -39930,7 +40658,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3345,
+      "line": 3346,
       "column": 5,
       "message": "same-crate enum `preview::transclusion::Embedded` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -39956,7 +40684,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 199,
+      "line": 209,
       "column": 33,
       "message": "function `image_original` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40125,7 +40853,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3555,
+      "line": 3567,
       "column": 32,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -40255,7 +40983,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2999,
+      "line": 3011,
       "column": 82,
       "message": "function `handle_context_tab` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40346,7 +41074,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2657,
+      "line": 2668,
       "column": 76,
       "message": "function `decide_proposal` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40359,7 +41087,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 566,
+      "line": 598,
       "column": 33,
       "message": "function `comparison` has 0 assertion(s) in 53 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40372,7 +41100,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1979,
+      "line": 1988,
       "column": 5,
       "message": "same-crate enum `shell::desktop::LoadDispatch` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -40502,7 +41230,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3013,
+      "line": 3025,
       "column": 8,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme_desktop"
@@ -40567,10 +41295,23 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1484,
+      "line": 1485,
       "column": 33,
       "message": "function `conflict_card` has 0 assertion(s) in 57 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:dc144c7f5042e9d8",
+      "semantic_id": "b3:dc144c7f5042e9d8",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 152,
+      "column": 72,
+      "message": "function `passages` has 0 assertion(s) in 23 lines (need 2+)",
+      "crate_name": "mneme_eval"
     },
     {
       "stable_id": "b3:dc3b68f36cacbd93",
@@ -40606,7 +41347,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 498,
+      "line": 499,
       "column": 78,
       "message": "function `insert_vim_line` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40762,7 +41503,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 465,
+      "line": 466,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -40879,7 +41620,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2252,
+      "line": 2253,
       "column": 70,
       "message": "function `zoomed_parts` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40944,7 +41685,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 111,
+      "line": 121,
       "column": 20,
       "message": "same-crate enum `model::media::Original` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -41165,7 +41906,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2674,
+      "line": 2675,
       "column": 5,
       "message": "same-crate enum `notes::workers::assistant::Output` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -41379,6 +42120,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:e0e423378764ed87",
+      "semantic_id": "b3:e0e423378764ed87",
+      "identity_status": "computed",
+      "lint": "type_accumulation",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/lib.rs",
+      "line": 28,
+      "column": 1,
+      "message": "module exposes 78 public items (limit: 12) — split unrelated public surface into focused modules",
+      "crate_name": "mneme_eval"
+    },
+    {
       "stable_id": "b3:e0fe3ccdfdc42340",
       "semantic_id": "b3:e0fe3ccdfdc42340",
       "identity_status": "computed",
@@ -41412,7 +42166,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2978,
+      "line": 2990,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -41529,7 +42283,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3676,
+      "line": 3688,
       "column": 9,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -41659,7 +42413,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 633,
+      "line": 642,
       "column": 5,
       "message": "`table_offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -41737,7 +42491,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 2128,
+      "line": 2129,
       "column": 33,
       "message": "function `note_editor_body` has 0 assertion(s) in 47 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -41792,6 +42546,19 @@
       "line": 1314,
       "column": 13,
       "message": "unprotected unsigned addition may overflow",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:e31fc554d561029f",
+      "semantic_id": "b3:e31fc554d561029f",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 249,
+      "column": 61,
+      "message": "function `recovered_wav` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -42023,9 +42790,22 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4221,
+      "line": 4222,
       "column": 33,
       "message": "function `board_card` has 0 assertion(s) in 39 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:e453a065a4d4b8ca",
+      "semantic_id": "b3:e453a065a4d4b8ca",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 363,
+      "column": 42,
+      "message": "function `record` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -42198,6 +42978,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:e51119642ee410e8",
+      "semantic_id": "b3:e51119642ee410e8",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-eval/src/suites/voicenotes.rs",
+      "line": 274,
+      "column": 56,
+      "message": "function `chunked_case` has 0 assertion(s) in 41 lines (need 2+)",
+      "crate_name": "mneme_eval"
+    },
+    {
       "stable_id": "b3:e511906bfee071bf",
       "semantic_id": "b3:e511906bfee071bf",
       "identity_status": "computed",
@@ -42283,7 +43076,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1924,
+      "line": 1925,
       "column": 46,
       "message": "same-crate enum `design::ShellLayout` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
@@ -42335,7 +43128,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views/media.rs",
-      "line": 345,
+      "line": 355,
       "column": 33,
       "message": "function `machine_output` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -42374,7 +43167,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 21,
+      "line": 22,
       "column": 33,
       "message": "function `header_bar` has 0 assertion(s) in 60 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -42439,9 +43232,22 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 4513,
+      "line": 4525,
       "column": 54,
       "message": "function `view` has 0 assertion(s) in 37 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:e61f04ee55fdc63c",
+      "semantic_id": "b3:e61f04ee55fdc63c",
+      "identity_status": "computed",
+      "lint": "numeric_units",
+      "group": "tigerstyle::naming",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/voice.rs",
+      "line": 598,
+      "column": 9,
+      "message": "`length` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
     },
     {
@@ -42465,7 +43271,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3476,
+      "line": 3488,
       "column": 63,
       "message": "function `available_focus_targets` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -42491,7 +43297,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 660,
+      "line": 661,
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -42569,7 +43375,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1909,
+      "line": 1910,
       "column": 77,
       "message": "function `completion_strip` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -42660,7 +43466,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1715,
+      "line": 1724,
       "column": 73,
       "message": "function `read_hunspell_file` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -42972,7 +43778,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1852,
+      "line": 1853,
       "column": 69,
       "message": "function `find_bar` has 0 assertion(s) in 54 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -42985,7 +43791,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/editing.rs",
-      "line": 1392,
+      "line": 1393,
       "column": 26,
       "message": "function `part_action` has 0 assertion(s) in 51 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -43232,7 +44038,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/tests.rs",
-      "line": 3595,
+      "line": 3646,
       "column": 3,
       "message": "function `deliver_read` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -43245,7 +44051,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 672,
+      "line": 673,
       "column": 9,
       "message": "`offset` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -43934,7 +44740,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 3473,
+      "line": 3474,
       "column": 33,
       "message": "function `note_property_row` has 0 assertion(s) in 33 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -43964,6 +44770,19 @@
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:efc113bd64e70534",
+      "semantic_id": "b3:efc113bd64e70534",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd/whisper.rs",
+      "line": 159,
+      "column": 75,
+      "message": "function `read_input` has 0 assertion(s) in 22 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:efc9b5c6fbb46b17",
@@ -44103,7 +44922,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2596,
+      "line": 2607,
       "column": 33,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -44389,7 +45208,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1167,
+      "line": 1168,
       "column": 33,
       "message": "function `graph_canvas` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -44545,7 +45364,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 4008,
+      "line": 4009,
       "column": 33,
       "message": "function `task_view` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -44740,7 +45559,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2595,
+      "line": 2606,
       "column": 32,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -44818,7 +45637,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3571,
+      "line": 3583,
       "column": 68,
       "message": "function `handle_escape` has 0 assertion(s) in 51 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -45325,7 +46144,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 3556,
+      "line": 3568,
       "column": 33,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -45448,6 +46267,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:f77b4325a71989e6",
+      "semantic_id": "b3:f77b4325a71989e6",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/notes/workers/recognizer.rs",
+      "line": 134,
+      "column": 94,
+      "message": "function `recognizer` has 0 assertion(s) in 40 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:f79038520965af55",
       "semantic_id": "b3:f79038520965af55",
       "identity_status": "computed",
@@ -45533,7 +46365,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 2596,
+      "line": 2607,
       "column": 34,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_desktop"
@@ -45663,22 +46495,9 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1126,
+      "line": 1127,
       "column": 58,
       "message": "unprotected unsigned subtraction may overflow",
-      "crate_name": "mneme_desktop"
-    },
-    {
-      "stable_id": "b3:f8fb53f976dfe67f",
-      "semantic_id": "b3:f8fb53f976dfe67f",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop.rs",
-      "line": 1523,
-      "column": 77,
-      "message": "function `apply_boot` has 0 assertion(s) in 72 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -45992,6 +46811,19 @@
       "column": 1,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:facb3bd402ec243b",
+      "semantic_id": "b3:facb3bd402ec243b",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/audiocmd.rs",
+      "line": 297,
+      "column": 39,
+      "message": "function `run_whisper` has 0 assertion(s) in 55 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:facc31f02f128588",
@@ -46781,7 +47613,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1251,
+      "line": 1252,
       "column": 41,
       "message": "function `inbox_review_card` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -46859,7 +47691,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/shell/desktop/views.rs",
-      "line": 1617,
+      "line": 1618,
       "column": 72,
       "message": "function `inbox_unmerged` has 0 assertion(s) in 40 lines (need 2+)",
       "crate_name": "mneme_desktop"

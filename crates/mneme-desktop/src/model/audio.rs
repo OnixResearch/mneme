@@ -10,6 +10,9 @@
 
 /// The largest audio original admitted, the most one recognition unit reads.
 pub const MAX_AUDIO_BYTES: usize = 256 * 1024 * 1024;
+/// The largest audio file read for import, in bytes: the same bound, checked
+/// on the file's length before it is read.
+pub const MAX_AUDIO_FILE_BYTES: u64 = 256 * 1024 * 1024;
 /// The longest audio original admitted: four hours.
 pub const MAX_AUDIO_MS: u64 = 4 * 60 * 60 * 1000;
 /// The most channels an admitted original has.

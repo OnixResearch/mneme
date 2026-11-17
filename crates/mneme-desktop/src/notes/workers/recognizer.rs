@@ -39,13 +39,11 @@ pub struct Settings {
     /// The ggml model file.
     model: std::path::PathBuf,
     /// A Silero VAD model (ggml); without it every unit is transcribed whole.
-    #[serde(default)]
     vad_model: Option<std::path::PathBuf>,
     /// The spoken language.
     #[serde(default = "default_language")]
     language: String,
     /// Words to expect, passed as whisper's initial prompt.
-    #[serde(default)]
     prompt: Option<String>,
     #[serde(default = "default_threads")]
     threads: u32,
@@ -54,7 +52,6 @@ pub struct Settings {
     chunk_seconds: u32,
     /// The `mneme` executable that runs the worker; by default the one beside
     /// this program.
-    #[serde(default)]
     worker: Option<std::path::PathBuf>,
 }
 

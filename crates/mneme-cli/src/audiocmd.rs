@@ -77,7 +77,7 @@ fn import(
     let length = std::fs::metadata(file)
         .map_err(|error| message(&error))?
         .len();
-    let bound = u64::try_from(mneme_desktop::model::audio::MAX_AUDIO_BYTES).unwrap_or(u64::MAX);
+    let bound = mneme_desktop::model::audio::MAX_AUDIO_FILE_BYTES;
     if length > bound {
         return Err(crate::CliError::Message(format!(
             "{} is larger than the {bound}-byte audio bound",
@@ -358,6 +358,7 @@ struct Scratch {
 }
 
 impl Scratch {
+    #[allow(unknown_lints, ambient_env)] // whisper writes its output beside the system's temporary files
     fn create(unit_index: u64) -> Result<Self, crate::CliError> {
         let path =
             std::env::temp_dir().join(format!("mneme-whisper-{}-{unit_index}", std::process::id()));

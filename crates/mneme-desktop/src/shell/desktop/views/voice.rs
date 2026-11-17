@@ -114,7 +114,7 @@ fn settled(
     }
 }
 
-fn seconds(milliseconds: u64) -> f64 {
+const fn seconds(milliseconds: u64) -> f64 {
     #[allow(unknown_lints, lossy_cast)] // a duration shown to the reader
     let seconds = milliseconds as f64 / 1000.0;
     seconds
