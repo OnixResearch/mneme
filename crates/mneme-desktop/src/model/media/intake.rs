@@ -13,9 +13,13 @@ pub enum AudioOrigin {
 
 /// The most numbered variants of a title an import tries.
 const MAX_TITLE_VARIANTS: u32 = 99;
-/// Attempts at the original, and then at its note, while other commits,
-/// such as a running transcription's, keep moving the workspace on.
-const MAX_COMMIT_ATTEMPTS: u32 = 8;
+/// How long the original, and then its note, keep trying to commit while
+/// other commits, such as a running transcription's, move the workspace on:
+/// a large original takes long enough to validate and store that a busy
+/// transcription can overtake many attempts in a row.
+const COMMIT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+/// The pause between such attempts.
+const COMMIT_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Whether a commit failed only because another commit came first, so
 /// nothing was committed and a fresh attempt may succeed.
@@ -55,27 +59,16 @@ impl crate::notes::Vault {
     ) -> Result<ImportedAudio, crate::model::UiError> {
         let title = self.free_title(&crate::notes::validate_title(title)?)?;
         let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
-        let mut attempts = 0_u32;
-        let capture = loop {
-            attempts = attempts.saturating_add(1);
-            match self.commit_audio(bytes, &title, origin, probe) {
-                Err(error) if is_stale_base(&error) && attempts < MAX_COMMIT_ATTEMPTS => {}
-                committed => break committed?,
-            }
-        };
+        let drafts = self.audio_drafts(bytes, &title, origin, probe)?;
+        let capture = patiently(|| self.commit_audio(&drafts))?;
         let target = mneme_notes::linking::media::target(
             mneme_notes::linking::media::Medium::Audio,
             capture,
         );
         let source = format!("# {title}\n\n![{title}]({target})\n");
-        let mut attempts = 0_u32;
-        let document = loop {
-            attempts = attempts.saturating_add(1);
-            match self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source) {
-                Err(error) if is_stale_base(&error) && attempts < MAX_COMMIT_ATTEMPTS => {}
-                created => break created?,
-            }
-        };
+        let document = patiently(|| {
+            self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source)
+        })?;
         Ok(ImportedAudio {
             document,
             capture,
@@ -113,21 +106,18 @@ impl crate::notes::Vault {
         )))
     }
 
-    /// Commit the original as one source at the workspace's current
-    /// revision. A commit that lands first leaves the base stale and nothing
-    /// committed; the caller tries again from the new revision.
-    fn commit_audio(
+    /// The original's source record and bytes, built once for every attempt
+    /// to commit them, with an identity of its own for each import.
+    fn audio_drafts(
         &self,
         bytes: &[u8],
         title: &str,
         origin: &AudioOrigin,
         probe: crate::model::audio::Probe,
-    ) -> Result<mneme_core::SourcePin, crate::model::UiError> {
-        let mut workspace = self.open_workspace_handle()?;
-        let base = workspace.current_revision()?;
+    ) -> Result<AudioDrafts, crate::model::UiError> {
         let seed = format!(
             "audio-capture:{}:{}:{title}",
-            base.to_hex(),
+            mneme_store::payload::random_hex(16)?,
             mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
         );
         let record = super::super::derived_record_id(&seed)?;
@@ -171,16 +161,64 @@ impl crate::notes::Vault {
                 extent,
             )?,
         };
+        Ok(AudioDrafts {
+            pin: mneme_core::SourcePin::new(record, revision),
+            seed,
+            draft,
+            blob,
+        })
+    }
+
+    /// Commit the original at the workspace's current revision. A commit that
+    /// lands first leaves the base stale and nothing committed; the caller
+    /// tries again from the new revision.
+    fn commit_audio(
+        &self,
+        drafts: &AudioDrafts,
+    ) -> Result<mneme_core::SourcePin, crate::model::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
         mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
             mneme_memory::Batch {
                 actor: self.actor().to_owned(),
                 scope: self.scope().clone(),
-                idempotency_key: seed,
-                records: vec![draft],
-                source_blobs: vec![blob],
+                idempotency_key: drafts.seed.clone(),
+                records: vec![drafts.draft.clone()],
+                source_blobs: vec![drafts.blob.clone()],
                 publications: Vec::new(),
             },
         )?;
-        Ok(mneme_core::SourcePin::new(record, revision))
+        Ok(drafts.pin)
+    }
+}
+
+/// An audio original ready to commit: its pin, its idempotency key, and its
+/// record and bytes.
+struct AudioDrafts {
+    pin: mneme_core::SourcePin,
+    seed: String,
+    draft: mneme_store::RecordDraft,
+    blob: mneme_store::SourceBlobDraft,
+}
+
+/// Run `commit` until it is not refused for a stale base, for at most
+/// [`COMMIT_PATIENCE`]; nothing was committed by a refused attempt.
+#[allow(unknown_lints, ambient_clock)] // waiting out other commits is measured in time
+fn patiently<T>(
+    mut commit: impl FnMut() -> Result<T, crate::model::UiError>,
+) -> Result<T, crate::model::UiError> {
+    let started = std::time::Instant::now();
+    loop {
+        match commit() {
+            Err(error) if is_stale_base(&error) => {
+                if started.elapsed() >= COMMIT_PATIENCE {
+                    return Err(crate::model::UiError::Conflict(
+                        "the vault kept changing for two minutes while this was saved, most likely by a running transcription; nothing was saved, so try again when it finishes"
+                            .to_owned(),
+                    ));
+                }
+                std::thread::sleep(COMMIT_PAUSE);
+            }
+            settled => return settled,
+        }
     }
 }

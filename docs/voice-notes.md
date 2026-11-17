@@ -53,6 +53,7 @@ transcription as the same job: either can continue what the other started.
 | Channels | at most 8 |
 | Recording format | 16-bit PCM WAV; the input is asked for mono at 16 kHz, then 48 or 44.1 kHz, and its own configuration is kept when it supports none (16 kHz mono is 115 MB an hour) |
 | Recording stop | Stop never waits on the interface; an input that stops answering is finished from what was written after 3 s |
+| Saving during a transcription | An original and its note keep trying for up to two minutes while a transcription commits; a recording still not saved then is offered for recovery |
 
 An original that does not decode completely, or exceeds a bound, is refused
 before anything is committed, with the reason. Every original's extent is its
@@ -115,10 +116,10 @@ says why with its recognizer's last diagnostic line.
   at once; a single longer stretch of speech is a region of its own.
   A unit without speech never reaches the recognizer and publishes no text,
   so silence and noise cannot become a transcript.
-  The unit's audio and whisper's output stay in a directory of the
-  temporary directory's `mneme-whisper/`, which only its owner can enter,
-  and are removed with the unit; a worker killed mid-unit leaves its
-  directory for the next worker to remove after an hour.
+  The unit's audio and whisper's output stay in a private directory of the
+  temporary directory, `mneme-whisper-unit-…`, removed with the unit; one a
+  worker killed mid-unit left behind is removed by the same user's next
+  worker after an hour, and nothing else is swept.
 - **Words where they were said.** All of a unit's regions go to one
   `whisper-cli` call, which resamples each to 16 kHz and reports word
   timestamps (`--max-len 1 --split-on-word`). Each word is placed on the

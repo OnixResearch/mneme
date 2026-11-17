@@ -11,6 +11,11 @@ pub(super) fn transcription<'a>(
     let capture = medium.pin;
     let has_text = !medium.selected.is_empty();
     let (status, action) = match &state.voice.recognizer {
+        editing::voice::Recognizer::NotConfigured if has_text => (
+            "Transcribed. Configure a recognizer in recognizer.json to transcribe it again."
+                .to_owned(),
+            None,
+        ),
         editing::voice::Recognizer::NotConfigured => (
             "Not transcribed. Configure a recognizer in recognizer.json to transcribe it."
                 .to_owned(),
