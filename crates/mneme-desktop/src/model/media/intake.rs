@@ -13,6 +13,18 @@ pub enum AudioOrigin {
 
 /// The most numbered variants of a title an import tries.
 const MAX_TITLE_VARIANTS: u32 = 99;
+/// Attempts at the note when other commits keep moving the workspace on.
+const MAX_NOTE_ATTEMPTS: u32 = 8;
+
+/// Whether a note's commit failed only because another commit came first.
+const fn is_stale_base(error: &crate::model::UiError) -> bool {
+    matches!(
+        error,
+        crate::model::UiError::Document(mneme_doc::DocumentError::Store(
+            mneme_store::Failure::StaleBase { .. }
+        )) | crate::model::UiError::Store(mneme_store::Failure::StaleBase { .. })
+    )
+}
 
 /// An admitted audio original and the note that embeds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,11 +56,15 @@ impl crate::notes::Vault {
             mneme_notes::linking::media::Medium::Audio,
             capture,
         );
-        let document = self.create_note_from_source(
-            &title,
-            mneme_notes::Format::Markdown,
-            &format!("# {title}\n\n![{title}]({target})\n"),
-        )?;
+        let source = format!("# {title}\n\n![{title}]({target})\n");
+        let mut attempts = 0_u32;
+        let document = loop {
+            attempts = attempts.saturating_add(1);
+            match self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source) {
+                Err(error) if is_stale_base(&error) && attempts < MAX_NOTE_ATTEMPTS => {}
+                created => break created?,
+            }
+        };
         Ok(ImportedAudio {
             document,
             capture,
@@ -143,19 +159,19 @@ impl crate::notes::Vault {
                 extent,
             )?,
         };
-        mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator)
-            .commit_at_base(
-                mneme_memory::Batch {
-                    actor: self.actor().to_owned(),
-                    scope: self.scope().clone(),
-                    idempotency_key: seed,
-                    records: vec![draft],
-                    source_blobs: vec![blob],
-                    publications: Vec::new(),
-                },
-                base,
-            )
-            .map_err(super::stale_as_conflict)?;
+        // The original depends on nothing already committed, so it commits at
+        // whatever revision is current: a transcription committing meanwhile
+        // never refuses it.
+        mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
+            mneme_memory::Batch {
+                actor: self.actor().to_owned(),
+                scope: self.scope().clone(),
+                idempotency_key: seed,
+                records: vec![draft],
+                source_blobs: vec![blob],
+                publications: Vec::new(),
+            },
+        )?;
         Ok(mneme_core::SourcePin::new(record, revision))
     }
 }
