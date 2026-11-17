@@ -512,6 +512,62 @@ fn demo_state() -> (tempfile::TempDir, State) {
     (temp, state)
 }
 
+#[test]
+fn a_media_read_or_correction_for_another_note_never_reaches_the_open_one() {
+    let (_temp, mut state) = demo_state();
+    let alpha = state
+        .controller
+        .as_ref()
+        .expect("controller")
+        .state()
+        .document;
+    let beta = state
+        .notes
+        .iter()
+        .find(|note| note.title == "Beta")
+        .expect("beta")
+        .document;
+    let _ = update(&mut state, Message::SetContextTab(ContextTab::Media));
+    let revision = state.media.review.as_ref().expect("alpha's media").revision;
+    assert_eq!(
+        state.media.review.as_ref().map(|review| review.document),
+        Some(alpha)
+    );
+    // A read that finishes for another note is dropped.
+    editing::media::apply_review(
+        &mut state,
+        Ok(mneme_desktop::model::media::Review {
+            document: beta,
+            revision,
+            media: Vec::new(),
+        }),
+    );
+    assert_eq!(
+        state.media.review.as_ref().map(|review| review.document),
+        Some(alpha)
+    );
+    // A correction being written does not survive opening another note.
+    state.media.edit = Some(editing::media::Edit {
+        document: alpha,
+        capture: mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([1; 16]),
+            mneme_core::RevisionId::from_bytes([1; 16]),
+        ),
+        text: mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([2; 16]),
+            mneme_core::RevisionId::from_bytes([2; 16]),
+        ),
+        segment: 0,
+        buffer: "unsaved".to_owned(),
+    });
+    let _ = update(&mut state, Message::OpenNote(beta));
+    assert!(state.media.edit.is_none());
+    assert_eq!(
+        state.media.review.as_ref().map(|review| review.document),
+        Some(beta)
+    );
+}
+
 fn template_daily_state() -> (tempfile::TempDir, State) {
     let temp = tempfile::tempdir().expect("temp");
     mneme_store::Workspace::create(
