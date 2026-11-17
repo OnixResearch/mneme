@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-five changes are archived.
+`openspec/specs/memory-evaluation/`. All seventy-six changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1381,11 +1381,18 @@ implements [#47](https://github.com/OnixResearch/mneme/issues/47).
 | Pin reader and extractor profiles to exact artifact, runtime, prompt, schema and decoding identities; refuse changed controls; emit a device-free `INCONCLUSIVE` report with historical controls and a blocked Qwen arm | `crates/mneme-eval/src/reader/experiment/qualification.rs`; `crates/mneme-cli/src/readercmd.rs`; `fixtures/evaluation/evaluation/qwen38-profile.json`, `qwen38-qualification-report.json` | `profile_fixture_binds_exact_qwen_artifact_and_supported_controls`, `changed_reasoning_or_output_controls_need_a_new_profile_identity`, `extractor_profile_controls_match_the_production_extractor`, `retained_report_is_inconclusive_and_keeps_live_arm_blocked`, `committed_report_fixture_is_what_the_generator_produces`, `private_expected_labels_never_enter_model_request_bytes` | Implemented and archived; the owner did not authorize a live run, so no Qwen outcome is claimed. |
 | Validate supervised extractor output before it becomes a proposal: strict JSON, optional uncertainty, size, UTF-8 boundaries and span ranges | `crates/mneme-eval/src/reader/experiment/qualification.rs` | `strict_extractor_fixtures_reject_bad_json_handles_uncertainty_and_size`, `omitted_uncertainty_is_valid_and_valid_claims_remain_pending`, `invalid_utf8_boundaries_and_out_of_range_spans_are_not_proposals` | Implemented and archived; valid claims remain pending proposals. |
 
+### OBLIQ benchmark (`add-obliq-benchmark`)
+
+| Obligation | Implementation | Evidence | Status |
+| --- | --- | --- | --- |
+| Load a local OBLIQ-Bench task at a pinned revision with duplicate, reference, malformed-qrel and repeated-exclusion refusals, binding every input by digest | `crates/mneme-eval/src/benchmark/obliq/loader.rs` | `obliq/tests.rs`: `duplicate_corpus_ids_are_refused`, `malformed_qrels_and_duplicate_judgements_are_refused`, `both_published_qrels_header_spellings_load`, `a_repeated_query_in_the_exclusion_file_is_refused`, `dataset_revision_requires_a_lowercase_commit_sha` | Implemented and archived |
+| Rank with BM25 and native arms without exposing qrels, apply exclusions before truncation and scoring, keep gold and pooled conditions separate with complete denominators | `crates/mneme-eval/src/benchmark/obliq/{mod.rs,ranking.rs}`; `mneme eval benchmark obliq` | `exclusions_are_applied_before_truncation_and_metrics_match_by_hand`, `private_labels_do_not_change_candidate_indexes_or_rankings`, `a_run_scores_each_ranking_after_its_exclusions`, `gold_pooled_revision_and_scope_have_separate_report_identities`, `query_limit_keeps_the_full_dataset_denominator`, `task_wide_exclusions_mask_every_query_and_refuse_inconsistent_files`; five retained full-corpus reports in [benchmarks.md](benchmarks.md#obliq-bench-2026-11-17) | Implemented and archived; Writing is reported incomplete for Mneme's arms |
+
 ## Open items and limits
 
 All sixty-two product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-five changes are implemented and
+have a registered required suite set. All seventy-six changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1474,6 +1481,7 @@ Open rows in this file, with the reason each is not a pass:
 | comment-records | Exchange from the desktop | Records travel with `mneme exchange` on the command line; the desktop has no exchange controls |
 | admitted-work-assurance | External intake, trusted capture and acceptance | Kiln and Lattice own them (#1, #2); the projection and candidate gates are local observations |
 | reader-candidate-qualification | No live Qwen run | The owner did not authorize a live model run (#19); the report stays `INCONCLUSIVE` |
+| obliq-benchmark | Writing queries over recall's query bound | 95 of the Writing task's 512 queries exceed recall's 4,096-byte query bound, so Mneme's arms fail on them and that run is reported incomplete |
 
 ## Verification log (2026-11-11)
 

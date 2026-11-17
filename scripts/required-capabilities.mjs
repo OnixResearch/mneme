@@ -76,4 +76,5 @@ export const expectedCapabilities = {
   'add-plugin-host': 'plugin-host',
   'add-comment-records': 'comment-records',
   'qualify-qwen-reader-candidate': 'reader-candidate-qualification',
+  'add-obliq-benchmark': 'obliq-benchmark',
 };

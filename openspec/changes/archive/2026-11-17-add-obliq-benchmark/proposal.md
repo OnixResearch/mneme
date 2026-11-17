@@ -39,5 +39,5 @@ accuracy or reasoning quality.
 
 ## Dependencies
 
-- [add-external-retrieval-benchmarks](../archive/2026-11-13-add-external-retrieval-benchmarks/proposal.md)
-- [add-beir-retrieval-benchmarks](../archive/2026-11-13-add-beir-retrieval-benchmarks/proposal.md)
+- [add-external-retrieval-benchmarks](../2026-11-13-add-external-retrieval-benchmarks/proposal.md)
+- [add-beir-retrieval-benchmarks](../2026-11-13-add-beir-retrieval-benchmarks/proposal.md)

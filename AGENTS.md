@@ -8,9 +8,9 @@ This repository contains specifications and four application crates:
 workspace. Eleven backend libraries and the
 kernel proofs belong to private `OnixResearch/mneme-core`; the application
 consumes one exact engine revision, not a sibling checkout or local source copy.
-[`docs/plan.json`](docs/plan.json) lists seventy-five implemented and archived
-changes: sixty-two product capabilities and thirteen tooling capabilities. All
-seventy-five have populated baselines, including authenticated import, bounded
+[`docs/plan.json`](docs/plan.json) lists seventy-six implemented and archived
+changes: sixty-two product capabilities and fourteen tooling capabilities. All
+seventy-six have populated baselines, including authenticated import, bounded
 query modes, branching scenarios, draft custody, typed MCP tools, optional
 semantic retrieval, bounded model extraction, versioned work projection,
 candidate-slice verification, admitted-work assurance, reader-candidate

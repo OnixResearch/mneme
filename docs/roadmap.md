@@ -1,7 +1,7 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-five changes (sixty-two product
-capabilities and thirteen tooling capabilities) are implemented and archived.
+The admitted plan is complete: all seventy-six changes (sixty-two product
+capabilities and fourteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
 remains opt-in; all 28 bounded model-extractor calls were malformed, so
@@ -409,6 +409,12 @@ candidate is pinned by artifact, runtime, prompt, schema and decoding
 identity, and a device-free report records it as `INCONCLUSIVE`. The owner
 did not authorize a live run, so no Qwen outcome was observed and
 deterministic consolidation remains the default.
+
+`add-obliq-benchmark` (#48): `mneme eval benchmark obliq` measures latent-attribute
+retrieval on OBLIQ-Bench tasks from a local dataset copy, with per-query
+exclusions applied before scoring and gold and pooled judgments kept as
+separate conditions. Five full-corpus runs are reported in
+[benchmarks.md](benchmarks.md#obliq-bench-2026-11-17).
 
 ## Deferred decisions
 

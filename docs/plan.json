@@ -863,6 +863,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate"
+    },
+    {
+      "id": "add-obliq-benchmark",
+      "capability": "obliq-benchmark",
+      "kind": "tooling",
+      "phase": 15,
+      "dependencies": [
+        "add-external-retrieval-benchmarks",
+        "add-beir-retrieval-benchmarks"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-17-add-obliq-benchmark"
     }
   ]
 }

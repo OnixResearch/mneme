@@ -1,6 +1,6 @@
 # Baseline specifications
 
-All seventy-five archived changes have populated baselines here: typed-records,
+All seventy-six archived changes have populated baselines here: typed-records,
 workspace-transactions, evidence-memory, memory-retention, document-authoring,
 datalog-views, memory-retrieval, agent-memory-api, workspace-interface,
 notes-vault, note-management, vault-index, note-editing, markdown-notes,
@@ -26,8 +26,8 @@ headless-engine-extraction, authenticated-import, bounded-query-modes,
 branching-memory-scenarios, draft-custody, typed-mcp-tools,
 hidden-answer-evaluation, semantic-retrieval, bounded-model-extraction,
 sustained-workload-scaling, versioned-work-projection,
-candidate-slice-local-verification, admitted-work-assurance and
-reader-candidate-qualification.
+candidate-slice-local-verification, admitted-work-assurance,
+reader-candidate-qualification and obliq-benchmark.
 They are indexed in the
 [project README](../../README.md#openspec-changes). The archived proposals,
 designs and tasks remain under

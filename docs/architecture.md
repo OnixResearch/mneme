@@ -12,9 +12,9 @@ desktop workspace (notes vault, note management, vault index, note editing,
 Markdown notes, folder vaults, note navigation, the notes-first surface,
 structured views, vault sync, desktop reach, rendered editing, paste and
 drop, visual system and launcher).
-All thirteen tooling capabilities, including versioned work projection,
+All fourteen tooling capabilities, including versioned work projection,
 candidate-slice verification, admitted-work assurance, reader-candidate
-qualification, hidden-answer evaluation and retained-workload
+qualification, the OBLIQ benchmark, hidden-answer evaluation and retained-workload
 measurement, are archived alongside the sixty-two product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
