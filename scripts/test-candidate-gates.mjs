@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runCommand } from './gate-process.mjs';
 import { assertPackageBinaries, missingPackageBinaries } from './verify-installed-package.mjs';
 import { missingUiTools } from './verify-native-ui.mjs';
 
@@ -27,12 +28,16 @@ test('native UI tool discovery refuses an incomplete Xvfb toolchain', async () =
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'mneme-ui-tool-test-'));
   try {
     assert.deepEqual(missingUiTools(temporary), ['Xvfb', 'xvfb-run', 'xdotool']);
-    for (const tool of ['Xvfb', 'xvfb-run', 'xdotool']) {
+    const expectedMissing = [['xvfb-run', 'xdotool'], ['xdotool'], []];
+    for (const [index, tool] of ['Xvfb', 'xvfb-run', 'xdotool'].entries()) {
       const executable = path.join(temporary, tool);
       await writeFile(executable, '#!/bin/sh\nexit 0\n');
       await chmod(executable, 0o755);
+      assert.deepEqual(missingUiTools(temporary), expectedMissing[index]);
     }
-    assert.deepEqual(missingUiTools(temporary), []);
+    await writeFile(path.join(temporary, 'xdotool'), '#!/bin/sh\nexit 0\n');
+    await chmod(path.join(temporary, 'xdotool'), 0o644);
+    assert.deepEqual(missingUiTools(temporary), ['xdotool'], 'a non-executable file is not a tool');
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
@@ -55,4 +60,29 @@ test('installed-package gate rejects a package missing either executable', async
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
+});
+
+test('installed-package gate reports a host without Nix as unavailable', () => {
+  const script = fileURLToPath(new URL('./verify-installed-package.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script], {
+    encoding: 'utf8',
+    env: { PATH: '' },
+    timeout: 5_000,
+  });
+  assert.equal(result.status, 77);
+  assert.match(result.stderr, /^unavailable: nix is not on PATH/);
+});
+
+test('a command past its own deadline is stopped with everything it started', { skip: process.platform !== 'linux' }, async () => {
+  const started = Date.now();
+  const error = await runCommand('sh', ['-c', 'sleep 30 & echo $!; wait'], { timeoutMs: 500 })
+    .then(() => null, (failure) => failure);
+  assert.ok(error, 'the command must fail');
+  assert.match(error.message, /timed out/);
+  // The orphaned background sleep held the output pipe; closing it this soon
+  // means it was stopped too.
+  assert.ok(Date.now() - started < 10_000, 'the background child outlived the deadline');
+  const backgroundPid = Number(error.result.stdout.trim());
+  assert.ok(Number.isInteger(backgroundPid) && backgroundPid > 0);
+  assert.throws(() => process.kill(backgroundPid, 0), { code: 'ESRCH' });
 });

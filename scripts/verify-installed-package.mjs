@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { executableInPath, runCommand, unavailableExitCode } from './gate-process.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outputLimit = 3 * 1024 * 1024;
 const requiredBinaries = ['mneme', 'mneme-desktop'];
 
 export async function missingPackageBinaries(packagePath) {
@@ -32,53 +31,6 @@ export async function assertPackageBinaries(packagePath) {
   }
 }
 
-function runCommand(program, args, { cwd = project, env = process.env, timeoutMs = 20 * 60 * 1_000 } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    const stdout = [];
-    const stderr = [];
-    let captured = 0;
-    let timedOut = false;
-    let outputExceeded = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 2_000).unref();
-    }, timeoutMs);
-    const capture = (chunks) => (chunk) => {
-      if (chunk.length > outputLimit - captured) {
-        outputExceeded = true;
-        child.kill('SIGTERM');
-        return;
-      }
-      captured += chunk.length;
-      chunks.push(chunk);
-    };
-    child.stdout.on('data', capture(stdout));
-    child.stderr.on('data', capture(stderr));
-    child.once('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.once('close', (code, signal) => {
-      clearTimeout(timer);
-      const result = {
-        code,
-        signal,
-        stdout: Buffer.concat(stdout).toString('utf8'),
-        stderr: Buffer.concat(stderr).toString('utf8'),
-      };
-      if (timedOut || outputExceeded || code !== 0 || signal) {
-        reject(new Error(
-          `${program} ${args.join(' ')} failed (${timedOut ? 'timed out' : outputExceeded ? 'output limit' : `exit ${code ?? signal}`}):\n${result.stderr}${result.stdout}`,
-        ));
-      } else {
-        resolve(result);
-      }
-    });
-  });
-}
-
 function show(result) {
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
@@ -95,7 +47,29 @@ async function runScrubbed(executable, args, environment, workspace) {
   ], { cwd: workspace, env: process.env, timeoutMs: 60_000 });
 }
 
+// A Nix that cannot reach its store daemon is missing infrastructure, not a
+// failed package.
+const unreachableStore = /cannot connect to socket|cannot connect to daemon|Connection refused/;
+
+/** Build the package; null when this host's Nix is unavailable. */
+async function buildPackage() {
+  try {
+    // No own deadline: the verification runner times the gate and kills its group.
+    return await runCommand('nix', [
+      'build', '.#default', '--no-link', '--print-out-paths', '--no-write-lock-file',
+    ], { cwd: project });
+  } catch (error) {
+    if (unreachableStore.test(error.result?.stderr ?? '')) return null;
+    throw error;
+  }
+}
+
 async function main() {
+  if (!executableInPath('nix')) {
+    console.error('unavailable: nix is not on PATH');
+    process.exitCode = unavailableExitCode;
+    return;
+  }
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'mneme-installed-package-'));
   try {
     const home = path.join(temporary, 'home');
@@ -104,9 +78,12 @@ async function main() {
     const workspace = path.join(temporary, 'workspace');
     for (const directory of [home, scratch, emptyPath]) await mkdir(directory, { recursive: true });
 
-    const build = await runCommand('nix', [
-      'build', '.#default', '--no-link', '--print-out-paths', '--no-write-lock-file',
-    ]);
+    const build = await buildPackage();
+    if (build === null) {
+      console.error('unavailable: Nix cannot reach its store daemon');
+      process.exitCode = unavailableExitCode;
+      return;
+    }
     show(build);
     const storePaths = build.stdout
       .split(/\r?\n/)

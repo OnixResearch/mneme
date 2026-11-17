@@ -193,17 +193,37 @@ x86_64-linux, proof execution is reported as unavailable, never as passed.
 
 The candidate-only `native-ui` gate builds and launches the production
 `mneme-desktop` in an Xvfb server against a synthetic folder vault. It unsets
-`WAYLAND_DISPLAY`, sends real `xdotool` keyboard input to create a note, focus
-and edit its source, observes the persisted draft, saves, and verifies the
-resulting note file. `Xvfb`, `xvfb-run`, and `xdotool` must be available on PATH;
-the profile runner records this gate as `unavailable`, never passed, when any
-tool is missing. The run is X11-only and is not a compositor/Wayland test.
+`WAYLAND_DISPLAY` and sends real `xdotool` keyboard input to create a note
+(retrying Ctrl+N while the folder is still loading). Keys sent while focus is
+still moving are dropped, so instead of sleeping it replaces the editor's text
+(Ctrl+1, Ctrl+A, typing) until a persisted draft of that note holds all of it,
+then waits for autosave to commit the draft. It does this once with a probe in
+the rendered view, presses Ctrl+E once, and again with the source text. Then it
+types fresh text and presses Ctrl+S at once. Autosave counts idle time in
+500 ms ticks and saves at 2,000 ms, so it can save just over 1,500 ms after an
+edit; the gate passes only when the note holds the new text sooner than
+1,500 ms after typing began. The desktop refuses a save while its previous
+command is finishing, so an attempt that misses the window is left to autosave
+and retried with new text, at most three times; autosave alone never passes.
+`Xvfb`, `xvfb-run`, and `xdotool` must be available on
+PATH. The gate exits with status 77 when a tool is missing or Xvfb fails to
+start, and the profile runner records that as `unavailable`, never passed; only
+the `native-ui` and `installed-package` gates may report status 77 this way.
+The run is X11-only and is not a compositor/Wayland test.
 
 The candidate-only `installed-package` gate builds `.#default`, retains and
 prints its exact Nix store path, and verifies the `mneme` and `mneme-desktop`
 executables. It runs `mneme workspace init`, `mneme workspace status`, and
 `mneme-desktop --help` through `env -i`, with only an empty PATH and temporary
 HOME/TMPDIR, to avoid inheriting the development shell's runtime environment.
+A host without `nix`, or whose Nix cannot reach its store daemon, is reported
+as `unavailable`.
+
+Neither gate sets its own deadline on a build: the runner's gate timeout
+applies, so a slow build is recorded as `timed-out` and the runner kills the
+gate's whole process group. Where a gate does bound a command itself (the Xvfb
+session, each `xdotool` call, the scrubbed binaries), it stops that command
+together with every process the command started.
 
 The local runner executes the profile's fixed build/test commands on the
 invoking host with the invoking user's privileges; it is not a sandbox. Run it

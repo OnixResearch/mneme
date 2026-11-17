@@ -237,7 +237,9 @@ struct HistoricalTaskIdentity {
     identity_sha256: String,
     version_sha256: String,
     source_path: String,
-    source_sha256: String,
+    /// The digest of the task's own line; the file digest is the change's
+    /// `taskFileSha256`.
+    line_sha256: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -400,8 +402,13 @@ fn project_inner(root: &std::path::Path) -> Result<WorkDocument, (String, String
         &inputs.optional_experiments,
         &mut budget,
     )?;
-    let (baseline_obligations, diagnostics) =
-        validate_loaded_packages(root, &inputs.plan, &packages, &mut budget)?;
+    let (baseline_obligations, diagnostics) = validate_loaded_packages(
+        root,
+        &inputs.plan,
+        &inputs.optional_experiments,
+        &packages,
+        &mut budget,
+    )?;
     let slices = build_slices(root, &packages, &inputs.profile.digest)
         .map_err(|detail| ("slice-map-invalid".to_owned(), detail))?;
     if slices.len() > MAX_SLICES {
@@ -552,6 +559,64 @@ fn validate_optional_experiments(
     for change in &source.changes {
         validate_optional_experiment(change, &source.state, &required_ids, &optional_ids)?;
     }
+    refuse_optional_cycles(&source.changes)
+}
+
+/// Path names `scripts/experiments.mjs` reserves, which no change may take.
+fn is_reserved_path_name(value: &str) -> bool {
+    [
+        ".git",
+        "archive",
+        "node_modules",
+        ".runtime",
+        ".local",
+        ".mneme-loop",
+        "target",
+        ".direnv",
+        "coverage",
+        "result",
+        ".lake",
+        "vendor",
+    ]
+    .contains(&value)
+        || value.starts_with("result-")
+}
+
+/// Refuse a dependency cycle among optional experiments; dependencies on
+/// required changes end a chain.
+fn refuse_optional_cycles(changes: &[OptionalExperiment]) -> Result<(), String> {
+    let by_id: std::collections::HashMap<&str, &OptionalExperiment> = changes
+        .iter()
+        .map(|change| (change.id.as_str(), change))
+        .collect();
+    let mut finished = std::collections::HashSet::with_capacity(changes.len());
+    for change in changes {
+        let mut path = Vec::new();
+        let mut stack = vec![(change.id.as_str(), false)];
+        while let Some((id, is_leaving)) = stack.pop() {
+            if is_leaving {
+                path.pop();
+                finished.insert(id);
+                continue;
+            }
+            if finished.contains(id) {
+                continue;
+            }
+            if path.contains(&id) {
+                return Err(format!(
+                    "optional experiments form a dependency cycle through {id}"
+                ));
+            }
+            let Some(node) = by_id.get(id) else {
+                continue;
+            };
+            path.push(id);
+            stack.push((id, true));
+            for dependency in &node.dependencies {
+                stack.push((dependency.as_str(), false));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -561,9 +626,13 @@ fn validate_optional_experiment(
     required_ids: &std::collections::HashSet<&str>,
     optional_ids: &std::collections::HashSet<&str>,
 ) -> Result<(), String> {
-    if !valid_id(&change.id) || !valid_id(&change.capability) {
+    if !valid_id(&change.id)
+        || !valid_id(&change.capability)
+        || is_reserved_path_name(&change.id)
+        || is_reserved_path_name(&change.capability)
+    {
         return Err(format!(
-            "optional change {} has an invalid ID or capability",
+            "optional change {} has an invalid or reserved ID or capability",
             change.id
         ));
     }
@@ -689,10 +758,63 @@ fn load_package_directories(
             ));
         }
     }
+    for change in &optional_experiments.changes {
+        audit_optional_change(root, change, &archive_names, &active_names)
+            .map_err(|detail| ("optional-change-invalid".to_owned(), detail))?;
+    }
     Ok(PackageDirectories {
         archive_names,
         active_names,
     })
+}
+
+/// Audit one optional experiment's directories as `scripts/experiments.mjs`
+/// does: an implemented one has exactly one archive and no active directory,
+/// an unfinished one an active directory and no archive, and either holds
+/// the change's regular artifact files.
+fn audit_optional_change(
+    root: &std::path::Path,
+    change: &OptionalExperiment,
+    archive_names: &[String],
+    active_names: &std::collections::BTreeSet<String>,
+) -> Result<(), String> {
+    let archives = archive_names
+        .iter()
+        .filter(|name| valid_archive_name(name, &change.id))
+        .collect::<Vec<_>>();
+    let is_active = active_names.contains(&change.id);
+    let base = if change.status == "implemented" {
+        let ([archive], false) = (archives.as_slice(), is_active) else {
+            return Err(format!(
+                "implemented optional change {} needs exactly one archive and no active directory",
+                change.id
+            ));
+        };
+        format!("openspec/changes/archive/{archive}")
+    } else {
+        if !is_active || !archives.is_empty() {
+            return Err(format!(
+                "unfinished optional change {} needs an active directory and no archive",
+                change.id
+            ));
+        }
+        format!("openspec/changes/{}", change.id)
+    };
+    let capability_spec = format!("specs/{}/spec.md", change.capability);
+    for artifact in [
+        ".openspec.yaml",
+        "proposal.md",
+        "design.md",
+        "tasks.md",
+        capability_spec.as_str(),
+    ] {
+        let is_file = std::fs::symlink_metadata(root.join(&base).join(artifact))
+            .is_ok_and(|metadata| metadata.file_type().is_file());
+        if !is_file {
+            return Err(format!("{base} is missing regular file {artifact}"));
+        }
+    }
+    Ok(())
 }
 
 fn resolve_package_source(
@@ -801,6 +923,7 @@ fn load_packages(
 fn validate_loaded_packages(
     root: &std::path::Path,
     plan: &Plan,
+    optional_experiments: &OptionalExperiments,
     packages: &[PackageSource],
     budget: &mut ReadBudget,
 ) -> Result<(Vec<Obligation>, Vec<Diagnostic>), (String, String)> {
@@ -814,7 +937,7 @@ fn validate_loaded_packages(
             "docs/plan.json state complete includes a non-implemented change".to_owned(),
         ));
     }
-    let baseline_obligations = load_baseline_specs(root, budget, plan)
+    let baseline_obligations = load_baseline_specs(root, budget, plan, optional_experiments)
         .map_err(|detail| ("baseline-spec-invalid".to_owned(), detail))?;
     let task_count = packages
         .iter()
@@ -947,7 +1070,7 @@ fn archived_change_history(package: &Package) -> ArchivedChangeHistory {
             identity_sha256: task.identity_sha256.clone(),
             version_sha256: task.version_sha256.clone(),
             source_path: task.source_path.clone(),
-            source_sha256: task.line_sha256.clone(),
+            line_sha256: task.line_sha256.clone(),
         })
         .collect();
     let obligation_ids = package
@@ -1612,6 +1735,7 @@ fn load_baseline_specs(
     root: &std::path::Path,
     budget: &mut ReadBudget,
     plan: &Plan,
+    optional_experiments: &OptionalExperiments,
 ) -> Result<Vec<Obligation>, String> {
     let names = directory_names(root, "openspec/specs")?;
     if names.is_empty() || names.len() > MAX_CHANGES {
@@ -1619,10 +1743,19 @@ fn load_baseline_specs(
             "openspec/specs must contain a bounded nonempty capability inventory".to_owned(),
         );
     }
+    // An archived optional experiment keeps its baseline beside the required
+    // ones; it stays outside required scope.
     let admitted_capabilities = plan
         .changes
         .iter()
         .map(|change| change.capability.as_str())
+        .chain(
+            optional_experiments
+                .changes
+                .iter()
+                .filter(|change| change.status == "implemented")
+                .map(|change| change.capability.as_str()),
+        )
         .collect::<std::collections::BTreeSet<_>>();
     let archived_capabilities = plan
         .changes
@@ -2531,9 +2664,17 @@ mod tests {
         let temp = fixture();
         let root = temp.path();
         let optional_archive = "openspec/changes/archive/2026-11-14-optional-archived";
-        std::fs::create_dir_all(root.join("openspec/changes/optional-active"))
-            .expect("optional active directory");
-        std::fs::create_dir_all(root.join(optional_archive)).expect("optional archive");
+        write_optional_change(
+            root,
+            "openspec/changes/optional-active",
+            "optional-active-capability",
+        );
+        write_optional_change(root, optional_archive, "optional-archived-capability");
+        write(
+            root,
+            "openspec/specs/optional-archived-capability/spec.md",
+            BASELINE_SPEC,
+        );
         let inventory = serde_json::json!({
             "formatVersion": 1,
             "state": "active",
@@ -2595,6 +2736,168 @@ mod tests {
                 .expect("archived history")
                 .iter()
                 .all(|change| change["change"] != "optional-archived")
+        );
+    }
+
+    const BASELINE_SPEC: &[u8] = b"## Requirements\n\n### Requirement: Retained baseline\nThe baseline remains represented.\n\n#### Scenario: Baseline is visible\n- **WHEN** projection runs\n- **THEN** the baseline is retained\n";
+
+    /// Write the regular artifact files of an optional change at `base`.
+    fn write_optional_change(root: &std::path::Path, base: &str, capability: &str) {
+        for artifact in [".openspec.yaml", "proposal.md", "design.md", "tasks.md"] {
+            write(root, &format!("{base}/{artifact}"), b"synthetic\n");
+        }
+        write(
+            root,
+            &format!("{base}/specs/{capability}/spec.md"),
+            BASELINE_SPEC,
+        );
+    }
+
+    /// Project with a one-change optional inventory and return the first
+    /// diagnostic code, or `None` when the projection is valid.
+    fn optional_refusal(
+        root: &std::path::Path,
+        changes: serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let inventory = serde_json::json!({
+            "formatVersion": 1,
+            "state": "active",
+            "completionScope": "optional",
+            "changes": changes
+        });
+        write(
+            root,
+            "docs/experiments.json",
+            &serde_json::to_vec(&inventory).expect("optional experiment inventory"),
+        );
+        let (value, valid) = project_fixture(root);
+        (!valid).then(|| value["diagnostics"][0]["code"].clone())
+    }
+
+    #[test]
+    fn an_optional_directory_without_its_artifacts_is_refused() {
+        let temp = fixture();
+        std::fs::create_dir_all(temp.path().join("openspec/changes/optional-empty"))
+            .expect("empty optional directory");
+        let planned = serde_json::json!([{
+            "id": "optional-empty",
+            "capability": "optional-empty-capability",
+            "dependencies": [],
+            "status": "planned"
+        }]);
+        assert_eq!(
+            optional_refusal(temp.path(), planned.clone()),
+            Some(serde_json::json!("optional-change-invalid"))
+        );
+        write_optional_change(
+            temp.path(),
+            "openspec/changes/optional-empty",
+            "optional-empty-capability",
+        );
+        assert_eq!(optional_refusal(temp.path(), planned), None);
+    }
+
+    #[test]
+    fn an_implemented_optional_change_needs_its_one_archive_and_no_active_directory() {
+        let temp = fixture();
+        let archive = "openspec/changes/archive/2026-11-14-optional-done";
+        let implemented = serde_json::json!([{
+            "id": "optional-done",
+            "capability": "optional-done-capability",
+            "dependencies": [],
+            "status": "implemented",
+            "archivePath": archive
+        }]);
+        assert_eq!(
+            optional_refusal(temp.path(), implemented.clone()),
+            Some(serde_json::json!("optional-change-invalid")),
+            "a missing archive is refused"
+        );
+        write_optional_change(temp.path(), archive, "optional-done-capability");
+        assert_eq!(optional_refusal(temp.path(), implemented.clone()), None);
+        write_optional_change(
+            temp.path(),
+            "openspec/changes/optional-done",
+            "optional-done-capability",
+        );
+        assert_eq!(
+            optional_refusal(temp.path(), implemented),
+            Some(serde_json::json!("optional-change-invalid")),
+            "a leftover active directory is refused"
+        );
+    }
+
+    #[test]
+    fn optional_dependency_cycles_and_reserved_names_are_refused() {
+        let temp = fixture();
+        for (id, capability) in [
+            ("optional-a", "optional-a-cap"),
+            ("optional-b", "optional-b-cap"),
+        ] {
+            write_optional_change(temp.path(), &format!("openspec/changes/{id}"), capability);
+        }
+        let change = |id: &str, capability: &str, dependency: &str| {
+            serde_json::json!({
+                "id": id,
+                "capability": capability,
+                "dependencies": [dependency],
+                "status": "planned"
+            })
+        };
+        assert_eq!(
+            optional_refusal(
+                temp.path(),
+                serde_json::json!([
+                    change("optional-a", "optional-a-cap", "optional-b"),
+                    change("optional-b", "optional-b-cap", "optional-a")
+                ])
+            ),
+            Some(serde_json::json!("optional-inventory-invalid"))
+        );
+        assert_eq!(
+            optional_refusal(
+                temp.path(),
+                serde_json::json!([
+                    change("optional-a", "optional-a-cap", "optional-b"),
+                    change("optional-b", "optional-b-cap", "active-change")
+                ])
+            ),
+            None,
+            "an acyclic chain ending in required work is accepted"
+        );
+        assert_eq!(
+            optional_refusal(
+                temp.path(),
+                serde_json::json!([change("optional-a", "result-cache", "active-change")])
+            ),
+            Some(serde_json::json!("optional-inventory-invalid"))
+        );
+    }
+
+    /// The plan validator refuses any dependency outside the plan, so a
+    /// required change can never wait on an optional experiment.
+    #[test]
+    fn a_required_change_may_not_depend_on_an_optional_experiment() {
+        let temp = fixture();
+        write_optional_change(temp.path(), "openspec/changes/optional-a", "optional-a-cap");
+        let plan_path = temp.path().join("docs/plan.json");
+        let mut plan: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&plan_path).expect("fixture plan"))
+                .expect("fixture plan JSON");
+        plan["changes"][0]["dependencies"] = serde_json::json!(["optional-a"]);
+        std::fs::write(&plan_path, serde_json::to_vec(&plan).expect("plan JSON"))
+            .expect("rewritten plan");
+        assert_eq!(
+            optional_refusal(
+                temp.path(),
+                serde_json::json!([{
+                    "id": "optional-a",
+                    "capability": "optional-a-cap",
+                    "dependencies": [],
+                    "status": "planned"
+                }])
+            ),
+            Some(serde_json::json!("plan-invalid"))
         );
     }
 

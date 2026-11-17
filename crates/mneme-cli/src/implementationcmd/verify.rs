@@ -501,6 +501,37 @@ fn unavailable_gate_detail_for_path(
     }
 }
 
+/// Gates whose scripts exit with [`UNAVAILABLE_EXIT_CODE`] when the host lacks
+/// their infrastructure (no Nix, no display server) rather than when the
+/// candidate fails. Any other gate's exit 77 stays a failure.
+const UNAVAILABLE_REPORTING_GATES: [&str; 2] = ["native-ui", "installed-package"];
+
+/// The conventional "skipped: requirement unavailable" exit status.
+const UNAVAILABLE_EXIT_CODE: i32 = 77;
+
+/// The unavailability a gate reported for its host, if it reported one: only
+/// the gates in [`UNAVAILABLE_REPORTING_GATES`], only through
+/// [`UNAVAILABLE_EXIT_CODE`], with the first stderr line as the reason.
+fn reported_unavailable(
+    gate: &super::profile::Gate,
+    exit_code: Option<i32>,
+    stderr: &StreamCapture,
+) -> Option<String> {
+    if exit_code != Some(UNAVAILABLE_EXIT_CODE)
+        || !UNAVAILABLE_REPORTING_GATES.contains(&gate.id.as_str())
+    {
+        return None;
+    }
+    let reason = String::from_utf8_lossy(&stderr.bytes)
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map_or_else(
+            || "the gate reported its infrastructure unavailable".to_owned(),
+            |line| line.trim().chars().take(240).collect(),
+        );
+    Some(reason)
+}
+
 fn missing_native_ui_tools(search_path: Option<&std::ffi::OsStr>) -> Vec<&'static str> {
     const REQUIRED_TOOLS: &[&str] = &["Xvfb", "xvfb-run", "xdotool"];
     let search_path = search_path.unwrap_or_else(|| std::ffi::OsStr::new(""));
@@ -1806,6 +1837,10 @@ fn run_spawned_gate(
     let signal = process.status.as_ref().and_then(exit_signal);
     if process.disposition == "failed" && signal.is_some() {
         process.disposition = "failed-signal".to_owned();
+    }
+    if let Some(detail) = reported_unavailable(gate, exit_code, &stderr_result) {
+        process.disposition = "unavailable-platform".to_owned();
+        process.detail = Some(detail);
     }
     if process.disposition == "passed" && (stdout_result.truncated || stderr_result.truncated) {
         process.disposition = "output-limit".to_owned();
@@ -3135,6 +3170,51 @@ mod tests {
                 },
             ),
             "failed"
+        );
+    }
+
+    #[test]
+    fn a_partial_xvfb_toolchain_names_exactly_the_missing_tools() {
+        let directory = tempfile::tempdir().expect("partial toolchain directory");
+        let xvfb = directory.path().join("Xvfb");
+        std::fs::write(&xvfb, "#!/bin/sh\n").expect("stub Xvfb");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&xvfb, std::fs::Permissions::from_mode(0o755))
+            .expect("executable stub");
+        assert_eq!(
+            super::missing_native_ui_tools(Some(directory.path().as_os_str())),
+            vec!["xvfb-run", "xdotool"]
+        );
+    }
+
+    #[test]
+    fn only_the_reporting_gates_turn_exit_77_into_unavailable() {
+        let stderr = super::StreamCapture {
+            bytes: b"\nunavailable: nix is not on PATH\n".to_vec(),
+            observed_bytes: 33,
+            truncated: false,
+            error: None,
+        };
+        let mut installed = gate(
+            &["node", "scripts/verify-installed-package.mjs"],
+            5_000,
+            1024,
+        );
+        installed.id = "installed-package".to_owned();
+        assert_eq!(
+            super::reported_unavailable(&installed, Some(77), &stderr).as_deref(),
+            Some("unavailable: nix is not on PATH")
+        );
+        assert_eq!(
+            super::reported_unavailable(&installed, Some(1), &stderr),
+            None
+        );
+        let mut tests = gate(&["cargo", "test"], 5_000, 1024);
+        tests.id = "tests".to_owned();
+        assert_eq!(
+            super::reported_unavailable(&tests, Some(77), &stderr),
+            None,
+            "an ordinary gate's exit 77 stays a failure"
         );
     }
 
