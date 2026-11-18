@@ -981,7 +981,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All seventy-nine changes are archived.
+`openspec/specs/memory-evaluation/`. All eighty-one changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1455,11 +1455,44 @@ gives the layout, limits and states.
 | Transfers resume without duplicates | the engine's `transfers/` directory kept across imports and restarts; import keys over the records each commit holds | the resumption case, whose repeated import imports nothing; engine `an_interrupted_transfer_resumes_after_a_restart_without_duplicates` | passed |
 | Forgetting reaches a transfer in flight | barriers applied before any chunk is offered; the engine's refusal and `asset-transfers` retention location; a barrier applied once however often it is repeated | `ui/media-exchange` case `forgetting-during-a-transfer-keeps-the-recording-and-its-text-away`; engine `forgetting_during_a_transfer_and_a_delayed_replay_suppress_the_media_and_its_text`, `forgetting_local_bytes_removes_a_pending_transfer_of_them`, `a_barrier_applied_again_after_later_commits_changes_nothing`, `a_barrier_removes_what_arrived_of_its_source_without_the_old_bundle`, `a_barrier_without_a_content_digest_removes_its_sources_transfer`, `a_restored_transfer_of_a_forgotten_source_is_never_named_arriving` | passed |
 
+## Decision workspace (`add-decision-workspace`, archived)
+
+Archived 2026-11-18 as `openspec/changes/archive/2026-11-18-add-decision-workspace`;
+the baseline is [`openspec/specs/decision-workspace/spec.md`](../openspec/specs/decision-workspace/spec.md).
+It implements [#20](https://github.com/OnixResearch/mneme/issues/20), including
+its passage-citation comment, on mneme-core `9f17d7e`.
+[Decision workspace](decision-workspace.md) gives the commands and shortcuts.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Investigations retain alternatives, attempts and attributed choices | `model::research` investigations through one CLI/library/desktop service | `ui/research` case `retained-attempts-decisions-and-stale-edits`; the CLI/library parity test | passed |
+| Support and impact come from the engine | `model::research::inspection` projecting claims, evidence, ancestry roots and per-decision impact | cases `decisive-assumption-and-independent-support`, `summaries-share-one-ancestry-root`, `typed-edges-do-not-borrow-authority` | passed |
+| Native owners keep their authority | read-only Cairn status capture; native work cues kept apart from owner reports | cases `native-adr-owner-lifecycle-is-not-locally-accepted`, `native-work-cues-remain-separate-from-owner-reports`; an actual `cairn adr status` capture with the store unchanged | passed |
+| Passages are cited at their exact retained revision | `model::research::passage` with checked source maps; drafts refused before a request | cases `passage-restart-edit-rename-and-exact-capture`, `passage-view-revision-scope-and-forget-fences`, `checked-unicode-repeated-markup-and-code-maps`; `a_draft_selection_never_becomes_a_citation_request` | passed |
+| Evidence is reachable from the keyboard and returns to the decision | Alt+Shift+Enter, **Inspect exact evidence**, Alt+Left and **Return to decision** | native run on `work/core` (task 2.3 of the archived change) | passed |
+
+## Project direction (`add-project-direction-context`, archived)
+
+Archived 2026-11-18 as `openspec/changes/archive/2026-11-18-add-project-direction-context`;
+the baseline is [`openspec/specs/project-direction-context/spec.md`](../openspec/specs/project-direction-context/spec.md).
+It implements [#21](https://github.com/OnixResearch/mneme/issues/21) on
+mneme-core `9f17d7e`. [Direction context](direction-context.md) gives the API,
+query and bounds.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| Direction revisions and attempt bindings are immutable and exact | `mneme_notes::direction` and `model::direction::Service::save`/`bind` | `direction/context` case `history-binding-conflict-and-retry`; native create and edit (task 3.1) | passed |
+| Freshness axes stay separate | `mneme_notes::direction::Freshness` | case `separate-freshness-axes` | passed |
+| Context is read-only, bounded and current-fenced | `Service::context`, `deliver_cached` and `export` | cases `unknown-outcome-inspection-is-read-only`, `exposure-correction-truncation-and-cached-access`, `independent-support-survives-withdrawal`, `research-projection-cannot-bypass-current-inputs` | passed |
+| Human answers apply only in their valid scope | `Service::answer` from the enrolled human channel only | case `human-answers-apply-only-in-their-valid-scope`; the MCP refuses an approval-waiver field | passed |
+| Declared local Cairn context keeps owner classes | `model::direction::cairn::inspect` | case `declared-local-context-preserves-classes-and-optional-absence` | passed |
+| The desktop fence holds with or without an open note | revalidation polls the direction fence every tick; a save adopts its own revision | `an_open_note_does_not_keep_a_stale_listing`; native run (task 3.2) | passed |
+
 ## Open items and limits
 
-All sixty-five product capabilities in
+All sixty-seven product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All seventy-nine changes are implemented and
+have a registered required suite set. All eighty-one changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.
@@ -1554,6 +1587,11 @@ Open rows in this file, with the reason each is not a pass:
 | media-exchange | Repeated checks | Each import reads and checks again the chunks of every original not yet published |
 | media-exchange | Memory | Publishing an original holds it in memory, up to 256 MiB, and one import publishes at most 512 MiB |
 | media-exchange | Phone and network | The Android companion neither exports nor imports, and there is no network transport or request for a single original |
+| decision-workspace | Focus and screen readers | Buttons are not focusable in the pinned Iced release, so keyboard use goes through chords and the palette; no screen-reader support is claimed |
+| decision-workspace | Report pilot | The original historical manifest-reuse result was not recovered, so the pilot stays an inconclusive measurement |
+| decision-workspace | Retained representation | A citation to captured Markdown does not preserve the live page or its assets |
+| project-direction-context | External owners | Kiln decides under standing delegation policy and owns live campaigns (Kiln #62); external Cairn state and Memory Lab comparisons are not run here |
+| project-direction-context | Bounds | A listing holds at most 128 directions and history is bounded, not exhaustive; partial context never establishes that blockers are absent |
 | obliq-benchmark | Writing queries over recall's query bound | 95 of the Writing task's 512 queries exceed recall's 4,096-byte query bound, so Mneme's arms fail on them and that run is reported incomplete |
 
 ## Verification log (2026-11-11)

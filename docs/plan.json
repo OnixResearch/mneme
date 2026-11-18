@@ -919,6 +919,37 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-17-add-media-exchange"
+    },
+    {
+      "id": "add-decision-workspace",
+      "capability": "decision-workspace",
+      "phase": 18,
+      "dependencies": [
+        "add-workspace-ui",
+        "add-evidence-memory",
+        "project-versioned-openspec-work",
+        "add-web-clipper",
+        "add-version-history",
+        "add-rendered-editing"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-18-add-decision-workspace"
+    },
+    {
+      "id": "add-project-direction-context",
+      "capability": "project-direction-context",
+      "phase": 18,
+      "dependencies": [
+        "add-agent-memory-api",
+        "project-versioned-openspec-work",
+        "verify-candidate-work-slices",
+        "add-evidence-memory",
+        "add-retention-and-retraction",
+        "add-typed-mcp-tools",
+        "add-decision-workspace"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-18-add-project-direction-context"
     }
   ]
 }

@@ -1188,6 +1188,41 @@
           "a-transfer-that-cannot-start-holds-back-no-other"
         ]
       }
+    },
+    {
+      "capability": "decision-workspace",
+      "change": "add-decision-workspace",
+      "suites": ["ui/research"],
+      "cases": {
+        "ui/research": [
+          "retained-attempts-decisions-and-stale-edits",
+          "decisive-assumption-and-independent-support",
+          "summaries-share-one-ancestry-root",
+          "typed-edges-do-not-borrow-authority",
+          "native-adr-owner-lifecycle-is-not-locally-accepted",
+          "native-work-cues-remain-separate-from-owner-reports",
+          "passage-restart-edit-rename-and-exact-capture",
+          "passage-view-revision-scope-and-forget-fences",
+          "checked-unicode-repeated-markup-and-code-maps"
+        ]
+      }
+    },
+    {
+      "capability": "project-direction-context",
+      "change": "add-project-direction-context",
+      "suites": ["direction/context"],
+      "cases": {
+        "direction/context": [
+          "history-binding-conflict-and-retry",
+          "separate-freshness-axes",
+          "unknown-outcome-inspection-is-read-only",
+          "exposure-correction-truncation-and-cached-access",
+          "independent-support-survives-withdrawal",
+          "human-answers-apply-only-in-their-valid-scope",
+          "research-projection-cannot-bypass-current-inputs",
+          "declared-local-context-preserves-classes-and-optional-absence"
+        ]
+      }
     }
   ]
 }

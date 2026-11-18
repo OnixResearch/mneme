@@ -1,6 +1,6 @@
 # Baseline specifications
 
-All seventy-nine archived changes have populated baselines here: typed-records,
+All eighty-one archived changes have populated baselines here: typed-records,
 workspace-transactions, evidence-memory, memory-retention, document-authoring,
 datalog-views, memory-retrieval, agent-memory-api, workspace-interface,
 notes-vault, note-management, vault-index, note-editing, markdown-notes,
@@ -14,6 +14,8 @@ comment-records,
 recognized-text-review,
 voice-notes,
 media-exchange,
+decision-workspace,
+project-direction-context,
 plugin-host,
 phone-reading,
 block-references,

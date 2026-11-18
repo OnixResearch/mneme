@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists seventy-nine implemented and archived changes: sixty-five product
+lists eighty-one implemented and archived changes: sixty-seven product
 capabilities and fourteen tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -66,7 +66,10 @@ the desktop refuses a
 second command while one runs and cannot cancel a dispatched one; native
 screen-reader support is unavailable in the pinned Iced fork; and the kernel
 proofs cover the translation of the kernel only, as
-[the trusted base](#trusted-base-and-non-claims) records.
+[the trusted base](#trusted-base-and-non-claims) records. Project direction
+carries a standing delegation policy only as a reference: deciding under it,
+live Kiln/Lattice campaign boundaries, current external Cairn state and Memory
+Lab context comparisons belong to those owners and have not been run here.
 
 The product is implemented in **Rust**, including the desktop UI, CLI, MCP
 service, storage, and reasoning adapters. The UI uses
@@ -115,7 +118,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The seventy-nine archived baselines are under
+and an implementation task list. The eighty-one archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -197,6 +200,8 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-recognized-text-review](openspec/changes/archive/2026-11-17-add-recognized-text-review/proposal.md) | Recognized text of a note's audio and pages searched at its location, played, outlined and corrected next to its original |
 | [add-voice-notes](openspec/changes/archive/2026-11-17-add-voice-notes/proposal.md) | Audio imported and recorded as notes, kept before transcription and transcribed by a pinned local whisper.cpp through durable jobs |
 | [add-media-exchange](openspec/changes/archive/2026-11-17-add-media-exchange/proposal.md) | Recordings and other originals too large for a signed bundle carried beside it as verified chunks, shown arriving until whole |
+| [add-decision-workspace](openspec/changes/archive/2026-11-18-add-decision-workspace/proposal.md) | Engineering investigations with alternatives, retained attempts, attributed decisions and their exact support and impact, plus passage citations at exact retained revisions |
+| [add-project-direction-context](openspec/changes/archive/2026-11-18-add-project-direction-context/proposal.md) | Versioned project direction with exact attempt bindings and a bounded, read-only, current-fenced context for agent handoffs |
 | [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
 | [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 | [add-obliq-benchmark](openspec/changes/archive/2026-11-17-add-obliq-benchmark/proposal.md) | OBLIQ-Bench latent-attribute retrieval with per-query exclusions and separate gold and pooled judgments |
@@ -462,6 +467,29 @@ Upgrade every device that shares the folder first: an older importer stops at
 a bundle whose originals travel beside it.
 [Media exchange](docs/media-exchange.md) gives the folder layout, limits,
 states and known limitations.
+
+## Investigate decisions
+
+**Research** (Alt+8) holds engineering investigations: the question, the
+alternatives considered, attempts including failed ones, attributed decisions
+and the claims they rest on, with each claim's independent support and what a
+changed assumption or withdrawn evidence leaves standing. Alt+Shift+Enter opens
+a decision's exact evidence and Alt+Left returns to it. Select committed text
+in a note and **Cite selected passage…** to cite its exact retained revision and
+byte range; a selection that holds unsaved text is refused. Cairn ADRs are
+captured as their owner reports them and never accepted here. `mneme research`
+offers the same operations. [Decision workspace](docs/decision-workspace.md)
+gives the commands, shortcuts and limits.
+
+## Hand off project direction
+
+The **Direction** tab and `mneme direction` record a project's direction as
+versioned memory (objective, interpretation, exact references, open questions
+and the reason for each change) and bind native attempts to the revision they
+used. `mneme direction context`, and the MCP tool `mneme_direction_context`,
+return a bounded read-only context for a returning agent, selected under the
+current access, correction and forgetting rules, with its omissions stated.
+[Direction context](docs/direction-context.md) gives the API, query and limits.
 
 ## Develop with Nix
 

@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all seventy-nine changes (sixty-five product
+The admitted plan is complete: all eighty-one changes (sixty-seven product
 capabilities and fourteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -442,6 +442,18 @@ keeps outside the vault until the whole original checks out. The Media tab
 shows such an original as arriving; its transcript and recognition records
 arrive with it, and forgetting reaches a transfer in flight. A network
 transport and requests for a single original are later capabilities.
+
+## Phase 18: decisions and direction
+
+`add-decision-workspace` (#20): engineering investigations hold their
+alternatives, retained attempts and attributed decisions with the exact claims
+behind them, each claim's independent support and what a changed assumption
+leaves standing; native Cairn ADRs are shown as their owner reports them.
+Passages of retained notes are cited at their exact revision and byte range.
+`add-project-direction-context` (#21): a project's direction is versioned
+memory with exact attempt bindings, and a returning agent receives a bounded,
+read-only context selected under current access, correction and forgetting
+rules. Kiln's standing-policy decisions and live campaigns stay with Kiln.
 
 ## Deferred decisions
 

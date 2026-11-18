@@ -80,4 +80,6 @@ export const expectedCapabilities = {
   'add-recognized-text-review': 'recognized-text-review',
   'add-voice-notes': 'voice-notes',
   'add-media-exchange': 'media-exchange',
+  'add-decision-workspace': 'decision-workspace',
+  'add-project-direction-context': 'project-direction-context',
 };

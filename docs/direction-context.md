@@ -1,9 +1,8 @@
 # Project direction and bounded handoff context
 
-Source-delivered for [issue #21](https://github.com/OnixResearch/mneme/issues/21).
-The [OpenSpec package](../openspec/changes/add-project-direction-context/proposal.md)
-is active. Parent compilation, acceptance, native visual proof and source-bound
-integration are pending; this document is not an executed qualification receipt.
+Implements [issue #21](https://github.com/OnixResearch/mneme/issues/21) as the
+archived change [add-project-direction-context](../openspec/changes/archive/2026-11-18-add-project-direction-context/proposal.md),
+with its baseline in [`openspec/specs/project-direction-context`](../openspec/specs/project-direction-context/spec.md).
 
 ## Shared Rust boundary
 
@@ -108,11 +107,11 @@ not a prompt or query field, own that enrollment.
   reapplied before cache delivery/export, even for a selected historical direction.
   Already delivered external files are outside Mneme's managed forget guarantee.
 
-## Parent-only smoke and qualification
+## Verification and CLI smoke
 
-Run these in the repository's pinned Nix environment after integrating the
-parent-selected engine. No command below was executed by the ContextHandoff
-worker. Scoped formatting must not traverse the user's Rats checkout.
+The archived [tasks](../openspec/changes/archive/2026-11-18-add-project-direction-context/tasks.md)
+record what ran, including the native Direction tab with and without an open
+note. These two commands are the model-free product checks:
 
 ```sh
 cargo test --locked -p mneme-eval --lib suites::direction::tests::context_contract_cases -- --nocapture
@@ -125,11 +124,11 @@ compares their semantic context/coverage with the application API, including
 scope/unknown-flag refusal and no-overwrite export. They are model-free product
 checks, not physical UI, live consumer or context-quality evidence.
 
-For a manual CLI smoke, use the parent's built `mneme`, a new scratch directory
-and shell `jq` only to author the input document:
+For a manual CLI smoke, use a built `mneme`, a new scratch directory and shell
+`jq` only to author the input document:
 
 ```sh
-MNEME=/absolute/path/to/the/parent-built/mneme
+MNEME=/absolute/path/to/mneme
 scratch=$(mktemp -d)
 "$MNEME" workspace init "$scratch/vault"
 "$MNEME" direction metadata "$scratch/vault" --scope project:cedar > "$scratch/base.json"
@@ -154,19 +153,12 @@ MCP discovers `mneme_direction_context` through `tools/list`; call with
 schema is advertised. There is no prompt flag for acceptance, required approvals
 or a claimed human answer, and no configured model/inference step.
 
-Native qualification: launch the parent's actual desktop with
-`mneme-desktop --workspace "$scratch/vault" --scope project:cedar`, open the
-Direction tab, list/select the saved direction, inspect objective/omissions and
-exact history, and use **Context query** to load the same query JSON. Exercise
-binding and human-answer forms, stale edits and typing during a save. Repeat
-revision/forget invalidation with and without an open note. Retain fresh
-screenshots/input evidence; a help path or headless build is not visual proof.
-
-The integration owner also registers capability `project-direction-context`,
-change `add-project-direction-context`, suite `direction/context` and all eight
-case IDs in global plan/required-capability materials, then runs the maintained
-source-bound gates. This worker does not edit global status/counts or archive an
-unverified package.
+In the desktop, `mneme-desktop --workspace "$scratch/vault" --scope project:cedar`
+opens the same vault; the Direction tab lists and selects the saved direction,
+shows its exact history, and loads the query JSON through **Context query**.
+The panel checks its workspace fence on every revalidation, with or without an
+open note: another process's revision clears its listing, history and manifest
+and keeps the authored form, while the panel's own save keeps its receipt.
 
 ## Declared local Cairn context
 

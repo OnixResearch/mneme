@@ -54,12 +54,19 @@ is claimed.
 
 ## Dependencies
 
-- [Agent memory API](../../specs/agent-memory-api/spec.md).
-- [Versioned work projection](../../specs/versioned-work-projection/spec.md).
-- [Candidate verification](../../specs/candidate-slice-local-verification/spec.md).
-- [Evidence memory](../../specs/evidence-memory/spec.md) and
-  [retention](../../specs/memory-retention/spec.md).
-- [Typed MCP tools](../../specs/typed-mcp-tools/spec.md).
-- [ResearchDesk #20](https://github.com/OnixResearch/mneme/issues/20),
-  [Kiln #62](https://github.com/OnixResearch/kiln/issues/62) and the native
+- [add-agent-memory-api](../2026-11-10-add-agent-memory-api/proposal.md)
+  supplies the authorized recall, explain and resume the context reuses.
+- [project-versioned-openspec-work](../2026-11-14-project-versioned-openspec-work/proposal.md)
+  supplies the native work a direction binds.
+- [verify-candidate-work-slices](../2026-11-14-verify-candidate-work-slices/proposal.md)
+  supplies candidate verification, whose freshness stays separate.
+- [add-evidence-memory](../2026-11-10-add-evidence-memory/proposal.md)
+  supplies claims and their independent support.
+- [add-retention-and-retraction](../2026-11-10-add-retention-and-retraction/proposal.md)
+  supplies the corrections and forgetting reapplied before delivery.
+- [add-typed-mcp-tools](../2026-11-14-add-typed-mcp-tools/proposal.md)
+  supplies the MCP surface the context query is offered on.
+- [add-decision-workspace](../2026-11-18-add-decision-workspace/proposal.md)
+  supplies the decisions and impact a direction references (#20).
+- [Kiln #62](https://github.com/OnixResearch/kiln/issues/62) and the native
   [Cairn context contract](https://github.com/OnixResearch/cairn/blob/main/docs/agent-guidance-context.md).

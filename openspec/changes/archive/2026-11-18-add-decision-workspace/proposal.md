@@ -45,11 +45,17 @@ plan/capability registration, engine pin verification and final archive.
 
 ## Dependencies
 
-- [Workspace interface](../archive/2026-11-11-add-workspace-ui/proposal.md)
-- [Evidence memory](../archive/2026-11-10-add-evidence-memory/proposal.md)
-- [Versioned work projection](../archive/2026-11-14-project-versioned-openspec-work/proposal.md)
-- [Web clipper](../archive/2026-11-15-add-web-clipper/proposal.md)
-- [Version history](../archive/2026-11-15-add-version-history/proposal.md)
-- [Rendered editing](../archive/2026-11-14-add-rendered-editing/proposal.md)
+- [add-workspace-ui](../2026-11-11-add-workspace-ui/proposal.md)
+  supplies the workspace interface the investigation is shown in.
+- [add-evidence-memory](../2026-11-10-add-evidence-memory/proposal.md)
+  supplies claims, evidence and their support.
+- [project-versioned-openspec-work](../2026-11-14-project-versioned-openspec-work/proposal.md)
+  supplies the native work the investigation links to.
+- [add-web-clipper](../2026-11-15-add-web-clipper/proposal.md)
+  supplies captured articles to cite.
+- [add-version-history](../2026-11-15-add-version-history/proposal.md)
+  supplies the retained revisions a citation reopens.
+- [add-rendered-editing](../2026-11-14-add-rendered-editing/proposal.md)
+  supplies the rendered parts a passage is selected in.
 
 Block-addressed evidence and external issue #18 producers are not prerequisites.

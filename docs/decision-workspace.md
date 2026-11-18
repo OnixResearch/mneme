@@ -1,9 +1,8 @@
 # Research decisions and exact passages
 
-Source-only implementation for [issue #20](https://github.com/OnixResearch/mneme/issues/20).
-The selected [active change](../openspec/changes/add-decision-workspace/proposal.md)
-remains unarchived pending parent verification. No qualification result is claimed
-by this document.
+Implements [issue #20](https://github.com/OnixResearch/mneme/issues/20) as the
+archived change [add-decision-workspace](../openspec/changes/archive/2026-11-18-add-decision-workspace/proposal.md),
+with its baseline in [`openspec/specs/decision-workspace`](../openspec/specs/decision-workspace/spec.md).
 
 ## Native use
 
@@ -89,26 +88,23 @@ mneme research manifest-pilot /tmp/research-vault --scope project:cedar \
 This imports the report, not a run. Missing original source/result manifests,
 environment and samples remain disclosed. It never fabricates historical timing.
 
-## Parent-owned smoke and qualification
+## Verification
 
-These commands were **not run by ResearchDesk**. Run inside the pinned Nix shell
-after integrating the exact selected engine revision:
+The archived [tasks](../openspec/changes/archive/2026-11-18-add-decision-workspace/tasks.md)
+record what ran, including the native window, an actual Cairn status capture
+and the evidence-return path. The targeted checks are:
 
 ```sh
 cargo test --locked -p mneme-eval suites::research::tests::synthetic_acceptance -- --nocapture
 cargo test --locked -p mneme-desktop unicode_byte_cursors_select_the_exact_repeated_passage -- --nocapture
 cargo test --locked -p mneme-desktop reconciled_proposal_cannot_be_discarded_by_an_attachment -- --nocapture
+cargo test --locked -p mneme-desktop a_draft_selection_never_becomes_a_citation_request -- --nocapture
 cargo test --locked -p mneme-cli --test cli research_cli_and_native_library_agree_on_revision_scope_and_retained_passage -- --nocapture
-node scripts/openspec.mjs validate add-decision-workspace --strict
 ```
 
-`ui/research` is registered in the fixture manifest and suite registry. The parent
-must register `decision-workspace` and its nine cases in the global plan/required
-capabilities before the full acceptance/docs gates and eventual archive. Native
-qualification must run the actual window: clip synthetic HTML, select the second
-repeated Unicode passage in source and rendered-part source, attach/copy/reopen,
-edit/rename/restart, then exercise stale/forget fences and keyboard evidence-return.
-Capture an actual Cairn status at a parent-owned synthetic ADR store and verify
-accepted source artifacts remain owner-immutable. No model/OCR runtime is needed
-for this slice. Physical/native proof and original historical benchmark recovery
-remain distinct from the deterministic suite.
+`ui/research` and its nine cases are registered for `decision-workspace` in
+[`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json).
+A citation request is refused while the selection holds unsaved text, and the
+refusal is shown on the note's research toolbar. No model or OCR runtime is
+involved. The original historical benchmark result behind the report pilot was
+not recovered, so the pilot stays an inconclusive measurement.

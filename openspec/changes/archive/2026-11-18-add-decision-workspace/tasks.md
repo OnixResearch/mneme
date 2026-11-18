@@ -1,8 +1,8 @@
 # Tasks: add-decision-workspace
 
-Source implementation and fixtures are present. Checkboxes record verification
-receipts produced by the qualification run on `work/qualify-decisions`; a box
-stays open when its named check was not executed.
+Checkboxes record verification receipts: those produced by the qualification run
+on `work/qualify-decisions`, then the integration on `work/core` (engine
+`9f17d7e`) that completed 2.3, 3.3 and 4.3.
 
 ## 1. Canonical investigations
 
@@ -45,13 +45,17 @@ stays open when its named check was not executed.
   passed. The native palette exposes only "Research: capture native Cairn status
   (never accept)"; the CLI exposes only read-only `project-adr`; opening notes,
   passages and investigations dispatched no work and accepted no decision.
-- [ ] 2.3 Verify the running native list/details/editor, keyboard and palette parity, visible focus/status and exact evidence-return path.
-  Unchecked: the running window was driven through list, details, structured
-  editor, palette commands and the passage return path, and it shows textual
-  status/focus messages. The engine-evidence "Inspect exact evidence" button and
-  `Alt+Shift+Enter` were exercised on a projection seeded with an accepted claim
-  and three eligible supports, but this session did not observe the evidence
-  reader opening, so the exact engine-evidence-return path has no receipt.
+- [x] 2.3 Verify the running native list/details/editor, keyboard and palette parity, visible focus/status and exact evidence-return path.
+  Receipt: the qualification run drove list, details, structured editor, palette
+  commands and the passage return path, with textual status/focus messages. On
+  `work/core` the desktop opened an investigation whose decision cites a seeded
+  accepted claim with three independent retained supports (`mneme research
+  show` reports the same three). From the keyboard, Alt+8, Alt+Enter and
+  Alt+Shift+Enter opened evidence `5151…` at its exact source pin, a second
+  Alt+Shift+Enter stepped to `5353…`, and Alt+Left returned "to the originating
+  investigation and selected revision". With the pointer, **Inspect exact
+  evidence** opened `5555…` on source 2 and **Return to decision** returned the
+  same way.
 
 ## 3. Passage citations
 
@@ -73,10 +77,16 @@ stays open when its named check was not executed.
   byte refusal, code spans, non-contiguous markup refusal, stale maps,
   independent left/right view selections and stale view/generation refusal; a
   stale native copy was refused with "passage projection changed; select again".
-- [ ] 3.3 Verify current scope, prune, forgetting and cached/historical/export fences; drafts must not become committed citations.
-  Unchecked: `ui/research/passage-view-revision-scope-and-forget-fences` passed
-  the scope, deletion/forgetting and historical/cached/export fences, but the
-  draft-selection refusal was not observed in this session.
+- [x] 3.3 Verify current scope, prune, forgetting and cached/historical/export fences; drafts must not become committed citations.
+  Receipt: `ui/research/passage-view-revision-scope-and-forget-fences` passed the
+  scope, deletion/forgetting and historical/cached/export fences. A selection in
+  unsaved text is refused before any citation request:
+  `shell::desktop::research::tests::a_draft_selection_never_becomes_a_citation_request`,
+  whose committed control starts one. Natively, citing a selection that held
+  unsaved text showed "selection is draft or unavailable; commit it before
+  citing" on the note's toolbar (the refusal had been shown only inside the
+  closed research panel), `mneme research show` still listed no passage, and the
+  same note's committed text then cited bytes 0..50 ("Passage ready").
 
 ## 4. Acceptance and closeout
 
@@ -97,5 +107,12 @@ stays open when its named check was not executed.
   missing original result/source manifest, environment and samples. Only
   `design.md`/`proposal.md`/specs/tasks exist in the archive; no result artifact
   was passed and no benchmark was run.
-- [ ] 4.3 Integrate the selected change into the global plan and required-capability inventory; run parent-owned OpenSpec/application/engine gates and retain exact results before archive.
-  Parent-owned; left for the integration owner.
+- [x] 4.3 Integrate the selected change into the global plan and required-capability inventory; run parent-owned OpenSpec/application/engine gates and retain exact results before archive.
+  Receipt: `docs/plan.json` (phase 18) and `acceptance/required-capabilities.json`
+  (`ui/research`, nine cases) register the change. On `work/core` at engine
+  `9f17d7e`: strict `mneme eval run` satisfied 483 cases with 0 failed,
+  including `ui/research` (nine) and `direction/context` (eight); clippy with
+  `-D warnings`, the strict Octet profile (0 findings) and the full-catalog
+  ratchet (no finding outside the accepted families) passed; `mneme-notes`,
+  `mneme-desktop --lib` and `mneme-eval --lib` tests passed. The full
+  source-bound verification is recorded in `docs/implementation-progress.md`.
