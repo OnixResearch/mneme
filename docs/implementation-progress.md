@@ -3815,6 +3815,42 @@ Next slice: handwriting recognition
 ([#52](https://github.com/OnixResearch/mneme/issues/52)); ink, dictation,
 Android capture and capture evaluation remain separate open capabilities.
 
+## Decision workspace and project direction: 2026-11-18
+
+`add-decision-workspace` (#20) and `add-project-direction-context` (#21) are
+the sixty-sixth and sixty-seventh product capabilities, in phase 18, on the
+reviewed engine revision `9f17d7e59ff954dab7390c4db7f655f5e6fb011d`.
+Engineering investigations keep their alternatives, retained attempts and
+attributed decisions with the exact claims behind them, each claim's
+independent support and what a changed assumption leaves standing; passages
+of retained notes are cited at their exact revision and byte range, and a
+selection holding unsaved text is refused with its reason shown on the note.
+A project's direction is versioned memory with exact attempt bindings, and
+`mneme direction context`, the MCP tool and the Direction tab return the same
+bounded read-only context under current access, correction and forgetting
+rules. Integrating them on main fixed the Direction tab's fence, which was
+never checked with a note open, and kept a save's own receipt from reading as
+an external change. See [decision workspace](decision-workspace.md) and
+[direction context](direction-context.md).
+
+The controller run
+`.mneme-loop/verification/2026-11-18T21-32-54-604Z-697436e5/` passed all ten
+gates and recorded `complete` at `2026-11-18T21:57:01.536Z`, bound to source
+fingerprint
+`4076a043c9604bb12359a6a9661c3675f6ae23321118449a6af17d9a1b6db331`:
+733 Rust tests, the exact pinned engine's checks and 128 kernel-proof
+theorems, strict acceptance with 483 cases, the Nix package and flake checks
+with both Octet profiles. The gates ran inside `nix develop` with every Nix
+build local, because the remote builder refused the engine's unsigned crate
+inputs. The native
+evidence-return path, the draft refusal, direction create and edit, and the
+open-note fence were driven in the desktop and are recorded in each change's
+archived tasks. Deciding under standing delegation policy, live campaigns,
+external Cairn state and Memory Lab comparisons remain with their owners.
+
+Next: the capture capabilities (#49, #52–#56) are paused; #17 waits for a
+quiet machine.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
