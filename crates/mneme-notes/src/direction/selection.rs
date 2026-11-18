@@ -2,7 +2,6 @@
 //! only. Canonical support counts, ancestry, acceptance and authority pass through.
 
 use serde::{Deserialize, Serialize};
-use super::{Pin, Role};
 
 pub const POLICY: &str = "mneme.direction-context/1";
 pub const MAX_ITEMS: usize = 128;
@@ -18,22 +17,38 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    fn default() -> Self { Self { items: 32, bytes: 32_768, visits: 512 } }
+    fn default() -> Self {
+        Self::STANDARD
+    }
 }
 
 impl Limits {
+    /// The bounds a context query uses unless it asks for others.
+    pub const STANDARD: Self = Self {
+        items: 32,
+        bytes: 32_768,
+        visits: 512,
+    };
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.items == 0 || self.items > MAX_ITEMS || self.bytes == 0
-            || self.bytes > MAX_BYTES || self.visits == 0 || self.visits > MAX_VISITS {
+        if self.items == 0
+            || self.items > MAX_ITEMS
+            || self.bytes == 0
+            || self.bytes > MAX_BYTES
+            || self.visits == 0
+            || self.visits > MAX_VISITS
+        {
             Err("unsupported context limits".to_owned())
-        } else { Ok(()) }
+        } else {
+            Ok(())
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exposure {
-    pub pin: Pin,
+    pub pin: crate::direction::Pin,
     pub selections: u64,
 }
 
@@ -54,7 +69,7 @@ pub struct Support {
     pub applicable: Option<bool>,
     pub independent: Option<usize>,
     pub shared_ancestry: Option<bool>,
-    pub roots: Vec<Pin>,
+    pub roots: Vec<crate::direction::Pin>,
     pub citations: Vec<Citation>,
     pub derivations: Vec<Derivation>,
     pub complete: bool,
@@ -63,7 +78,7 @@ pub struct Support {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Derivation {
-    pub pin: Pin,
+    pub pin: crate::direction::Pin,
     pub rule: String,
     pub rule_version: i64,
     pub eligible: bool,
@@ -72,8 +87,8 @@ pub struct Derivation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Citation {
-    pub evidence: Pin,
-    pub source: Pin,
+    pub evidence: crate::direction::Pin,
+    pub source: crate::direction::Pin,
     pub source_digest: Option<String>,
     /// Engine-native inclusive UTF-8 offsets; not rendered-view offsets.
     pub byte_start: Option<u64>,
@@ -85,8 +100,8 @@ pub struct Citation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Item {
-    pub role: Role,
-    pub pin: Pin,
+    pub role: crate::direction::Role,
+    pub pin: crate::direction::Pin,
     pub text: String,
     pub quote: bool,
     pub quote_span: Option<(u64, u64)>,
@@ -102,8 +117,24 @@ pub struct Item {
 #[serde(deny_unknown_fields)]
 pub struct Omission {
     /// `None` deliberately withholds inaccessible identities.
-    pub pin: Option<Pin>,
+    pub pin: Option<crate::direction::Pin>,
     pub reason: String,
+}
+
+/// What preparing the candidate items cost, and whether retrieval read every
+/// candidate its bound admitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preparation {
+    pub visits: u64,
+    pub bytes: u64,
+    pub retrieval: Retrieval,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retrieval {
+    Complete,
+    /// Stopped at a bound, or a candidate or its owner could not be read.
+    Partial,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,47 +164,79 @@ pub struct Selected {
 
 /// Items must already be scope/retention/correction filtered by the engine.
 /// Whole-item omission keeps exact quotes exact; no excerpt is rewritten.
-pub fn select(mut items: Vec<Item>, limits: &Limits, mut omissions: Vec<Omission>,
-    visits: usize, preparation_bytes: usize, retrieval_complete: bool) -> Result<Selected, String> {
+pub fn select(
+    mut items: Vec<Item>,
+    limits: &Limits,
+    mut omissions: Vec<Omission>,
+    preparation: Preparation,
+) -> Result<Selected, String> {
     limits.validate()?;
+    let over_bound = || "context preparation exceeded its admitted bound".to_owned();
+    let visits = usize::try_from(preparation.visits).map_err(|_| over_bound())?;
+    let preparation_bytes = usize::try_from(preparation.bytes).map_err(|_| over_bound())?;
     if items.len() > MAX_VISITS || visits > limits.visits {
-        return Err("context preparation exceeded its admitted bound".to_owned());
+        return Err(over_bound());
     }
-    items.sort_by(|left, right| priority(left.role).cmp(&priority(right.role))
-        .then_with(|| right.exposure.cmp(&left.exposure))
-        .then_with(|| left.pin.cmp(&right.pin))
-        .then_with(|| left.role.cmp(&right.role)));
+    items.sort_by(|left, right| {
+        priority(left.role)
+            .cmp(&priority(right.role))
+            .then_with(|| right.exposure.cmp(&left.exposure))
+            .then_with(|| left.pin.cmp(&right.pin))
+            .then_with(|| left.role.cmp(&right.role))
+    });
     let reranked_items = items.len();
     let mut selected = Vec::with_capacity(limits.items.min(items.len()));
     let mut used = 0;
     for item in items {
-        let reason = if selected.len() >= limits.items { Some("item-limit") }
-            else if item.text.len() > limits.bytes.saturating_sub(used) { Some("text-byte-limit") }
-            else { None };
+        let reason = if selected.len() >= limits.items {
+            Some("item-limit")
+        } else if item.text.len() > limits.bytes.saturating_sub(used) {
+            Some("text-byte-limit")
+        } else {
+            None
+        };
         if let Some(reason) = reason {
-            omissions.push(Omission { pin: Some(item.pin), reason: reason.to_owned() });
+            omissions.push(Omission {
+                pin: Some(item.pin),
+                reason: reason.to_owned(),
+            });
         } else {
             used += item.text.len();
             selected.push(item);
         }
     }
-    let partial = !retrieval_complete || !omissions.is_empty();
+    let is_partial = preparation.retrieval == Retrieval::Partial || !omissions.is_empty();
     Ok(Selected {
-        budget: Budget { final_items: selected.len(), final_text_bytes: used,
-            retrieval_visits: visits, preparation_bytes, reranked_items,
-            backend_preparation_work: None, backend_preparation_unit: None },
-        items: selected, omissions,
-        execution: if partial { "partial" } else { "complete" }.to_owned(),
-        coverage: "selected-context-only; unselected blockers and counterevidence remain unknown".to_owned(),
+        budget: Budget {
+            final_items: selected.len(),
+            final_text_bytes: used,
+            retrieval_visits: visits,
+            preparation_bytes,
+            reranked_items,
+            backend_preparation_work: None,
+            backend_preparation_unit: None,
+        },
+        items: selected,
+        omissions,
+        execution: if is_partial { "partial" } else { "complete" }.to_owned(),
+        coverage: "selected-context-only; unselected blockers and counterevidence remain unknown"
+            .to_owned(),
         absence_established: false,
     })
 }
 
-fn priority(role: Role) -> u8 {
+fn priority(role: crate::direction::Role) -> u8 {
     match role {
-        Role::Obligation | Role::UnknownOutcome => 0,
-        Role::Decision | Role::Assumption | Role::Alternative | Role::Evidence | Role::ObservedOutcome => 1,
-        Role::FailedAttempt | Role::Attempt | Role::Checkpoint | Role::Investigation => 2,
+        crate::direction::Role::Obligation | crate::direction::Role::UnknownOutcome => 0,
+        crate::direction::Role::Decision
+        | crate::direction::Role::Assumption
+        | crate::direction::Role::Alternative
+        | crate::direction::Role::Evidence
+        | crate::direction::Role::ObservedOutcome => 1,
+        crate::direction::Role::FailedAttempt
+        | crate::direction::Role::Attempt
+        | crate::direction::Role::Checkpoint
+        | crate::direction::Role::Investigation => 2,
         _ => 3,
     }
 }

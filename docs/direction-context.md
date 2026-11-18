@@ -115,7 +115,7 @@ parent-selected engine. No command below was executed by the ContextHandoff
 worker. Scoped formatting must not traverse the user's Rats checkout.
 
 ```sh
-cargo test --locked -p mneme-eval direction_context_contract_cases -- --nocapture
+cargo test --locked -p mneme-eval --lib suites::direction::tests::context_contract_cases -- --nocapture
 cargo test --locked -p mneme-cli --test direction -- --nocapture
 ```
 

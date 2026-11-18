@@ -2,13 +2,12 @@
 
 ### Requirement: Immutable project direction and exact attempt bindings
 
-The application SHALL retain immutable direction revisions with objective,
-interpretation, exact decision/assumption/alternative/evidence/method/work
-references, unresolved questions, proposed/parked work and change explanation.
-Native work and attempt bindings SHALL retain their original exact direction,
-premises, workspace and candidate/policy/verifier subjects without becoming a
-workflow or competing decision store. Writes SHALL use base/generation/CAS and
-coordinator idempotency; refusal SHALL preserve proposed user input.
+The application SHALL retain immutable direction revisions: objective,
+interpretation, exact role-tagged references, questions, proposed/parked work and
+change reason. Attempt bindings SHALL retain their original exact direction,
+premises, workspace and subjects without becoming a workflow or competing
+store. Writes SHALL use base/generation/CAS and coordinator idempotency;
+refusal SHALL preserve proposed input.
 
 #### Scenario: A direction changes after an attempt starts
 
@@ -49,13 +48,13 @@ accept assertions, repeat uncertain actions, expand campaigns or waive approvals
 
 ### Requirement: Reproducible manifests and honest limits
 
-Every manifest SHALL bind workspace revision/digest, scope, current eligibility
-generation, source/native pins, policy/query identity, included exact envelope
-digests, limits, actual supported budget units, execution and coverage/omissions.
-Stable completed semantic inputs SHALL produce stable semantic selection.
-Selected text bytes, complete compact JSON bytes, observed retrieval work and
-unmeasured preparation SHALL remain distinct. Unmeasured work MUST NOT become
-zero; truncation/top-k MUST NOT establish absence or completeness.
+Every manifest SHALL bind workspace revision/digest, scope, eligibility
+generation, pins, policy/query identity, exact envelope digests, limits,
+supported budget units, execution and coverage/omissions. Stable completed
+inputs SHALL produce stable selection. Selected text bytes, compact JSON bytes,
+observed retrieval work and unmeasured preparation SHALL stay distinct:
+unmeasured work MUST NOT become zero, and truncation MUST NOT establish
+absence or completeness.
 
 #### Scenario: Bounds omit a blocker or counterevidence
 
@@ -94,14 +93,13 @@ Exports SHALL create only a bounded new local file with a fresh current fence.
 
 ### Requirement: Scoped recorded human answers without new authority
 
-Human handoffs SHALL name a specific choice, options, recommendation and meanwhile
-work and retain explicit actor attribution, exact question/validity and scope.
-Only canonical enrolled local-human commits SHALL resolve human questions;
-forged entity actor labels MUST NOT. A resolved question MUST NOT be repeated
-within valid scope; changed scope/options/premises and conflicting answers SHALL
-remain distinct. Incomplete answer coverage SHALL remain unknown without issuing
-a repeated preference cue. Standing delegation, claims, fences, approvals and
-lifecycle authority SHALL remain with their existing owner.
+Human handoffs SHALL name a choice, options, recommendation and meanwhile work
+with exact actor, validity and scope. Only canonical enrolled local-human
+commits resolve questions; forged actor labels MUST NOT. A resolved question
+MUST NOT repeat within valid scope; changed scope/options/premises and
+conflicting answers stay distinct. Incomplete coverage stays unknown without a
+repeated cue. Standing delegation, claims, fences, approvals and lifecycle
+authority stay with their owner.
 
 #### Scenario: Answer remains valid across unrelated planning edits
 
@@ -115,14 +113,13 @@ lifecycle authority SHALL remain with their existing owner.
 
 ### Requirement: Declared local Cairn context preserves owner classes
 
-Requested Cairn-context projections SHALL read only declared bounded safe local
-files and inline guidance, preserve captured native ADR ID/revision/identity and
-policy-constraint/project-fact/advisory-guidance classes, and never turn recalled
-text into local policy. Required missing or unsupported inputs SHALL be explicit;
-optional absence SHALL remain nonblocking. No network discovery or implicit
-traversal is allowed. Portable context SHALL retain owner identity/omission rules
-without raw text or absolute checkout paths; Mneme identities do not replace the
-native owner's digest or checked-policy contract.
+Requested Cairn-context projections SHALL read only declared safe local files
+and inline guidance, preserve native ADR identity and the
+policy-constraint/project-fact/advisory-guidance classes, and never make
+recalled text policy. Required missing or unsupported inputs are explicit;
+optional absence is nonblocking. Portable context keeps owner identity/omission
+rules without raw text or absolute paths; Mneme identities never replace the
+native digest or checked policy.
 
 #### Scenario: Optional context is absent and required context is missing
 

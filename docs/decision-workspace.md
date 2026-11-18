@@ -95,7 +95,7 @@ These commands were **not run by ResearchDesk**. Run inside the pinned Nix shell
 after integrating the exact selected engine revision:
 
 ```sh
-cargo test --locked -p mneme-eval synthetic_research_acceptance -- --nocapture
+cargo test --locked -p mneme-eval suites::research::tests::synthetic_acceptance -- --nocapture
 cargo test --locked -p mneme-desktop unicode_byte_cursors_select_the_exact_repeated_passage -- --nocapture
 cargo test --locked -p mneme-desktop reconciled_proposal_cannot_be_discarded_by_an_attachment -- --nocapture
 cargo test --locked -p mneme-cli --test cli research_cli_and_native_library_agree_on_revision_scope_and_retained_passage -- --nocapture

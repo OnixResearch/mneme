@@ -5,9 +5,6 @@ mod local;
 mod scenarios;
 mod space;
 
-use mneme_notes::direction::{Binding, NativeRef, Pin, Profile, Reference, Role, Subject};
-use mneme_desktop::model::direction::{Edit, Mutation, Query, Receipt, Service};
-
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
@@ -16,9 +13,16 @@ struct Input {
 }
 
 /// Exercise application context using deterministic synthetic records only.
-pub fn execute(_root: &std::path::Path, fixtures: &[crate::cases::ResolvedFixture])
-    -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
-    super::ui::load_and_run(fixtures, "direction/context", "project-direction-context", run_case)
+pub fn execute(
+    _root: &std::path::Path,
+    fixtures: &[crate::cases::ResolvedFixture],
+) -> Result<crate::summary::SuiteOutcome, crate::HarnessError> {
+    super::ui::load_and_run(
+        fixtures,
+        "direction/context",
+        "project-direction-context",
+        run_case,
+    )
 }
 
 fn run_case(case: &crate::cases::Case) -> Result<(), String> {
@@ -36,35 +40,53 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     }
 }
 
-fn err(error: impl std::fmt::Display) -> String { error.to_string() }
+fn err(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
 
 fn require(condition: bool, message: &str) -> Result<(), String> {
-    if condition { Ok(()) } else { Err(message.to_owned()) }
+    if condition {
+        Ok(())
+    } else {
+        Err(message.to_owned())
+    }
 }
 
-fn id(byte: u8) -> mneme_core::RecordId { mneme_core::RecordId::from_bytes([byte; 16]) }
-fn revision(byte: u8) -> mneme_core::RevisionId { mneme_core::RevisionId::from_bytes([byte; 16]) }
-
-fn native(owner: &str, id: &str, revision: &str) -> NativeRef {
-    NativeRef { owner: owner.to_owned(), id: id.to_owned(), revision: revision.to_owned(),
-        digest: mneme_core::ContentDigest::of_source_bytes(revision.as_bytes()).to_hex() }
+fn id(byte: u8) -> mneme_core::RecordId {
+    mneme_core::RecordId::from_bytes([byte; 16])
+}
+fn revision(byte: u8) -> mneme_core::RevisionId {
+    mneme_core::RevisionId::from_bytes([byte; 16])
 }
 
-fn subject() -> Subject {
-    Subject { candidate: native("candidate-verifier", "candidate", "tree-a"),
+fn native(owner: &str, id: &str, revision: &str) -> mneme_notes::direction::NativeRef {
+    mneme_notes::direction::NativeRef {
+        owner: owner.to_owned(),
+        id: id.to_owned(),
+        revision: revision.to_owned(),
+        digest: mneme_core::ContentDigest::of_source_bytes(revision.as_bytes()).to_hex(),
+    }
+}
+
+fn subject() -> mneme_notes::direction::Subject {
+    mneme_notes::direction::Subject {
+        candidate: native("candidate-verifier", "candidate", "tree-a"),
         policy: native("candidate-verifier", "policy", "policy-a"),
-        verifier: native("candidate-verifier", "profile", "profile-a") }
+        verifier: native("candidate-verifier", "profile", "profile-a"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn direction_context_contract_cases() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/evaluation/direction/context.json");
+    fn context_contract_cases() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/evaluation/direction/context.json");
         let cases = crate::suites::load_cases(&path, "direction/context");
         assert!(cases.is_ok(), "{cases:?}");
         for case in cases.into_iter().flatten() {
-            let result = crate::suites::declared_expectation(&case, &case.id).and_then(|()| super::run_case(&case));
+            let result = crate::suites::declared_expectation(&case, &case.id)
+                .and_then(|()| super::run_case(&case));
             assert!(result.is_ok(), "{}: {result:?}", case.id);
         }
     }

@@ -33,8 +33,14 @@ impl Pin {
     pub fn validate(&self) -> Result<(), String> {
         mneme_core::RecordId::from_hex(&self.record).map_err(str::to_owned)?;
         mneme_core::RevisionId::from_hex(&self.revision).map_err(str::to_owned)?;
-        let left = self.digest.get(..32).ok_or("digest must contain 64 lowercase hex digits")?;
-        let right = self.digest.get(32..).ok_or("digest must contain 64 lowercase hex digits")?;
+        let left = self
+            .digest
+            .get(..32)
+            .ok_or("digest must contain 64 lowercase hex digits")?;
+        let right = self
+            .digest
+            .get(32..)
+            .ok_or("digest must contain 64 lowercase hex digits")?;
         mneme_core::RecordId::from_hex(left).map_err(str::to_owned)?;
         mneme_core::RecordId::from_hex(right).map_err(str::to_owned)?;
         Ok(())
@@ -135,9 +141,15 @@ impl Profile {
     }
 
     pub fn pins(&self) -> Vec<&Pin> {
-        self.references.iter().map(|reference| &reference.pin)
+        self.references
+            .iter()
+            .map(|reference| &reference.pin)
             .chain(self.delegation.iter())
-            .chain(self.questions.iter().flat_map(|question| question.validity.iter()))
+            .chain(
+                self.questions
+                    .iter()
+                    .flat_map(|question| question.validity.iter()),
+            )
             .collect()
     }
 }
@@ -181,8 +193,10 @@ pub struct NativeRef {
 impl NativeRef {
     pub fn validate(&self) -> Result<(), String> {
         for (name, value) in [
-            ("owner", &self.owner), ("native id", &self.id),
-            ("native revision", &self.revision), ("native digest", &self.digest),
+            ("owner", &self.owner),
+            ("native id", &self.id),
+            ("native revision", &self.revision),
+            ("native digest", &self.digest),
         ] {
             text(name, value)?;
         }
@@ -224,7 +238,8 @@ pub struct Binding {
 
 impl Binding {
     pub fn validate(&self) -> Result<(), String> {
-        if self.version != VERSION || self.decisions.len() + self.assumptions.len() > MAX_REFERENCES {
+        if self.version != VERSION || self.decisions.len() + self.assumptions.len() > MAX_REFERENCES
+        {
             return Err("unsupported or overbound direction binding".to_owned());
         }
         self.direction.validate()?;
@@ -305,8 +320,14 @@ pub fn impact(facts: ImpactFacts<'_>) -> Impact {
             Freshness::Unavailable
         } else if pins.iter().any(|pin| facts.superseded.contains(pin)) {
             Freshness::Superseded
-        } else if pins.iter().any(|pin| facts.changed.contains(pin) || !facts.profile.references.iter()
-            .any(|reference| reference.role == role && reference.pin == *pin)) {
+        } else if pins.iter().any(|pin| {
+            facts.changed.contains(pin)
+                || !facts
+                    .profile
+                    .references
+                    .iter()
+                    .any(|reference| reference.role == role && reference.pin == *pin)
+        }) {
             Freshness::Changed
         } else {
             Freshness::Same
@@ -322,32 +343,69 @@ pub fn impact(facts: ImpactFacts<'_>) -> Impact {
         ),
         _ => (Freshness::Unknown, Freshness::Unknown, Freshness::Unknown),
     };
-    let work = facts.current_work.filter(|current| current.owner == binding.work.owner && current.id == binding.work.id)
-        .map_or(Freshness::Unknown, |current| compare(&binding.work, current));
-    let recommendation = if [decisions, assumptions].iter()
-        .any(|state| matches!(state, Freshness::Unavailable | Freshness::Superseded)) {
-        Recommendation::Stop
-    } else if [decisions, assumptions, work, candidate, policy, verifier].contains(&Freshness::Changed) {
-        Recommendation::Adjust
-    } else {
-        Recommendation::Continue
-    };
+    let work = facts
+        .current_work
+        .filter(|current| current.owner == binding.work.owner && current.id == binding.work.id)
+        .map_or(Freshness::Unknown, |current| {
+            compare(&binding.work, current)
+        });
+    let recommendation = recommend(
+        [decisions, assumptions],
+        [work, candidate, policy, verifier],
+    );
     Impact {
         binding: facts.binding_pin.clone(),
         planning: compare(&binding.direction, facts.direction),
         workspace: compare(binding.workspace.as_str(), facts.workspace),
-        decisions, assumptions, work, candidate, policy, verifier, recommendation,
-        reason: match recommendation {
-            Recommendation::Stop => "a bound premise is superseded or unavailable; the work owner must reconsider",
-            Recommendation::Adjust => "a bound premise/work/subject changed; revalidation belongs to its owner",
-            Recommendation::Continue => "no known relevant change; unknown axes still need owner admission",
-        }.to_owned(),
-        verification: "unknown; consult the exact candidate/policy/verifier owner's admitted observations".to_owned(),
+        decisions,
+        assumptions,
+        work,
+        candidate,
+        policy,
+        verifier,
+        recommendation,
+        reason: recommendation.reason().to_owned(),
+        verification:
+            "unknown; consult the exact candidate/policy/verifier owner's admitted observations"
+                .to_owned(),
+    }
+}
+
+/// Stop when a bound premise (decision or assumption) is gone; adjust when any
+/// known axis changed.
+fn recommend(premises: [Freshness; 2], others: [Freshness; 4]) -> Recommendation {
+    if premises
+        .iter()
+        .any(|state| matches!(state, Freshness::Unavailable | Freshness::Superseded))
+    {
+        Recommendation::Stop
+    } else if premises.contains(&Freshness::Changed) || others.contains(&Freshness::Changed) {
+        Recommendation::Adjust
+    } else {
+        Recommendation::Continue
+    }
+}
+
+impl Recommendation {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Stop => {
+                "a bound premise is superseded or unavailable; the work owner must reconsider"
+            }
+            Self::Adjust => {
+                "a bound premise/work/subject changed; revalidation belongs to its owner"
+            }
+            Self::Continue => "no known relevant change; unknown axes still need owner admission",
+        }
     }
 }
 
 fn compare<T: PartialEq + ?Sized>(left: &T, right: &T) -> Freshness {
-    if left == right { Freshness::Same } else { Freshness::Changed }
+    if left == right {
+        Freshness::Same
+    } else {
+        Freshness::Changed
+    }
 }
 
 /// A human answer is recorded separately and never modifies decision authority.
@@ -379,14 +437,17 @@ impl Answer {
     }
 
     pub fn applies(&self, direction_id: &str, question: &Question, handoff_scope: &str) -> bool {
-        self.direction.record == direction_id && self.question == *question
+        self.direction.record == direction_id
+            && self.question == *question
             && self.handoff_scope == handoff_scope
     }
 }
 
 pub(crate) fn text(name: &str, value: &str) -> Result<(), String> {
     if value.trim().is_empty() || value.len() > MAX_TEXT_BYTES || value.contains('\0') {
-        Err(format!("{name} must contain 1–{MAX_TEXT_BYTES} UTF-8 bytes without NUL"))
+        Err(format!(
+            "{name} must contain 1–{MAX_TEXT_BYTES} UTF-8 bytes without NUL"
+        ))
     } else {
         Ok(())
     }
