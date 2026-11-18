@@ -767,7 +767,7 @@ mod tests {
     /// The direction listing is vault-scoped: its fence is checked on every
     /// revalidation, with a note open too, and a changed fence clears it.
     #[test]
-    fn an_open_note_does_not_keep_a_stale_direction_listing() -> Result<(), String> {
+    fn an_open_note_does_not_keep_a_stale_listing() -> Result<(), String> {
         let (_temp, mut state) = super::super::tests::demo_state();
         if state.controller.is_none() {
             return Err("the fixture opened no note".to_owned());

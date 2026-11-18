@@ -1,7 +1,7 @@
 //! Mneme desktop application model and Rats adapters.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
-#![allow(unknown_lints)]
+#![allow(unknown_lints, module_file_count)] // one module per workspace capability, vault service and shell surface; Octet reads this lint only at the crate root
 
 extern crate self as mneme_desktop;
 

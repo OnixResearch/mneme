@@ -1693,6 +1693,24 @@ pub(super) fn begin_command(
         }
         return iced::Task::none();
     }
+    let request = start_command(state, instruction, vault, document, controller);
+    match state.work.dispatch {
+        LoadDispatch::Inline => {
+            let result = run_command(request);
+            apply_command(state, result)
+        }
+        LoadDispatch::Background => begin_command_background(request),
+    }
+}
+
+/// Record the instruction as the running command and build its request.
+fn start_command(
+    state: &mut State,
+    instruction: CommandInstruction,
+    vault: crate::notes::Vault,
+    document: Option<mneme_core::RecordId>,
+    controller: Option<crate::model::WorkspaceController>,
+) -> CommandRequest {
     let label = instruction.label();
     state.work.command.instruction = Some(instruction.clone());
     state.work.command.generation = state.work.command.generation.saturating_add(1);
@@ -1705,26 +1723,21 @@ pub(super) fn begin_command(
     } else {
         format!("{label} …")
     };
-    let request = CommandRequest {
+    CommandRequest {
         generation,
         document,
         controller,
         vault,
         instruction,
-    };
-    match state.work.dispatch {
-        LoadDispatch::Inline => {
-            let result = run_command(request);
-            apply_command(state, result)
-        }
-        LoadDispatch::Background => {
-            iced::Task::perform(async move { run_command(request) }, |result| {
-                Message::CommandFinished {
-                    result: Delivery::new(result),
-                }
-            })
-        }
     }
+}
+
+fn begin_command_background(request: CommandRequest) -> iced::Task<Message> {
+    iced::Task::perform(async move { run_command(request) }, |result| {
+        Message::CommandFinished {
+            result: Delivery::new(result),
+        }
+    })
 }
 
 /// Whether another note was opened since the command was dispatched.

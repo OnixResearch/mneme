@@ -12,6 +12,7 @@
 //! A note is AsciiDoc or Markdown, chosen by its path ([`Format`]); link
 //! parsing and highlighting follow the note's format.
 #![forbid(unsafe_code)]
+#![allow(unknown_lints, module_file_count)] // one module per pure notes capability keeps each core boundary visible
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))] // tests fail loudly on fixture errors
 
 pub mod direction;

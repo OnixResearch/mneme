@@ -145,9 +145,13 @@ pub(in crate::shell::desktop) fn is_escape_key(event: &iced::keyboard::Event) ->
 }
 
 pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Message> {
-    let outline = |command: editing::outliner::Command| {
-        Message::Editor(editing::EditorMessage::Outline(command))
-    };
+    research_message(command)
+        .or_else(|| editing_message(command))
+        .or_else(|| workspace_message(command))
+}
+
+/// Research and citation commands.
+fn research_message(command: &str) -> Option<Message> {
     match command {
         "research_open" => Some(Message::Research(research::Event::Open)),
         "passage_select" => Some(Message::Research(research::Event::SelectPassage)),
@@ -157,13 +161,16 @@ pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Messa
         "research_next" => Some(Message::Research(research::Event::Step(true))),
         "research_previous" => Some(Message::Research(research::Event::Step(false))),
         "research_evidence" => Some(Message::Research(research::Event::FirstEvidence)),
-        "back" => Some(Message::Navigation(navigation::Action::Back)),
-        "forward" => Some(Message::Navigation(navigation::Action::Forward)),
-        "open_today" => Some(Message::Navigation(navigation::Action::OpenToday)),
-        "return_to_result" => Some(Message::ReturnToResult),
-        "next_note" => Some(Message::NextNote(true)),
-        "previous_note" => Some(Message::NextNote(false)),
-        "inspect_selected_result" => Some(Message::InspectSelectedResult),
+        _ => None,
+    }
+}
+
+/// Context tabs, media playback and the editor's own commands.
+fn editing_message(command: &str) -> Option<Message> {
+    let outline = |command: editing::outliner::Command| {
+        Message::Editor(editing::EditorMessage::Outline(command))
+    };
+    match command {
         "context_links" => Some(Message::SetContextTab(ContextTab::Links)),
         "context_properties" => Some(Message::SetContextTab(ContextTab::Properties)),
         "context_engine" => Some(Message::SetContextTab(ContextTab::Engine)),
@@ -183,6 +190,34 @@ pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Messa
         "table_previous" => Some(Message::TablePrev),
         "table_next_cell" => Some(Message::TableNextCell),
         "table_previous_cell" => Some(Message::TablePrevCell),
+        "redo" => Some(Message::Editor(editing::EditorMessage::Redo)),
+        "undo" => Some(Message::Editor(editing::EditorMessage::Undo)),
+        "find" => Some(Message::Editor(editing::EditorMessage::OpenFind)),
+        "copy_block_link" => Some(outline(editing::outliner::Command::CopyLink)),
+        "move_item_up" => Some(outline(editing::outliner::Command::Shift(
+            mneme_notes::editing::outline::lists::Shift::Up,
+        ))),
+        "move_item_down" => Some(outline(editing::outliner::Command::Shift(
+            mneme_notes::editing::outline::lists::Shift::Down,
+        ))),
+        "collapse_item" => Some(outline(editing::outliner::Command::Fold(true))),
+        "expand_item" => Some(outline(editing::outliner::Command::Fold(false))),
+        "zoom_into_item" => Some(outline(editing::outliner::Command::ZoomIn)),
+        "zoom_out_of_item" => Some(outline(editing::outliner::Command::ZoomOut)),
+        _ => None,
+    }
+}
+
+/// Navigation, focus and workspace commands.
+fn workspace_message(command: &str) -> Option<Message> {
+    match command {
+        "back" => Some(Message::Navigation(navigation::Action::Back)),
+        "forward" => Some(Message::Navigation(navigation::Action::Forward)),
+        "open_today" => Some(Message::Navigation(navigation::Action::OpenToday)),
+        "return_to_result" => Some(Message::ReturnToResult),
+        "next_note" => Some(Message::NextNote(true)),
+        "previous_note" => Some(Message::NextNote(false)),
+        "inspect_selected_result" => Some(Message::InspectSelectedResult),
         "escape" => Some(Message::Escape),
         "commit_form" => Some(Message::CommitForm),
         "run_recall" => Some(Message::RunRecall),
@@ -193,9 +228,6 @@ pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Messa
         "zoom_reset" => Some(Message::Zoom(ZoomChange::Reset)),
         "save" => Some(Message::Save),
         "refresh" => Some(Message::Refresh),
-        "redo" => Some(Message::Editor(editing::EditorMessage::Redo)),
-        "undo" => Some(Message::Editor(editing::EditorMessage::Undo)),
-        "find" => Some(Message::Editor(editing::EditorMessage::OpenFind)),
         "filter_notes" => Some(Message::Focus(FocusTarget::NoteFilter)),
         "open_palette" => Some(Message::Navigation(navigation::Action::OpenPalette)),
         "open_switcher" => Some(Message::Navigation(navigation::Action::OpenSwitcher)),
@@ -209,17 +241,6 @@ pub(in crate::shell::desktop) fn shortcut_message(command: &str) -> Option<Messa
         "focus_graph_filter" => Some(Message::Focus(FocusTarget::GraphFilter)),
         "focus_recall_query" => Some(Message::Focus(FocusTarget::RecallQuery)),
         "focus_assistant_query" => Some(Message::Focus(FocusTarget::AssistantQuery)),
-        "copy_block_link" => Some(outline(editing::outliner::Command::CopyLink)),
-        "move_item_up" => Some(outline(editing::outliner::Command::Shift(
-            mneme_notes::editing::outline::lists::Shift::Up,
-        ))),
-        "move_item_down" => Some(outline(editing::outliner::Command::Shift(
-            mneme_notes::editing::outline::lists::Shift::Down,
-        ))),
-        "collapse_item" => Some(outline(editing::outliner::Command::Fold(true))),
-        "expand_item" => Some(outline(editing::outliner::Command::Fold(false))),
-        "zoom_into_item" => Some(outline(editing::outliner::Command::ZoomIn)),
-        "zoom_out_of_item" => Some(outline(editing::outliner::Command::ZoomOut)),
         _ => None,
     }
 }

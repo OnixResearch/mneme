@@ -1299,7 +1299,6 @@ fn memory_prove_can_keep_a_local_goal_variable_out_of_readback() {
 
 #[test]
 fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage() {
-    use mneme_desktop::model::research;
     let temporary = tempfile::tempdir().expect("temporary workspace");
     let root = temporary.path().join("workspace");
     let root_text = root.to_str().expect("UTF-8 workspace path");
@@ -1321,7 +1320,8 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
         "What should be retained?",
     ]);
     assert!(prepared.status.success(), "{}", stderr(&prepared));
-    let edit: research::Edit = serde_json::from_str(&stdout(&prepared)).expect("edit intent");
+    let edit: mneme_desktop::model::research::Edit =
+        serde_json::from_str(&stdout(&prepared)).expect("edit intent");
     let edit_file = temporary.path().join("intent.json");
     std::fs::write(&edit_file, stdout(&prepared)).expect("retain edit intent");
     let put = run(&[
@@ -1359,7 +1359,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     let request_file = temporary.path().join("selection-request.json");
     let start = source.rfind("é é").expect("second Unicode quotation");
     let workspace = vault.open_workspace_handle().expect("workspace handle");
-    let request = research::Select {
+    let request = mneme_desktop::model::research::Select {
         document: document.to_hex(),
         view: "cli-source".to_owned(),
         view_generation: 4,
@@ -1382,7 +1382,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
         request_file.to_str().expect("request path"),
     ]);
     assert!(selected.status.success(), "{}", stderr(&selected));
-    let selection: research::passage::Selection =
+    let selection: mneme_desktop::model::research::passage::Selection =
         serde_json::from_str(&stdout(&selected)).expect("selection");
     let opened = run(&[
         "research",
@@ -1398,7 +1398,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     assert_eq!(opened["source"], source);
     assert_eq!(opened["quote"], "é é");
     let retained = std::fs::read(&edit_file).expect("retained intent");
-    let mut stale: research::Edit =
+    let mut stale: mneme_desktop::model::research::Edit =
         serde_json::from_slice(&retained).expect("retained intent JSON");
     stale.operation_key.push_str("-stale");
     stale.proposal.interpretation = "Keep my proposed text".to_owned();
@@ -1417,7 +1417,7 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
     ]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("proposed edit remains"));
-    let preserved: research::Edit =
+    let preserved: mneme_desktop::model::research::Edit =
         serde_json::from_slice(&std::fs::read(&edit_file).expect("preserved proposal"))
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
