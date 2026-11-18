@@ -1,0 +1,15 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "direction/context",
+  "cases": [
+    {"id":"history-binding-conflict-and-retry","expect":"history-binding-conflict-and-retry","value":{"objective":"Retain exact direction history","problem":"cedar SQLite"}},
+    {"id":"separate-freshness-axes","expect":"separate-freshness-axes","value":{"objective":"Compare independent owner identities","problem":"cedar SQLite"}},
+    {"id":"unknown-outcome-inspection-is-read-only","expect":"unknown-outcome-inspection-is-read-only","value":{"objective":"Reconcile the uncertain cedar action","problem":"uncertain cedar action"}},
+    {"id":"exposure-correction-truncation-and-cached-access","expect":"exposure-correction-truncation-and-cached-access","value":{"objective":"Use the corrected cedar observation","problem":"cedar observation"}},
+    {"id":"independent-support-survives-withdrawal","expect":"independent-support-survives-withdrawal","value":{"objective":"Preserve independent cedar evidence","problem":"cedar evidence"}},
+    {"id":"human-answers-apply-only-in-their-valid-scope","expect":"human-answers-apply-only-in-their-valid-scope","value":{"objective":"Record the cedar storage preference","problem":"cedar storage"}},
+    {"id":"research-projection-cannot-bypass-current-inputs","expect":"research-projection-cannot-bypass-current-inputs","value":{"objective":"Reuse the ResearchDesk decision record","problem":"cedar research"}},
+    {"id":"declared-local-context-preserves-classes-and-optional-absence","expect":"declared-local-context-preserves-classes-and-optional-absence","value":{"objective":"Keep Cairn context authority classes","problem":"cedar context"}}
+  ]
+}

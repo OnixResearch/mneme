@@ -20,6 +20,7 @@ pub mod continuation;
 pub mod daily;
 pub mod datalog;
 pub mod documents;
+pub mod direction;
 pub mod editor;
 pub mod evaluation;
 pub mod evidence;
@@ -128,6 +129,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("api/mcp", api::mcp),
     ("api/typed-tools", api::typed_tools),
     ("api/errors", api::errors),
+    ("direction/context", direction::execute),
     ("ui/snapshot", ui::snapshot),
     ("ui/edit", ui::edit),
     ("ui/draft-custody", ui::draft_custody),

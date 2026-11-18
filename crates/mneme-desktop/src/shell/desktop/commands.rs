@@ -1647,6 +1647,10 @@ pub(super) fn begin_command(
         state.message = "a research workspace command is running; nothing else was dispatched".to_owned();
         return iced::Task::none();
     }
+    if super::direction::is_busy(state) {
+        state.message = "wait for the project-direction operation before another workspace command".to_owned();
+        return iced::Task::none();
+    }
     if let Some(running) = state.work.command.instruction.as_ref() {
         state.message = format!(
             "a command is already running ({}); it must finish before another starts",

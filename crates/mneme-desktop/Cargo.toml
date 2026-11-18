@@ -33,6 +33,7 @@ ratcore = { path = "../../vendor/rats/ratcore" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 tempfile.workspace = true
 wasmi.workspace = true
 

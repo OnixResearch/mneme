@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod audio;
 pub mod canvas;
 pub mod comments;
+pub mod direction;
 mod drafts;
 pub mod media;
 pub use drafts::{Draft, DraftArtifact, DraftCandidate, DraftInventory};

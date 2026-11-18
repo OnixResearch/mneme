@@ -397,6 +397,9 @@ fn call_tool(
     let Some(name) = params.get("name").and_then(serde_json::Value::as_str) else {
         return Err((INVALID_PARAMS, "missing tool name"));
     };
+    if name == "mneme_direction_context" {
+        return crate::directioncmd::mcp(session, cache, raw);
+    }
     if name == "mneme_image" {
         return image_tool(session, cache, semantic, params.get("arguments"));
     }
@@ -510,7 +513,7 @@ fn raw_document_text(text: &str) -> Option<&str> {
 ///
 /// A repeated member of the same name is ambiguous and is refused by returning
 /// no range.
-fn member_value_range(
+pub(crate) fn member_value_range(
     bytes: &[u8],
     object_start: usize,
     name: &str,
@@ -802,5 +805,6 @@ fn tools() -> Vec<serde_json::Value> {
         }),
     ];
     tools.extend(typed::tools());
+    tools.push(crate::directioncmd::tool());
     tools
 }
