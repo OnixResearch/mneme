@@ -164,6 +164,12 @@ fn apply_output(state: &mut State, result: Result<Output, String>) -> iced::Task
         Ok(Output::Written(receipt)) => {
             state.direction.dirty =
                 state.direction.edit_generation != state.direction.submitted_generation;
+            // This panel's own write moved the workspace revision. Adopt it so
+            // the next fence poll does not report the write as another
+            // process's change; erasure is a separate generation.
+            if let Some((base, _)) = state.direction.fence.as_mut() {
+                base.clone_from(&receipt.workspace);
+            }
             state.direction.message = format!(
                 "recorded {} at {}; source form retained; reload before another edit",
                 receipt.pin.record, receipt.workspace
@@ -787,6 +793,27 @@ mod tests {
                 .contains("workspace revision or eligibility changed")
         {
             return Err("a changed fence left the stale listing displayed".to_owned());
+        }
+        // The panel's own write is not another process's change.
+        let receipt = mneme_desktop::model::direction::Receipt {
+            pin: mneme_notes::direction::Pin {
+                record: "5".repeat(32),
+                revision: "6".repeat(32),
+                digest: "7".repeat(64),
+            },
+            workspace: "2".repeat(32),
+            actor: "desktop-user".to_owned(),
+        };
+        let _refreshing = apply_output(&mut state, Ok(Output::Written(receipt)));
+        let recorded = state.direction.message.clone();
+        let _polling = super::super::update(&mut state, Message::Revalidate);
+        let Some(serial) = state.direction.active else {
+            return Err("revalidation after a save skipped the direction fence".to_owned());
+        };
+        let after_write = Output::Fence("2".repeat(32), 0);
+        let _applied = finished(&mut state, serial, Delivery::new(Ok(after_write)));
+        if state.direction.message != recorded {
+            return Err("the panel's own save was reported as another change".to_owned());
         }
         Ok(())
     }
