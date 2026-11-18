@@ -227,6 +227,7 @@ mod tests {
     fn status_capture_returns_the_actual_worker_receipt() -> Result<(), String> {
         let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
         let script = temporary.path().join("status.sh");
+        let request = temporary.path().join("request.json");
         let receipt = serde_json::json!({
             "schema": "cairn.adr-status-receipt.v1",
             "command": "adr status",
@@ -240,7 +241,14 @@ mod tests {
             "content_identity": "synthetic-content",
             "receipt_hash": "synthetic-receipt",
         });
-        let body = format!("#!/bin/sh\nprintf '%s' '{receipt}'\n");
+        // Like the real worker, the stand-in reads its whole request before
+        // answering: a worker that leaves its input unread is refused, and
+        // whether it exits before the request is written is a race. The
+        // worker runs with an empty environment, so only shell builtins.
+        let body = format!(
+            "#!/bin/sh\nrequest=\nwhile IFS= read -r line || [ -n \"$line\" ]; do request=$request$line; done\nprintf '%s' \"$request\" > '{}'\nprintf '%s' '{receipt}'\n",
+            request.display()
+        );
         std::fs::write(&script, body).map_err(|e| e.to_string())?;
         let mut permissions = std::fs::metadata(&script)
             .map_err(|e| e.to_string())?
@@ -252,6 +260,17 @@ mod tests {
             std::path::Path::new("/synthetic/native-store"),
             "synthetic-adr",
         )?;
+        let sent: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&request).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        if sent
+            != serde_json::json!({
+                "schema": "cairn.adr-status-request.v1",
+                "document_id": "synthetic-adr",
+            })
+        {
+            return Err(format!("the worker was sent another request: {sent}"));
+        }
         let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         if value["schema"] != "cairn.adr-status-receipt.v1"
             || value["document_id"] != "synthetic-adr"
