@@ -3519,7 +3519,8 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         | ContextTab::Outline
         | ContextTab::History
         | ContextTab::Comments
-        | ContextTab::Media => {
+        | ContextTab::Media
+        | ContextTab::Direction => {
             if has_note {
                 targets.insert(0, FocusTarget::Editor);
             }
@@ -4259,16 +4260,22 @@ fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
     if let Some(sync) = begin_folder_sync(state) {
         return sync;
     }
+    // Direction is vault-scoped: its fence is checked whether or not a note
+    // is open, so another process's direction revision clears a stale
+    // listing either way.
+    let direction = direction::poll(state);
     if state.controller.is_none() {
-        // Direction is vault-scoped and remains usable without an open note.
-        return direction::poll(state);
+        return direction;
     }
     if state.work.command.instruction.is_some() {
         // The command's own result refreshes the shell; the automatic poll is
         // skipped while one is in flight.
-        return iced::Task::none();
+        return direction;
     }
-    reads::begin_read(state, reads::ReadKind::Metadata, None)
+    iced::Task::batch([
+        direction,
+        reads::begin_read(state, reads::ReadKind::Metadata, None),
+    ])
 }
 
 /// Revalidation ticks between two syncs of a folder vault: about six seconds.

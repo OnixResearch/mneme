@@ -323,8 +323,12 @@ fn is_usable_base(path: &std::path::Path) -> bool {
 impl Vault {
     /// The shared project-direction command and bounded context boundary.
     pub fn direction(&self) -> crate::model::direction::Service {
-        crate::model::direction::Service::new(&self.root, &self.actor,
-            self.scope.clone(), self.cache.clone())
+        crate::model::direction::Service::new(
+            &self.root,
+            &self.actor,
+            self.scope.clone(),
+            self.cache.clone(),
+        )
     }
 
     /// Open a workspace, creating it first when the directory is missing or
@@ -972,7 +976,9 @@ impl Vault {
         self.move_note(document, &restored, None)
     }
 
-    fn scoped_document(
+    /// The current document view of a note in this vault's scope; a document
+    /// in another scope is denied as if absent.
+    pub fn scoped_document(
         &self,
         document: mneme_core::RecordId,
     ) -> Result<mneme_doc::DocumentView, crate::model::UiError> {

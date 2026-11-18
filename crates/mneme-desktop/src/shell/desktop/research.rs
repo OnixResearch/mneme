@@ -1358,13 +1358,25 @@ fn support_records<'a>(
     body
 }
 
-pub(super) fn toolbar() -> iced::Element<'static, Message> {
-    iced::widget::row![
+/// The note's research actions, with the research panel's last status: a
+/// citation refused on the note view must say why where it was asked for.
+pub(super) fn toolbar(state: &State) -> iced::Element<'_, Message> {
+    let actions = iced::widget::row![
         button("Research · Alt+8", Event::Open),
         button("Cite selected passage…", Event::SelectPassage),
         button("Copy citation", Event::Copy)
     ]
-    .spacing(6)
+    .spacing(6);
+    if state.research.message.is_empty() {
+        return actions.into();
+    }
+    iced::widget::column![
+        actions,
+        iced::widget::text(&state.research.message)
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+    ]
+    .spacing(4)
     .into()
 }
 
@@ -1575,5 +1587,47 @@ mod tests {
             return Err("invalid UTF-8 or line position was guessed".to_owned());
         }
         Ok(())
+    }
+
+    /// Select the whole open note in the source editor.
+    fn select_all(state: &mut super::State) {
+        for action in [
+            iced::widget::text_editor::Action::Move(
+                iced::widget::text_editor::Motion::DocumentStart,
+            ),
+            iced::widget::text_editor::Action::Select(
+                iced::widget::text_editor::Motion::DocumentEnd,
+            ),
+        ] {
+            let _moved = super::super::update(state, super::Message::Edit(action));
+        }
+    }
+
+    /// A passage selected in unsaved text is refused before any citation
+    /// request; the same selection in committed text starts one.
+    #[test]
+    fn a_draft_selection_never_becomes_a_citation_request() {
+        let (_committed_vault, mut committed) = super::super::tests::demo_state();
+        committed.editing.writing = super::editing::Writing::Source;
+        select_all(&mut committed);
+        let _selecting = super::update(&mut committed, super::Event::SelectPassage);
+        assert!(committed.research.busy, "{}", committed.research.message);
+
+        let (_drafted_vault, mut drafted) = super::super::tests::demo_state();
+        drafted.editing.writing = super::editing::Writing::Source;
+        let _edited = super::super::update(
+            &mut drafted,
+            super::Message::Edit(iced::widget::text_editor::Action::Edit(
+                iced::widget::text_editor::Edit::Insert('x'),
+            )),
+        );
+        select_all(&mut drafted);
+        let _refused = super::update(&mut drafted, super::Event::SelectPassage);
+        assert!(!drafted.research.busy, "a draft selection was dispatched");
+        assert_eq!(
+            drafted.research.message,
+            "selection is draft or unavailable; commit it before citing"
+        );
+        assert!(drafted.research.slots.is_empty());
     }
 }

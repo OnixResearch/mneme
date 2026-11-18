@@ -1875,7 +1875,7 @@ fn note_heading<'a>(
             .font(bold_font()),
     );
     heading = heading.push(active_note_actions(state));
-    heading = heading.push(super::research::toolbar());
+    heading = heading.push(super::research::toolbar(state));
     heading = heading.extend(navigation::delete_confirmation(state));
     let is_attaching = state.navigation.is_attach_form_shown
         || !state.attachments.path.is_empty()

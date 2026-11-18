@@ -1644,11 +1644,13 @@ pub(super) fn begin_command(
     instruction: CommandInstruction,
 ) -> iced::Task<Message> {
     if state.research.busy {
-        state.message = "a research workspace command is running; nothing else was dispatched".to_owned();
+        state.message =
+            "a research workspace command is running; nothing else was dispatched".to_owned();
         return iced::Task::none();
     }
     if super::direction::is_busy(state) {
-        state.message = "wait for the project-direction operation before another workspace command".to_owned();
+        state.message =
+            "wait for the project-direction operation before another workspace command".to_owned();
         return iced::Task::none();
     }
     if let Some(running) = state.work.command.instruction.as_ref() {

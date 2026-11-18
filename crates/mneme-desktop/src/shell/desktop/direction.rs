@@ -235,10 +235,7 @@ fn update_fence(state: &mut State, base: String, generation: u64) {
         .as_ref()
         .is_some_and(|(observed_base, observed)| observed_base != &base || *observed != generation)
     {
-        invalidate(
-            state,
-            "workspace/eligibility changed while no note was open",
-        );
+        invalidate(state, "workspace revision or eligibility changed");
     }
     state.direction.fence = Some((base, generation));
 }
@@ -757,6 +754,39 @@ mod tests {
         let _pending = apply_output(&mut state, Ok(Output::Written(receipt)));
         if !state.direction.dirty || state.direction.draft.text() != proposed {
             return Err("a completed save discarded bytes typed while it was in flight".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The direction listing is vault-scoped: its fence is checked on every
+    /// revalidation, with a note open too, and a changed fence clears it.
+    #[test]
+    fn an_open_note_does_not_keep_a_stale_direction_listing() -> Result<(), String> {
+        let (_temp, mut state) = super::super::tests::demo_state();
+        if state.controller.is_none() {
+            return Err("the fixture opened no note".to_owned());
+        }
+        state.direction.fence = Some(("0".repeat(32), 0));
+        state.direction.listing = Some(mneme_desktop::model::direction::Listing {
+            workspace: "0".repeat(32),
+            generation: 0,
+            scope: "project:cedar".to_owned(),
+            profiles: Vec::new(),
+            omitted: false,
+        });
+        let _polling = super::super::update(&mut state, Message::Revalidate);
+        let Some(serial) = state.direction.active else {
+            return Err("revalidation with a note open skipped the direction fence".to_owned());
+        };
+        let current = Output::Fence("1".repeat(32), 0);
+        let _applied = finished(&mut state, serial, Delivery::new(Ok(current)));
+        if state.direction.listing.is_some()
+            || !state
+                .direction
+                .message
+                .contains("workspace revision or eligibility changed")
+        {
+            return Err("a changed fence left the stale listing displayed".to_owned());
         }
         Ok(())
     }

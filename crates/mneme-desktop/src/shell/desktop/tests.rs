@@ -481,7 +481,7 @@ fn return_to_result_clears_evidence_and_sets_focus_target() {
     assert_eq!(absent.focus_status, "focus: graph node selection");
 }
 
-fn demo_state() -> (tempfile::TempDir, State) {
+pub(super) fn demo_state() -> (tempfile::TempDir, State) {
     let temp = tempfile::tempdir().expect("temp");
     mneme_store::Workspace::create(
         temp.path(),
