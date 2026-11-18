@@ -1,0 +1,18 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {"task":"1.1","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Investigations retain explicit alternatives and choices"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"1.2","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Typed relations preserve their meanings","change:add-decision-workspace:spec:decision-workspace#requirement:Shared commands preserve stale intent and current access"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"1.3","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Impact reuses current evidence eligibility"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"2.1","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Native owners retain authority/scenario:An accepted native ADR is inspected"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"2.2","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Native owners retain authority"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"2.3","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Research actions work without pointer or color"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"3.1","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Attach copy and reopen share validated identity/scenario:A captured article changes after attachment"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"3.2","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Passages identify exact committed captured bytes/scenario:Repeated Unicode, code and markup"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"3.3","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Attach copy and reopen share validated identity/scenario:Two views or later forgetting"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"4.1","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Shared commands preserve stale intent and current access","change:add-decision-workspace:spec:decision-workspace#requirement:Research actions work without pointer or color"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"4.2","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Pilot reports are not fabricated runs"],"prerequisites":[],"verificationProfile":"slice"},
+    {"task":"4.3","obligations":["change:add-decision-workspace:spec:decision-workspace#requirement:Investigations retain explicit alternatives and choices","change:add-decision-workspace:spec:decision-workspace#requirement:Native owners retain authority"],"prerequisites":[],"verificationProfile":"slice"}
+  ]
+}

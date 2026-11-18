@@ -2,6 +2,8 @@
   "format": "mneme.evaluation-fixtures",
   "version": 1,
   "fixtures": [
+    {"id": "decision-workspace", "suite": "ui/research", "path": "ui/research.json",
+     "description": "Production-store investigations, attributed decisions, independent support/impact, native owner boundaries and exact retained passage citations; synthetic, no model or historical benchmark run."},
     {"id": "typed-mcp-tools", "suite": "api/typed-tools", "path": "api/typed-tools.json",
      "description": "Actual typed stdio MCP parity and unsupported-contract mutation refusal."},
     {"id": "draft-custody", "suite": "ui/draft-custody", "path": "ui/draft-custody.json",

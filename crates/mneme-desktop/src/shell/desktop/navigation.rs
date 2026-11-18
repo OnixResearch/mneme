@@ -412,6 +412,19 @@ pub(super) fn commands(state: &State) -> Vec<Command> {
     let mut commands = Vec::with_capacity(36);
     commands.extend(primary_commands(state));
     commands.push(Command {
+        label: "Research workspace…",
+        message: Message::Research(research::Event::Open),
+    });
+    commands.push(Command {
+        label: "Attach passage to research/work…",
+        message: Message::Research(research::Event::SelectPassage),
+    });
+    commands.push(Command {
+        label: "Copy citation",
+        message: Message::Research(research::Event::Copy),
+    });
+    commands.extend(research::palette(state));
+    commands.push(Command {
         label: "Export folder as a site…",
         message: Message::OpenExport(ExportKind::Site),
     });

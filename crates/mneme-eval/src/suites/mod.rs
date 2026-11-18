@@ -48,6 +48,7 @@ pub mod recognition;
 pub mod remembering;
 pub mod rendering;
 pub mod reporting;
+pub mod research;
 pub mod retention;
 pub mod rich;
 pub mod richviews;
@@ -165,6 +166,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/recognized-text", recognition::execute),
     ("ui/voice-notes", voicenotes::execute),
     ("ui/media-exchange", mediaexchange::execute),
+    ("ui/research", research::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),
     ("ui/keys", keys::run),
