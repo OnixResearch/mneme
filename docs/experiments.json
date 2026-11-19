@@ -11,6 +11,18 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-16-add-optional-inet-compute"
+    },
+    {
+      "id": "add-inet-result-admission",
+      "capability": "inet-result-admission",
+      "dependencies": [
+        "add-optional-inet-compute",
+        "add-canonical-workspace",
+        "add-retention-and-retraction",
+        "add-agent-memory-api"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-19-add-inet-result-admission"
     }
   ]
 }

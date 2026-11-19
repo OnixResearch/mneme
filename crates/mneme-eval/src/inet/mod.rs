@@ -7,10 +7,14 @@
 //! every result against an independent modulo-2^64 oracle, and reports the
 //! costs and failures. Noble runs as a separate pinned process. No recall,
 //! ranking or memory operation calls this module; the adoption decision is
-//! recorded in `docs/benchmarks.md`.
+//! recorded in `docs/benchmarks.md`. [`consumer`] is the consumer side of
+//! Lattice's opt-in pure-net worker profile: it binds a request to Mneme's
+//! snapshot, schema, authorization and erasure state and refuses a returned
+//! result once any of them is superseded.
 
 mod check;
 mod clock;
+pub mod consumer;
 mod measure;
 mod noble;
 mod process;
@@ -37,7 +41,7 @@ pub const REQUEST_FORMAT: &str = "mneme.inet-request";
 /// Request schema version.
 pub const SCHEMA_VERSION: u32 = 1;
 /// The frozen synthetic score source: `7*x + 3*y` on Noble's operand stack.
-pub const SCORE_SOURCE: &str = "swap 7 * swap 3 * +\n";
+const SCORE_SOURCE: &str = "swap 7 * swap 3 * +\n";
 /// The score's weight on its first feature.
 const X_WEIGHT: i128 = 7;
 /// The score's weight on its second feature.

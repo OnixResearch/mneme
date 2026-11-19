@@ -1,0 +1,32 @@
+{
+  "schema": "lattice.pure-inet-result.v1",
+  "evaluation": "exhausted",
+  "reason": "exhausted",
+  "authoritative": false,
+  "binding": {
+    "invocation": "0101010101010101010101010101010101010101010101010101010101010101",
+    "computation": "0202020202020202020202020202020202020202020202020202020202020202",
+    "attempt": "attempt-1",
+    "program_identity": "7b69046e1f63ba522af418ad3589134e7ba469691d120cdc0d2088c29efbfb02",
+    "inputs_identity": "fd1e96dfb9094638097c7c8e93d68168c9e53436f37110360b217be6cad46028",
+    "executable_identity": "0303030303030303030303030303030303030303030303030303030303030303",
+    "producer_revision": "2677ec88ddb1600d42bbea8d14409c45e39edc95",
+    "net_contract": "ngraph-net-i64/3",
+    "rule_table": "noble-net-i64-rules/3",
+    "output_contract_identity": "0404040404040404040404040404040404040404040404040404040404040404",
+    "profile_identity": "0505050505050505050505050505050505050505050505050505050505050505",
+    "consumer_binding": "c8ff3792a97a96243321bd137d63b00bacfd30d56da2e598644101bd12aa26fb"
+  },
+  "limits": {
+    "fuel_interactions": "1",
+    "max_input_bytes": "1048576",
+    "max_retained_bytes": "67108864",
+    "max_output_bytes": "65536",
+    "deadline_seconds": "60"
+  },
+  "exhaustion": {
+    "limit": "fuel_interactions",
+    "cap": "1",
+    "observed": "2"
+  }
+}

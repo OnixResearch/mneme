@@ -3851,6 +3851,35 @@ external Cairn state and Memory Lab comparisons remain with their owners.
 Next: the capture capabilities (#49, #52–#56) are paused; #17 waits for a
 quiet machine.
 
+## Interaction-net result admission: 2026-11-19
+
+`add-inet-result-admission` is archived as an optional experiment
+([Lattice #14](https://github.com/OnixResearch/lattice/issues/14), its last
+open criterion). `mneme_eval::inet::consumer` binds a Lattice pure-net request
+to the workspace genesis and committed revision, the feature and result
+schemas, the principal and exact scope set, and the eligibility generation,
+and sends the record's BLAKE3 identity as Lattice's `consumer_binding`.
+Admission of a `lattice.pure-inet-result.v1` document checks the record, the
+document's authority, bindings and canonical result against the `i128`
+oracle, and then refuses an otherwise valid result naming every superseded
+binding. Twenty tests cover the checked-in Lattice-shaped fixtures and a real
+scratch workspace: a bound result is admitted, then refused after a commit,
+a successor feature schema, a narrowed or widened scope set, an eligibility
+barrier and a retention forget. No backend is enabled and no product path
+calls the check; the fixture documents' producer-side identities are
+synthetic.
+
+The controller run
+`.mneme-loop/verification/2026-11-19T17-20-23-938Z-9fd16ac4/` passed its first
+eight gates: specifications, format, Clippy, 753 workspace tests, doctests,
+the pinned engine's checks, 128 kernel-proof theorems and strict acceptance
+with 483 cases. Its `nix-package` gate was stopped while it waited on a
+host-wide Nix garbage-collection lock, so it recorded no completion. Run
+separately on the same source with automatic garbage collection disabled,
+`nix build --no-link .#default` and `nix flake check` both passed, with the
+full-catalog Octet ratchet at 4,012 accepted, 0 new and 0 stale. The
+controller has not recorded `complete` for this source.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
