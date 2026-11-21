@@ -3880,6 +3880,27 @@ separately on the same source with automatic garbage collection disabled,
 full-catalog Octet ratchet at 4,012 accepted, 0 new and 0 stale. The
 controller has not recorded `complete` for this source.
 
+## Conflict and replacement reviews: 2026-11-21
+
+[#66](https://github.com/OnixResearch/mneme/issues/66) binds conflict choices
+to the committed document revision and the exact compared copy bytes. Stale
+reviews refresh, an updated copy survives publication, and cleanup checks
+the displaced entry rather than unlinking whatever now occupies that path.
+The production vault regressions include a controlled copy change during save.
+
+[#67](https://github.com/OnixResearch/mneme/issues/67) shows removals of
+terminal-line text in replacement reviews even when the resulting logical line
+is empty. Tests compare the preview with the actual bytes after a single-revision
+commit, including a mixed-note folder batch and LF/CRLF cases.
+
+All ten gates passed on x86_64 Linux in run
+`2026-11-21T21-30-09-896Z-a6c92727`, completed at
+`2026-11-21T21:59:54.793Z`, source fingerprint
+`14a8bc4201554be9735827157ccdb14c9c5bca92bd0d26b3871e638ddf1c2093`.
+The run executed 759 Rust tests, 483 strict acceptance cases, 128 inventoried
+kernel theorems on the exact engine pin, and the local package and flake checks
+with both Octet profiles (4,020 accepted full-profile findings).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
