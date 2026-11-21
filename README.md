@@ -59,8 +59,10 @@ index holds at most 100,000 notes per scope and parses at most 512 KiB of each
 note; opt-in fused recall
 (lexical plus trigram vector) still ranks below lexical recall alone on
 LongMemEval_S and held-out SciFact [retrieval benchmarks](docs/benchmarks.md#weighted-auxiliary-fusion);
-the optional experiment in issue #5 remains blocked on Noble #37, and issues
-#3, #4, #6 and #18 remain externally blocked as recorded in the plan materials;
+the [optional I64 experiment](docs/benchmarks.md#optional-interaction-net-experiment-2026-11-16)
+ended NO-GO for runtime adoption (#5), so versioned procedure invocation (#6)
+still needs a new adoption decision; issues #3, #4 and #18 remain externally
+blocked as recorded in the plan materials;
 image support does not include OCR, automatic captions or visual retrieval;
 the desktop stops a running page fetch or voice transcription, while every
 other dispatched command runs to completion and a second command is refused
@@ -110,6 +112,8 @@ for the update protocol and reasoning boundary.
 - [Primary references and source review](docs/references.md)
 - [Evaluation fixture, adapter, run, and report schemas](docs/evaluation-schema.md)
 - [Retrieval benchmarks: protocol, reproduction and results](docs/benchmarks.md)
+- [Decision-workspace interchange measurements](docs/interchange-evaluation.md)
+- [Native Mermaid backend measurements](docs/mermaid-evaluation.md)
 - [Sharing a vault between devices](docs/sync.md)
 - [Packaging for Linux and macOS](docs/packaging.md)
 - [Hosted verification gates](docs/hosted-verification.md)

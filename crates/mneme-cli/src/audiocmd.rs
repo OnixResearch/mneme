@@ -285,7 +285,8 @@ fn report_json(report: &mneme_consolidation::recognition::Report) -> serde_json:
                     end_tick,
                 } => serde_json::json!([start_tick, end_tick]),
                 mneme_consolidation::recognition::UnitSelector::Whole
-                | mneme_consolidation::recognition::UnitSelector::Page { .. } => {
+                | mneme_consolidation::recognition::UnitSelector::Page { .. }
+                | mneme_consolidation::recognition::UnitSelector::Region { .. } => {
                     serde_json::Value::Null
                 }
             };

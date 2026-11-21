@@ -46,7 +46,7 @@ jobs:
 
   rats_access:
     name: Rats access
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -70,7 +70,7 @@ jobs:
     needs:
       - specifications
       - rats_access
-    if: needs.rats_access.outputs.configured == 'true'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.rats_access.outputs.configured == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:

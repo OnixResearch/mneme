@@ -83,7 +83,11 @@ struct FetchResponse {
 ///
 /// The invocation owns its control, so it runs to completion or its deadline.
 pub fn fetch(settings: &Settings, url: &str) -> Result<Page, String> {
-    fetch_with(settings, url, &mneme_recall::inference::InvocationControl::new())
+    fetch_with(
+        settings,
+        url,
+        &mneme_recall::inference::InvocationControl::new(),
+    )
 }
 
 /// Invoke the configured fetcher, stopping its worker when `control` is
@@ -114,12 +118,7 @@ pub fn fetch_with(
     if request.len() > REQUEST_LIMIT {
         return Err("web fetch request exceeds the 16 KiB invocation limit".to_owned());
     }
-    let outcome = mneme_recall::inference::invoke_json(
-        &invocation,
-        request,
-        limits(),
-        control,
-    );
+    let outcome = mneme_recall::inference::invoke_json(&invocation, request, limits(), control);
     match outcome.status {
         mneme_recall::inference::InvocationStatus::Complete => {
             let bytes = outcome

@@ -54,9 +54,16 @@ fn ready_fetcher(marker: &std::path::Path) -> String {
 /// has no inherited PATH, and the test never writes to the FIFO.
 fn blocked_fetcher(marker: &std::path::Path) -> String {
     let gate = marker.with_extension("fifo");
-    rustix::fs::mkfifoat(rustix::fs::CWD, &gate, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)
-        .expect("worker gate");
-    fetcher_script(marker, &format!("IFS= read -r gate < '{}'\n", gate.display()))
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &gate,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )
+    .expect("worker gate");
+    fetcher_script(
+        marker,
+        &format!("IFS= read -r gate < '{}'\n", gate.display()),
+    )
 }
 
 fn fetcher_script(marker: &std::path::Path, pause: &str) -> String {
@@ -149,8 +156,7 @@ fn stopping_a_dispatched_fetch_kills_and_reaps_its_worker() {
     let result = commands::run_command(request);
     stopper.join().expect("the stopper finished");
     let raw = std::fs::read_to_string(&marker).expect("fetcher reported its pid");
-    let pid = rustix::process::Pid::from_raw(raw.parse().expect("pid"))
-        .expect("positive pid");
+    let pid = rustix::process::Pid::from_raw(raw.parse().expect("pid")).expect("positive pid");
     assert_eq!(
         rustix::process::test_kill_process(pid),
         Err(rustix::io::Errno::SRCH),
@@ -263,7 +269,12 @@ fn a_clip_past_its_commit_transition_cannot_be_cancelled() {
     );
     state.new_note_title = "After the clip".to_owned();
     let _ = update(&mut state, Message::CreateNote);
-    assert!(state.notes.iter().any(|note| note.title == "After the clip"));
+    assert!(
+        state
+            .notes
+            .iter()
+            .any(|note| note.title == "After the clip")
+    );
 }
 
 #[test]
@@ -285,13 +296,21 @@ fn a_running_commit_cannot_be_cancelled_and_keeps_the_lock() {
         "{}",
         state.message
     );
-    assert!(state.message.contains("must finish before another command starts"));
+    assert!(
+        state
+            .message
+            .contains("must finish before another command starts")
+    );
     assert!(state.work.command.instruction.is_some());
     assert!(!state.work.command.is_cancel_requested);
     assert!(state.work.command.control.is_none());
 
     let _ = update(&mut state, Message::Save);
-    assert!(state.message.contains("already running"), "{}", state.message);
+    assert!(
+        state.message.contains("already running"),
+        "{}",
+        state.message
+    );
     assert_eq!(state.work.command.generation, generation);
 
     let subject = state

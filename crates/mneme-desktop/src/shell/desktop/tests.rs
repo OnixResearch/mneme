@@ -4,8 +4,8 @@
 
 use super::*;
 
-mod canvas;
 mod cancel;
+mod canvas;
 mod hover;
 mod keystrokes;
 mod pieces;

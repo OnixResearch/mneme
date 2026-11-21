@@ -2486,6 +2486,7 @@ fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> ice
         .as_ref()
         .is_some_and(|controller| controller.state().document == document);
     let message = "note deleted: its content and file were forgotten".to_owned();
+    invalidate_content_caches(state, "a note was forgotten");
     if !is_open {
         state.message = message;
         return reads::begin_read(state, reads::ReadKind::Notes, None);
