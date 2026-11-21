@@ -469,6 +469,24 @@ pub(crate) enum WorkspaceCmd {
         #[arg(long)]
         ledger: std::path::PathBuf,
     },
+    /// Export a complete portable backup of one vault scope.
+    Backup {
+        root: std::path::PathBuf,
+        /// New archive file; an existing file is refused.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Scope to export, as class:local.
+        #[arg(long)]
+        scope: String,
+    },
+    /// Restore a portable backup into a new workspace directory.
+    RestoreBackup {
+        /// New destination directory; it must not exist.
+        root: std::path::PathBuf,
+        /// Archive file produced by `workspace backup`.
+        #[arg(long)]
+        archive: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]

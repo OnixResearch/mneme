@@ -47,6 +47,46 @@ their histories. Each device rebuilds its own from the files.
 | Renames and moves, as moved files | Images attached through Mneme (`mneme-image:` references) |
 | | A note whose file was deleted on another device stays committed until addressed in the Inbox |
 
+## Whole-vault backup and restore
+
+A file sync is not a backup: it carries the notes, but not the history,
+retained attachments, memory records, or retention decisions that live in the
+workspace. A complete move to a new machine uses the portable backup instead:
+
+```bash
+mneme workspace backup /path/to/folder/.mneme --scope project:cedar --out vault.mneme-backup
+mneme workspace restore-backup /path/to/new-workspace --archive vault.mneme-backup
+```
+
+`workspace backup` writes one checksummed archive containing the committed
+notes, their retained revision histories, the exact source blobs behind
+`mneme-image:` attachments and every other retained source revision in the
+chosen scope, memory records in that scope, and the suppression and pruning
+decisions an imported copy needs. It never copies a live `.mneme` directory,
+the SQLite ledger or its WAL, drafts, working files, static exports, or
+repository files. Records outside the requested scope are not exported.
+
+`workspace restore-backup` verifies the whole archive before writing anything,
+then rebuilds a new workspace in a private staging directory and installs the
+exported retention decisions before importing content. A forgotten identity or
+forgotten source digest stays forgotten after the move. The destination
+directory must not exist; current note files are published only where the new
+working tree has no file to overwrite. The command reports every omission by
+reason, for example a foreign-scope record, a pruned revision, or a revision
+the running schema can no longer validate.
+
+The archive preserves record identities, record revision identities and their
+payloads, source bytes, and every retained revision it can include for each
+record. If a retained revision is omitted (for example a pruned or
+foreign-scope revision), the revisions on either side stay, and the restore
+relinks the kept history and reports the rewritten predecessor links. It does
+not preserve workspace revision identities,
+per-commit actor names or commit times: the restored workspace has its own
+commit history. Recoverable drafts and unsaved editor state are not part of a
+committed backup. A scope whose retained history references a source blob that
+is already missing cannot produce a complete archive; the export refuses
+instead of writing a partial one.
+
 ## Conflicts
 
 When two devices change one note before the tool has carried either change

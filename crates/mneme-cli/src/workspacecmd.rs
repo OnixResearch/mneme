@@ -62,6 +62,10 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::Barrier { root } => run_barrier(root),
         crate::WorkspaceCmd::ExportLedger { root, out } => run_export_ledger(root, out),
         crate::WorkspaceCmd::Restore { root, ledger } => run_restore(root, ledger),
+        crate::WorkspaceCmd::Backup { root, out, scope } => run_backup(root, out, scope),
+        crate::WorkspaceCmd::RestoreBackup { root, archive } => {
+            run_restore_backup(root, archive)
+        }
     }
 }
 
@@ -130,6 +134,67 @@ fn run_barrier(root: std::path::PathBuf) -> Result<std::process::ExitCode, crate
         .advance_eligibility_barrier()
         .map_err(store_error)?;
     print_json(&serde_json::json!({ "eligibilityGeneration": generation }))
+}
+
+/// Export one complete portable backup for a scope.
+fn run_backup(
+    root: std::path::PathBuf,
+    out: std::path::PathBuf,
+    scope: String,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let scope = crate::parse_scope_id(&scope)?;
+    let workspace = crate::open_workspace(&root)?;
+    let report = workspace
+        .export_portable(&out, &scope)
+        .map_err(store_error)?;
+    print_json(&serde_json::json!({
+        "archive": report.path.display().to_string(),
+        "checksum": report.checksum,
+        "bytes": report.bytes,
+        "scope": report.scope.to_string(),
+        "revision": report.revision.to_hex(),
+        "sequence": report.sequence,
+        "generation": report.generation,
+        "records": report.record_count,
+        "revisions": report.revision_count,
+        "blobs": report.blob_count,
+        "omissions": omissions_json(&report.omissions),
+    }))
+}
+
+/// Restore a portable backup into a new workspace directory.
+fn run_restore_backup(
+    root: std::path::PathBuf,
+    archive: std::path::PathBuf,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let report = mneme_store::portable::restore(&archive, &root, workspace_config())
+        .map_err(store_error)?;
+    print_json(&serde_json::json!({
+        "destination": report.destination.display().to_string(),
+        "scope": report.scope.to_string(),
+        "revision": report.revision.to_hex(),
+        "sequence": report.sequence,
+        "records": report.record_count,
+        "revisions": report.revision_count,
+        "blobs": report.blob_count,
+        "rewrittenPredecessors": report.rewritten_predecessors,
+        "ambiguousPublicationPaths": report.ambiguous_publication_paths,
+        "publications": report.publications.iter().map(publication_json).collect::<Vec<_>>(),
+        "omissions": omissions_json(&report.omissions),
+    }))
+}
+
+/// Counted omissions as stable JSON objects.
+fn omissions_json(omissions: &[mneme_store::portable::PortableOmission]) -> Vec<serde_json::Value> {
+    omissions
+        .iter()
+        .map(|omission| {
+            serde_json::json!({
+                "reason": omission.reason.clone(),
+                "count": omission.count,
+            })
+        })
+        .collect()
 }
 
 /// Export the current suppression ledger so a restored copy can be completed.

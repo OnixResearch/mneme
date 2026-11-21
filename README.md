@@ -591,6 +591,8 @@ cargo run -p mneme-cli -- workspace publish /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace barrier /tmp/mneme-workspace
 cargo run -p mneme-cli -- workspace export-ledger /tmp/mneme-workspace --out ledger.pr
 cargo run -p mneme-cli -- workspace restore /tmp/mneme-workspace --ledger ledger.pr
+cargo run -p mneme-cli -- workspace backup /tmp/mneme-workspace --scope project:cedar --out vault.mneme-backup
+cargo run -p mneme-cli -- workspace restore-backup /tmp/mneme-restored --archive vault.mneme-backup
 cargo run -p mneme-cli -- memory explain /tmp/mneme-workspace <assertion-id>
 cargo run -p mneme-cli -- memory beliefs /tmp/mneme-workspace --scope project:cedar --at 2026-11-10T00:00:00Z
 cargo run -p mneme-cli -- memory query /tmp/mneme-workspace --scope project:cedar --rules rules.json --relation derived
