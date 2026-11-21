@@ -283,6 +283,7 @@ impl Space {
                         media_source: capture,
                         media_digest: digest,
                         location,
+                        block: None,
                     },
                 )
                 .map_err(err)?,
@@ -560,6 +561,7 @@ fn run_record(
             scores: &[],
             alternatives: &[],
             covers: mneme_core::CapturePart::Whole,
+            page: None,
         },
     )
     .map_err(err)

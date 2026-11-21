@@ -50,14 +50,18 @@ fn ready_fetcher(marker: &std::path::Path) -> String {
     fetcher_script(marker, "")
 }
 
-/// A fetcher that records that it ran and then waits for its own deadline.
+/// A fetcher that blocks on a FIFO after reading the invocation. The worker
+/// has no inherited PATH, and the test never writes to the FIFO.
 fn blocked_fetcher(marker: &std::path::Path) -> String {
-    fetcher_script(marker, "sleep 5\n")
+    let gate = marker.with_extension("fifo");
+    rustix::fs::mkfifoat(rustix::fs::CWD, &gate, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR)
+        .expect("worker gate");
+    fetcher_script(marker, &format!("IFS= read -r gate < '{}'\n", gate.display()))
 }
 
 fn fetcher_script(marker: &std::path::Path, pause: &str) -> String {
     format!(
-        "#!/bin/sh\nprintf 'ran' > '{}'\nwhile IFS= read -r line || [ -n \"$line\" ]; do :; done\n{pause}printf '%s' '{}'\n",
+        "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nwhile IFS= read -r line || [ -n \"$line\" ]; do :; done\n{pause}printf '%s' '{}'\n",
         marker.display(),
         CLIP_RESPONSE,
     )
@@ -106,6 +110,7 @@ fn deliver(state: &mut State, result: commands::CommandResult) {
 }
 
 /// Wait, within a bound, for a marker the real worker writes.
+#[allow(unknown_lints, ambient_clock)] // bound the wait for a real supervised subprocess
 fn wait_for_marker(marker: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !marker.exists() {
@@ -141,14 +146,15 @@ fn stopping_a_dispatched_fetch_kills_and_reaps_its_worker() {
         assert!(control.cancel(), "the stop lost the commit transition");
     });
 
-    let dawn = std::time::Instant::now();
     let result = commands::run_command(request);
     stopper.join().expect("the stopper finished");
-    assert!(marker.exists(), "the fetcher never ran");
-    assert!(
-        dawn.elapsed() < std::time::Duration::from_secs(3),
-        "the stop waited for the worker's own end: {:?}",
-        dawn.elapsed()
+    let raw = std::fs::read_to_string(&marker).expect("fetcher reported its pid");
+    let pid = rustix::process::Pid::from_raw(raw.parse().expect("pid"))
+        .expect("positive pid");
+    assert_eq!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH),
+        "the cancelled worker was not reaped"
     );
     assert!(
         matches!(&result.outcome, Err(error) if error.is_cancelled),
@@ -257,7 +263,7 @@ fn a_clip_past_its_commit_transition_cannot_be_cancelled() {
     );
     state.new_note_title = "After the clip".to_owned();
     let _ = update(&mut state, Message::CreateNote);
-    assert!(state.work.command.instruction.is_some());
+    assert!(state.notes.iter().any(|note| note.title == "After the clip"));
 }
 
 #[test]

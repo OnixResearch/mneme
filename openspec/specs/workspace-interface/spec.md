@@ -129,6 +129,13 @@ The interface SHALL display complete, partial, timeout, cancelled, or failed exe
 - **WHEN** the earlier query returns a timed-out partial result
 - **THEN** it does not replace the newer view, and any retained result is labeled with its own status, coverage, and revision.
 
+#### Scenario: Stop a dispatched web clip before it commits
+
+- **GIVEN** the desktop is fetching a page for a new note
+- **WHEN** the reader cancels before the command starts its commit
+- **THEN** it stops the fetch worker, imports no note, and keeps the command slot occupied until the worker answers
+- **AND** a stop requested after the commit boundary names the command and does not interrupt its write
+
 ### Requirement: Core interactions are accessible without color or pointer
 
 The interface SHALL support keyboard operation, meaningful labels, visible focus, and a return path from evidence to its originating result. Claim states, conflicts, pending edits, and incomplete results MUST have textual indicators rather than relying only on color.

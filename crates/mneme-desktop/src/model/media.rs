@@ -380,6 +380,7 @@ impl crate::notes::Vault {
                     media_source: segment.media_source,
                     media_digest: segment.media_digest,
                     location: &segment.location,
+                    block: segment.block.as_ref(),
                 },
             )?);
         }
