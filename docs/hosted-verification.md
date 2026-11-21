@@ -33,9 +33,10 @@ ten-gate sequence cannot complete without read-only access to the private
 - `format`, `clippy`, `tests`, `doctests`, `acceptance`, `nix-package` and
   `nix-checks` all resolve that workspace member;
 - the other two, `headless-engine-checks` and `kernel-proofs`, read the public
-  engine rather than Rats, but the controller reaches them after the
-  application gates in its fixed order. The workflow runs either that controller
-  or the independent `specifications` gate, not a third, hand-copied order.
+  engine rather than Rats, but the controller reaches them only after the
+  earlier application gates in its fixed order. The workflow runs either that
+  controller or the independent `specifications` gate, not a third, hand-copied
+  order.
 
 The workflow's `GITHUB_TOKEN` is scoped to `OnixResearch/mneme` and cannot read
 `brittonr/rats`; no deploy key is configured in the repository today. Without
