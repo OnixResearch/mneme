@@ -111,6 +111,7 @@ for the update protocol and reasoning boundary.
 - [Retrieval benchmarks: protocol, reproduction and results](docs/benchmarks.md)
 - [Sharing a vault between devices](docs/sync.md)
 - [Packaging for Linux and macOS](docs/packaging.md)
+- [Hosted verification gates](docs/hosted-verification.md)
 - [Accessibility assessment](docs/accessibility.md) and [mobile assessment](docs/mobile.md)
 - [Synthetic document and memory example](examples/README.md)
 - [Contributor and agent guidance](AGENTS.md)
@@ -316,8 +317,10 @@ installs `share/applications/mneme.desktop`, so the desktop shell appears in
 application launchers. The window's application id is `mneme`, which matches
 the entry. On macOS the package also installs `Applications/Mneme.app`; see
 [packaging](docs/packaging.md) for what has and has not been verified there.
-Windows is not supported. Evaluating the flake needs SSH access to the private
-engine and Rats sources.
+Windows is not supported. Evaluating the flake over its pinned SSH URLs needs
+GitHub SSH access: the engine repositories are public, while Rats is private.
+[Hosted verification](docs/hosted-verification.md) fetches the public inputs
+over HTTPS without changing the pins.
 
 The shell lays itself out for the width it is given: three panes side by side
 from 1,112 logical pixels, and below that a narrower notes list beside the
@@ -528,6 +531,13 @@ missing required case fails the run. `just acceptance-dev` runs the same
 harness with `--allow-incomplete`, which tolerates only unimplemented or
 skipped suites: it still exits non-zero on a failing case and records the gaps
 in the report.
+
+GitHub Actions runs the Specifications gate on every pull request and push to
+`main`. On `main`, a passing Specifications job is followed by the ten
+completion gates through the same `node scripts/loop-state.mjs verify`
+controller when a read-only Rats deploy key is configured. [Hosted
+verification](docs/hosted-verification.md) names the documented subset, the
+repository secret and the public input transports.
 
 ### Octet lint gate
 

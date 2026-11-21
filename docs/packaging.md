@@ -80,7 +80,9 @@ What is verified and what is not:
   as an installed engine would have run. No Intel Mac was available, so
   x86_64-darwin is evaluated but not built or run.
 - This repository's verification runs on x86_64 Linux; macOS is checked by
-  hand as above, not on every change.
+  hand as above, not on every change. GitHub Actions runs the Specifications
+  gate on pull requests and pushes; [hosted verification](hosted-verification.md)
+  names the full-gate condition and the macOS omission.
 - The bundle is not signed or notarized. A bundle built on the Mac that runs
   it is not quarantined; giving a built bundle to someone else needs a
   Developer ID signature and notarization, which this package does not do.

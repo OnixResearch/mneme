@@ -111,6 +111,18 @@ the prompt reads progress from the repository either way. Inspect the worktree
 and blocker state before resuming. Do not assume a paused loop or an exhausted
 budget produced a verified release.
 
+## Hosted verification
+
+GitHub Actions does not replace this controller. The
+[verification workflow](../.github/workflows/verification.yml) runs
+`npm run check` for the Specifications gate on pull requests and pushes to
+`main`. On `main`, after the Specifications job passes and when a read-only
+`brittonr/rats` deploy key is configured as the `MNEME_RATS_DEPLOY_KEY`
+repository secret, it runs the full `node scripts/loop-state.mjs verify`
+controller. [Hosted
+verification](hosted-verification.md) names the gates in the subset, the exact
+administrator setup and the public input URL rewrites.
+
 ## OpenSpec lifecycle
 
 [plan.json](plan.json) remains the dependency inventory. It supports an
