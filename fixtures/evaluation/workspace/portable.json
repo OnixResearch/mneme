@@ -1,0 +1,16 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "workspace/portable",
+  "cases": [
+    {
+      "id": "committed-records-and-bytes-restore-without-the-origin",
+      "expect": "committed-records-and-bytes-restore-without-the-origin",
+      "value": { "notePath": "project.adoc", "records": 5, "blobs": 1 }
+    },
+    {
+      "id": "a-damaged-archive-never-publishes-a-destination",
+      "expect": "a-damaged-archive-never-publishes-a-destination"
+    }
+  ]
+}

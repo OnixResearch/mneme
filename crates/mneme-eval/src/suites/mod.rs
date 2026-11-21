@@ -81,6 +81,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("workspace/barriers", workspace::barriers),
     ("workspace/commit", workspace::commit),
     ("workspace/idempotency", workspace::idempotency),
+    ("workspace/portable", workspace::backup::run),
     ("workspace/publication", workspace::publication),
     ("workspace/recovery", workspace::recovery),
     ("evidence/sources", evidence::sources),

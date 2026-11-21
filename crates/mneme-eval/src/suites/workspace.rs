@@ -10,6 +10,8 @@
 
 use mneme_store::FaultInjector;
 
+pub mod backup;
+
 /// One declared scenario: the fixture case id it implements, the expectation
 /// name the fixture must declare for it, and the runner comparing the two.
 struct Scenario {
@@ -322,6 +324,7 @@ fn store_code(error: &mneme_store::Failure) -> &'static str {
         mneme_store::Failure::MissingRetentionParticipant { .. } => "missing-retention-participant",
         mneme_store::Failure::ValueOutOfRange(_) => "value-out-of-range",
         mneme_store::Failure::HistoryLimitExceeded => "history-limit-exceeded",
+        mneme_store::Failure::PortableArchive(_) => "portable-archive",
         mneme_store::Failure::UnsupportedLayout(_) => "unsupported-layout",
         mneme_store::Failure::Io { .. } | mneme_store::Failure::Sqlite(_) => "io",
         mneme_store::Failure::Random(_) => "random",

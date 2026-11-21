@@ -8,7 +8,7 @@ person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
 **Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists eighty-one implemented and archived changes: sixty-seven product
+lists eighty-two implemented and archived changes: sixty-eight product
 capabilities and fourteen tooling capabilities. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
@@ -124,7 +124,7 @@ for the update protocol and reasoning boundary.
 ## OpenSpec changes
 
 Each change includes a proposal, design, normative requirements and scenarios,
-and an implementation task list. The eighty-one archived baselines are under
+and an implementation task list. The eighty-two archived baselines are under
 [`openspec/specs/`](openspec/specs/README.md); all changes and their archive
 paths are recorded in [`docs/plan.json`](docs/plan.json).
 
@@ -208,6 +208,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 | [add-media-exchange](openspec/changes/archive/2026-11-17-add-media-exchange/proposal.md) | Recordings and other originals too large for a signed bundle carried beside it as verified chunks, shown arriving until whole |
 | [add-decision-workspace](openspec/changes/archive/2026-11-18-add-decision-workspace/proposal.md) | Engineering investigations with alternatives, retained attempts, attributed decisions and their exact support and impact, plus passage citations at exact retained revisions |
 | [add-project-direction-context](openspec/changes/archive/2026-11-18-add-project-direction-context/proposal.md) | Versioned project direction with exact attempt bindings and a bounded, read-only, current-fenced context for agent handoffs |
+| [add-portable-backup](openspec/changes/archive/2026-11-21-add-portable-backup/proposal.md) | Scoped backup of committed history, attachments and memory, and verified fresh restore |
 | [project-admitted-baselines-and-native-gates](openspec/changes/archive/2026-11-16-project-admitted-baselines-and-native-gates/proposal.md) | Complete archived capability and baseline history, plus native desktop and installed-package candidate gates |
 | [qualify-qwen-reader-candidate](openspec/changes/archive/2026-11-16-qualify-qwen-reader-candidate/proposal.md) | Device-free, identity-bound qualification report for a pinned Qwen reader/extractor candidate |
 | [add-obliq-benchmark](openspec/changes/archive/2026-11-17-add-obliq-benchmark/proposal.md) | OBLIQ-Bench latent-attribute retrieval with per-query exclusions and separate gold and pooled judgments |
@@ -215,6 +216,7 @@ paths are recorded in [`docs/plan.json`](docs/plan.json).
 Implemented baselines are
 [`openspec/specs/typed-records`](openspec/specs/typed-records/spec.md),
 [`openspec/specs/workspace-transactions`](openspec/specs/workspace-transactions/spec.md),
+[`openspec/specs/portable-backup`](openspec/specs/portable-backup/spec.md),
 [`openspec/specs/evidence-memory`](openspec/specs/evidence-memory/spec.md),
 [`openspec/specs/memory-retention`](openspec/specs/memory-retention/spec.md),
 [`openspec/specs/datalog-views`](openspec/specs/datalog-views/spec.md),
@@ -475,6 +477,15 @@ Upgrade every device that shares the folder first: an older importer stops at
 a bundle whose originals travel beside it.
 [Media exchange](docs/media-exchange.md) gives the folder layout, limits,
 states and known limitations.
+
+## Back up a vault scope
+
+`mneme workspace backup` saves the committed notes, retained history,
+attachments, and memory records in one chosen scope. `mneme workspace
+restore-backup` verifies the archive and creates a new workspace; it does not
+overwrite a destination or copy live SQLite files. See [backup and
+restore](docs/sync.md#scoped-vault-backup-and-restore) for commands, omissions,
+and the handling of older backups after a forget.
 
 ## Investigate decisions
 

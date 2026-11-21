@@ -1,6 +1,6 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all eighty-one changes (sixty-seven product
+The admitted plan is complete: all eighty-two changes (sixty-eight product
 capabilities and fourteen tooling capabilities) are implemented and archived.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
@@ -454,6 +454,14 @@ Passages of retained notes are cited at their exact revision and byte range.
 memory with exact attempt bindings, and a returning agent receives a bounded,
 read-only context selected under current access, correction and forgetting
 rules. Kiln's standing-policy decisions and live campaigns stay with Kiln.
+
+## Phase 19: portable backup
+
+[`add-portable-backup`](../openspec/changes/archive/2026-11-21-add-portable-backup/proposal.md)
+(#60) moves one committed scope and its retained history, attachment bytes,
+and memory records into a fresh workspace. Its omission report distinguishes
+material excluded by scope, retention, or schema support. It does not merge
+into an existing vault or synchronize a live database.
 
 ## Deferred decisions
 

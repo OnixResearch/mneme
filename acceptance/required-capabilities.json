@@ -1209,6 +1209,17 @@
       }
     },
     {
+      "capability": "portable-backup",
+      "change": "add-portable-backup",
+      "suites": ["workspace/portable"],
+      "cases": {
+        "workspace/portable": [
+          "committed-records-and-bytes-restore-without-the-origin",
+          "a-damaged-archive-never-publishes-a-destination"
+        ]
+      }
+    },
+    {
       "capability": "project-direction-context",
       "change": "add-project-direction-context",
       "suites": ["direction/context"],

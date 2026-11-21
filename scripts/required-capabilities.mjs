@@ -82,4 +82,5 @@ export const expectedCapabilities = {
   'add-media-exchange': 'media-exchange',
   'add-decision-workspace': 'decision-workspace',
   'add-project-direction-context': 'project-direction-context',
+  'add-portable-backup': 'portable-backup',
 };

@@ -983,7 +983,7 @@ All `add-memory-evaluation` tasks are checked, the capability has four required
 evaluation suites (`evaluation/harness`, `evaluation/continuation`,
 `evaluation/baselines`, `evaluation/reporting`), and the change is archived as
 `openspec/changes/archive/2026-11-11-add-memory-evaluation` with baseline
-`openspec/specs/memory-evaluation/`. All eighty-one changes are archived.
+`openspec/specs/memory-evaluation/`. All eighty-two changes are archived.
 
 ## Hover preview (`add-hover-preview`, archived)
 
@@ -1490,11 +1490,23 @@ query and bounds.
 | Declared local Cairn context keeps owner classes | `model::direction::cairn::inspect` | case `declared-local-context-preserves-classes-and-optional-absence` | passed |
 | The desktop fence holds with or without an open note | revalidation polls the direction fence every tick; a save adopts its own revision | `an_open_note_does_not_keep_a_stale_listing`; native run (task 3.2) | passed |
 
+## Portable backup (`add-portable-backup`, archived)
+
+The [archive](../openspec/changes/archive/2026-11-21-add-portable-backup/proposal.md)
+and [baseline](../openspec/specs/portable-backup/spec.md) cover #60. The
+application's CLI consumes the exact pinned engine archive reader and writer.
+
+| Requirement | Implemented slice | Executable evidence | Result |
+| --- | --- | --- | --- |
+| One committed scope in a portable archive | `Workspace::export_portable` gathers eligible record and source history | Engine `portable_backup_preserves_history_attachment_and_memory_records`; `workspace/portable` round trip with the origin removed | passed |
+| Verify before a fresh restore becomes visible | `portability::restore` verifies a staging workspace before no-clobber publication | `workspace/portable` damaged archive case; CLI `roundtrip_preserves_the_scope_and_refuses_to_replace_it` | passed |
+| Retention survives the move | Export reports omissions, restore installs decisions before replay | Engine `portable_restore_keeps_forgotten_identity_and_content_unreplayable` and `portable_restore_keeps_pre_prune_history_and_blocks_pruned_bytes` | passed |
+
 ## Open items and limits
 
-All sixty-seven product capabilities in
+All sixty-eight product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All eighty-one changes are implemented and
+have a registered required suite set. All eighty-two changes are implemented and
 archived. The final gate result for this tree is
 recorded in [the progress log](implementation-progress.md). The open items below
 are limitations of the shipped implementation, not unfinished capabilities.

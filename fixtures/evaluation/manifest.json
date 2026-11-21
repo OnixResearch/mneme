@@ -601,6 +601,12 @@
       "description": "Sandboxed plugins: limits, refused reads, edits that wait for the reader, grants tied to code, layouts and confirmed imports."
     },
     {
+      "id": "workspace-portable",
+      "suite": "workspace/portable",
+      "path": "workspace/portable.json",
+      "description": "Scoped committed records and bytes survive a standalone restore; a damaged archive publishes no workspace."
+    },
+    {
       "id": "ui-comments",
       "suite": "ui/comments",
       "path": "ui/comments.json",

@@ -950,6 +950,19 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-18-add-project-direction-context"
+    },
+    {
+      "id": "add-portable-backup",
+      "capability": "portable-backup",
+      "phase": 19,
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-retention-and-retraction",
+        "add-notes-vault",
+        "add-image-attachments"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-21-add-portable-backup"
     }
   ]
 }

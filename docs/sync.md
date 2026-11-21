@@ -47,7 +47,7 @@ their histories. Each device rebuilds its own from the files.
 | Renames and moves, as moved files | Images attached through Mneme (`mneme-image:` references) |
 | | A note whose file was deleted on another device stays committed until addressed in the Inbox |
 
-## Whole-vault backup and restore
+## Scoped vault backup and restore
 
 A file sync is not a backup: it carries the notes, but not the history,
 retained attachments, memory records, or retention decisions that live in the
@@ -64,16 +64,21 @@ notes, their retained revision histories, the exact source blobs behind
 chosen scope, memory records in that scope, and the suppression and pruning
 decisions an imported copy needs. It never copies a live `.mneme` directory,
 the SQLite ledger or its WAL, drafts, working files, static exports, or
-repository files. Records outside the requested scope are not exported.
+repository files. Records outside the requested scope are not exported. Use a
+separate archive for each scope you need. Store the archive privately: its
+checksum detects damage but is neither encryption nor authentication. Restore
+only archives you trust. An archive made before a forget is not redacted by
+that later forget; manage older copies separately.
 
 `workspace restore-backup` verifies the whole archive before writing anything,
 then rebuilds a new workspace in a private staging directory and installs the
 exported retention decisions before importing content. A forgotten identity or
 forgotten source digest stays forgotten after the move. The destination
-directory must not exist; current note files are published only where the new
-working tree has no file to overwrite. The command reports every omission by
-reason, for example a foreign-scope record, a pruned revision, or a revision
-the running schema can no longer validate.
+directory must not exist. Open the result with `mneme-desktop --workspace`
+and the matching `--scope`, not as a synced folder. Current working files are
+rebuilt under `working/` from committed bytes where a path is unambiguous. The
+command reports omissions by reason, such as a foreign-scope record, a pruned
+revision, or a revision the running schema can no longer validate.
 
 The archive preserves record identities, record revision identities and their
 payloads, source bytes, and every retained revision it can include for each
@@ -83,9 +88,10 @@ relinks the kept history and reports the rewritten predecessor links. It does
 not preserve workspace revision identities,
 per-commit actor names or commit times: the restored workspace has its own
 commit history. Recoverable drafts and unsaved editor state are not part of a
-committed backup. A scope whose retained history references a source blob that
-is already missing cannot produce a complete archive; the export refuses
-instead of writing a partial one.
+committed backup. The format caps the archive at 8 GiB, the manifest at
+256 MiB, and a source blob at 1 GiB. If a needed retained blob is missing or
+retained references cannot resolve inside the scope, export refuses instead of
+writing a partial archive.
 
 ## Conflicts
 

@@ -50,12 +50,7 @@ fn workspace_command(base: &str, key: &str) -> serde_json::Value {
     })
 }
 
-#[test]
-fn backup_and_restore_roundtrip_a_workspace_scope() {
-    let temp = tempfile::tempdir().expect("temp");
-    let root = temp.path().join("source");
-    let restored = temp.path().join("restored");
-    let archive = temp.path().join("vault.mneme-backup");
+fn seed(root: &std::path::Path, command_path: &std::path::Path) {
     let root_text = root.to_str().expect("utf8");
     let init = run(&["workspace", "init", root_text]);
     assert!(init.status.success(), "{}", stderr(&init));
@@ -64,9 +59,8 @@ fn backup_and_restore_roundtrip_a_workspace_scope() {
         .as_str()
         .expect("revision")
         .to_owned();
-    let command_path = temp.path().join("command.json");
     std::fs::write(
-        &command_path,
+        command_path,
         serde_json::to_string_pretty(&workspace_command(&genesis, "backup-seed"))
             .expect("command JSON"),
     )
@@ -78,42 +72,42 @@ fn backup_and_restore_roundtrip_a_workspace_scope() {
         command_path.to_str().expect("utf8"),
     ]);
     assert!(committed.status.success(), "{}", stderr(&committed));
+}
 
+fn save(root: &std::path::Path, archive: &std::path::Path) {
     let backup = run(&[
         "workspace",
         "backup",
-        root_text,
+        root.to_str().expect("utf8"),
         "--scope",
         "project:cedar",
         "--out",
         archive.to_str().expect("utf8"),
     ]);
     assert!(backup.status.success(), "{}", stderr(&backup));
-    let report: serde_json::Value =
-        serde_json::from_str(&stdout(&backup)).expect("backup JSON");
+    let report: serde_json::Value = serde_json::from_str(&stdout(&backup)).expect("backup JSON");
     assert_eq!(report["scope"], "project:cedar");
     assert_eq!(report["records"], 5);
     assert_eq!(report["revisions"], 5);
     assert_eq!(report["blobs"], 1);
-    assert_eq!(
-        report["omissions"]
-            .as_array()
-            .expect("omissions")
-            .len(),
-        0
-    );
+    assert_eq!(report["omissions"].as_array().expect("omissions").len(), 0);
     assert!(archive.is_file());
+}
 
-    let restore = run(&[
+fn restore_to(restored: &std::path::Path, archive: &std::path::Path) -> std::process::Output {
+    run(&[
         "workspace",
         "restore-backup",
         restored.to_str().expect("utf8"),
         "--archive",
         archive.to_str().expect("utf8"),
-    ]);
-    assert!(restore.status.success(), "{}", stderr(&restore));
+    ])
+}
+
+fn check_restored(restored: &std::path::Path, restore: &std::process::Output) {
+    assert!(restore.status.success(), "{}", stderr(restore));
     let restored_report: serde_json::Value =
-        serde_json::from_str(&stdout(&restore)).expect("restore JSON");
+        serde_json::from_str(&stdout(restore)).expect("restore JSON");
     assert_eq!(restored_report["scope"], "project:cedar");
     assert_eq!(restored_report["records"], 5);
     assert_eq!(restored_report["revisions"], 5);
@@ -123,32 +117,30 @@ fn backup_and_restore_roundtrip_a_workspace_scope() {
         restored_report["publications"][0]["state"],
         "published",
         "{}",
-        stderr(&restore)
+        stderr(restore)
     );
     assert_eq!(
         std::fs::read(restored.join("working/project.adoc")).expect("published note"),
         mneme_core::fixtures::SOURCE_TEXT.as_bytes()
     );
-    let snapshot = run(&[
-        "workspace",
-        "snapshot",
-        restored.to_str().expect("utf8"),
-    ]);
+    let snapshot = run(&["workspace", "snapshot", restored.to_str().expect("utf8")]);
     assert!(snapshot.status.success(), "{}", stderr(&snapshot));
     let snapshot: serde_json::Value =
         serde_json::from_str(&stdout(&snapshot)).expect("snapshot JSON");
-    assert_eq!(
-        snapshot["records"].as_array().expect("records").len(),
-        5
-    );
+    assert_eq!(snapshot["records"].as_array().expect("records").len(), 5);
+}
 
-    let occupied = run(&[
-        "workspace",
-        "restore-backup",
-        restored.to_str().expect("utf8"),
-        "--archive",
-        archive.to_str().expect("utf8"),
-    ]);
+#[test]
+fn roundtrip_preserves_the_scope_and_refuses_to_replace_it() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("source");
+    let restored = temp.path().join("restored");
+    let archive = temp.path().join("vault.mneme-backup");
+    seed(&root, &temp.path().join("command.json"));
+    save(&root, &archive);
+    let restore = restore_to(&restored, &archive);
+    check_restored(&restored, &restore);
+    let occupied = restore_to(&restored, &archive);
     assert!(
         !occupied.status.success(),
         "restore must not replace an existing destination"

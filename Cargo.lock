@@ -1837,7 +1837,7 @@ dependencies = [
 [[package]]
 name = "mneme-api"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -1885,7 +1885,7 @@ dependencies = [
 [[package]]
 name = "mneme-consolidation"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -1900,7 +1900,7 @@ dependencies = [
 [[package]]
 name = "mneme-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-kernel",
  "num-bigint",
@@ -1913,7 +1913,7 @@ dependencies = [
 [[package]]
 name = "mneme-datalog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -1953,7 +1953,7 @@ dependencies = [
 [[package]]
 name = "mneme-doc"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "image",
  "mneme-core",
@@ -1993,12 +1993,12 @@ dependencies = [
 [[package]]
 name = "mneme-kernel"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 
 [[package]]
 name = "mneme-memory"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "ed25519-dalek",
  "mneme-core",
@@ -2019,7 +2019,7 @@ dependencies = [
 [[package]]
 name = "mneme-prolog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -2033,7 +2033,7 @@ dependencies = [
 [[package]]
 name = "mneme-recall"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -2050,7 +2050,7 @@ dependencies = [
 [[package]]
 name = "mneme-retention"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -2062,13 +2062,15 @@ dependencies = [
 [[package]]
 name = "mneme-store"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=c0d41054837a5b2eb6c8aa98f4037f79c6c27eba#c0d41054837a5b2eb6c8aa98f4037f79c6c27eba"
 dependencies = [
  "getrandom 0.4.3",
  "mneme-core",
  "mneme-kernel",
  "rusqlite",
+ "rustix 1.1.6",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

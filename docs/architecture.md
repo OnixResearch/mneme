@@ -16,7 +16,7 @@ workspace, project direction, visual system and launcher).
 All fourteen tooling capabilities, including versioned work projection,
 candidate-slice verification, admitted-work assurance, reader-candidate
 qualification, the OBLIQ benchmark, hidden-answer evaluation and retained-workload
-measurement, are archived alongside the sixty-seven product capabilities. The
+measurement, are archived alongside the sixty-eight product capabilities. The
 semantic retrieval and model extraction paths remain optional; measured reader
 results were identical to lexical retrieval, and all 28 model-extractor calls
 were malformed, so neither replaces the deterministic defaults. The #17
