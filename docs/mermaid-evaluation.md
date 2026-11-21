@@ -181,7 +181,7 @@ at 64 MiB. Measured:
 | 50,001 B | refused: `... longer than the limit of 50000 characters` | refused at 16,384 |
 | exact 16 MiB | refused at 50,000 | refused at 16,384 |
 | 16 MiB + 1 | refused at 50,000 | refused at 16,384 |
-| exact 16 MiB with Pele character limit disabled | **rendered** (1,479 B, ~64 ms, 68,564 KiB RSS) | n/a |
+| exact 16 MiB with Pele character limit disabled | **rendered** (1,479 B, 53–76 ms across two runs, 69,368 KiB maximum RSS) | n/a |
 | 16 MiB + 1 with Pele character limit disabled | refused: `Native transport: declared input exceeds budget` | n/a |
 
 Thus Pele's own byte ceiling is real but far above Mneme's; it must not be
