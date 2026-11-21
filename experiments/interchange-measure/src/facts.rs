@@ -42,10 +42,10 @@ pub fn document_items(
         insert(&mut facts, &assumption.id, assumption_facts(assumption))?;
     }
     for attempt in &investigation.attempts {
-        insert(&mut facts, &attempt.id, attempt_facts(attempt))?;
+        insert(&mut facts, &attempt.id, attempt_facts(attempt)?)?;
     }
     for decision in &investigation.decisions {
-        insert(&mut facts, &decision.id, decision_facts(decision))?;
+        insert(&mut facts, &decision.id, decision_facts(decision)?)?;
     }
     for work in &investigation.work {
         insert(&mut facts, &work.id, work_facts(work)?)?;
