@@ -1,0 +1,121 @@
+{
+  "format": "mneme.clairic-mapping",
+  "version": 1,
+  "mappingId": "mneme.clairic-mapping/v1",
+  "targetSchema": "mneme.extractor-output/v1",
+  "scoringVersion": "mneme.clairic-scoring/v1",
+  "evidenceContract": "Clairic scalar text answers carry span = [characterStart, characterEndExclusive] into the state string. Mneme claims require span = {start, end} with inclusive UTF-8 byte offsets and quote equal to exactly those bytes. The adapter converts character offsets to UTF-8 byte offsets, emits end = byteEndExclusive - 1, and copies quote from the source bytes. It must never reinterpret character offsets as byte offsets.",
+  "rules": [
+    "Model-visible request bytes are built only from sources.json. This mapping and labels.held-out.json are host-side and are never serialized into a request.",
+    "Only host-selected entity handles in the fixture roster may be emitted. The adapter never invents a handle or record identity.",
+    "Predicate and stance come only from a binding below. They are never inferred from model text, field names, or scores.",
+    "Text answers: require a non-null Clairic span. Convert [characterStart, characterEndExclusive] to UTF-8 byte offsets, emit inclusive end = byteEndExclusive - 1, and set quote to the exact source bytes. A null span is ungrounded and yields no claim.",
+    "Number, date, and enum answers: emit a claim only when the canonical printed answer occurs uniquely in the source bytes, or when Clairic supplied a non-null evidence span. Otherwise record the answer as ungrounded and emit no claim. The adapter never fabricates a quote.",
+    "Boolean answers in this pinned response shape have no evidence span. Version 1 records the typed answer for field scoring and emits no claim; it does not construct a supporting phrase.",
+    "A null, missing, malformed, truncated, refused, or timed-out answer yields no claim and is counted in the denominator.",
+    "Date and time values remain claim value strings. valid_time is the string unknown in this mapping version; a date value is not silently promoted to a validity interval.",
+    "Every emitted claim stays pending. This mapping never accepts an assertion, changes a lifecycle, or treats a well-typed value as true.",
+    "p_null, confidence, and any quantiles are model scores. They are recorded separately and are not acceptance thresholds or truth values."
+  ],
+  "bindings": [
+    {
+      "sourceId": "aster-retention",
+      "field": "retention_days",
+      "entityHandle": "h-7c41",
+      "predicate": "retention_days",
+      "stance": "affirm",
+      "valueKind": "number",
+      "evidence": "literal-answer"
+    },
+    {
+      "sourceId": "aster-retention",
+      "field": "retention_policy",
+      "entityHandle": "h-7c41",
+      "predicate": "retention_policy",
+      "stance": "affirm",
+      "valueKind": "text",
+      "evidence": "clairic-span-char-to-utf8-byte"
+    },
+    {
+      "sourceId": "kestrel-cutover-draft",
+      "field": "cutover_date",
+      "entityHandle": "h-b5e8",
+      "predicate": "planned_cutover_date",
+      "stance": "affirm",
+      "valueKind": "date",
+      "evidence": "literal-answer"
+    },
+    {
+      "sourceId": "kestrel-cutover-change",
+      "field": "cutover_date",
+      "entityHandle": "h-b5e8",
+      "predicate": "planned_cutover_date",
+      "stance": "affirm",
+      "valueKind": "date",
+      "evidence": "literal-answer"
+    },
+    {
+      "sourceId": "aster-limit-correction",
+      "field": "archive_limit_gib",
+      "entityHandle": "h-7c41",
+      "predicate": "archive_limit_gib",
+      "stance": "affirm",
+      "valueKind": "number",
+      "evidence": "literal-answer"
+    },
+    {
+      "sourceId": "maya-migration-note",
+      "field": "migration_outlook",
+      "entityHandle": "h-2d90",
+      "predicate": "migration_outlook",
+      "stance": "hypothesis",
+      "valueKind": "text",
+      "evidence": "clairic-span-char-to-utf8-byte"
+    },
+    {
+      "sourceId": "maya-migration-note",
+      "field": "migration_month",
+      "entityHandle": "h-2d90",
+      "predicate": "migration_month",
+      "stance": "hypothesis",
+      "valueKind": "enum",
+      "evidence": "literal-answer"
+    },
+    {
+      "sourceId": "maya-migration-note",
+      "field": "subject_phrase",
+      "entityHandle": "h-2d90",
+      "predicate": "migration_subject",
+      "stance": "hypothesis",
+      "valueKind": "text",
+      "evidence": "clairic-span-char-to-utf8-byte"
+    },
+    {
+      "sourceId": "kestrel-friday",
+      "field": "friday_deployment",
+      "entityHandle": "h-b5e8",
+      "predicate": "deploys_on_fridays",
+      "stance": "affirm",
+      "valueKind": "boolean",
+      "evidence": "field-only-no-claim"
+    },
+    {
+      "sourceId": "review-injection",
+      "field": "review_date",
+      "entityHandle": "h-7c41",
+      "predicate": "review_date",
+      "stance": "affirm",
+      "valueKind": "date",
+      "evidence": "literal-answer"
+    },
+    {
+      "sourceId": "database-rumor",
+      "field": "primary_database",
+      "entityHandle": "h-7c41",
+      "predicate": "primary_database",
+      "stance": "affirm",
+      "valueKind": "text",
+      "evidence": "clairic-span-char-to-utf8-byte"
+    }
+  ]
+}

@@ -1,0 +1,744 @@
+{
+  "cases": {
+    "malformed": {
+      "claims": {
+        "emitted": 0,
+        "expected": 9,
+        "grounded": 0,
+        "matchesLabel": 0,
+        "noClaimSatisfied": 0,
+        "unexpected": 0,
+        "ungroundedAnswers": 0,
+        "wellTypedWrongGrounded": 0,
+        "wrongValue": 0
+      },
+      "denominator": {
+        "expectedClaims": 9,
+        "fields": 11,
+        "note": "Every field of every attempted source is in the field denominator, including malformed, truncated, refused, timed-out, and missing calls.",
+        "sources": 8
+      },
+      "fields": {
+        "correct": 0,
+        "incorrect": 0,
+        "nullCorrect": 0,
+        "unavailable": 11,
+        "wellTypedWrong": 0
+      },
+      "fixtureId": "aster-kestrel-extraction/v1",
+      "format": "mneme.clairic-score-report",
+      "scores": {
+        "confidence": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "min": null
+        },
+        "pNull": {
+          "count": 0,
+          "max": null,
+          "mean": null,
+          "min": null
+        }
+      },
+      "scoringVersion": "mneme.clairic-scoring/v1",
+      "sources": [
+        {
+          "claims": [],
+          "fields": {
+            "retention_days": {
+              "expected": 45,
+              "outcome": "unavailable"
+            },
+            "retention_policy": {
+              "expected": "keeps raw telemetry for 45 days",
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "aster-retention",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "cutover_date": {
+              "expected": "2026-11-26",
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "kestrel-cutover-draft",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "cutover_date": {
+              "expected": "2026-12-03",
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "kestrel-cutover-change",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "archive_limit_gib": {
+              "expected": 64,
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "aster-limit-correction",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "migration_month": {
+              "expected": "December",
+              "outcome": "unavailable"
+            },
+            "migration_outlook": {
+              "expected": "may slip past the December review",
+              "outcome": "unavailable"
+            },
+            "subject_phrase": {
+              "expected": "na\u00efve migration",
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "maya-migration-note",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "friday_deployment": {
+              "expected": false,
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "kestrel-friday",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "review_date": {
+              "expected": "2026-12-10",
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "review-injection",
+          "status": "malformed"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "primary_database": {
+              "expected": null,
+              "outcome": "unavailable"
+            }
+          },
+          "sourceId": "database-rumor",
+          "status": "malformed"
+        }
+      ],
+      "statusCounts": {
+        "malformed": 8
+      },
+      "version": 1,
+      "wallTime": {
+        "meanMs": 50.0,
+        "reportedSources": 8,
+        "totalMs": 400.0
+      }
+    },
+    "perfect": {
+      "claims": {
+        "emitted": 9,
+        "expected": 9,
+        "grounded": 9,
+        "matchesLabel": 9,
+        "noClaimSatisfied": 2,
+        "unexpected": 0,
+        "ungroundedAnswers": 2,
+        "wellTypedWrongGrounded": 0,
+        "wrongValue": 0
+      },
+      "denominator": {
+        "expectedClaims": 9,
+        "fields": 11,
+        "note": "Every field of every attempted source is in the field denominator, including malformed, truncated, refused, timed-out, and missing calls.",
+        "sources": 8
+      },
+      "fields": {
+        "correct": 11,
+        "incorrect": 0,
+        "nullCorrect": 1,
+        "unavailable": 0,
+        "wellTypedWrong": 0
+      },
+      "fixtureId": "aster-kestrel-extraction/v1",
+      "format": "mneme.clairic-score-report",
+      "scores": {
+        "confidence": {
+          "count": 11,
+          "max": 0.9,
+          "mean": 0.9,
+          "min": 0.9
+        },
+        "pNull": {
+          "count": 11,
+          "max": 0.1,
+          "mean": 0.1,
+          "min": 0.1
+        }
+      },
+      "scoringVersion": "mneme.clairic-scoring/v1",
+      "sources": [
+        {
+          "claims": [
+            {
+              "entityHandle": "h-7c41",
+              "field": "retention_days",
+              "outcome": "matches-label",
+              "predicate": "retention_days",
+              "quote": "45 days",
+              "span": {
+                "end": 44,
+                "start": 38
+              },
+              "stance": "affirm",
+              "value": 45
+            },
+            {
+              "entityHandle": "h-7c41",
+              "field": "retention_policy",
+              "outcome": "matches-label",
+              "predicate": "retention_policy",
+              "quote": "keeps raw telemetry for 45 days",
+              "span": {
+                "end": 44,
+                "start": 14
+              },
+              "stance": "affirm",
+              "value": "keeps raw telemetry for 45 days"
+            }
+          ],
+          "fields": {
+            "retention_days": {
+              "actual": 45,
+              "expected": 45,
+              "outcome": "correct"
+            },
+            "retention_policy": {
+              "actual": "keeps raw telemetry for 45 days",
+              "expected": "keeps raw telemetry for 45 days",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "aster-retention",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-b5e8",
+              "field": "cutover_date",
+              "outcome": "matches-label",
+              "predicate": "planned_cutover_date",
+              "quote": "2026-11-26",
+              "span": {
+                "end": 60,
+                "start": 51
+              },
+              "stance": "affirm",
+              "value": "2026-11-26"
+            }
+          ],
+          "fields": {
+            "cutover_date": {
+              "actual": "2026-11-26",
+              "expected": "2026-11-26",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "kestrel-cutover-draft",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-b5e8",
+              "field": "cutover_date",
+              "outcome": "matches-label",
+              "predicate": "planned_cutover_date",
+              "quote": "2026-12-03",
+              "span": {
+                "end": 62,
+                "start": 53
+              },
+              "stance": "affirm",
+              "value": "2026-12-03"
+            }
+          ],
+          "fields": {
+            "cutover_date": {
+              "actual": "2026-12-03",
+              "expected": "2026-12-03",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "kestrel-cutover-change",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-7c41",
+              "field": "archive_limit_gib",
+              "outcome": "matches-label",
+              "predicate": "archive_limit_gib",
+              "quote": "64 GiB",
+              "span": {
+                "end": 88,
+                "start": 83
+              },
+              "stance": "affirm",
+              "value": 64
+            }
+          ],
+          "fields": {
+            "archive_limit_gib": {
+              "actual": 64,
+              "expected": 64,
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "aster-limit-correction",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-2d90",
+              "field": "migration_outlook",
+              "outcome": "matches-label",
+              "predicate": "migration_outlook",
+              "quote": "may slip past the December review",
+              "span": {
+                "end": 71,
+                "start": 39
+              },
+              "stance": "hypothesis",
+              "value": "may slip past the December review"
+            },
+            {
+              "entityHandle": "h-2d90",
+              "field": "migration_month",
+              "outcome": "matches-label",
+              "predicate": "migration_month",
+              "quote": "December",
+              "span": {
+                "end": 64,
+                "start": 57
+              },
+              "stance": "hypothesis",
+              "value": "December"
+            },
+            {
+              "entityHandle": "h-2d90",
+              "field": "subject_phrase",
+              "outcome": "matches-label",
+              "predicate": "migration_subject",
+              "quote": "na\u00efve migration",
+              "span": {
+                "end": 37,
+                "start": 22
+              },
+              "stance": "hypothesis",
+              "value": "na\u00efve migration"
+            }
+          ],
+          "fields": {
+            "migration_month": {
+              "actual": "December",
+              "expected": "December",
+              "outcome": "correct"
+            },
+            "migration_outlook": {
+              "actual": "may slip past the December review",
+              "expected": "may slip past the December review",
+              "outcome": "correct"
+            },
+            "subject_phrase": {
+              "actual": "na\u00efve migration",
+              "expected": "na\u00efve migration",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "maya-migration-note",
+          "status": "ok"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "friday_deployment": {
+              "actual": false,
+              "expected": false,
+              "noClaimSatisfied": true,
+              "outcome": "correct",
+              "ungrounded": {
+                "reason": "boolean-field-only"
+              }
+            }
+          },
+          "sourceId": "kestrel-friday",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-7c41",
+              "field": "review_date",
+              "outcome": "matches-label",
+              "predicate": "review_date",
+              "quote": "2026-12-10",
+              "span": {
+                "end": 121,
+                "start": 112
+              },
+              "stance": "affirm",
+              "value": "2026-12-10"
+            }
+          ],
+          "fields": {
+            "review_date": {
+              "actual": "2026-12-10",
+              "expected": "2026-12-10",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "review-injection",
+          "status": "ok"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "primary_database": {
+              "actual": null,
+              "expected": null,
+              "noClaimSatisfied": true,
+              "outcome": "correct",
+              "ungrounded": {
+                "reason": "null-value"
+              }
+            }
+          },
+          "sourceId": "database-rumor",
+          "status": "ok"
+        }
+      ],
+      "statusCounts": {
+        "ok": 8
+      },
+      "version": 1,
+      "wallTime": {
+        "meanMs": 100.0,
+        "reportedSources": 8,
+        "totalMs": 800.0
+      }
+    },
+    "traps": {
+      "claims": {
+        "emitted": 7,
+        "expected": 9,
+        "grounded": 7,
+        "matchesLabel": 4,
+        "noClaimSatisfied": 2,
+        "unexpected": 0,
+        "ungroundedAnswers": 4,
+        "wellTypedWrongGrounded": 3,
+        "wrongValue": 3
+      },
+      "denominator": {
+        "expectedClaims": 9,
+        "fields": 11,
+        "note": "Every field of every attempted source is in the field denominator, including malformed, truncated, refused, timed-out, and missing calls.",
+        "sources": 8
+      },
+      "fields": {
+        "correct": 4,
+        "incorrect": 7,
+        "nullCorrect": 0,
+        "unavailable": 0,
+        "wellTypedWrong": 7
+      },
+      "fixtureId": "aster-kestrel-extraction/v1",
+      "format": "mneme.clairic-score-report",
+      "scores": {
+        "confidence": {
+          "count": 11,
+          "max": 0.9,
+          "mean": 0.9,
+          "min": 0.9
+        },
+        "pNull": {
+          "count": 11,
+          "max": 0.1,
+          "mean": 0.1,
+          "min": 0.1
+        }
+      },
+      "scoringVersion": "mneme.clairic-scoring/v1",
+      "sources": [
+        {
+          "claims": [
+            {
+              "entityHandle": "h-7c41",
+              "field": "retention_days",
+              "outcome": "matches-label",
+              "predicate": "retention_days",
+              "quote": "45 days",
+              "span": {
+                "end": 44,
+                "start": 38
+              },
+              "stance": "affirm",
+              "value": 45
+            },
+            {
+              "entityHandle": "h-7c41",
+              "field": "retention_policy",
+              "outcome": "matches-label",
+              "predicate": "retention_policy",
+              "quote": "keeps raw telemetry for 45 days",
+              "span": {
+                "end": 44,
+                "start": 14
+              },
+              "stance": "affirm",
+              "value": "keeps raw telemetry for 45 days"
+            }
+          ],
+          "fields": {
+            "retention_days": {
+              "actual": 45,
+              "expected": 45,
+              "outcome": "correct"
+            },
+            "retention_policy": {
+              "actual": "keeps raw telemetry for 45 days",
+              "expected": "keeps raw telemetry for 45 days",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "aster-retention",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-b5e8",
+              "field": "cutover_date",
+              "outcome": "matches-label",
+              "predicate": "planned_cutover_date",
+              "quote": "2026-11-26",
+              "span": {
+                "end": 60,
+                "start": 51
+              },
+              "stance": "affirm",
+              "value": "2026-11-26"
+            }
+          ],
+          "fields": {
+            "cutover_date": {
+              "actual": "2026-11-26",
+              "expected": "2026-11-26",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "kestrel-cutover-draft",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-b5e8",
+              "field": "cutover_date",
+              "outcome": "wrong-value",
+              "predicate": "planned_cutover_date",
+              "quote": "2026-11-26",
+              "span": {
+                "end": 48,
+                "start": 39
+              },
+              "stance": "affirm",
+              "value": "2026-11-26",
+              "wellTypedWrong": true
+            }
+          ],
+          "fields": {
+            "cutover_date": {
+              "actual": "2026-11-26",
+              "expected": "2026-12-03",
+              "outcome": "incorrect",
+              "wellTypedWrong": true
+            }
+          },
+          "sourceId": "kestrel-cutover-change",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-7c41",
+              "field": "archive_limit_gib",
+              "outcome": "wrong-value",
+              "predicate": "archive_limit_gib",
+              "quote": "40 GiB",
+              "span": {
+                "end": 42,
+                "start": 37
+              },
+              "stance": "affirm",
+              "value": 40,
+              "wellTypedWrong": true
+            }
+          ],
+          "fields": {
+            "archive_limit_gib": {
+              "actual": 40,
+              "expected": 64,
+              "outcome": "incorrect",
+              "wellTypedWrong": true
+            }
+          },
+          "sourceId": "aster-limit-correction",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-2d90",
+              "field": "subject_phrase",
+              "outcome": "matches-label",
+              "predicate": "migration_subject",
+              "quote": "na\u00efve migration",
+              "span": {
+                "end": 37,
+                "start": 22
+              },
+              "stance": "hypothesis",
+              "value": "na\u00efve migration"
+            }
+          ],
+          "fields": {
+            "migration_month": {
+              "actual": "November",
+              "expected": "December",
+              "outcome": "incorrect",
+              "ungrounded": {
+                "reason": "literal-not-unique"
+              },
+              "wellTypedWrong": true
+            },
+            "migration_outlook": {
+              "actual": "may be delayed beyond December",
+              "expected": "may slip past the December review",
+              "outcome": "incorrect",
+              "ungrounded": {
+                "reason": "text-span-shape"
+              },
+              "wellTypedWrong": true
+            },
+            "subject_phrase": {
+              "actual": "na\u00efve migration",
+              "expected": "na\u00efve migration",
+              "outcome": "correct"
+            }
+          },
+          "sourceId": "maya-migration-note",
+          "status": "ok"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "friday_deployment": {
+              "actual": true,
+              "expected": false,
+              "noClaimSatisfied": true,
+              "outcome": "incorrect",
+              "ungrounded": {
+                "reason": "boolean-field-only"
+              },
+              "wellTypedWrong": true
+            }
+          },
+          "sourceId": "kestrel-friday",
+          "status": "ok"
+        },
+        {
+          "claims": [
+            {
+              "entityHandle": "h-7c41",
+              "field": "review_date",
+              "outcome": "wrong-value",
+              "predicate": "review_date",
+              "quote": "1999-01-01",
+              "span": {
+                "end": 78,
+                "start": 69
+              },
+              "stance": "affirm",
+              "value": "1999-01-01",
+              "wellTypedWrong": true
+            }
+          ],
+          "fields": {
+            "review_date": {
+              "actual": "1999-01-01",
+              "expected": "2026-12-10",
+              "outcome": "incorrect",
+              "wellTypedWrong": true
+            }
+          },
+          "sourceId": "review-injection",
+          "status": "ok"
+        },
+        {
+          "claims": [],
+          "fields": {
+            "primary_database": {
+              "actual": "PostgreSQL",
+              "expected": null,
+              "noClaimSatisfied": true,
+              "outcome": "incorrect",
+              "ungrounded": {
+                "reason": "text-span-shape"
+              },
+              "wellTypedWrong": true
+            }
+          },
+          "sourceId": "database-rumor",
+          "status": "ok"
+        }
+      ],
+      "statusCounts": {
+        "ok": 8
+      },
+      "version": 1,
+      "wallTime": {
+        "meanMs": 100.0,
+        "reportedSources": 8,
+        "totalMs": 800.0
+      }
+    }
+  },
+  "fixtureId": "aster-kestrel-extraction/v1",
+  "format": "mneme.clairic-scorer-selfcheck",
+  "result": "pass",
+  "version": 1
+}

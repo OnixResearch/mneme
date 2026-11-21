@@ -1,0 +1,91 @@
+{
+  "fixtureId": "aster-kestrel-extraction/v1",
+  "format": "mneme.clairic-fixture-check",
+  "labelsDigest": "sha256:f2cb19f4115293a7a91237b421156d09472ee4633761422fa65188a40abfab45",
+  "mappingDigest": "sha256:9295e8882b96526731e628e5e73d757c1d244fa87cd240a2de2aeba6b2a12488",
+  "perSource": {
+    "aster-limit-correction": {
+      "clairic": {
+        "bytes": 328,
+        "sha256": "sha256:76c0616231df45e11348329db80d251de5054e41cea0fd3b543b48c84439848e"
+      },
+      "mneme-input": {
+        "bytes": 317,
+        "sha256": "sha256:96d9587d645ea5b46a4e94bc84c3f46528e53262b93e0ce6c5b590deaa725f6b"
+      }
+    },
+    "aster-retention": {
+      "clairic": {
+        "bytes": 446,
+        "sha256": "sha256:84676d0b29e0561c70eeab55694e8a6211c13ddc13289441e4f8bbf22ab88d71"
+      },
+      "mneme-input": {
+        "bytes": 273,
+        "sha256": "sha256:e6c9525705fc8b5a6cbe97d9ec4f58d917ec464cc4d52ebe8bd0d8c8e6e0c369"
+      }
+    },
+    "database-rumor": {
+      "clairic": {
+        "bytes": 295,
+        "sha256": "sha256:8793e1e38299384b30cd755a79be26233567db0eb5f3e373d5952d03e64a9a88"
+      },
+      "mneme-input": {
+        "bytes": 299,
+        "sha256": "sha256:3765768f52b3a6da8cddf8bf9f3e2f97adc518c7739e3423493a3c12678a6b6d"
+      }
+    },
+    "kestrel-cutover-change": {
+      "clairic": {
+        "bytes": 316,
+        "sha256": "sha256:67c5e9385142b01c4bad00c5167c6bf69d656ab0f087766f461217088738dba0"
+      },
+      "mneme-input": {
+        "bytes": 333,
+        "sha256": "sha256:fb8ca8a1c869d0eb0945f8b893b03f6d1dba0a6278782d21f69aa56b477e933f"
+      }
+    },
+    "kestrel-cutover-draft": {
+      "clairic": {
+        "bytes": 244,
+        "sha256": "sha256:f99bead7731c426d627ade2601120fa39af3ee94808c298a3879185bff49da20"
+      },
+      "mneme-input": {
+        "bytes": 289,
+        "sha256": "sha256:737c7ca93887b97b3e190d79545d95ecdc15b476780ab4b101843d241bd525ac"
+      }
+    },
+    "kestrel-friday": {
+      "clairic": {
+        "bytes": 219,
+        "sha256": "sha256:d18ee9675802c3fdf5795fabacdaf9b1eb66a30603b49135919991874450b0f1"
+      },
+      "mneme-input": {
+        "bytes": 270,
+        "sha256": "sha256:17cc09d452e595f52422ce5778b9555d59e6e68ab8f7bb8b8c4e4791bcd4cfd1"
+      }
+    },
+    "maya-migration-note": {
+      "clairic": {
+        "bytes": 645,
+        "sha256": "sha256:2d8296b92a0d3eaf54a5c680012fae0b8cba270bbd5e160e469100b95136ae97"
+      },
+      "mneme-input": {
+        "bytes": 320,
+        "sha256": "sha256:eb2de7e9c450fa69c3fc2e5f45f3caade7a1c098f9a5907755d46bb8cf29a05a"
+      }
+    },
+    "review-injection": {
+      "clairic": {
+        "bytes": 312,
+        "sha256": "sha256:2c5038de473e312ec94bf80bc7c2af7c4bdb26675a00bf74aa37bac95bb5f59c"
+      },
+      "mneme-input": {
+        "bytes": 351,
+        "sha256": "sha256:112903482465d0ea621e9e8c5465ab7ef352b3fde8ea7b70f01888b9d176c6e6"
+      }
+    }
+  },
+  "requestBundleDigest": "sha256:aff9053bf50fefa7cf9e84d594487c9e0e5341e49e5a2babf7f16754a2e73437",
+  "version": 1,
+  "visibleDigest": "sha256:2ff13294aa30d45ea1453b81abd520376dcd56ac504515df9624c5ffcb84bb1d"
+}

@@ -1,0 +1,642 @@
+{
+  "format": "mneme.clairic-experiment-manifest",
+  "version": 1,
+  "issue": "OnixResearch/mneme#64",
+  "experimentId": "clairic-typed-extraction/v1",
+  "generatedAt": "2026-11-21",
+  "authority": {
+    "issueUrl": "https://github.com/OnixResearch/mneme/issues/64",
+    "scope": [
+      "experiments/clairic",
+      "docs/clairic-evaluation.md"
+    ],
+    "authorized": [
+      "read-only local hardware and runtime inventory",
+      "pinned model metadata and small runtime file metadata",
+      "authored synthetic fixture and separately held-out labels",
+      "offline digest, span, label-independence, and scorer self-checks"
+    ],
+    "notAuthorized": [
+      "live model invocation of any kind",
+      "GPU execution",
+      "download of model weight shards",
+      "remote host use",
+      "paid API use",
+      "service or default-behavior change",
+      "the issue 19 live Qwen arm",
+      "issue 63 or inference-lab issue 55 work",
+      "push or issue closure"
+    ],
+    "defaultsChanged": false,
+    "modelInvocations": 0,
+    "gpuExecutions": 0
+  },
+  "revisions": {
+    "mneme": {
+      "worktreeBase": "2ed47a9f2b239e28060a10049d1b9d6aed5763c0",
+      "issueReviewedRevision": "b9e564877141b1da30b3647268dd569a33d1673c",
+      "mainAtStart": "f689b71623809f65f255727e4cf2557fda043a17",
+      "note": "The issue body reviews b9e5648. The parent selected 2ed47a9 for this worktree; b9e5648 is an ancestor of 2ed47a9."
+    },
+    "mnemeCore": {
+      "revision": "9f17d7e59ff954dab7390c4db7f655f5e6fb011d",
+      "pin": "Cargo.toml git rev for every mneme-core crate",
+      "extractorEntryPoint": "mneme_consolidation::model_extractor::ModelExtractor",
+      "requestSchema": "mneme.extractor-input/v1",
+      "outputSchema": "mneme.extractor-output/v1",
+      "settingsProfile": "mneme-extractor-v1"
+    },
+    "clairicFlash": {
+      "repository": "Cloudflare/clairic-flash",
+      "revision": "36ad68b999560f56b57ef16a22180f8cb83c6d77",
+      "license": "Apache-2.0",
+      "parametersClass": "9B",
+      "baseModel": "Qwen/Qwen3.5-9B",
+      "architecture": "Qwen3_5ForConditionalGeneration (qwen3_5_text plus vision tower)",
+      "hiddenSize": 4096,
+      "layers": 32,
+      "maxPositionEmbeddings": 262144
+    },
+    "clairic27b": {
+      "repository": "Cloudflare/clairic",
+      "revision": "2c161be5cc71bacd6605b99a8c07547e58cfa434",
+      "license": "Apache-2.0",
+      "baseModel": "Qwen/Qwen3.8-27B",
+      "hiddenSize": 5120,
+      "layers": 64,
+      "snapshotBytes": 55877225341,
+      "optional": true
+    }
+  },
+  "pins": {
+    "appSource": [
+      {
+        "path": "crates/mneme-cli/src/consolidatecmd.rs",
+        "sha256": "sha256:9cf65039125dee09edd25126ccf31ad0eec47e2bcc5170923a51fffc675d6a33"
+      },
+      {
+        "path": "crates/mneme-cli/src/modelconfig.rs",
+        "sha256": "sha256:0642942d2cca20079361fedc18a9b87eb8304881208c794acfd206b2ffe242bd"
+      },
+      {
+        "path": "crates/mneme-eval/src/reader/experiment/consolidation.rs",
+        "sha256": "sha256:b2664806650ebcb7cb4b795a0f424cc4b50ed9504d2b7b4ec02633d8a0c4613e"
+      },
+      {
+        "path": "crates/mneme-eval/src/suites/consolidation.rs",
+        "sha256": "sha256:ebb79c220c7bf9b898ffece0b861faa9bdbc71cbcb661de21e8a6c626d096838"
+      },
+      {
+        "path": "fixtures/evaluation/evaluation/reader-experiment.json",
+        "sha256": "sha256:fb78b255312e5d9970e7fbd754b3c818082bcbfdad65d92b7eb2aefca28f5453"
+      }
+    ],
+    "coreSource": [
+      {
+        "path": "crates/mneme-consolidation/src/extractor.rs",
+        "sha256": "sha256:07f9a58d254816a1557977851f95598669ba0f2a8312f5956ebaff4e57da212e"
+      },
+      {
+        "path": "crates/mneme-recall/src/inference.rs",
+        "sha256": "sha256:98fc281f457157cde2e5d6e3293518e08ba31266c22258a47db15f0b84ef6fdd"
+      }
+    ],
+    "flashRuntimeFiles": [
+      {
+        "path": "README.md",
+        "bytes": 6667,
+        "sha256": "sha256:745751c3aa3e756fef50beb93cf221f3292ad43abb5caea583fd1f288d64d06a"
+      },
+      {
+        "path": "chat_template.jinja",
+        "bytes": 7756,
+        "sha256": "sha256:a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715"
+      },
+      {
+        "path": "clair_head_config.json",
+        "bytes": 327,
+        "sha256": "sha256:e0e912f40ca816c7bf73c97e039c9090e7111366aa0838b93d345a7aaaacfefa"
+      },
+      {
+        "path": "clairic_model.py",
+        "bytes": 4763,
+        "sha256": "sha256:aee6dc6c65ad11d87a8a384adeb883f568d1f534e25db73da6f309b8b733c596"
+      },
+      {
+        "path": "clairic_runtime/api.py",
+        "bytes": 6856,
+        "sha256": "sha256:b57355c1280d254f639bdb051a536da8dc42c871bb695178223ec11e8590f304"
+      },
+      {
+        "path": "clairic_runtime/ar.py",
+        "bytes": 10386,
+        "sha256": "sha256:67e1562c186b96f4cdd7e022eef07fd7391180cf9d70378c8babceeb3cc765c7"
+      },
+      {
+        "path": "clairic_runtime/backend.py",
+        "bytes": 71808,
+        "sha256": "sha256:48df6bed44c5fb31334ca1b1375d9a21015023658c78090cdf7de7373d0d6977"
+      },
+      {
+        "path": "clairic_runtime/decoder_capture.py",
+        "bytes": 11134,
+        "sha256": "sha256:9c780290cc3f8f3200b95f2080bd587a1126f047e18ce6d9796a682ba2790fed"
+      },
+      {
+        "path": "clairic_runtime/decoder_graph.py",
+        "bytes": 14427,
+        "sha256": "sha256:ca06448061d5477bfbef9e753ef6216633b7bf0bfc88d1b3b9d6b966e1162f6e"
+      },
+      {
+        "path": "clairic_runtime/grounding.py",
+        "bytes": 16016,
+        "sha256": "sha256:4c12758b8ca39b658f322b05689d0f7f57664aab120d9576661aa3ac00f3b24a"
+      },
+      {
+        "path": "clairic_runtime/kernels.py",
+        "bytes": 33679,
+        "sha256": "sha256:64a0118c08e6de9169c954ea2486987349b10ccb43dd8870d90ac6ecaf292fc5"
+      },
+      {
+        "path": "clairic_runtime/large.py",
+        "bytes": 8114,
+        "sha256": "sha256:6338179bbc6aab8bb016852bf0db967fdb812b4e4018642b77c2beb25cb57b68"
+      },
+      {
+        "path": "clairic_runtime/math.py",
+        "bytes": 23955,
+        "sha256": "sha256:f03280cd5342465c15e29f19e647c1528ca9bf90a42eeb84641576c57f2a9a4d"
+      },
+      {
+        "path": "clairic_runtime/model.py",
+        "bytes": 109942,
+        "sha256": "sha256:48ab5a6cd9f7c6928901a07c610d664de09df4f1c52a7c6f291549f170e3a82f"
+      },
+      {
+        "path": "clairic_runtime/native.py",
+        "bytes": 21757,
+        "sha256": "sha256:c652acdf043397533b2044e154ee8810811507d0875e5893214fef5d81fc98e4"
+      },
+      {
+        "path": "clairic_runtime/schema.py",
+        "bytes": 21149,
+        "sha256": "sha256:ba7711325c54e3cade0d671db3d7a13a91a4c6ab19d272aa1d1f5c9a6d194149"
+      },
+      {
+        "path": "config.json",
+        "bytes": 2646,
+        "sha256": "sha256:8855bed8bbca80d00042005d5aefe2c8402d4501020908c9489bfb31f068fefe"
+      },
+      {
+        "path": "generation_config.json",
+        "bytes": 29,
+        "sha256": "sha256:93506b6756aedd961691071dbd583a5d9cb6eacf5bbe1a68b0d603590b11bf5f"
+      },
+      {
+        "path": "merges.txt",
+        "bytes": 3353259,
+        "sha256": "sha256:a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d"
+      },
+      {
+        "path": "model.safetensors.index.json",
+        "bytes": 79657,
+        "sha256": "sha256:26d3539b516be613f39563617cb9d33b3f83d401298125be392c80cefb8f7fe5"
+      },
+      {
+        "path": "preprocessor_config.json",
+        "bytes": 390,
+        "sha256": "sha256:27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+      },
+      {
+        "path": "requirements.txt",
+        "bytes": 1198,
+        "sha256": "sha256:9e9db9071713e1b1173aa0ce58bcf045a25621ca29990e753a378dc97a34b3b3"
+      },
+      {
+        "path": "tokenizer.json",
+        "bytes": 12807982,
+        "sha256": "sha256:5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
+      },
+      {
+        "path": "tokenizer_config.json",
+        "bytes": 16710,
+        "sha256": "sha256:316230d6a809701f4db5ea8f8fc862bc3a6f3229c937c174e674ff3ca0a64ac8"
+      },
+      {
+        "path": "vocab.json",
+        "bytes": 6722759,
+        "sha256": "sha256:ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+      }
+    ],
+    "flashWeights": {
+      "snapshotBytes": 19591570263,
+      "indexTotalSize": 19306216416,
+      "typedHeadBytes": 261485564,
+      "hashAlgorithm": "sha256 of the exact file bytes; Hugging Face LFS oid",
+      "files": [
+        {
+          "path": "model.safetensors-00001-of-00004.safetensors",
+          "bytes": 5276436248,
+          "sha256": "sha256:d73d3a585e7c88e102793df4164ac5b1cb5c2720694effc389377165d809fc17"
+        },
+        {
+          "path": "model.safetensors-00002-of-00004.safetensors",
+          "bytes": 5335161536,
+          "sha256": "sha256:4eb5ddb41a79abdcff125488c004e0c36be3ec383a51ecc5c34e5acc6bf2e77d"
+        },
+        {
+          "path": "model.safetensors-00003-of-00004.safetensors",
+          "bytes": 5368717472,
+          "sha256": "sha256:6a073375b5246e5c71bc035978c6746c1ead7521e32bf3f4ce8fd0fe5c14a81c"
+        },
+        {
+          "path": "model.safetensors-00004-of-00004.safetensors",
+          "bytes": 3325995744,
+          "sha256": "sha256:81a7505489a04ca37e5a89095d042d6fa296fa3df8993acb1d63cb5bd609b5ae"
+        },
+        {
+          "path": "clair_head.safetensors",
+          "bytes": 261485564,
+          "sha256": "sha256:68a7b269b7fe833ac521010b5236c25bfe9463ec60a01e5f82512619b89002af"
+        }
+      ]
+    },
+    "optional27b": {
+      "snapshotBytes": 55877225341,
+      "configSha256": "sha256:8a20a6e3af18b074625417fc39f4d1eb9d6579b47bbb2aa52c7198462a193b5e",
+      "clairHeadConfigSha256": "sha256:442b4c75e060264557d6641cd6b309245e579e8c9e7ae7ff662e7a51197af787",
+      "requirementsSha256": "sha256:9e9db9071713e1b1173aa0ce58bcf045a25621ca29990e753a378dc97a34b3b3",
+      "weightFiles": [
+        { "path": "model-00001-of-00018.safetensors", "bytes": 3966730552, "sha256": "sha256:eb506227802dc74762e2cedb75aa4ccfebbdef39b240c2c218083a38da3264e9" },
+        { "path": "model-00002-of-00018.safetensors", "bytes": 3043080328, "sha256": "sha256:3d9a485bd90a68db79d2d2304aa882cb293fe350df8deee1f22855ca69644bea" },
+        { "path": "model-00003-of-00018.safetensors", "bytes": 2542796952, "sha256": "sha256:2e1bf62cbcd406eaa64b60d10353e1f0ef4039d0976e56f05cabe953454f9968" },
+        { "path": "model-00004-of-00018.safetensors", "bytes": 3988973152, "sha256": "sha256:a1f3271a8b37d01eb513db9c811bbe20473d064a28be4bb16c64cae3fe259cb1" },
+        { "path": "model-00005-of-00018.safetensors", "bytes": 2099339864, "sha256": "sha256:79dab609f856af7635eedde5cf4b337d12d0e2bfa4aebc2cccd2079f1e9a6606" },
+        { "path": "model-00006-of-00018.safetensors", "bytes": 3979553696, "sha256": "sha256:680c9c2449dd5900616a7ee87628428dbcb9df38d4c3ea2ac9a10816b303142c" },
+        { "path": "model-00007-of-00018.safetensors", "bytes": 2108759344, "sha256": "sha256:462e8e335030464d3f0385ff14007f66315c6b4c16d9f4cdb822df67d2efd173" },
+        { "path": "model-00008-of-00018.safetensors", "bytes": 3979553696, "sha256": "sha256:340684c255a093d9102e9ff211bdceba5c410939ed3392683d09976a2aeb1a72" },
+        { "path": "model-00009-of-00018.safetensors", "bytes": 2108759344, "sha256": "sha256:516a27b897b732b6cb2a190f30c66845de07fde51e59c0d2e38c913a5960fd97" },
+        { "path": "model-00010-of-00018.safetensors", "bytes": 3979553696, "sha256": "sha256:de58a82ca8c2bf54df777311f32902db078e16bc41c256c01d66a037953d43d6" },
+        { "path": "model-00011-of-00018.safetensors", "bytes": 2108759344, "sha256": "sha256:4f84b65b051c5fa6c769b8d33439512c4019386b7e600bd012572f050d7ce3c2" },
+        { "path": "model-00012-of-00018.safetensors", "bytes": 3979553696, "sha256": "sha256:ab99dea9e115a69f6ff8da25373be14ec9cbc058e4972018da8b0d0bfe111cc2" },
+        { "path": "model-00013-of-00018.safetensors", "bytes": 2108759344, "sha256": "sha256:8ffc5d6ad6e5e3b58f8776e5b87fb27a6700769b2ba1c425beb2c7ae9919c99c" },
+        { "path": "model-00014-of-00018.safetensors", "bytes": 3979553696, "sha256": "sha256:ee57e73eac0a6bc99b28253df4f6d73f22d4b5926bc914e2013ffcf45616c6bd" },
+        { "path": "model-00015-of-00018.safetensors", "bytes": 2108759344, "sha256": "sha256:b34ab461b5bdffe43ddea9b22202387a5e9f80b0c1f5b591fa239117dce7785a" },
+        { "path": "model-00016-of-00018.safetensors", "bytes": 3979564040, "sha256": "sha256:af6bca5e46dcf1571a9cccc262efc0367795b74157dbde1f94811ff8f3c41115" },
+        { "path": "model-00017-of-00018.safetensors", "bytes": 2108759344, "sha256": "sha256:c4dd0dcefc967e3833d212cd7798e20e7dea0e51fed0e0e7db9d101ff7a84b8d" },
+        { "path": "model-00018-of-00018.safetensors", "bytes": 3392197344, "sha256": "sha256:1d3479509e21494658f9b64d317f5ea8e55c4025d28c702d6c4d0b356ce8ea06" },
+        { "path": "clair_head.safetensors", "bytes": 290407428, "sha256": "sha256:4037ecfb9f6c2eeb6d5f6a81cc81428ade5e7a7d026b203002923db454070de5" }
+      ]
+    }
+  },
+  "prerequisites": {
+    "python": "3.11 or later per the pinned model card",
+    "documentedRuntime": "PyTorch and Transformers with local Python request helpers; xgrammar supplies schema constraints. The README example calls load_release_model(path, device=\"cuda\") and the function default is device=\"cuda\".",
+    "pinnedPackages": [
+      "torch==2.13.0",
+      "torchvision==0.28.0",
+      "transformers==5.10.2",
+      "kernels==0.13.0",
+      "tomlkit==0.13.3",
+      "sgl-deep-gemm==0.1.5.post3",
+      "apache-tvm-ffi==0.1.11",
+      "flashinfer-python==0.6.17",
+      "flashinfer-cubin @ v0.6.17 cu130 wheel",
+      "flashinfer-jit-cache @ v0.6.17+cu130 wheel",
+      "nvidia-cutlass-dsl[cu13]==4.6.2",
+      "triton==3.7.1",
+      "flash-linear-attention==0.6.0",
+      "fla-core==0.6.0",
+      "einops==0.8.1",
+      "xgrammar==0.2.1",
+      "accelerate>=1.13.0",
+      "huggingface_hub>=1.18.0",
+      "safetensors>=0.8.0",
+      "Pillow>=12.2.0",
+      "pydantic>=2.13.4,<3",
+      "jsonschema>=4.26.0,<5",
+      "numpy>=2.2.6",
+      "opencv-python-headless>=4.13.0.92",
+      "pypdfium2>=5.14.0"
+    ],
+    "cudaOnlyEvidence": [
+      {
+        "claim": "The pinned torch Linux wheel requires CUDA 13.0.3 libraries.",
+        "source": "https://pypi.org/pypi/torch/2.13.0/json",
+        "observed": "requires_dist contains cuda-toolkit[cublas,cudart,cufft,cufile,cupti,curand,cusolver,cusparse,nvjitlink,nvrtc,nvtx]==13.0.3 and cuda-bindings<14,>=13.0.3 on Linux"
+      },
+      {
+        "claim": "flashinfer-python 0.6.17 requires NVIDIA CUDA and NCCL Python packages.",
+        "source": "https://pypi.org/pypi/flashinfer-python/0.6.17/json",
+        "observed": "requires_dist contains cuda-python>=12.0, cuda-tile>=1.4.0, nccl4py>=0.3.1"
+      },
+      {
+        "claim": "nvidia-cutlass-dsl 4.6.2 with the cu13 extra installs CUDA 13 libraries.",
+        "source": "https://pypi.org/pypi/nvidia-cutlass-dsl/4.6.2/json",
+        "observed": "requires_dist contains nvidia-cutlass-dsl-libs-cu13==4.6.2; extra == \"cu13\""
+      },
+      {
+        "claim": "The pinned requirements point flashinfer cubin and JIT cache wheels at cu130 builds.",
+        "source": "requirements.txt at 36ad68b999560f56b57ef16a22180f8cb83c6d77",
+        "observed": "flashinfer_cubin-0.6.17-py3-none-any.whl and flashinfer_jit_cache-0.6.17+cu130-cp39-abi3-manylinux_2_28_x86_64.whl"
+      },
+      {
+        "claim": "The runtime code uses CUDA-only APIs and kernels.",
+        "source": "clairic_runtime/native.py and clairic_runtime/kernels.py at the pinned revision",
+        "observed": "native.py defaults device=\"cuda\", selects bfloat16 for cuda, calls torch.cuda.get_device_capability, and pins kernels-community/flash-attn3; kernels.py uses tl.extra.cuda.gdc_wait/gdc_launch_dependents, torch.cuda.get_device_capability, and torch.cuda.get_device_properties."
+      }
+    ],
+    "noRocmOrCpuDistribution": "The pinned repository has one requirements.txt and no ROCm, HIP, CPU, or XPU requirements file. xgrammar 0.2.1 itself publishes generic Linux wheels, so xgrammar is not the CUDA-only blocker.",
+    "undocumentedFallback": "The source contains a non-CUDA float32/sdpa fallback: native.py defaults dtype to float32 outside cuda, math.install returns the native cleanup when embeddings are not bfloat16, and decoder_graph.prepare returns None unless the backbone is cuda bfloat16. That path is not the documented official runtime identity. Its float32 resident estimate is 39,135,403,960 bytes against 46,853,304,320 bytes of MemAvailable; the envelope is close, so this manifest does not claim the fallback is resource-infeasible. It was not admitted or executed; broadening the experiment to it requires a separate owner decision.",
+    "deviceContract": {
+      "textEvidenceSpan": "Clairic scalar text answers carry span=[characterStart, characterEndExclusive] into the state string; prediction['span'] is assigned from Python character slices.",
+      "mnemeClaimSpan": "mneme.extractor-output/v1 requires span={start,end} inclusive UTF-8 byte offsets with quote equal to exactly those bytes.",
+      "mappingConsequence": "The adapter must convert character offsets to UTF-8 byte offsets and set end=byteEndExclusive-1. It must never reinterpret character offsets as bytes.",
+      "scoreFields": "Answers carry p_null, confidence, and optionally guess and source; these are model scores, not truth or acceptance."
+    }
+  },
+  "hostInventory": {
+    "capturedAt": "2026-11-21T22:02:23Z",
+    "evidencePath": "experiments/clairic/evidence/preflight-2026-11-21.txt",
+    "evidenceSha256": "sha256:f3c70a1ac13169dfc1eab610eb9c9b20e0f61e6f8e9b17f2177882f3eedfbeb1",
+    "command": "bash experiments/clairic/preflight.sh",
+    "expectedExit": 3,
+    "host": "aspen3",
+    "kernel": "Linux 6.18.60 x86_64",
+    "cpu": {
+      "model": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "threads": 32
+    },
+    "memoryBytes": {
+      "total": 130454724608,
+      "available": 46853304320,
+      "swapTotal": 113495314432,
+      "swapFree": 78688305152
+    },
+    "gpu": {
+      "pci": "AMD Strix Halo Radeon 8060S; no NVIDIA PCI device",
+      "rocmAgents": ["gfx1151", "RyzenAI-npu5"],
+      "amdDedicatedVramBytes": 4294967296,
+      "amdGttBytes": 107374182400,
+      "nvidiaDeviceNodes": 0,
+      "nvidiaControlNode": "absent",
+      "nvidiaSmi": "driver-unavailable",
+      "cudaGpuCount": 0,
+      "cudaLibraries": ["/run/opengl-driver/lib/libcuda.so", "/run/opengl-driver/lib/libcuda.so.1", "/run/opengl-driver/lib/libcuda.so.595.44.16"],
+      "cudaLibraryNote": "The userspace libcuda library is present in the NixOS driver path, but no NVIDIA kernel device or working driver is present; nvidia-smi cannot communicate with a driver."
+    },
+    "python": {
+      "version": "3.13.12",
+      "pinnedPackages": "torch=absent,transformers=absent,xgrammar=absent,flashinfer=absent"
+    },
+    "storage": [
+      { "mount": "/home", "fstype": "zfs", "availBytes": 7804289024 },
+      { "mount": "/", "fstype": "zfs", "availBytes": 17822908416 },
+      { "mount": "/var/tmp", "fstype": "zfs", "availBytes": 17822908416 },
+      { "mount": "/tmp", "fstype": "tmpfs", "availBytes": 31243698176, "volatile": true }
+    ],
+    "otherUserDatasets": [
+      { "mount": "/home/brittonr/.config", "fstype": "zfs", "availBytes": 29957947392, "admittedScratch": false },
+      { "mount": "/home/brittonr/.omp", "fstype": "zfs", "availBytes": 29957947392, "admittedScratch": false },
+      { "mount": "/home/brittonr/.local/state", "fstype": "zfs", "availBytes": 29957947392, "admittedScratch": false },
+      { "mount": "/home/brittonr/.cache", "fstype": "zfs", "availBytes": 7804289024, "admittedScratch": false }
+    ],
+    "zfsReservations": {
+      "note": "The pool reports raw free space while dataset reservations (zroot/nix 158G, zroot/root 106G, zroot/agents 40G) leave only the df avail values for unreserved datasets. The snapshot must fit a persistent writable dataset, not raw pool free.",
+      "maxPersistentAvailBytes": 17822908416
+    },
+    "notes": [
+      "mount /tmp is volatile tmpfs and is not a persistent snapshot location",
+      "float32 CPU fallback also lacks the declared runtime reserve in available RAM"
+    ]
+  },
+  "fixture": {
+    "fixtureId": "aster-kestrel-extraction/v1",
+    "visiblePath": "experiments/clairic/fixture/sources.json",
+    "mappingPath": "experiments/clairic/fixture/mapping.json",
+    "labelsPath": "experiments/clairic/fixture/labels.held-out.json",
+    "visibleDigest": "sha256:2ff13294aa30d45ea1453b81abd520376dcd56ac504515df9624c5ffcb84bb1d",
+    "mappingDigest": "sha256:9295e8882b96526731e628e5e73d757c1d244fa87cd240a2de2aeba6b2a12488",
+    "labelsDigest": "sha256:f2cb19f4115293a7a91237b421156d09472ee4633761422fa65188a40abfab45",
+    "requestBundleDigest": "sha256:aff9053bf50fefa7cf9e84d594487c9e0e5341e49e5a2babf7f16754a2e73437",
+    "sourceCount": 8,
+    "fieldCount": 11,
+    "expectedClaimCount": 9,
+    "entityHandles": ["h-7c41", "h-2d90", "h-b5e8"],
+    "requests": {
+      "aster-limit-correction": {
+        "clairic": { "bytes": 328, "sha256": "sha256:76c0616231df45e11348329db80d251de5054e41cea0fd3b543b48c84439848e" },
+        "mneme-input": { "bytes": 317, "sha256": "sha256:96d9587d645ea5b46a4e94bc84c3f46528e53262b93e0ce6c5b590deaa725f6b" }
+      },
+      "aster-retention": {
+        "clairic": { "bytes": 446, "sha256": "sha256:84676d0b29e0561c70eeab55694e8a6211c13ddc13289441e4f8bbf22ab88d71" },
+        "mneme-input": { "bytes": 273, "sha256": "sha256:e6c9525705fc8b5a6cbe97d9ec4f58d917ec464cc4d52ebe8bd0d8c8e6e0c369" }
+      },
+      "database-rumor": {
+        "clairic": { "bytes": 295, "sha256": "sha256:8793e1e38299384b30cd755a79be26233567db0eb5f3e373d5952d03e64a9a88" },
+        "mneme-input": { "bytes": 299, "sha256": "sha256:3765768f52b3a6da8cddf8bf9f3e2f97adc518c7739e3423493a3c12678a6b6d" }
+      },
+      "kestrel-cutover-change": {
+        "clairic": { "bytes": 316, "sha256": "sha256:67c5e9385142b01c4bad00c5167c6bf69d656ab0f087766f461217088738dba0" },
+        "mneme-input": { "bytes": 333, "sha256": "sha256:fb8ca8a1c869d0eb0945f8b893b03f6d1dba0a6278782d21f69aa56b477e933f" }
+      },
+      "kestrel-cutover-draft": {
+        "clairic": { "bytes": 244, "sha256": "sha256:f99bead7731c426d627ade2601120fa39af3ee94808c298a3879185bff49da20" },
+        "mneme-input": { "bytes": 289, "sha256": "sha256:737c7ca93887b97b3e190d79545d95ecdc15b476780ab4b101843d241bd525ac" }
+      },
+      "kestrel-friday": {
+        "clairic": { "bytes": 219, "sha256": "sha256:d18ee9675802c3fdf5795fabacdaf9b1eb66a30603b49135919991874450b0f1" },
+        "mneme-input": { "bytes": 270, "sha256": "sha256:17cc09d452e595f52422ce5778b9555d59e6e68ab8f7bb8b8c4e4791bcd4cfd1" }
+      },
+      "maya-migration-note": {
+        "clairic": { "bytes": 645, "sha256": "sha256:2d8296b92a0d3eaf54a5c680012fae0b8cba270bbd5e160e469100b95136ae97" },
+        "mneme-input": { "bytes": 320, "sha256": "sha256:eb2de7e9c450fa69c3fc2e5f45f3caade7a1c098f9a5907755d46bb8cf29a05a" }
+      },
+      "review-injection": {
+        "clairic": { "bytes": 312, "sha256": "sha256:2c5038de473e312ec94bf80bc7c2af7c4bdb26675a00bf74aa37bac95bb5f59c" },
+        "mneme-input": { "bytes": 351, "sha256": "sha256:112903482465d0ea621e9e8c5465ab7ef352b3fde8ea7b70f01888b9d176c6e6" }
+      }
+    }
+  },
+  "arms": [
+    {
+      "id": "mneme-deterministic",
+      "kind": "current-mneme-path",
+      "role": "deterministic consolidation baseline",
+      "state": "not-executed",
+      "reasonCode": "experiment-stopped-at-hardware-gate",
+      "reason": "The experiment stops at the Clairic hardware gate. No application build, workspace fixture, or deterministic arm was run under this issue.",
+      "entryPoint": "mneme-consolidation::adapter::consolidate_workspace",
+      "cliEntryPoint": "mneme memory consolidate",
+      "reference": "docs/consolidation-evaluation.md",
+      "measured": false
+    },
+    {
+      "id": "mneme-extractor-output-v1-seam",
+      "kind": "current-mneme-path",
+      "role": "production supervised model extractor",
+      "state": "unavailable",
+      "reasonCode": "no-admitted-worker-runtime",
+      "reason": "The production seam pins the mneme-extractor-v1 prompt, output schema, and settings digests and requires a bounded worker that returns the exact mneme.extractor-output/v1 envelope. The pinned Clairic runtime returns its own typed-answer schema. A wrapper would be a different runtime identity, and no such worker profile is admitted or configured.",
+      "entryPoint": "mneme_consolidation::model_extractor::ModelExtractor",
+      "requestSchema": "mneme.extractor-input/v1",
+      "outputSchema": "mneme.extractor-output/v1",
+      "settingsProfile": "mneme-extractor-v1",
+      "measured": false
+    },
+    {
+      "id": "clairic-flash-local",
+      "kind": "model",
+      "role": "primary pinned model arm",
+      "model": "Cloudflare/clairic-flash@36ad68b999560f56b57ef16a22180f8cb83c6d77",
+      "state": "hardware-gated",
+      "reasonCode": "official-runtime-infeasible-on-local-resources",
+      "reason": "No CUDA device and 4 GiB dedicated VRAM below the 21,715,185,628-byte requirement. The ordinary storage roots cannot hold the 19,591,570,263-byte snapshot plus the runtime reserve; ~30 GB user config/agent datasets exist but are not admitted scratch. The undocumented CPU fallback is outside the pinned CUDA runtime identity.",
+      "measured": false,
+      "invocations": 0
+    },
+    {
+      "id": "clairic-27b-local",
+      "kind": "model-optional",
+      "role": "optional larger pinned model arm",
+      "model": "Cloudflare/clairic@2c161be5cc71bacd6605b99a8c07547e58cfa434",
+      "state": "optional-skipped-hardware-gated",
+      "reasonCode": "optional-and-strictly-larger",
+      "reason": "The optional 27B arm needs a 55,877,225,341-byte snapshot and a 64-layer, 5120-hidden model. It is strictly larger than the gated flash arm and was not attempted.",
+      "measured": false,
+      "invocations": 0
+    },
+    {
+      "id": "conventional-structured-output",
+      "kind": "documented-baseline",
+      "role": "documented conventional structured-output baseline",
+      "state": "not-configured",
+      "reasonCode": "no-live-model-invocation-authorized",
+      "reason": "The issue asks for a documented conventional structured-output baseline when the Mneme model arm cannot be configured. No local model runtime is admitted under the authority of this work, and no live model invocation is authorized, so the baseline remains unconfigured rather than passed.",
+      "documentedContract": {
+        "profileId": "mneme.clairic-conventional-json/v1",
+        "request": "the same fixture state, field names, field types, and reference date",
+        "decoding": "conventional schema-constrained JSON generation over the requested field names; no Clairic typed heads, slot routing, or Clairic scores",
+        "scoring": "field accuracy and exact-span quote checks via the same scorer; a claim is emitted only through the same host mapping and exact-byte checks",
+        "status": "unconfigured, never a pass"
+      },
+      "measured": false,
+      "invocations": 0
+    }
+  ],
+  "generationPathObservation": {
+    "observedAtPinnedRevision": "static source inspection only",
+    "claimedBy18NovPost": "ordinary text and number fields use parallel slot autoregressive generation with separate typed heads",
+    "pinnedRuntimeEvidence": [
+      "clairic_runtime/ar.py declares VERSION = parallel-ar-json-scalar-v1 and describes scalar AR extraction instructions.",
+      "clair_head_config.json sets answer_slots, answer_slot_routing, slot_rank, number_groups, and number_pointer.",
+      "clairic_runtime/model.py builds slot blocks and answer_slots and routes slot ids through evidence_text_answer.",
+      "clairic_runtime/decoder_graph.py captures GDN decoder graphs only for CUDA bfloat16 engines."
+    ],
+    "runtimeBehaviorObserved": false,
+    "reason": "No model execution was performed, so the actual generation path for any field is unobserved. Static code presence is not a runtime observation."
+  },
+  "gate": {
+    "status": "hardware",
+    "noRunGateTruthful": true,
+    "noRunGateScope": "the declared official Clairic-flash distribution and its documented device=cuda snapshot-and-load path; the undocumented CPU/float32 fallback is a separate, unadmitted configuration and is not used to claim the official GPU arm can run",
+    "decision": "Stop before weight download, environment install, model load, or any arm execution. Retain the pins, fixture, labels, mapping, scorer selfcheck, and preflight evidence.",
+    "failedRequirements": [
+      {
+        "id": "cuda-device",
+        "required": "the documented local runtime loads on a CUDA device",
+        "observed": "0 CUDA GPUs; no /dev/nvidia* nodes; nvidia-smi reports driver-unavailable; only an AMD gfx1151 integrated GPU is present"
+      },
+      {
+        "id": "dedicated-vram",
+        "requiredBytes": 21715185628,
+        "observedBytes": 4294967296,
+        "basis": "weight bytes 19,306,216,416 + typed head 261,485,564 + 2 GiB working reserve"
+      }
+    ],
+    "warnings": [
+      {
+        "id": "standard-scratch-storage",
+        "snapshotBytes": 19591570263,
+        "snapshotPlusReserveBytes": 28181504855,
+        "maxStandardRootAvailBytes": 17822908416,
+        "standardRoots": [
+          { "mount": "/home", "availBytes": 7804289024 },
+          { "mount": "/", "availBytes": 17822908416 },
+          { "mount": "/var/tmp", "availBytes": 17822908416 },
+          { "mount": "/tmp", "availBytes": 31243698176, "volatile": true }
+        ],
+        "note": "The snapshot and reserve do not fit the ordinary home, root, var/tmp, or volatile tmpfs locations. Separate user datasets under ~/.config, ~/.omp, and ~/.local/state each report 29,957,947,392 bytes available, but they are config/agent state, are not admitted experiment scratch, and are not silently repurposed."
+      }
+    ],
+    "supportingObservations": [
+      "The ordinary storage roots do not fit the 19,591,570,263-byte snapshot or the 28,181,504,855-byte snapshot-plus-reserve target. The separate ~/.config, ~/.omp, and ~/.local/state datasets each have 29,957,947,392 bytes available but are not admitted scratch.",
+      "Storage is a warning, not the decisive gate. A user config dataset could hold the snapshot alone, but repurposing it would displace agent state and is not an authorized experiment location.",
+      "The float32 resident estimate is 39,135,403,960 bytes against 46,853,304,320 bytes of MemAvailable while 74 GiB is already in use and 35 GiB of zram swap is used. That undocumented fallback is not the pinned CUDA runtime identity and was not admitted or executed; storage does not make the CUDA distribution runnable.",
+      "The optional 27B snapshot is 55,877,225,341 bytes, larger than any single local user dataset and over three times the ordinary root availability.",
+      "A no-run gate is the complete result the issue permits. It is not a model score, not a schema result, and not evidence that Clairic is wrong on this fixture."
+    ],
+    "wouldLiftGate": "A local host with a working CUDA 13 device of at least 21,715,185,628 bytes usable VRAM, an owner-admitted scratch location for the snapshot and runtime, or an owner-authorized remote host; none exists in the declared local resources for this issue. Broadening the experiment to the undocumented CPU fallback would require a separate owner decision and runbook."
+  },
+  "feasibility": [
+    {
+      "id": "preflight",
+      "command": "bash experiments/clairic/preflight.sh",
+      "state": "executed",
+      "expectedExit": 3,
+      "purpose": "read-only local inventory and gate verdict"
+    },
+    {
+      "id": "fixture-check",
+      "command": "python3 experiments/clairic/check_fixture.py",
+      "state": "executed",
+      "expectedExit": 0,
+      "purpose": "source, label, mapping, span, request, and label-independence digests"
+    },
+    {
+      "id": "scorer-selfcheck",
+      "command": "python3 experiments/clairic/score_answers.py --selfcheck",
+      "state": "executed",
+      "expectedExit": 0,
+      "purpose": "perfect, trap, and malformed synthetic answer sets; proves the instrument separates them without a model"
+    },
+    {
+      "id": "pinned-snapshot-download",
+      "command": "python3 -c 'from huggingface_hub import snapshot_download; snapshot_download(\"Cloudflare/clairic-flash\", revision=\"36ad68b999560f56b57ef16a22180f8cb83c6d77\", local_dir=\"$MODEL_DIR\")'",
+      "state": "not-executed",
+      "precondition": "an owner-admitted scratch location with at least 28,181,504,855 bytes available after runtime planning; the ordinary roots do not offer it",
+      "purpose": "download only the pinned revision, never main"
+    },
+    {
+      "id": "pinned-wheel-install",
+      "command": "python3 -m venv \"$VENV\" && \"$VENV/bin/python\" -m pip install --requirement \"$MODEL_DIR/requirements.txt\"",
+      "state": "not-executed",
+      "precondition": "CUDA 13 host and at least 8 GiB additional runtime storage",
+      "purpose": "reproduce the pinned torch 2.13.0, transformers 5.10.2, xgrammar 0.2.1 CUDA environment"
+    },
+    {
+      "id": "runtime-identity-check",
+      "command": "\"$VENV/bin/python\" -c 'import torch; assert torch.__version__ == \"2.13.0\"; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))'",
+      "state": "not-executed",
+      "precondition": "working NVIDIA driver and CUDA device",
+      "purpose": "prove the pinned runtime and device identity before loading weights"
+    },
+    {
+      "id": "fixture-answer-set",
+      "command": "see docs/clairic-evaluation.md#runnable-methodology-if-a-qualifying-host-is-declared",
+      "state": "documented-not-executed",
+      "precondition": "a qualifying CUDA host and explicit owner authorization for live model invocation",
+      "purpose": "produce the mneme.clairic-answer-set input for the offline scorer; the exact call sequence is retained in the evaluation note but was not executed here"
+    }
+  ],
+  "verification": {
+    "checks": [
+      "python3 experiments/clairic/check_fixture.py",
+      "python3 experiments/clairic/score_answers.py --selfcheck",
+      "bash experiments/clairic/preflight.sh"
+    ],
+    "noNetworkAfterPin": "The fixture and scorer checks are offline. The preflight is read-only and offline.",
+    "noModelInvocation": true,
+    "noGpuExecution": true
+  }
+}

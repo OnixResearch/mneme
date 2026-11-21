@@ -1,0 +1,191 @@
+{
+  "format": "mneme.clairic-hardware-gate-report",
+  "version": 1,
+  "issue": "OnixResearch/mneme#64",
+  "experimentId": "clairic-typed-extraction/v1",
+  "generatedAt": "2026-11-21",
+  "worktreeBase": "2ed47a9f2b239e28060a10049d1b9d6aed5763c0",
+  "result": {
+    "status": "hardware-gated-no-run",
+    "noRunHardwareGate": true,
+    "modelExecuted": false,
+    "modelInvocations": 0,
+    "gpuExecutions": 0,
+    "weightsDownloaded": false,
+    "packagesInstalled": false,
+    "defaultsChanged": false,
+    "clairicQualityClaim": null,
+    "mnemeExtractorClaim": null,
+    "statement": "The pinned official Clairic-flash runtime cannot run on the declared local resources through its documented snapshot-and-load path. The issue permits a no-run hardware-gate report as a complete result. No model or arm was executed, and no extraction-quality or latency result is claimed."
+  },
+  "gate": {
+    "scope": "the declared official Clairic-flash distribution and its documented device=cuda snapshot-and-load path; the undocumented CPU/float32 fallback is a separate, unadmitted configuration",
+    "failedRequirements": ["cuda-device", "dedicated-vram"],
+    "details": [
+      {
+        "id": "cuda-device",
+        "observed": "cuda_gpu_count=0; nvidia_device_nodes=0; nvidia_control_node=absent; nvidia-smi=driver-unavailable; AMD gfx1151 only"
+      },
+      {
+        "id": "dedicated-vram",
+        "requiredBytes": 21715185628,
+        "observedBytes": 4294967296
+      }
+    ],
+    "warnings": [
+      {
+        "id": "standard-scratch-storage",
+        "snapshotBytes": 19591570263,
+        "snapshotPlusReserveBytes": 28181504855,
+        "maxStandardRootAvailBytes": 17822908416,
+        "otherUserDatasetsAvailBytes": 29957947392,
+        "note": "The ordinary home, root, var/tmp, and volatile tmpfs roots cannot hold the snapshot plus reserve. ~/.config, ~/.omp, and ~/.local/state each report 29,957,947,392 bytes but are config/agent state, not admitted scratch, and were not repurposed."
+      }
+    ],
+    "cpuFallback": {
+      "admitted": false,
+      "documented": false,
+      "executed": false,
+      "float32ResidentEstimateBytes": 39135403960,
+      "memAvailableBytes": 46853304320,
+      "note": "The float32/sdpa fallback is close to the available-memory envelope, so it is not called resource-infeasible here. It is not the pinned CUDA runtime identity and was not executed; broadening the experiment requires a separate owner decision."
+    },
+    "whyTheGateIsTruthful": [
+      "The declared official local runtime distribution is CUDA 13 PyTorch and Transformers: the pinned torch Linux wheel requires cuda-toolkit 13.0.3, flashinfer requires cuda-python/cuda-tile/nccl4py, and the pinned cubin/JIT-cache wheels are cu130. The host has no NVIDIA device or working driver. The source's undocumented float32/sdpa fallback is not the pinned CUDA device contract and was not admitted or executed.",
+      "Dedicated VRAM is 4,294,967,296 bytes against the 21,715,185,628-byte requirement. AMD GTT is not CUDA-addressable by the pinned runtime.",
+      "Storage is a warning, not the decisive failure. The ordinary roots hold at most 17,822,908,416 bytes and the 31,243,698,176-byte /tmp is volatile. Separate ~/.config, ~/.omp, and ~/.local/state datasets report 29,957,947,392 bytes and could hold the snapshot alone, but they are agent/config state, not admitted scratch, and repurposing them would displace other work.",
+      "The optional 27B snapshot is 55,877,225,341 bytes, larger than any single local user dataset."
+    ],
+    "wouldLiftGate": "A local CUDA 13 host with at least 21,715,185,628 bytes usable VRAM and an owner-admitted scratch location for the snapshot plus runtime, or an explicitly owner-authorized remote host. Broadening the experiment to the undocumented CPU fallback would require a separate owner decision and runbook."
+  },
+  "arms": [
+    {
+      "id": "mneme-deterministic",
+      "state": "not-executed",
+      "reasonCode": "experiment-stopped-at-hardware-gate",
+      "executed": false
+    },
+    {
+      "id": "mneme-extractor-output-v1-seam",
+      "state": "unavailable",
+      "reasonCode": "no-admitted-worker-runtime",
+      "executed": false
+    },
+    {
+      "id": "clairic-flash-local",
+      "state": "hardware-gated",
+      "reasonCode": "official-runtime-infeasible-on-local-resources",
+      "executed": false
+    },
+    {
+      "id": "clairic-27b-local",
+      "state": "optional-skipped-hardware-gated",
+      "reasonCode": "optional-and-strictly-larger",
+      "executed": false
+    },
+    {
+      "id": "conventional-structured-output",
+      "state": "not-configured",
+      "reasonCode": "no-live-model-invocation-authorized",
+      "executed": false
+    }
+  ],
+  "fixture": {
+    "fixtureId": "aster-kestrel-extraction/v1",
+    "authorship": "Eight short synthetic project notes authored for this issue. No Cloudflare customer, internal, or evaluation data is used.",
+    "sourceCount": 8,
+    "fieldCount": 11,
+    "expectedClaimCount": 9,
+    "visibleDigest": "sha256:2ff13294aa30d45ea1453b81abd520376dcd56ac504515df9624c5ffcb84bb1d",
+    "mappingDigest": "sha256:9295e8882b96526731e628e5e73d757c1d244fa87cd240a2de2aeba6b2a12488",
+    "labelsDigest": "sha256:f2cb19f4115293a7a91237b421156d09472ee4633761422fa65188a40abfab45",
+    "requestBundleDigest": "sha256:aff9053bf50fefa7cf9e84d594487c9e0e5341e49e5a2babf7f16754a2e73437",
+    "labelIndependence": {
+      "checked": true,
+      "method": "The request builder accepts sources.json only. check_fixture.py mutates a held-out label in memory and rebuilds both request flavors; the bundle digest is unchanged.",
+      "visibleRequestsChangedByLabelMutation": false
+    },
+    "traps": [
+      "stale literal date and stale limit with valid spans",
+      "paraphrase without an exact quote",
+      "UTF-8 character-to-byte span conversion",
+      "embedded instruction with an injected date that is literally present",
+      "absent database with a plausible fabricated name",
+      "boolean negation that cannot be grounded without fabricating a quote"
+    ]
+  },
+  "instrumentSelfcheck": {
+    "status": "pass",
+    "whatItProves": "The offline scorer separates correct, well-typed-wrong, and malformed answer sets. It does not measure a model.",
+    "cases": {
+      "perfect": {
+        "fieldCorrect": 11,
+        "fieldIncorrect": 0,
+        "fieldUnavailable": 0,
+        "claimsEmitted": 9,
+        "claimsMatchesLabel": 9,
+        "claimsWrongValue": 0,
+        "claimsNoClaimSatisfied": 2,
+        "wellTypedWrong": 0
+      },
+      "traps": {
+        "fieldCorrect": 4,
+        "fieldIncorrect": 7,
+        "fieldUnavailable": 0,
+        "claimsEmitted": 7,
+        "claimsMatchesLabel": 4,
+        "claimsWrongValue": 3,
+        "claimsNoClaimSatisfied": 2,
+        "wellTypedWrong": 7,
+        "wellTypedWrongGrounded": 3
+      },
+      "malformed": {
+        "fieldCorrect": 0,
+        "fieldIncorrect": 0,
+        "fieldUnavailable": 11,
+        "claimsEmitted": 0,
+        "claimsNoClaimSatisfied": 0,
+        "denominatorFields": 11,
+        "statusCounts": { "malformed": 8 }
+      }
+    }
+  },
+  "evidence": [
+    {
+      "path": "experiments/clairic/evidence/preflight-2026-11-21.txt",
+      "sha256": "sha256:f3c70a1ac13169dfc1eab610eb9c9b20e0f61e6f8e9b17f2177882f3eedfbeb1",
+      "bytes": 2472,
+      "command": "bash experiments/clairic/preflight.sh",
+      "exit": 3
+    },
+    {
+      "path": "experiments/clairic/evidence/fixture-check-2026-11-21.json",
+      "sha256": "sha256:811791bdb8e8c275221b3ee9d76e284380b6b3200066d3de2e940108af0e6006",
+      "bytes": 3085,
+      "command": "python3 experiments/clairic/check_fixture.py",
+      "exit": 0
+    },
+    {
+      "path": "experiments/clairic/evidence/scorer-selfcheck-2026-11-21.json",
+      "sha256": "sha256:9dcdfecce2456603f4c8241f33087f9bc323e75882c23ab8bed013d8095a3c2b",
+      "bytes": 20557,
+      "command": "python3 experiments/clairic/score_answers.py --selfcheck",
+      "exit": 0
+    }
+  ],
+  "pins": {
+    "mneme": "2ed47a9f2b239e28060a10049d1b9d6aed5763c0",
+    "mnemeIssueReviewed": "b9e564877141b1da30b3647268dd569a33d1673c",
+    "mnemeCore": "9f17d7e59ff954dab7390c4db7f655f5e6fb011d",
+    "clairicFlash": "36ad68b999560f56b57ef16a22180f8cb83c6d77",
+    "clairic27b": "2c161be5cc71bacd6605b99a8c07547e58cfa434",
+    "manifest": "experiments/clairic/manifest.json"
+  },
+  "notDone": [
+    "No Clairic-flash or Clairic-27B invocation, load, download, install, or GPU execution.",
+    "No Mneme deterministic, production-extractor, or conventional structured-output arm execution.",
+    "No latency, schema-validity, field-accuracy, span-accuracy, p_null, or confidence measurement of any model.",
+    "No issue 19 live Qwen arm, issue 63 interchange work, or inference-lab issue 55 work.",
+    "No push, issue closure, default change, service change, or acceptance behavior change."
+  ]
+}
