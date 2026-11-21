@@ -3903,6 +3903,34 @@ The run executed 759 Rust tests, 483 strict acceptance cases, 128 inventoried
 kernel theorems on the exact engine pin, and the local package and flake checks
 with both Octet profiles (4,020 accepted full-profile findings).
 
+## Folder safety, cancellation and hosted verification: 2026-11-21
+
+Folder vaults add workspace exclusions by default, warn about unsafe sync
+trees, review likely iCloud and OneDrive copies, and offer explicit restore or
+forget choices for missing files (#61). Desktop cancellation stops a page fetch
+or transcription before publication. The running slot stays reserved until the
+worker answers, and an in-flight commit names itself and finishes (#62).
+
+[Hosted verification](hosted-verification.md) installs a credential-free
+Specifications job, with the same ten-gate controller available on trusted
+main events after the administrator supplies the private Rats source key (#58).
+`actionlint` and ShellCheck accepted the workflow. This local receipt is not a
+hosted run. The application consumes public engine `e0a0832`, including the
+shared Markdown fence fix and the engine's verified hosted checks.
+
+The [interchange study](interchange-evaluation.md) retained all typed facts
+only in the explicit JSONL arm (#63). Neither tested [Mermaid
+backend](mermaid-evaluation.md) met Mneme's bounded renderer contract (#65).
+The [Clairic comparison](clairic-evaluation.md) stopped at the documented CUDA
+hardware gate, without a live call or a default change (#64).
+
+All ten local gates passed in `2026-11-21T22-06-37-589Z-d49909be`, completed at
+`2026-11-21T22:29:18.409Z`, source fingerprint
+`f5153fb22853595beb0f312a0b6b47164da2e7a0ab32f6835219d9fdd81aa25d`.
+The x86_64 Linux run passed 768 Rust tests, 484 strict acceptance cases,
+128 inventoried kernel theorems on the exact engine pin, the Nix package,
+and all 12 application flake checks (4,036 accepted full-profile Octet findings).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
