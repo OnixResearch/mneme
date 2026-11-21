@@ -1,0 +1,31 @@
+[package]
+name = "interchange-measure"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Default-off interchange measurement for the retained decision workspace"
+
+# A separate workspace: the product workspace does not depend on this crate and
+# its lockfile is not touched by a measurement build.
+[workspace]
+
+[features]
+default = []
+# The measurement binary only exists when this feature is named explicitly.
+measure = []
+
+[[bin]]
+name = "interchange-measure"
+path = "src/main.rs"
+required-features = ["measure"]
+
+[dependencies]
+# The application's exact engine revision supplies the identifier contract that
+# the frozen fixture's record pins are validated against.
+mneme-core = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "9f17d7e59ff954dab7390c4db7f655f5e6fb011d" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+# The format under test, pinned to the issue's exact revision.
+universal-weave = { git = "https://github.com/transkatgirl/universal-weave", rev = "57a9212bfc107dd1191d3c439b3975c1b4cafc51", default-features = false, features = ["serde"] }

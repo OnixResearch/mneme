@@ -1,0 +1,219 @@
+{
+  "version": 1,
+  "question": "Which interchange should carry a retained engineering investigation first?",
+  "interpretation": "Authored synthetic investigation; it records a plan, not a measured result or native acceptance.",
+  "unresolved": [
+    "No arm has been run on this fixture yet; the reproducible command records results after execution.",
+    "Whether a relation-node convention is worth its extra nodes remains unmeasured."
+  ],
+  "alternatives": [
+    {
+      "id": "alt-weave",
+      "title": "IndependentWeave DAG",
+      "approach": "Map every item to an IndependentNode and every typed relation to the single from/to edge kind.",
+      "status": "considered",
+      "reason": "The DAG keeps multi-parent topology but its nodes carry no relation label."
+    },
+    {
+      "id": "alt-jsonl",
+      "title": "Typed JSONL records",
+      "approach": "Emit one typed record per item and relation, with explicit parent and predecessor ids.",
+      "status": "recommended",
+      "reason": "The record tag and relation field keep typed relations and evidence pins explicit."
+    },
+    {
+      "id": "alt-tree",
+      "title": "Socketteer nested JSON",
+      "approach": "Nest id, text and children objects from the organizational links.",
+      "status": "rejected",
+      "reason": "A single tree cannot keep shared parents or non-organizational relations distinct."
+    }
+  ],
+  "assumptions": [
+    {
+      "id": "assumption-fixture-stable",
+      "statement": "Every arm reads the same frozen fixture bytes.",
+      "claim": {
+        "record": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "revision": "11223344556677889900aabbccddeeff"
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "id": "attempt-weave-template",
+      "alternative": "alt-weave",
+      "setup": "Draft a node and edge template for the DAG arm without running the measurement.",
+      "sources": [],
+      "artifacts": [],
+      "outcome": "failed-implementation",
+      "observation": "The template has no field for the relation name, so support and organization edges would decode alike.",
+      "unavailable": [
+        "No build or run artifact is claimed by this authored fixture."
+      ]
+    },
+    {
+      "id": "attempt-jsonl-stream",
+      "alternative": "alt-jsonl",
+      "setup": "Prepare the typed record envelope and its parent and predecessor fields.",
+      "sources": [],
+      "artifacts": [],
+      "outcome": "pending",
+      "observation": "The arm is prepared but has not been executed; no timing or size is claimed here.",
+      "unavailable": []
+    }
+  ],
+  "decisions": [
+    {
+      "id": "decision-weave",
+      "option": "alt-weave",
+      "kind": "local-research",
+      "maker": "synthetic-operator",
+      "rationale": "Start with the DAG shape because it is the pinned third-party format under test.",
+      "effective_scope": "project:interchange",
+      "authority_policy": "Local research only; no native acceptance.",
+      "assumptions": [
+        "assumption-fixture-stable"
+      ],
+      "claims": [
+        {
+          "record": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "revision": "00112233445566778899aabbccddeeff"
+        }
+      ],
+      "subsequent_work": [
+        "work-openspec"
+      ],
+      "supersedes": null
+    },
+    {
+      "id": "decision-jsonl",
+      "option": "alt-jsonl",
+      "kind": "local-research",
+      "maker": "synthetic-reviewer",
+      "rationale": "Plan the typed record stream first because it names typed parents and predecessors without a convention. This is a plan, not a measured win.",
+      "effective_scope": "project:interchange",
+      "authority_policy": "Local research only; no native acceptance.",
+      "assumptions": [
+        "assumption-fixture-stable"
+      ],
+      "claims": [
+        {
+          "record": "f0e1d2c3b4a5968778695a4b3c2d1e0f",
+          "revision": "ffeeddccbbaa99887766554433221100"
+        }
+      ],
+      "subsequent_work": [
+        "work-openspec"
+      ],
+      "supersedes": "decision-weave"
+    }
+  ],
+  "work": [
+    {
+      "id": "work-openspec",
+      "owner": "open-spec",
+      "identity": "interchange-measure",
+      "version": "proposal-only",
+      "source": {
+        "record": "1234567890abcdef1234567890abcdef",
+        "revision": "abcdef1234567890abcdef1234567890"
+      },
+      "cue": "Planning cue only; it is not acceptance or verification."
+    }
+  ],
+  "links": [
+    {
+      "from": "investigation",
+      "to": "alt-weave",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "investigation",
+      "to": "alt-jsonl",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "investigation",
+      "to": "alt-tree",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "investigation",
+      "to": "decision-weave",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "investigation",
+      "to": "decision-jsonl",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "investigation",
+      "to": "work-openspec",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "alt-weave",
+      "to": "attempt-weave-template",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "alt-jsonl",
+      "to": "attempt-jsonl-stream",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "attempt-weave-template",
+      "to": "assumption-fixture-stable",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "attempt-jsonl-stream",
+      "to": "assumption-fixture-stable",
+      "relation": "organization",
+      "evidence": null
+    },
+    {
+      "from": "assumption-fixture-stable",
+      "to": "decision-jsonl",
+      "relation": "support",
+      "evidence": {
+        "record": "11111111111111111111111111111111",
+        "revision": "22222222222222222222222222222222"
+      }
+    },
+    {
+      "from": "attempt-weave-template",
+      "to": "decision-weave",
+      "relation": "challenge",
+      "evidence": {
+        "record": "33333333333333333333333333333333",
+        "revision": "44444444444444444444444444444444"
+      }
+    },
+    {
+      "from": "decision-jsonl",
+      "to": "decision-weave",
+      "relation": "supersession",
+      "evidence": null
+    },
+    {
+      "from": "attempt-jsonl-stream",
+      "to": "work-openspec",
+      "relation": "provenance",
+      "evidence": null
+    }
+  ],
+  "passages": [],
+  "adrs": []
+}
