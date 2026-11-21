@@ -34,7 +34,7 @@ deterministic, 129 rendered and 73 refused.
 | Merman build | `cargo build --release --locked -p merman-cli --no-default-features --features svg,diagram-flowchart,diagram-sequence`; binary SHA-256 `ca053ac1e869c136f226d045f9cada0661e113055667003b41baabc1c524caa0` |
 | Pele | [`37e044be98ea91431ac4f3f4de78bd1f55e9f4c8`](https://github.com/vijayksingh/pele-rs/commit/37e044be98ea91431ac4f3f4de78bd1f55e9f4c8), crate `pele-rs 0.3.0`, upstream Pele `458322a5b8abb1ae57ddf127c32017ab9fb14a92` |
 | Pele harness | `experiments/mermaid/harness/pele-main.rs`; binary SHA-256 `59e65a89a501952184a73e37a2bbba854389623780fa9f94fb39cf703a7ddec5` |
-| Mneme baseline | current worktree `main` plus this branch; the affected parser is `crates/mneme-desktop/src/preview/rich/diagram.rs` with 16 KiB, 128-line and 64-item limits, unchanged by this experiment |
+| Mneme baseline | [`2ed47a9f2b`](https://github.com/OnixResearch/mneme/tree/2ed47a9f2b); `crates/mneme-desktop/src/preview/rich/diagram.rs` with 16 KiB, 128-line and 64-item limits, unchanged by this experiment |
 | Corpus | `experiments/mermaid/cases.json`, SHA-256 `5e5fb816182c9a60f7aab91183867fa5f142b99ec379d3241a1e270e667f687b` |
 | Measured report | `/tmp/mermaid-eval/final-report.json` from the command below, SHA-256 `25079dd82a3e5d938a6e63fe347c017d278817767ca576c935dd12f89e201a45`; host-specific timing artifact, not a committed contract |
 
