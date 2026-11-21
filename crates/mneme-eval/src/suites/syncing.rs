@@ -65,6 +65,12 @@ struct IgnoreExpectation {
     stignore: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MissingExpectation {
+    file: super::folders::File,
+}
+
 fn run_case(case: &crate::cases::Case) -> Result<(), String> {
     match case.id.as_str() {
         "copies-are-recognised-by-name" => naming_case(case),
@@ -73,6 +79,7 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
         "unsaved-changes-and-other-files-are-not-settled" => guard_case(case),
         "unfinished-merges-are-listed" => merge_case(case),
         "the-workspace-is-kept-out-of-git-and-syncthing" => ignore_case(case),
+        "a-missing-file-can-be-restored-or-forgotten" => missing_case(case),
         other => Err(format!("unknown vault sync acceptance case {other}")),
     }
 }
@@ -256,23 +263,62 @@ fn merge_case(case: &crate::cases::Case) -> Result<(), String> {
 
 fn ignore_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: IgnoreExpectation = super::ui::decode(case)?;
-    let (_temp, root, vault) = super::folders::opened(&expectation.files)?;
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = temp.path();
+    super::folders::write_files(root, &expectation.files)?;
     std::fs::write(root.join(".gitignore"), &expectation.existing)
         .map_err(|error| error.to_string())?;
-    let written = vault
-        .ignore_workspace()
-        .map_err(|error| error.to_string())?;
-    if written != [".gitignore", ".stignore"]
-        || read(&root, ".gitignore")? != expectation.gitignore
-        || read(&root, ".stignore")? != expectation.stignore
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(root, "folder-test", super::ui::scope()?)
+            .map_err(|error| error.to_string())?;
+    if read(root, ".gitignore")? != expectation.gitignore
+        || read(root, ".stignore")? != expectation.stignore
     {
-        return Err(format!("the ignore files were written as {written:?}"));
+        return Err("opening the folder did not preserve and append the ignore rules".to_owned());
     }
     let again = vault
         .ignore_workspace()
         .map_err(|error| error.to_string())?;
     if !again.is_empty() {
         return Err(format!("a second run rewrote {again:?}"));
+    }
+    Ok(())
+}
+
+fn missing_case(case: &crate::cases::Case) -> Result<(), String> {
+    let expectation: MissingExpectation = super::ui::decode(case)?;
+    let file = expectation.file;
+    let (_temp, root, vault) = super::folders::opened(std::slice::from_ref(&file))?;
+    let first = super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
+    let at = root.join(&file.path);
+    std::fs::remove_file(&at).map_err(|error| error.to_string())?;
+    let report = super::folders::synced(&vault, &first.scan)?;
+    let review = report
+        .missing
+        .first()
+        .ok_or("the deleted file was not reported")?;
+    let before = vault
+        .open_note(review.document())
+        .map_err(|error| error.to_string())?
+        .state()
+        .revision;
+    vault
+        .restore_missing_file(review)
+        .map_err(|error| error.to_string())?;
+    let after = vault
+        .open_note(review.document())
+        .map_err(|error| error.to_string())?
+        .state()
+        .revision;
+    if before != after || read(&root, &file.path)? != file.source {
+        return Err("restoration did not preserve the committed bytes and revision".to_owned());
+    }
+    std::fs::remove_file(&at).map_err(|error| error.to_string())?;
+    vault
+        .forget_missing_file(review)
+        .map_err(|error| error.to_string())?;
+    if vault.open_note(review.document()).is_ok() {
+        return Err("the forgotten note can still be opened".to_owned());
     }
     Ok(())
 }

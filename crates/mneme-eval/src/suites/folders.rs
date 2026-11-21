@@ -11,8 +11,8 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct File {
-    path: String,
-    source: String,
+    pub(super) path: String,
+    pub(super) source: String,
 }
 
 #[derive(Deserialize)]
@@ -159,7 +159,11 @@ fn edit_case(case: &crate::cases::Case) -> Result<(), String> {
     }
     let report = synced(&vault, &first.scan)?;
     if (report.added, report.changed) != (expectation.added, expectation.changed)
-        || report.missing != expectation.missing
+        || !report
+            .missing
+            .iter()
+            .map(|file| file.path())
+            .eq(expectation.missing.iter().map(String::as_str))
     {
         return Err(format!("the sync after the edits gave {report:?}"));
     }

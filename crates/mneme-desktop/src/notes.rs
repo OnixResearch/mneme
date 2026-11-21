@@ -255,6 +255,8 @@ pub struct Vault {
     root: std::path::PathBuf,
     /// Folder-vault or configuration-directory location of JSON Canvas files.
     canvas_directory: Option<std::path::PathBuf>,
+    /// Local ignore setup failures and detected sync-folder warnings at open.
+    folder_warning: Option<String>,
     actor: String,
     scope: mneme_core::ScopeId,
     /// Startup recovery failure, when `ensure` could not recover the workspace.
@@ -382,6 +384,7 @@ impl Vault {
         Ok(Vault {
             root: root.to_path_buf(),
             canvas_directory: None,
+            folder_warning: None,
             actor: actor.into(),
             scope,
             recovery,
@@ -409,6 +412,7 @@ impl Vault {
         Vault {
             root: root.as_ref().to_path_buf(),
             canvas_directory: None,
+            folder_warning: None,
             actor: actor.into(),
             scope,
             recovery: None,
@@ -437,6 +441,7 @@ impl Vault {
                 folder.display()
             )));
         }
+        let warning = folder::protection::prepare(folder);
         let root = folder.join(mneme_store::FOLDER_WORKSPACE_DIRECTORY);
         if !root.join(mneme_store::LEDGER_FILE).exists() {
             mneme_store::Workspace::create_for_folder(
@@ -447,7 +452,14 @@ impl Vault {
                 ),
             )?;
         }
-        Self::ensure(root, actor, scope).map(|vault| vault.with_canvas_directory(folder))
+        let mut vault = Self::ensure(root, actor, scope)?.with_canvas_directory(folder);
+        vault.folder_warning = warning;
+        Ok(vault)
+    }
+
+    /// An unresolved folder protection warning observed at startup.
+    pub fn folder_warning(&self) -> Option<&str> {
+        self.folder_warning.as_deref()
     }
 
     /// Open the vault of an existing folder of notes whose workspace lives at
@@ -553,19 +565,11 @@ impl Vault {
             .filter(|member| !failed.iter().any(|(path, _)| *path == member.path));
         let (added, changed): (Vec<_>, Vec<_>) =
             imported.partition(|member| member.document_id.is_none());
-        let conflicts = if plan.conflicts.is_empty() {
-            Vec::new()
-        } else {
-            self.compare_conflicts(plan.conflicts)?
-        };
+        let (conflicts, missing) = self.review_folder_changes(plan)?;
         Ok(folder::Report {
             added: added.len(),
             changed: changed.len(),
-            missing: plan
-                .missing
-                .into_iter()
-                .map(|located| located.path)
-                .collect(),
+            missing,
             failed,
             refused,
             conflicts,
@@ -1180,19 +1184,29 @@ impl Vault {
     /// bytes cannot be imported again.
     pub fn delete_note(&self, document: mneme_core::RecordId) -> Result<(), crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
-        let view = mneme_doc::Documents::new(&mut workspace).document(document)?;
+        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        let view = reads.document(document)?;
         if view.record.scope != self.scope {
             return Err(crate::model::UiError::Denied);
         }
-        let base = workspace.current_revision()?;
-        mneme_retention::Engine::new(&mut workspace)
+        self.forget_note_version(&mut workspace, document, view.source, reads.revision())
+    }
+
+    fn forget_note_version(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        document: mneme_core::RecordId,
+        source: mneme_doc::SourcePin,
+        base: mneme_core::WorkspaceRevisionId,
+    ) -> Result<(), crate::model::UiError> {
+        mneme_retention::Engine::new(workspace)
             .execute(mneme_retention::Request {
                 actor: self.actor.clone(),
                 scope: self.scope.clone(),
                 base_revision: base,
                 idempotency_key: format!("ui-delete-{}-{}", document.to_hex(), base.to_hex()),
                 operation: mneme_retention::OperationKind::Forget,
-                selector: mneme_retention::Selector::Source(view.source.source),
+                selector: mneme_retention::Selector::Source(source.source),
                 effective: None,
                 policy: mneme_retention::Policy {
                     version: mneme_retention::POLICY_VERSION.to_owned(),

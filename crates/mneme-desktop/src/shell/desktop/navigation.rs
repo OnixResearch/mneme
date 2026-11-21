@@ -121,8 +121,22 @@ pub(super) enum Syncing {
     ),
     /// Keep the workspace out of git and Syncthing.
     IgnoreWorkspace,
+    /// Act on one missing working file from the Inbox.
+    Missing(
+        Box<mneme_desktop::notes::folder::MissingFile>,
+        MissingChoice,
+    ),
+    /// Back out without forgetting anything.
+    CancelMissingForget,
     /// Leave the inbox for a note with an unfinished merge.
     OpenUnmerged(mneme_core::RecordId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MissingChoice {
+    Restore,
+    AskForget,
+    ConfirmForget,
 }
 
 /// Which notes the link graph shows.
@@ -2037,11 +2051,49 @@ pub(super) fn syncing(state: &mut State, action: Syncing) -> iced::Task<Message>
             state,
             commands::CommandInstruction::Note(commands::NoteInstruction::IgnoreWorkspace),
         ),
+        Syncing::Missing(file, choice) => choose_missing_file(state, file, choice),
+        Syncing::CancelMissingForget => {
+            state.missing_confirmation = None;
+            iced::Task::none()
+        }
         Syncing::OpenUnmerged(document) => {
             state.navigation.is_inbox_open = false;
             super::update(state, Message::OpenNote(document))
         }
     }
+}
+
+fn choose_missing_file(
+    state: &mut State,
+    file: Box<mneme_desktop::notes::folder::MissingFile>,
+    choice: MissingChoice,
+) -> iced::Task<Message> {
+    if !state.navigation.is_inbox_open || !state.missing_files.contains(&file) {
+        state.message =
+            "that file is no longer listed as missing; check the Inbox again".to_owned();
+        return iced::Task::none();
+    }
+    let instruction = match choice {
+        MissingChoice::Restore => commands::NoteInstruction::RestoreMissing(file),
+        MissingChoice::AskForget => {
+            state.missing_confirmation = Some(file);
+            return iced::Task::none();
+        }
+        MissingChoice::ConfirmForget => {
+            if state.missing_confirmation.as_ref() != Some(&file) {
+                return iced::Task::none();
+            }
+            if state.controller.as_ref().is_some_and(|controller| {
+                controller.state().document == file.document() && controller.state().draft.is_some()
+            }) {
+                state.message = "save or discard this note's draft before forgetting it".to_owned();
+                return iced::Task::none();
+            }
+            commands::NoteInstruction::ForgetMissing(file)
+        }
+    };
+    state.missing_confirmation = None;
+    commands::begin_command(state, commands::CommandInstruction::Note(instruction))
 }
 
 /// Show the link graph of `scope`, or close it.
@@ -2129,6 +2181,7 @@ pub(super) fn after_decision(state: &mut State) {
 /// Show the inbox and read it again.
 fn open_inbox(state: &mut State) -> iced::Task<Message> {
     state.navigation.is_inbox_open = true;
+    state.missing_confirmation = None;
     state.navigation.picker = None;
     reads::begin_read(state, reads::ReadKind::Inbox, None)
 }

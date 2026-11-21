@@ -10,13 +10,20 @@ compared and settled instead of imported, and unfinished git merges are listed.
 ### Requirement: Copies a sync tool keeps are conflicts
 
 A folder sync SHALL recognise Syncthing, Dropbox and Nextcloud conflict copies
-by name and, when the note a copy belongs to exists, SHALL report the copy with
-the lines that differ from the note's committed source instead of importing it.
+by name. It SHALL treat Finder's numbered duplicates and OneDrive's uppercase
+device suffixes as possible copies when there is a same-folder note with the
+base name. When the corresponding note exists, the sync SHALL offer a comparison
+with its committed source instead of importing the copy as a new note.
 
 #### Scenario: A Syncthing copy beside a note
 
 - **WHEN** a folder holds `Beds.md` and `Beds.sync-conflict-20260501-101010-ABCDEFG.md`
 - **THEN** only `Beds.md` becomes a note and the copy is reported with its removed and added lines
+
+#### Scenario: A possible cloud conflict
+
+- **WHEN** the same folder contains `Beds.md`, `Beds 2.md` and `Beds-LAPTOP.md`
+- **THEN** the two suffixed files are listed for review instead of silently becoming notes
 
 ### Requirement: A conflict is settled by one choice
 
@@ -65,11 +72,26 @@ outside fenced code.
 
 ### Requirement: The workspace stays on its device
 
-A palette command SHALL add the workspace directory to the folder's git and
-Syncthing ignore files, keeping their other lines and writing nothing when the
-directory is already listed.
+Opening or creating a folder vault with an in-folder workspace SHALL ensure
+the workspace directory is listed in the folder's git and Syncthing ignore
+files, preserving other lines and writing nothing if already listed. The
+palette command SHALL let the reader retry. The desktop SHALL warn when this
+setup fails or the location appears to require another sync-client exclusion.
 
 #### Scenario: Ignoring the workspace
 
-- **WHEN** the reader runs the command in a folder whose `.gitignore` lists other files
+- **WHEN** the reader opens a folder whose `.gitignore` lists other files
 - **THEN** both files list `/.mneme` and a second run changes nothing
+
+### Requirement: A missing working file has two explicit recovery choices
+
+A missing working file SHALL leave its note committed. The Inbox SHALL offer
+to restore the exact committed file without overwriting an existing path, or
+to forget the reviewed note after confirmation. Both actions SHALL refuse a
+stale note or a path that is no longer missing when checked. Forgetting SHALL
+refuse a note that has unsaved changes.
+
+#### Scenario: Restoring or forgetting a missing file
+
+- **WHEN** a committed file disappears from a folder
+- **THEN** the reader can restore its committed bytes without creating another revision, or explicitly forget the note through retention

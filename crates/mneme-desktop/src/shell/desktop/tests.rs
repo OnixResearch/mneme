@@ -4919,8 +4919,52 @@ fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
     syncing(&mut state, navigation::Syncing::IgnoreWorkspace);
     assert_eq!(
         state.message,
-        "the workspace is now ignored in .gitignore and .stignore"
+        "the workspace has rules in .gitignore and .stignore"
     );
+}
+
+#[test]
+fn forgetting_a_missing_note_needs_its_own_confirmation() {
+    let directory = tempfile::tempdir().expect("folder");
+    let root = directory.path();
+    let missing = root.join("Beds.md");
+    std::fs::write(&missing, "# Beds\nPeas.\n").expect("note");
+    let config = || Config {
+        workspace: root.to_path_buf(),
+        scope: parse_scope("project:cedar").expect("scope"),
+        document: None,
+        is_folder: true,
+        settings: None,
+    };
+    let before = State::new(config());
+    assert!(before.controller.is_some());
+    drop(before);
+    std::fs::remove_file(missing).expect("remove working file");
+    let mut state = State::new(config());
+    navigate(&mut state, navigation::Action::OpenInbox);
+    let review = state.missing_files.first().expect("missing in Inbox");
+    let action = |choice| {
+        Message::Syncing(navigation::Syncing::Missing(
+            Box::new(review.clone()),
+            choice,
+        ))
+    };
+    let ask = action(navigation::MissingChoice::AskForget);
+    let confirm = action(navigation::MissingChoice::ConfirmForget);
+    drop(update(&mut state, confirm.clone()));
+    assert_eq!(state.missing_files.len(), 1);
+    drop(update(&mut state, ask.clone()));
+    assert!(state.missing_confirmation.is_some());
+    drop(update(
+        &mut state,
+        Message::Syncing(navigation::Syncing::CancelMissingForget),
+    ));
+    drop(update(&mut state, confirm.clone()));
+    assert_eq!(state.missing_files.len(), 1);
+    drop(update(&mut state, ask));
+    drop(update(&mut state, confirm));
+    assert!(state.missing_files.is_empty());
+    assert!(state.message.contains("forgotten"));
 }
 
 fn edit_part(state: &mut State, index: usize) {

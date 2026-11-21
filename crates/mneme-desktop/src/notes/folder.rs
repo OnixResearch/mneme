@@ -10,6 +10,8 @@
 //! it with how it differs from the note, and [`super::Vault::settle_conflict`]
 //! keeps one version or both.
 
+pub(super) mod protection;
+
 /// Directories one walk enters at most.
 const DIRECTORY_LIMIT: usize = 100_000;
 
@@ -19,10 +21,6 @@ const CONFLICT_COMPARE_LIMIT: usize = 20;
 
 /// Names a kept copy tries before the rename is refused.
 const KEPT_NAME_ATTEMPTS: u32 = 100;
-
-/// The ignore files [`super::Vault::ignore_workspace`] writes: git's and
-/// Syncthing's.
-const IGNORE_FILES: [&str; 2] = [".gitignore", ".stignore"];
 
 /// The note files one walk found, kept so the next walk reads only the files
 /// whose size or modification time changed.
@@ -120,8 +118,8 @@ pub struct Report {
     /// Notes updated from changed files.
     #[allow(unknown_lints, usize_in_public_api)] // a count of imported files
     pub changed: usize,
-    /// Paths of committed notes whose file is gone; the notes stay committed.
-    pub missing: Vec<String>,
+    /// Committed notes whose working files were not found.
+    pub missing: Vec<MissingFile>,
     /// Files this sync tried to import and could not, with the reason.
     pub failed: Vec<(String, String)>,
     /// Files not tried again because their bytes are the ones whose import
@@ -149,6 +147,28 @@ pub struct ConflictReview {
     conflict: mneme_notes::vault::sync::Conflict,
     note: ReviewedNote,
     copy_digest: mneme_core::ContentDigest,
+}
+
+/// A missing-file decision tied to one committed note, source and generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingFile {
+    path: String,
+    document: mneme_core::RecordId,
+    revision: mneme_core::RevisionId,
+    source: mneme_doc::SourcePin,
+    generation: u64,
+}
+
+impl MissingFile {
+    /// The relative file path the reader saw in the Inbox.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The note that would be restored or forgotten, not the open editor.
+    pub fn document(&self) -> mneme_core::RecordId {
+        self.document
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,21 +326,114 @@ fn io_error(error: &std::io::Error) -> crate::model::UiError {
 }
 
 impl super::Vault {
-    /// Compare conflicts against a single committed snapshot. Never attach a
-    /// token to a comparison that was unavailable or exceeded its bound.
-    pub(crate) fn compare_conflicts(
+    pub(super) fn review_folder_changes(
         &self,
-        conflicts: Vec<mneme_notes::vault::sync::Conflict>,
-    ) -> Result<Vec<Conflicted>, crate::model::UiError> {
+        plan: mneme_notes::vault::scan::Plan,
+    ) -> Result<(Vec<Conflicted>, Vec<MissingFile>), crate::model::UiError> {
+        if plan.conflicts.is_empty() && plan.missing.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
-        Ok(conflicts
+        let missing = plan
+            .missing
+            .into_iter()
+            .filter_map(|located| {
+                let note = reads.document(located.document).ok()?;
+                if note.record.scope != self.scope || note.path.as_ref() != Some(&located.path) {
+                    return None;
+                }
+                Some(MissingFile {
+                    path: located.path,
+                    document: located.document,
+                    revision: note.record.revision_id,
+                    source: note.source,
+                    generation: reads.eligibility_generation(),
+                })
+            })
+            .collect();
+        Ok((self.compare_conflicts(&reads, plan.conflicts), missing))
+    }
+
+    /// Restore the exact committed bytes, without writing a new ledger
+    /// revision or overwriting a path that another editor has recreated.
+    pub fn restore_missing_file(
+        &self,
+        reviewed: &MissingFile,
+    ) -> Result<(), crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        self.check_missing(&reads, reviewed)?;
+        let source = reads.source_bytes(reviewed.document)?;
+        // A commit (including rename) or forget cannot pass between this
+        // revision check and publication. Never block an external file writer.
+        let _guard = workspace.exclusive_sweep_lock()?;
+        if workspace.current_revision()? != reads.revision() {
+            return Err(missing_changed(&reviewed.path));
+        }
+        let path = mneme_store::payload::prepare_working_target(&self.root, &reviewed.path)?;
+        if !mneme_store::payload::install_working_file(&path, &source)? {
+            return Err(missing_changed(&reviewed.path));
+        }
+        Ok(())
+    }
+
+    /// Forget the reviewed note only while the file is still absent. An
+    /// unsaved draft is not consent to erase the note or its derivatives.
+    pub fn forget_missing_file(&self, reviewed: &MissingFile) -> Result<(), crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        let inventory = crate::model::DraftStore::new(&self.root).discover(reviewed.document);
+        if !inventory.complete || !inventory.candidates.is_empty() {
+            return Err(crate::model::UiError::State(
+                "save or discard this note's drafts before forgetting it".to_owned(),
+            ));
+        }
+        self.check_missing(&reads, reviewed)?;
+        self.forget_note_version(
+            &mut workspace,
+            reviewed.document,
+            reviewed.source,
+            reads.revision(),
+        )
+    }
+
+    fn check_missing(
+        &self,
+        reads: &mneme_doc::DocumentReads,
+        reviewed: &MissingFile,
+    ) -> Result<(), crate::model::UiError> {
+        let note = self.conflict_note(reads, &reviewed.path)?;
+        if note.record.record_id != reviewed.document
+            || note.record.revision_id != reviewed.revision
+            || note.source != reviewed.source
+            || reads.eligibility_generation() != reviewed.generation
+        {
+            return Err(missing_changed(&reviewed.path));
+        }
+        match mneme_store::payload::inspect_working_file(&self.root, &reviewed.path)? {
+            mneme_store::payload::WorkingEntry::Absent => Ok(()),
+            mneme_store::payload::WorkingEntry::Regular(_)
+            | mneme_store::payload::WorkingEntry::NotRegular => {
+                Err(missing_changed(&reviewed.path))
+            }
+        }
+    }
+
+    /// Compare conflicts against a single committed snapshot. Never attach a
+    /// token to a comparison that was unavailable or exceeded its bound.
+    fn compare_conflicts(
+        &self,
+        reads: &mneme_doc::DocumentReads,
+        conflicts: Vec<mneme_notes::vault::sync::Conflict>,
+    ) -> Vec<Conflicted> {
+        conflicts
             .into_iter()
             .filter(|item| !mneme_notes::vault::templates::is_path(&item.original))
             .enumerate()
             .map(|(position, conflict)| {
                 let read = if position < CONFLICT_COMPARE_LIMIT {
-                    self.compare_conflict(&reads, &conflict)
+                    self.compare_conflict(reads, &conflict)
                         .map_err(|error| error.to_string())
                 } else {
                     Err(format!(
@@ -337,7 +450,7 @@ impl super::Vault {
                     review,
                 }
             })
-            .collect())
+            .collect()
     }
 
     fn compare_conflict(
@@ -557,18 +670,9 @@ impl super::Vault {
                 "this vault does not keep its notes in a folder".to_owned(),
             )
         })?;
-        let mut written = Vec::with_capacity(IGNORE_FILES.len());
-        for name in IGNORE_FILES {
-            let path = folder.join(name);
-            let existing = match std::fs::read_to_string(&path) {
-                Ok(text) => Some(text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(io_error(&error)),
-            };
-            if let Some(text) = mneme_notes::vault::sync::ignored(existing.as_deref()) {
-                std::fs::write(&path, text).map_err(|error| io_error(&error))?;
-                written.push(name.to_owned());
-            }
+        let (written, warnings) = protection::install(&folder);
+        if !warnings.is_empty() {
+            return Err(crate::model::UiError::Io(warnings.join(" · ")));
         }
         Ok(written)
     }
@@ -597,6 +701,12 @@ fn digest(bytes: &[u8]) -> mneme_core::ContentDigest {
 fn stale_review(path: &str) -> crate::model::UiError {
     crate::model::UiError::Conflict(format!(
         "{path} changed since the comparison; review both versions again"
+    ))
+}
+
+fn missing_changed(path: &str) -> crate::model::UiError {
+    crate::model::UiError::Conflict(format!(
+        "{path} or its note changed after the missing-file check; check the Inbox again"
     ))
 }
 

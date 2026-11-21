@@ -612,6 +612,10 @@ pub(super) enum NoteInstruction {
     },
     /// Add the workspace to the folder's ignore files.
     IgnoreWorkspace,
+    /// Put back the exact committed file without changing the note record.
+    RestoreMissing(Box<mneme_desktop::notes::folder::MissingFile>),
+    /// Forget a specific missing note after explicit confirmation.
+    ForgetMissing(Box<mneme_desktop::notes::folder::MissingFile>),
     /// Build a reviewable literal replacement over matching notes.
     PreviewReplace {
         query: String,
@@ -690,6 +694,8 @@ impl NoteInstruction {
             NoteInstruction::ImportGraph { .. } => "importing the graph",
             NoteInstruction::Settle { .. } => "settling the conflict",
             NoteInstruction::IgnoreWorkspace => "writing the ignore files",
+            NoteInstruction::RestoreMissing(_) => "restoring the missing file",
+            NoteInstruction::ForgetMissing(_) => "forgetting the missing note",
             NoteInstruction::PreviewReplace { .. } => "preparing replacement review",
             NoteInstruction::CommitReplace(_) => "replacing notes",
             NoteInstruction::Review(review) => review.label(),
@@ -712,6 +718,8 @@ impl NoteInstruction {
             | NoteInstruction::ImportGraph { .. }
             | NoteInstruction::Settle { .. }
             | NoteInstruction::IgnoreWorkspace
+            | NoteInstruction::RestoreMissing(_)
+            | NoteInstruction::ForgetMissing(_)
             | NoteInstruction::Review(_) => Panel::Header,
             NoteInstruction::PreviewReplace { .. } | NoteInstruction::CommitReplace(_) => {
                 Panel::Search
@@ -769,6 +777,8 @@ pub(super) enum CommandOutcome {
     },
     /// A folder vault was compared with its files and brought up to date.
     FolderSynced(Box<mneme_desktop::notes::folder::Report>),
+    /// This missing file was written from the retained revision.
+    FileRestored(Box<mneme_desktop::notes::folder::MissingFile>),
     /// The note was forgotten for good.
     Deleted(mneme_core::RecordId),
     /// Another note's property changed; the message says how.
@@ -1530,6 +1540,8 @@ fn run_note_command(
             settle_command(vault, &review, resolution)
         }
         NoteInstruction::IgnoreWorkspace => ignore_workspace_command(vault),
+        NoteInstruction::RestoreMissing(file) => restore_missing_command(vault, file),
+        NoteInstruction::ForgetMissing(file) => forget_missing_command(vault, &file),
         NoteInstruction::PreviewReplace {
             query,
             find,
@@ -1538,6 +1550,26 @@ fn run_note_command(
         NoteInstruction::CommitReplace(preview) => commit_replace_command(vault, preview),
         NoteInstruction::Review(review) => review_command(vault, review),
     }
+}
+
+fn restore_missing_command(
+    vault: &mneme_desktop::notes::Vault,
+    file: Box<mneme_desktop::notes::folder::MissingFile>,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .restore_missing_file(&file)
+        .map(|()| CommandOutcome::FileRestored(file))
+        .map_err(|error| failure(error.to_string(), false))
+}
+
+fn forget_missing_command(
+    vault: &mneme_desktop::notes::Vault,
+    file: &mneme_desktop::notes::folder::MissingFile,
+) -> Result<CommandOutcome, CommandFailure> {
+    vault
+        .forget_missing_file(file)
+        .map(|()| CommandOutcome::Deleted(file.document()))
+        .map_err(|error| failure(error.to_string(), false))
 }
 
 /// Commit what the reader decided on.
@@ -1662,9 +1694,12 @@ fn ignore_workspace_command(
         .map(|written| CommandOutcome::FolderChanged {
             settled: None,
             message: if written.is_empty() {
-                "git and Syncthing already leave the workspace alone".to_owned()
+                "the workspace has rules in .gitignore and .stignore".to_owned()
             } else {
-                format!("the workspace is now ignored in {}", written.join(" and "))
+                format!(
+                    "added the workspace ignore rule to {}",
+                    written.join(" and ")
+                )
             },
         })
         .map_err(|error| failure(error.to_string(), false))
@@ -2444,6 +2479,7 @@ fn apply_draft_inventory_result(
 /// Leave a deleted note: drop it from the history and the tabs, reload the
 /// list and open another note when the deleted one was open.
 fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    clear_missing_file(state, document);
     let next = navigation::after_note_deleted(state, document);
     let is_open = state
         .controller
@@ -2530,7 +2566,11 @@ fn apply_command_failure(
 ) -> iced::Task<Message> {
     if matches!(
         finished,
-        Some(CommandInstruction::Note(NoteInstruction::Settle { .. }))
+        Some(CommandInstruction::Note(
+            NoteInstruction::Settle { .. }
+                | NoteInstruction::RestoreMissing(_)
+                | NoteInstruction::ForgetMissing(_)
+        ))
     ) {
         state.message = error.message;
         state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
@@ -2603,6 +2643,7 @@ fn apply_command_result(
             apply_image_import(state, &imported, failure, finished.as_ref())
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
+        Ok(CommandOutcome::FileRestored(file)) => apply_file_restoration(state, &file),
         Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
         Ok(CommandOutcome::PropertySet(message)) | Ok(CommandOutcome::TaskToggled(message)) => {
             apply_other_note_change(state, message)
@@ -2629,5 +2670,27 @@ fn apply_command_result(
             let failure = apply_command_failure(state, error, finished.as_ref(), label, subject);
             iced::Task::batch([media, failure])
         }
+    }
+}
+
+fn apply_file_restoration(
+    state: &mut State,
+    file: &mneme_desktop::notes::folder::MissingFile,
+) -> iced::Task<Message> {
+    clear_missing_file(state, file.document());
+    state.message = format!("restored {} from the committed note", file.path());
+    iced::Task::none()
+}
+
+fn clear_missing_file(state: &mut State, document: mneme_core::RecordId) {
+    let before = state.missing_files.len();
+    state
+        .missing_files
+        .retain(|file| file.document() != document);
+    if state.missing_files.len() != before {
+        state.folder_status = match state.missing_files.len() {
+            0 => "notes: no missing files".to_owned(),
+            count => format!("notes: {count} missing from the folder"),
+        };
     }
 }

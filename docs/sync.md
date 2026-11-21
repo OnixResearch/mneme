@@ -24,14 +24,18 @@ their histories. Each device rebuilds its own from the files.
 ## Setting up a shared folder
 
 1. Put the vault folder under the sync tool on every device.
-2. Keep `.mneme` out of the tool. The palette command **Keep the workspace out
-   of git and Syncthing** adds `/.mneme` to the folder's `.gitignore` and
-   `.stignore`, keeping every other line. Run it on each device that uses
-   Syncthing: Syncthing does not sync `.stignore` itself. Dropbox has no ignore
-   file; mark the directory ignored with its `com.dropbox.ignored` extended
-   attribute. Tools without an ignore mechanism, iCloud Drive among them,
-   cannot hold a vault until the exchange slice below exists.
-3. Open the folder with `mneme-desktop --folder DIR` on each device.
+2. Open the folder with `mneme-desktop --folder DIR` on each device. Mneme
+   adds `/.mneme` to the folder's `.gitignore` and `.stignore` if absent,
+   keeping the existing rules. The palette command **Keep the workspace out
+   of git and Syncthing** retries adding the rules.
+3. Check the sync client before sharing. Ignore rules do not untrack a ledger
+   already committed to git. If a parent folder is the Syncthing root, put
+   the appropriate relative exclusion in that root's `.stignore`. On each
+   Dropbox device, set and verify `com.dropbox.ignored` on `.mneme`. Do not
+   keep an in-folder workspace in iCloud Drive, which cannot exclude it.
+   Mneme warns in the sidebar when it cannot add a rule or recognizes a
+   likely sync location. This is a heuristic, not proof that a provider is
+   active or a rule is effective; verify the exclusion in the actual client.
 
 ## What travels and what stays
 
@@ -41,19 +45,20 @@ their histories. Each device rebuilds its own from the files.
 | Front matter properties and `mneme-view` blocks | Recoverable drafts and unsaved changes |
 | Links, tags, folders and archived notes (the `archive/` folder) | Claims, evidence, decisions and agent activity |
 | Renames and moves, as moved files | Images attached through Mneme (`mneme-image:` references) |
-| | Forgotten notes: a note deleted on one device is reported missing on the others and stays committed there |
+| | A note whose file was deleted on another device stays committed until addressed in the Inbox |
 
 ## Conflicts
 
 When two devices change one note before the tool has carried either change
-across, Syncthing, Dropbox and Nextcloud keep the other device's version as a
-copy beside the note:
+across, the sync tool may keep the other device's version beside the note:
 
 | Tool | Copy of `Beds.md` |
 | --- | --- |
 | Syncthing | `Beds.sync-conflict-20260501-101010-ABCDEFG.md` |
 | Dropbox | `Beds (Ann's conflicted copy 2026-05-01).md` |
 | Nextcloud | `Beds (conflicted copy 2026-05-01 101010).md` |
+| iCloud Drive | `Beds 2.md` (numbered duplicate, starting at 2) |
+| OneDrive | `Beds-LAPTOP.md` or `Beds-DESKTOP-ABC123.md` (uppercase device suffix) |
 
 Mneme does not import a copy as a note when the note it belongs to exists. The
 Inbox lists it under **Changed on two devices** with the lines that differ
@@ -82,9 +87,10 @@ removes it from the list. Markers inside fenced code are not counted.
 
 ### Limits of this slice
 
-- Copies are recognised by the three name forms above. iCloud Drive's
-  `Beds 2.md` and OneDrive's `Beds-LAPTOP.md` cannot be told apart from real
-  note names, so they are imported as notes.
+- A numbered or device-suffixed name could be intentional. It is held for
+  review only when the base note exists in the same folder or is committed
+  at that path. Choose **Keep both** to retain a deliberately separate
+  note. Other provider-specific name forms are not inferred.
 - A sync compares the first 20 copies; a copy larger than 512 KiB or not UTF-8
   text is listed without its differences. Only compared copies can be settled
   in the Inbox.
@@ -92,6 +98,17 @@ removes it from the list. Markers inside fenced code are not counted.
   is done by hand: keep both, then copy the wanted lines across.
 - Settling is a file operation on this device; the sync tool carries the
   result to the others.
+
+## Missing note files
+
+**Missing from the folder** lists committed notes whose working files were
+not found. **Restore file** writes the exact committed bytes without making
+a new revision or replacing a file that has reappeared. **Forget note…**
+asks for confirmation before applying normal retention and blocking replay
+of the forgotten source. It refuses unsaved drafts. Both actions are bound
+to the note and source seen in the Inbox; a changed note or a returning file
+must be reviewed again. The sync tool, not Mneme, determines when files
+arrive on other devices.
 
 ## Later slices
 

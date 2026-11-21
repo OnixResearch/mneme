@@ -215,14 +215,14 @@ pub(super) fn sidebar(
     .into()
 }
 
-/// The Inbox button, with the number of proposals, sync conflicts and
-/// unfinished merges waiting.
+/// The Inbox button, with the number of proposals and note issues waiting.
 fn sidebar_inbox_button(state: &State) -> iced::Element<'static, Message> {
     let waiting = state
         .inbox
         .as_ref()
         .map_or(0, |inbox| inbox.proposals.total)
         .saturating_add(state.conflicts.len())
+        .saturating_add(state.missing_files.len())
         .saturating_add(state.unmerged.len());
     let label = if waiting > 0 {
         format!("Inbox {waiting}")
@@ -572,13 +572,26 @@ fn sidebar_note_row(
 
 /// The last folder sync's report, under the note count of a folder vault.
 fn sidebar_folder_status(state: &State) -> iced::Element<'_, Message> {
-    if state.folder_status.is_empty() {
-        return iced::widget::space().height(0).into();
+    let mut status = iced::widget::column![].spacing(mneme_desktop::design::SPACE_XS);
+    if !state.folder_status.is_empty() {
+        status = status.push(
+            iced::widget::text(&state.folder_status)
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::faint_text),
+        );
     }
-    iced::widget::text(&state.folder_status)
-        .size(mneme_desktop::design::TEXT_XS)
-        .style(mneme_desktop::design::faint_text)
-        .into()
+    if let Some(warning) = state
+        .vault
+        .as_ref()
+        .and_then(mneme_desktop::notes::Vault::folder_warning)
+    {
+        status = status.push(
+            iced::widget::text(warning)
+                .size(mneme_desktop::design::TEXT_XS)
+                .style(mneme_desktop::design::danger_text),
+        );
+    }
+    status.into()
 }
 
 fn sidebar_new_note(state: &State) -> iced::Element<'_, Message> {
@@ -1230,6 +1243,7 @@ fn inbox_pane(state: &State) -> iced::Element<'_, Message> {
         iced::widget::column![inbox_heading(state)].spacing(mneme_desktop::design::SPACE_MD);
     content = content
         .extend(inbox_conflicts(state))
+        .extend(inbox_missing(state))
         .extend(inbox_unmerged(state))
         .extend(plugins::inbox_edits(state))
         .extend(comments::inbox_waiting(state));
@@ -1433,6 +1447,11 @@ fn inbox_heading(state: &State) -> iced::Element<'_, Message> {
             0 => None,
             1 => Some("one merge is unfinished".to_owned()),
             count => Some(format!("{count} merges are unfinished")),
+        },
+        match state.missing_files.len() {
+            0 => None,
+            1 => Some("one file is missing".to_owned()),
+            count => Some(format!("{count} files are missing")),
         },
         match state.plugins.pending.len() {
             0 => None,
@@ -1652,6 +1671,68 @@ fn differences(
         .width(iced::Length::Fill)
         .style(mneme_desktop::design::quote)
         .into()
+}
+
+/// A missing file is recoverable until the reader explicitly forgets the note.
+fn inbox_missing(state: &State) -> Option<iced::Element<'_, Message>> {
+    if state.missing_files.is_empty() {
+        return None;
+    }
+    let mut section = iced::widget::column![
+        iced::widget::text("Missing from the folder")
+            .size(mneme_desktop::design::TEXT_MD)
+            .font(bold_font()),
+        iced::widget::text("The committed notes are still in this vault.")
+            .size(mneme_desktop::design::TEXT_SM),
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    for file in &state.missing_files {
+        section = section.push(missing_card(state, file));
+    }
+    Some(section.into())
+}
+
+fn missing_card<'a>(
+    state: &State,
+    file: &'a mneme_desktop::notes::folder::MissingFile,
+) -> iced::Element<'a, Message> {
+    let action =
+        |choice| Message::Syncing(navigation::Syncing::Missing(Box::new(file.clone()), choice));
+    let actions = if state.missing_confirmation.as_deref() == Some(file) {
+        iced::widget::row![
+            iced::widget::button("Forget permanently")
+                .style(mneme_desktop::design::danger_button)
+                .on_press(action(navigation::MissingChoice::ConfirmForget)),
+            iced::widget::button("Cancel")
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(Message::Syncing(navigation::Syncing::CancelMissingForget)),
+        ]
+    } else {
+        iced::widget::row![
+            iced::widget::button("Restore file")
+                .style(mneme_desktop::design::secondary_button)
+                .on_press(action(navigation::MissingChoice::Restore)),
+            iced::widget::button("Forget note…")
+                .style(mneme_desktop::design::ghost_button)
+                .on_press(action(navigation::MissingChoice::AskForget)),
+        ]
+    };
+    let card = iced::widget::column![
+        iced::widget::text(file.path()).size(mneme_desktop::design::TEXT_BODY)
+    ]
+    .spacing(mneme_desktop::design::SPACE_XS);
+    if state.missing_confirmation.as_deref() == Some(file) {
+        card.push(
+            iced::widget::text("This erases the note, its history and what was derived from it.")
+                .size(mneme_desktop::design::TEXT_SM)
+                .style(mneme_desktop::design::danger_text),
+        )
+        .push(actions.spacing(mneme_desktop::design::SPACE_SM).wrap())
+        .into()
+    } else {
+        card.push(actions.spacing(mneme_desktop::design::SPACE_SM).wrap())
+            .into()
+    }
 }
 
 /// Notes whose committed source holds an unfinished git merge.

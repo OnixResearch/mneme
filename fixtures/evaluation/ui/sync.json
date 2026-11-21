@@ -19,11 +19,27 @@
           [
             "Beds (conflicted copy 2026-05-01 101010).adoc",
             "Beds.adoc"
+          ],
+          [
+            "garden/Beds 2.md",
+            "garden/Beds.md"
+          ],
+          [
+            "Beds-LAPTOP.md",
+            "Beds.md"
+          ],
+          [
+            "Beds-DESKTOP-ABC123.adoc",
+            "Beds.adoc"
           ]
         ],
         "notes": [
           "Beds.md",
           "Beds (draft).md",
+          "Beds 1.md",
+          "Beds 02.md",
+          "Beds-2026.md",
+          "Beds-winter.md",
           "Beds.sync-conflict-2026-101010-A.md",
           ".sync-conflict-20260501-101010-ABCDEFG.md"
         ]
@@ -51,12 +67,32 @@
             "source": "# Paths\n\nGravel.\n"
           },
           {
+            "path": "Beds 2.md",
+            "source": "# Beds\n\nCloud copy.\n"
+          },
+          {
+            "path": "Beds-LAPTOP.md",
+            "source": "# Beds\n\nLaptop copy.\n"
+          },
+          {
+            "path": "garden/Tools 2.md",
+            "source": "# Tools 2\n\nNo base file.\n"
+          },
+          {
             "path": "Lone (conflicted copy 2026-05-01 101010).md",
             "source": "# Lone\n"
           }
         ],
-        "added": 3,
+        "added": 4,
         "conflicts": [
+          [
+            "Beds 2.md",
+            "Beds.md"
+          ],
+          [
+            "Beds-LAPTOP.md",
+            "Beds.md"
+          ],
           [
             "Beds.sync-conflict-20260501-101010-ABCDEFG.md",
             "Beds.md"
@@ -68,8 +104,8 @@
         ],
         "changed": [
           "-Peas.",
-          "+Beans.",
-          "+Mulch."
+          "-Kale.",
+          "+Cloud copy."
         ]
       }
     },
@@ -168,6 +204,13 @@
         "existing": "*.tmp",
         "gitignore": "*.tmp\n/.mneme\n",
         "stignore": "/.mneme\n"
+      }
+    },
+    {
+      "id": "a-missing-file-can-be-restored-or-forgotten",
+      "expect": "a-missing-file-can-be-restored-or-forgotten",
+      "value": {
+        "file": {"path": "garden/Beds.md", "source": "# Beds\r\n\r\nSow peas.\r\n"}
       }
     }
   ]

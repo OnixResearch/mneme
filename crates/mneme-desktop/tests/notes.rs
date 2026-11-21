@@ -1061,7 +1061,14 @@ fn a_folder_vault_imports_files_in_place_and_follows_external_edits() {
     std::fs::remove_file(folder.join("Seed List.md")).expect("delete");
     let edited = vault.sync_folder(&settled.scan).expect("edited sync");
     assert_eq!((edited.added, edited.changed), (1, 1));
-    assert_eq!(edited.missing, vec!["Seed List.md".to_owned()]);
+    assert_eq!(
+        edited
+            .missing
+            .iter()
+            .map(|file| file.path())
+            .collect::<Vec<_>>(),
+        ["Seed List.md"]
+    );
     assert_eq!(
         vault.open_note(north).expect("north").state().source,
         "---\ntitle: North bed\n---\nSow beans.\n",
@@ -1420,12 +1427,72 @@ fn copies_a_sync_tool_left_are_compared_and_settled() {
     );
 
     assert_eq!(
-        vault.ignore_workspace().expect("ignore"),
-        vec![".gitignore".to_owned(), ".stignore".to_owned()]
-    );
-    assert_eq!(
         std::fs::read_to_string(folder.join(".gitignore")).expect("gitignore"),
         "/.mneme\n"
     );
     assert!(vault.ignore_workspace().expect("again").is_empty());
+}
+
+#[test]
+fn a_missing_file_can_be_restored_without_a_revision_and_forgetting_blocks_replay() {
+    let temp = tempfile::tempdir().expect("temp");
+    let folder = temp.path();
+    let path = folder.join("Seed List.md");
+    let original = "# Seeds\r\n\r\nPeas and kale.\r\n";
+    std::fs::write(&path, original).expect("file");
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(folder, "ui-test", scope()).expect("vault");
+    let first = vault
+        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .expect("import");
+    std::fs::remove_file(&path).expect("missing");
+    let report = vault.sync_folder(&first.scan).expect("list missing");
+    let file = report.missing.first().expect("missing file");
+    let before = vault
+        .open_note(file.document())
+        .expect("committed note")
+        .state()
+        .revision;
+    vault.restore_missing_file(file).expect("restored");
+    assert_eq!(std::fs::read(&path).expect("bytes"), original.as_bytes());
+    assert_eq!(
+        vault
+            .open_note(file.document())
+            .expect("same note")
+            .state()
+            .revision,
+        before
+    );
+
+    std::fs::write(&path, "# Another editor's note\n").expect("returned");
+    assert!(vault.restore_missing_file(file).is_err());
+    assert!(vault.forget_missing_file(file).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("untouched"),
+        "# Another editor's note\n"
+    );
+    std::fs::remove_file(&path).expect("missing again");
+    vault.forget_missing_file(file).expect("forget");
+    assert!(vault.open_note(file.document()).is_err());
+    std::fs::write(&path, original).expect("old replica");
+    let replay = vault.sync_folder(&report.scan).expect("compare replica");
+    assert_eq!(replay.added, 0);
+    assert!(vault.notes().expect("listing").notes.is_empty());
+}
+
+#[test]
+fn a_cloud_warning_survives_one_unwritable_ignore_path() {
+    let temp = tempfile::tempdir().expect("temp");
+    let folder = temp.path().join("Dropbox").join("Notes");
+    std::fs::create_dir_all(folder.join(".gitignore")).expect("directory");
+    let vault = mneme_desktop::notes::Vault::ensure_folder(&folder, "ui-test", scope())
+        .expect("open anyway");
+    let warning = vault.folder_warning().expect("protection warning");
+    assert!(warning.contains(".gitignore"));
+    assert!(warning.contains("com.dropbox.ignored"));
+    assert!(folder.join(".gitignore").is_dir());
+    assert_eq!(
+        std::fs::read_to_string(folder.join(".stignore")).expect("syncthing"),
+        "/.mneme\n"
+    );
 }

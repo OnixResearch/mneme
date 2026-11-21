@@ -558,6 +558,10 @@ struct State {
     /// Copies a file-sync tool left beside notes, as the last folder sync
     /// found them.
     conflicts: Vec<mneme_desktop::notes::folder::Conflicted>,
+    /// Missing working files from the last complete folder comparison.
+    missing_files: Vec<mneme_desktop::notes::folder::MissingFile>,
+    /// Only this version of a missing note may be forgotten after confirmation.
+    missing_confirmation: Option<Box<mneme_desktop::notes::folder::MissingFile>>,
     /// The copy whose differences the inbox shows.
     compared_copy: Option<String>,
     /// How large the interface is drawn.
@@ -1820,10 +1824,23 @@ fn apply_folder_report(
                 state.compared_copy = None;
             }
             state.conflicts = report.conflicts;
+            let has_resolved_missing = !state.missing_files.is_empty() && report.missing.is_empty();
+            state.missing_files = report.missing;
+            if state
+                .missing_confirmation
+                .as_ref()
+                .is_some_and(|file| !state.missing_files.contains(file))
+            {
+                state.missing_confirmation = None;
+            }
             state.folder_scan = Some(report.scan);
-            summary
+            summary.or_else(|| has_resolved_missing.then(|| "notes: no missing files".to_owned()))
         }
-        Err(error) => Some(format!("folder not synced: {error}")),
+        Err(error) => {
+            state.missing_files.clear();
+            state.missing_confirmation = None;
+            Some(format!("folder not synced: {error}"))
+        }
     }
 }
 
@@ -2377,6 +2394,8 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.index = None;
     state.unmerged.clear();
     state.conflicts.clear();
+    state.missing_files.clear();
+    state.missing_confirmation = None;
     state.compared_copy = None;
     reads::supersede_inbox(state, reason);
     state.navigation.is_inbox_stale = true;

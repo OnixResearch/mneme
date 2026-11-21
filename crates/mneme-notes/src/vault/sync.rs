@@ -52,15 +52,26 @@ pub struct Line {
 /// form a file-sync tool gives its copies:
 /// `name.sync-conflict-20260501-101010-ABCDEFG.md` (Syncthing),
 /// `name (Ann's conflicted copy 2026-05-01).md` (Dropbox) or
-/// `name (conflicted copy 2026-05-01 101010).md` (Nextcloud). The original
-/// keeps the copy's folder and extension.
+/// `name (conflicted copy 2026-05-01 101010).md` (Nextcloud). Also proposes
+/// an original for `name 2.md` (iCloud Drive) and `name-LAPTOP.md` (OneDrive).
+/// These last two are ambiguous: the caller must find an existing original
+/// beside the candidate before treating it as a copy.
 pub fn copy_of(path: &str) -> Option<String> {
     let (folder, name) = match path.rsplit_once('/') {
         Some((folder, name)) => (Some(folder), name),
         None => (None, path),
     };
     let (stem, extension) = name.rsplit_once('.')?;
-    let original = syncthing_stem(stem).or_else(|| bracketed_stem(stem))?;
+    let explicit = syncthing_stem(stem).or_else(|| bracketed_stem(stem));
+    // Do not reinterpret an invalid Syncthing stamp's last component as a
+    // OneDrive device name.
+    let original = if stem.contains(".sync-conflict-") {
+        explicit
+    } else {
+        explicit
+            .or_else(|| numbered_stem(stem))
+            .or_else(|| device_stem(stem))
+    }?;
     if original.is_empty() {
         return None;
     }
@@ -90,6 +101,33 @@ fn syncthing_stem(stem: &str) -> Option<&str> {
 fn bracketed_stem(stem: &str) -> Option<&str> {
     let (original, remark) = stem.strip_suffix(')')?.rsplit_once(" (")?;
     remark.contains("conflicted copy").then_some(original)
+}
+
+/// Finder's duplicate numbering starts at two and has no leading zero.
+fn numbered_stem(stem: &str) -> Option<&str> {
+    let (original, suffix) = stem.rsplit_once(' ')?;
+    let is_number = suffix.bytes().all(|byte| byte.is_ascii_digit()) && !suffix.starts_with('0');
+    (is_number && suffix.parse::<u32>().is_ok_and(|number| number >= 2)).then_some(original)
+}
+
+/// A device name is uppercase ASCII and contains a letter. Recognize the
+/// common compound Windows device names before testing a single suffix.
+fn device_stem(stem: &str) -> Option<&str> {
+    let (original, suffix) = stem.rsplit_once('-')?;
+    if suffix.is_empty()
+        || !suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    if let Some((base, "DESKTOP" | "LAPTOP")) = original.rsplit_once('-') {
+        return Some(base);
+    }
+    suffix
+        .bytes()
+        .any(|byte| byte.is_ascii_uppercase())
+        .then_some(original)
 }
 
 /// Whether a note holds an unfinished git merge: a `<<<<<<<` line, then a
@@ -229,23 +267,20 @@ fn middle(removed: &[&str], added: &[&str]) -> Vec<Line> {
     lines
 }
 
-/// An ignore file's text with [`WORKSPACE_IGNORE_LINE`] added, or `None` when
-/// it already ignores the workspace. `existing` is the file's text, if it
-/// exists; other lines are kept.
-pub fn ignored(existing: Option<&str>) -> Option<String> {
-    let existing = existing.unwrap_or_default();
-    let is_listed = existing
-        .lines()
-        .any(|line| [".mneme", ".mneme/", "/.mneme", "/.mneme/"].contains(&line.trim()));
+/// The bytes to append to an ignore file, or `None` when it already names
+/// the workspace directory. The caller need not rewrite any existing text.
+pub fn ignore_addition(existing: &str) -> Option<&'static str> {
+    let is_listed = existing.lines().any(|line| {
+        [".mneme", ".mneme/", WORKSPACE_IGNORE_LINE, "/.mneme/"].contains(&line.trim_end())
+    });
     if is_listed {
         return None;
     }
-    let separator = if existing.is_empty() || existing.ends_with('\n') {
-        ""
+    if existing.is_empty() || existing.ends_with('\n') {
+        Some("/.mneme\n")
     } else {
-        "\n"
-    };
-    Some(format!("{existing}{separator}{WORKSPACE_IGNORE_LINE}\n"))
+        Some("\n/.mneme\n")
+    }
 }
 
 #[cfg(test)]
@@ -335,12 +370,9 @@ mod tests {
 
     #[test]
     fn the_workspace_line_is_added_once() {
-        assert_eq!(ignored(None).as_deref(), Some("/.mneme\n"));
-        assert_eq!(
-            ignored(Some("target\n*.log")).as_deref(),
-            Some("target\n*.log\n/.mneme\n")
-        );
-        assert_eq!(ignored(Some("target\n.mneme/\n")), None);
+        assert_eq!(ignore_addition(""), Some("/.mneme\n"));
+        assert_eq!(ignore_addition("target\n*.log"), Some("\n/.mneme\n"));
+        assert_eq!(ignore_addition("target\n.mneme/\n"), None);
     }
 
     #[test]

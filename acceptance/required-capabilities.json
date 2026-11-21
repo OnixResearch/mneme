@@ -793,7 +793,8 @@
           "a-conflict-is-settled-three-ways",
           "unsaved-changes-and-other-files-are-not-settled",
           "unfinished-merges-are-listed",
-          "the-workspace-is-kept-out-of-git-and-syncthing"
+          "the-workspace-is-kept-out-of-git-and-syncthing",
+          "a-missing-file-can-be-restored-or-forgotten"
         ]
       }
     },
