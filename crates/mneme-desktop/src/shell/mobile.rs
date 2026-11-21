@@ -45,7 +45,7 @@ pub enum Message {
         should_accept: bool,
     },
     SettleConflict {
-        copy_path: String,
+        review: Box<crate::notes::folder::ConflictReview>,
         resolution: crate::notes::folder::Resolution,
     },
     /// Show the open note's source instead of its rendered blocks, or back.
@@ -226,10 +226,9 @@ impl State {
             Message::OpenInbox => self.open_inbox(),
             Message::OpenProposal(claim) => self.open_proposal(claim),
             Message::DecideProposal { should_accept } => self.decide_proposal(should_accept),
-            Message::SettleConflict {
-                copy_path,
-                resolution,
-            } => self.settle_conflict(&copy_path, resolution),
+            Message::SettleConflict { review, resolution } => {
+                self.settle_conflict(&review, resolution)
+            }
             Message::ToggleSource => self.is_source_shown = !self.is_source_shown,
             Message::OpenLink(target) => self.follow_link(&target),
         }
@@ -540,13 +539,17 @@ impl State {
         }
     }
 
-    fn settle_conflict(&mut self, copy_path: &str, resolution: crate::notes::folder::Resolution) {
+    fn settle_conflict(
+        &mut self,
+        review: &crate::notes::folder::ConflictReview,
+        resolution: crate::notes::folder::Resolution,
+    ) {
         let result = match (self.vault.as_ref(), self.folder_report.as_ref()) {
             (Some(vault), Some(report)) => report
                 .conflicts
                 .iter()
-                .find(|item| item.conflict.copy == copy_path)
-                .map(|item| vault.settle_conflict(&item.conflict, resolution))
+                .find(|item| item.review() == Some(review))
+                .map(|_| vault.settle_conflict(review, resolution))
                 .unwrap_or_else(|| {
                     Err(crate::model::UiError::State(
                         "that conflict is no longer in the current folder report".to_owned(),
@@ -561,7 +564,11 @@ impl State {
                 self.load_inbox();
                 self.status = Some(status);
             }
-            Err(error) => self.status = Some(format!("Conflict decision refused: {error}")),
+            Err(error) => {
+                self.folder_scan = crate::notes::folder::Scan::empty();
+                self.load_inbox();
+                self.status = Some(format!("Conflict decision refused: {error}"));
+            }
         }
     }
 
@@ -1084,17 +1091,17 @@ fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'
     let buttons = iced::widget::row![
         conflict_action(
             "Keep current",
-            &copy_path,
+            conflict.review(),
             crate::notes::folder::Resolution::KeepCurrent
         ),
         conflict_action(
             "Use other",
-            &copy_path,
+            conflict.review(),
             crate::notes::folder::Resolution::UseOther
         ),
         conflict_action(
             "Keep both",
-            &copy_path,
+            conflict.review(),
             crate::notes::folder::Resolution::KeepBoth
         ),
     ]
@@ -1120,15 +1127,15 @@ fn conflict_card(conflict: &crate::notes::folder::Conflicted) -> iced::Element<'
 
 fn conflict_action(
     label: &'static str,
-    copy_path: &str,
+    review: Option<&crate::notes::folder::ConflictReview>,
     resolution: crate::notes::folder::Resolution,
 ) -> iced::Element<'static, Message> {
     iced::widget::button(iced::widget::text(label).size(crate::design::TEXT_XS))
         .style(crate::design::secondary_button)
-        .on_press(Message::SettleConflict {
-            copy_path: copy_path.to_owned(),
+        .on_press_maybe(review.map(|review| Message::SettleConflict {
+            review: Box::new(review.clone()),
             resolution,
-        })
+        }))
         .into()
 }
 

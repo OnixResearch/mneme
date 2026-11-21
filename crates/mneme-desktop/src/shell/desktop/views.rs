@@ -1488,15 +1488,6 @@ fn conflict_card<'a>(
 ) -> iced::Element<'a, Message> {
     let copy = &item.conflict.copy;
     let is_compared = state.compared_copy.as_ref() == Some(copy);
-    let settle = |label: &'static str, resolution| {
-        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
-            .padding([4, 10])
-            .style(mneme_desktop::design::secondary_button)
-            .on_press(Message::Syncing(navigation::Syncing::Settle(
-                copy.clone(),
-                resolution,
-            )))
-    };
     let mut card = iced::widget::column![
         iced::widget::text(item.conflict.original.as_str())
             .size(mneme_desktop::design::TEXT_BODY)
@@ -1504,43 +1495,61 @@ fn conflict_card<'a>(
         iced::widget::text(format!("other version: {copy}"))
             .size(mneme_desktop::design::TEXT_XS)
             .style(mneme_desktop::design::faint_text),
-        iced::widget::row![
-            iced::widget::button(
-                iced::widget::text(if is_compared {
-                    "Hide differences"
-                } else {
-                    "Show differences"
-                })
-                .size(mneme_desktop::design::TEXT_SM)
-            )
-            .padding([4, 10])
-            .style(mneme_desktop::design::ghost_button)
-            .on_press(Message::Syncing(navigation::Syncing::Compare(copy.clone()))),
-            settle(
-                "Keep this version",
-                mneme_desktop::notes::folder::Resolution::KeepCurrent
-            ),
-            settle(
-                "Use the other version",
-                mneme_desktop::notes::folder::Resolution::UseOther
-            ),
-            settle(
-                "Keep both",
-                mneme_desktop::notes::folder::Resolution::KeepBoth
-            ),
-        ]
-        .spacing(mneme_desktop::design::SPACE_SM)
-        .wrap(),
+        iced::widget::button(
+            iced::widget::text(if is_compared {
+                "Hide differences"
+            } else {
+                "Show differences"
+            })
+            .size(mneme_desktop::design::TEXT_SM)
+        )
+        .padding([4, 10])
+        .style(mneme_desktop::design::ghost_button)
+        .on_press(Message::Syncing(navigation::Syncing::Compare(copy.clone()))),
     ]
     .spacing(mneme_desktop::design::SPACE_XS);
     if is_compared {
         card = card.push(differences(&item.comparison));
+        if let Some(review) = item.review() {
+            card = card.push(conflict_actions(review));
+        }
     }
     iced::widget::container(card)
         .padding(mneme_desktop::design::SPACE_MD)
         .width(iced::Length::Fill)
         .style(mneme_desktop::design::raised_surface)
         .into()
+}
+
+fn conflict_actions(
+    review: &mneme_desktop::notes::folder::ConflictReview,
+) -> iced::Element<'static, Message> {
+    let settle = |label: &'static str, resolution| {
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+            .padding([4, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::Syncing(navigation::Syncing::Settle(
+                Box::new(review.clone()),
+                resolution,
+            )))
+    };
+    iced::widget::row![
+        settle(
+            "Keep this version",
+            mneme_desktop::notes::folder::Resolution::KeepCurrent
+        ),
+        settle(
+            "Use the other version",
+            mneme_desktop::notes::folder::Resolution::UseOther
+        ),
+        settle(
+            "Keep both",
+            mneme_desktop::notes::folder::Resolution::KeepBoth
+        ),
+    ]
+    .spacing(mneme_desktop::design::SPACE_SM)
+    .wrap()
+    .into()
 }
 
 /// The lines that differ between a note and its copy, removed lines marked

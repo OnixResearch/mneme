@@ -4875,10 +4875,25 @@ fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
     };
     syncing(&mut state, navigation::Syncing::Compare(copy.to_owned()));
     assert_eq!(state.compared_copy.as_deref(), Some(copy));
+    let old_review = state.conflicts[0].review().expect("compare").clone();
+    std::fs::write(folder.join(copy), "# Beds\n\nNew beans.\n").expect("update copy");
     syncing(
         &mut state,
         navigation::Syncing::Settle(
-            copy.to_owned(),
+            Box::new(old_review.clone()),
+            mneme_desktop::notes::folder::Resolution::KeepCurrent,
+        ),
+    );
+    assert!(state.message.contains("changed since the comparison"));
+    let review = state.conflicts[0]
+        .review()
+        .expect("refreshed comparison")
+        .clone();
+    assert_ne!(review, old_review);
+    syncing(
+        &mut state,
+        navigation::Syncing::Settle(
+            Box::new(review),
             mneme_desktop::notes::folder::Resolution::UseOther,
         ),
     );
@@ -4887,21 +4902,17 @@ fn the_inbox_lists_and_settles_what_a_sync_tool_left() {
     assert_eq!(state.compared_copy, None);
     assert_eq!(
         std::fs::read_to_string(folder.join("Beds.md")).expect("beds"),
-        "# Beds\n\nBeans.\n"
+        "# Beds\n\nNew beans.\n"
     );
     assert!(!folder.join(copy).exists());
     syncing(
         &mut state,
         navigation::Syncing::Settle(
-            copy.to_owned(),
+            Box::new(old_review),
             mneme_desktop::notes::folder::Resolution::KeepCurrent,
         ),
     );
-    assert_eq!(
-        state.message,
-        format!("{copy} is no longer in conflict"),
-        "a settled copy cannot be settled twice"
-    );
+    assert!(state.message.contains("review the current versions"));
     syncing(&mut state, navigation::Syncing::IgnoreWorkspace);
     assert_eq!(
         state.message,

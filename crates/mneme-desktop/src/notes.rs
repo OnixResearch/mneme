@@ -556,7 +556,7 @@ impl Vault {
         let conflicts = if plan.conflicts.is_empty() {
             Vec::new()
         } else {
-            folder::compared(&self.root, &self.index()?, plan.conflicts)
+            self.compare_conflicts(plan.conflicts)?
         };
         Ok(folder::Report {
             added: added.len(),

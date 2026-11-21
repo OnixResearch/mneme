@@ -66,6 +66,15 @@ between the committed note and the copy, and three choices:
 - **Keep both** renames the copy to `Beds (other version).md`; the next sync
   imports it as a note of its own.
 
+Open **Show differences** before choosing a version. The decision is bound to
+that note revision and those exact bytes of the copy. Mneme refuses a stale
+comparison and refreshes it. If the copy changes while **Use the other version**
+is saving, the reviewed text can already be committed; the newer copy stays
+for a new review. The final check moves the copy aside first, so cleanup never
+unlinks a replacement at the old path. If a newer file prevents safe restoration
+of a displaced copy, the error gives its `.mneme-quarantine-…` path. These steps
+do not lock other editors out of files they already have open.
+
 A git merge that stopped on a conflict leaves `<<<<<<<`, `=======` and
 `>>>>>>>` lines in the file. Mneme imports the file like any other edit and
 lists the note under **Unfinished merges**; editing the markers away and saving
@@ -77,7 +86,8 @@ removes it from the list. Markers inside fenced code are not counted.
   `Beds 2.md` and OneDrive's `Beds-LAPTOP.md` cannot be told apart from real
   note names, so they are imported as notes.
 - A sync compares the first 20 copies; a copy larger than 512 KiB or not UTF-8
-  text is listed without its differences.
+  text is listed without its differences. Only compared copies can be settled
+  in the Inbox.
 - Choosing a version replaces whole text. Merging the two versions line by line
   is done by hand: keep both, then copy the wanted lines across.
 - Settling is a file operation on this device; the sync tool carries the

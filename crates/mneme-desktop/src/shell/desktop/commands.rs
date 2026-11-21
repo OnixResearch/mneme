@@ -513,7 +513,7 @@ pub(super) enum NoteInstruction {
     },
     /// Keep one version of a note, or both, after a file-sync conflict.
     Settle {
-        conflict: mneme_notes::vault::sync::Conflict,
+        review: Box<mneme_desktop::notes::folder::ConflictReview>,
         resolution: mneme_desktop::notes::folder::Resolution,
     },
     /// Add the workspace to the folder's ignore files.
@@ -1390,10 +1390,9 @@ fn run_note_command(
         NoteInstruction::ImportGraph { kind, directory } => {
             import_graph_command(vault, kind, &directory)
         }
-        NoteInstruction::Settle {
-            conflict,
-            resolution,
-        } => settle_command(vault, conflict, resolution),
+        NoteInstruction::Settle { review, resolution } => {
+            settle_command(vault, &review, resolution)
+        }
         NoteInstruction::IgnoreWorkspace => ignore_workspace_command(vault),
         NoteInstruction::PreviewReplace {
             query,
@@ -1507,13 +1506,13 @@ fn restore_note_command(
 
 fn settle_command(
     vault: &mneme_desktop::notes::Vault,
-    conflict: mneme_notes::vault::sync::Conflict,
+    review: &mneme_desktop::notes::folder::ConflictReview,
     resolution: mneme_desktop::notes::folder::Resolution,
 ) -> Result<CommandOutcome, CommandFailure> {
     vault
-        .settle_conflict(&conflict, resolution)
+        .settle_conflict(review, resolution)
         .map(|message| CommandOutcome::FolderChanged {
-            settled: Some(conflict.copy),
+            settled: Some(review.copy().to_owned()),
             message,
         })
         .map_err(|error| failure(error.to_string(), false))
@@ -2312,6 +2311,15 @@ fn apply_command_failure(
     label: &str,
     subject: Option<mneme_core::RecordId>,
 ) -> iced::Task<Message> {
+    if matches!(
+        finished,
+        Some(CommandInstruction::Note(NoteInstruction::Settle { .. }))
+    ) {
+        state.message = error.message;
+        state.folder_scan = Some(mneme_desktop::notes::folder::Scan::empty());
+        state.folder_ticks = super::FOLDER_SYNC_TICKS;
+        return super::begin_folder_sync(state).unwrap_or_else(iced::Task::none);
+    }
     let has_moved_note = has_moved_note(state, subject) && !is_replacement_command(finished);
     if should_report_moved_note(
         state,

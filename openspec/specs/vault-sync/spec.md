@@ -35,6 +35,24 @@ file that is not a copy of the note.
 - **WHEN** the note has unsaved changes
 - **THEN** using the other version is refused and the copy stays
 
+### Requirement: A conflict decision is bound to its comparison
+
+A decision SHALL name the committed note identity and revision and the exact
+copy bytes used in that comparison. If either changes before the action,
+Mneme SHALL refuse and refresh the review. Consuming the copy SHALL check the
+displaced file, never unlink a later entry at its original path, and preserve
+an update made while the note was saving.
+
+#### Scenario: Another editor updates the viewed copy
+
+- **WHEN** the reader has reviewed a copy that is then changed before they choose **Keep this version**
+- **THEN** the decision is refused, the updated copy stays, and the comparison refreshes
+
+#### Scenario: The copy changes during a save
+
+- **WHEN** the reader uses the reviewed version and the sync tool updates the copy during publication
+- **THEN** the committed note holds the reviewed text, the updated copy is preserved and the Inbox refreshes the comparison
+
 ### Requirement: Unfinished merges are listed
 
 The shell SHALL list notes whose committed source holds git conflict markers

@@ -1172,6 +1172,127 @@ fn assert_terminal_replacement(
 }
 
 #[test]
+fn an_updated_copy_cannot_be_discarded_from_an_old_comparison() {
+    let (temp, vault, review) = reviewed_conflict();
+    let changed = "# Beds\nOther version 2 with new work.\n";
+    std::fs::write(temp.path().join(review.copy()), changed).expect("updated copy");
+    let refusal = vault
+        .settle_conflict(
+            &review,
+            mneme_desktop::notes::folder::Resolution::KeepCurrent,
+        )
+        .expect_err("must refuse the previous comparison");
+    assert!(matches!(
+        refusal,
+        mneme_desktop::model::UiError::Conflict(_)
+    ));
+    assert_conflict_files(
+        temp.path(),
+        review.copy(),
+        "# Beds\nLocal version.\n",
+        changed,
+    );
+}
+
+#[test]
+fn accepting_the_other_version_refuses_changes_to_either_side() {
+    for path in ["Beds.md", "Beds.sync-conflict-20260501-101010-ABCDEFG.md"] {
+        let (temp, vault, review) = reviewed_conflict();
+        let updated = "# Beds\nAn external editor saved new work.\n";
+        std::fs::write(temp.path().join(path), updated).expect("edit");
+        let refusal = vault
+            .settle_conflict(&review, mneme_desktop::notes::folder::Resolution::UseOther)
+            .expect_err("must refuse either side changing");
+        assert!(matches!(
+            refusal,
+            mneme_desktop::model::UiError::Conflict(_)
+        ));
+        let original = if path == "Beds.md" {
+            updated
+        } else {
+            "# Beds\nLocal version.\n"
+        };
+        let copy = if path == review.copy() {
+            updated
+        } else {
+            "# Beds\nOther version.\n"
+        };
+        assert_conflict_files(temp.path(), review.copy(), original, copy);
+        let index = vault.index().expect("index");
+        let note = index.at_path("Beds.md").expect("original note");
+        assert_eq!(
+            index.source(note.document),
+            Some("# Beds\nLocal version.\n")
+        );
+    }
+}
+
+#[test]
+fn restoring_the_same_bytes_does_not_restore_the_reviewed_revision() {
+    let (temp, vault, review) = reviewed_conflict();
+    let file = temp.path().join("Beds.md");
+    for text in ["# Beds\nChanged.\n", "# Beds\nLocal version.\n"] {
+        std::fs::write(&file, text).expect("editor save");
+        let report = vault
+            .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+            .expect("sync");
+        assert_eq!(report.changed, 1);
+    }
+    let refusal = vault
+        .settle_conflict(&review, mneme_desktop::notes::folder::Resolution::UseOther)
+        .expect_err("the reviewed original revision changed");
+    assert!(matches!(
+        refusal,
+        mneme_desktop::model::UiError::Conflict(_)
+    ));
+    assert_conflict_files(
+        temp.path(),
+        review.copy(),
+        "# Beds\nLocal version.\n",
+        "# Beds\nOther version.\n",
+    );
+}
+
+fn reviewed_conflict() -> (
+    tempfile::TempDir,
+    mneme_desktop::notes::Vault,
+    mneme_desktop::notes::folder::ConflictReview,
+) {
+    let temp = tempfile::tempdir().expect("folder");
+    let copy = "Beds.sync-conflict-20260501-101010-ABCDEFG.md";
+    std::fs::write(temp.path().join("Beds.md"), "# Beds\nLocal version.\n").expect("original");
+    std::fs::write(temp.path().join(copy), "# Beds\nOther version.\n").expect("copy");
+    let vault =
+        mneme_desktop::notes::Vault::ensure_folder(temp.path(), "ui-test", scope()).expect("open");
+    let report = vault
+        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .expect("sync");
+    let review = report
+        .conflicts
+        .first()
+        .and_then(mneme_desktop::notes::folder::Conflicted::review)
+        .expect("reviewed comparison")
+        .clone();
+    (temp, vault, review)
+}
+
+fn assert_conflict_files(
+    folder: &std::path::Path,
+    copy: &str,
+    original_text: &str,
+    copy_text: &str,
+) {
+    assert_eq!(
+        std::fs::read_to_string(folder.join("Beds.md")).expect("original bytes"),
+        original_text
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join(copy)).expect("copy bytes"),
+        copy_text
+    );
+}
+
+#[test]
 fn copies_a_sync_tool_left_are_compared_and_settled() {
     let temp = tempfile::tempdir().expect("temp");
     let folder = temp.path().join("garden");
@@ -1235,45 +1356,27 @@ fn copies_a_sync_tool_left_are_compared_and_settled() {
         .collect();
     assert_eq!(unmerged, vec!["Plan"]);
 
-    let forged = mneme_notes::vault::sync::Conflict {
-        copy: "Beds.md".to_owned(),
-        original: "Paths.md".to_owned(),
-    };
-    assert!(
-        vault
-            .settle_conflict(
-                &forged,
-                mneme_desktop::notes::folder::Resolution::KeepCurrent
-            )
-            .is_err()
-    );
-    assert!(
-        folder.join("Beds.md").exists(),
-        "a note is never taken for a copy"
-    );
-
     let beds = index.at_path("Beds.md").expect("beds").document;
     let mut drafted = vault.open_note(beds).expect("open beds");
     drafted.set_draft("# Beds\n\nUnsaved.\n").expect("draft");
     assert!(
         vault
             .settle_conflict(
-                &first.conflicts[0].conflict,
+                first.conflicts[0].review().expect("reviewed beds"),
                 mneme_desktop::notes::folder::Resolution::UseOther
             )
             .is_err(),
         "a note with unsaved changes is not replaced"
     );
     assert!(folder.join(syncthing).exists());
-    // The refused attempt took the draft over, as every open of a note with
-    // a recoverable draft does; the newest holder discards it.
-    let mut holder = vault.open_note(beds).expect("reopen beds");
-    holder.discard_draft().expect("discard");
+    drafted
+        .discard_draft()
+        .expect("draft ownership was preserved");
     drop(drafted);
 
     vault
         .settle_conflict(
-            &first.conflicts[0].conflict,
+            first.conflicts[0].review().expect("reviewed beds"),
             mneme_desktop::notes::folder::Resolution::UseOther,
         )
         .expect("use the other version");
@@ -1288,7 +1391,7 @@ fn copies_a_sync_tool_left_are_compared_and_settled() {
     assert!(!folder.join(syncthing).exists());
     vault
         .settle_conflict(
-            &first.conflicts[1].conflict,
+            first.conflicts[1].review().expect("reviewed fence"),
             mneme_desktop::notes::folder::Resolution::KeepCurrent,
         )
         .expect("keep this version");
@@ -1299,7 +1402,7 @@ fn copies_a_sync_tool_left_are_compared_and_settled() {
     );
     vault
         .settle_conflict(
-            &first.conflicts[2].conflict,
+            first.conflicts[2].review().expect("reviewed paths"),
             mneme_desktop::notes::folder::Resolution::KeepBoth,
         )
         .expect("keep both");

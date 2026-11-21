@@ -144,17 +144,17 @@ fn report_case(case: &crate::cases::Case) -> Result<(), String> {
     Ok(())
 }
 
-/// The reported conflict whose copy is `copy`.
-fn conflict_of(
-    report: &mneme_desktop::notes::folder::Report,
+/// The review token that accompanied a comparison for `copy`.
+fn review_of<'a>(
+    report: &'a mneme_desktop::notes::folder::Report,
     copy: &str,
-) -> Result<mneme_notes::vault::sync::Conflict, String> {
+) -> Result<&'a mneme_desktop::notes::folder::ConflictReview, String> {
     report
         .conflicts
         .iter()
         .find(|item| item.conflict.copy == copy)
-        .map(|item| item.conflict.clone())
-        .ok_or_else(|| format!("{copy} was not reported"))
+        .and_then(mneme_desktop::notes::folder::Conflicted::review)
+        .ok_or_else(|| format!("{copy} was not compared"))
 }
 
 fn read(root: &std::path::Path, path: &str) -> Result<String, String> {
@@ -180,7 +180,7 @@ fn settle_case(case: &crate::cases::Case) -> Result<(), String> {
         (both, mneme_desktop::notes::folder::Resolution::KeepBoth),
     ] {
         vault
-            .settle_conflict(&conflict_of(&report, copy)?, resolution)
+            .settle_conflict(review_of(&report, copy)?, resolution)
             .map_err(|error| format!("settling {copy}: {error}"))?;
         if root.join(copy).exists() {
             return Err(format!("{copy} is still in the folder"));
@@ -216,24 +216,12 @@ fn guard_case(case: &crate::cases::Case) -> Result<(), String> {
     let expectation: GuardExpectation = super::ui::decode(case)?;
     let (_temp, root, vault) = super::folders::opened(&expectation.files)?;
     let report = super::folders::synced(&vault, &mneme_desktop::notes::folder::Scan::empty())?;
-    let conflict = conflict_of(&report, &expectation.copy)?;
-    let forged = mneme_notes::vault::sync::Conflict {
-        copy: conflict.original.clone(),
-        original: conflict.original.clone(),
-    };
-    if vault
-        .settle_conflict(
-            &forged,
-            mneme_desktop::notes::folder::Resolution::KeepCurrent,
-        )
-        .is_ok()
-        || !root.join(&conflict.original).exists()
-    {
-        return Err("a note was settled as if it were a copy".to_owned());
-    }
+    let review = review_of(&report, &expectation.copy)?;
+    let original = mneme_notes::vault::sync::copy_of(review.copy())
+        .ok_or("the review did not name a conflict copy")?;
     let index = vault.index().map_err(|error| error.to_string())?;
     let note = index
-        .at_path(&conflict.original)
+        .at_path(&original)
         .ok_or("the note was not imported")?
         .document;
     vault
@@ -241,12 +229,9 @@ fn guard_case(case: &crate::cases::Case) -> Result<(), String> {
         .and_then(|mut controller| controller.set_draft(expectation.draft.clone()))
         .map_err(|error| error.to_string())?;
     if vault
-        .settle_conflict(
-            &conflict,
-            mneme_desktop::notes::folder::Resolution::UseOther,
-        )
+        .settle_conflict(review, mneme_desktop::notes::folder::Resolution::UseOther)
         .is_ok()
-        || !root.join(&conflict.copy).exists()
+        || !root.join(review.copy()).exists()
     {
         return Err("a note with unsaved changes was replaced".to_owned());
     }

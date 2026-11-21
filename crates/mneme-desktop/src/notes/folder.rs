@@ -139,6 +139,39 @@ pub struct Conflicted {
     /// The note's committed lines against the copy's, or why they were not
     /// compared.
     pub comparison: Result<Vec<mneme_notes::vault::sync::Line>, String>,
+    review: Option<ConflictReview>,
+}
+
+/// A decision token for the two versions that produced a comparison. It can
+/// only be issued by a folder sync that read both sides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictReview {
+    conflict: mneme_notes::vault::sync::Conflict,
+    note: ReviewedNote,
+    copy_digest: mneme_core::ContentDigest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReviewedNote {
+    document: mneme_core::RecordId,
+    revision: mneme_core::RevisionId,
+    source: mneme_doc::SourcePin,
+    digest: mneme_core::ContentDigest,
+    generation: u64,
+}
+
+impl Conflicted {
+    /// Only compared copies can be settled.
+    pub fn review(&self) -> Option<&ConflictReview> {
+        self.review.as_ref()
+    }
+}
+
+impl ConflictReview {
+    /// The path the sync tool gave the other version.
+    pub fn copy(&self) -> &str {
+        &self.conflict.copy
+    }
 }
 
 /// What to keep of a note and the copy a file-sync tool left beside it.
@@ -257,60 +290,15 @@ fn scanned_file(
     })
 }
 
-/// Compare each conflict's copy with its note's committed source in `index`.
-pub(crate) fn compared(
-    root: &std::path::Path,
-    index: &mneme_notes::vault::NoteIndex,
-    conflicts: Vec<mneme_notes::vault::sync::Conflict>,
-) -> Vec<Conflicted> {
-    conflicts
-        .into_iter()
-        .filter(|conflict| !mneme_notes::vault::templates::is_path(&conflict.original))
-        .enumerate()
-        .map(|(position, conflict)| {
-            let comparison = if position < CONFLICT_COMPARE_LIMIT {
-                comparison(root, index, &conflict)
-            } else {
-                Err(format!(
-                    "only the first {CONFLICT_COMPARE_LIMIT} conflicts are compared"
-                ))
-            };
-            Conflicted {
-                conflict,
-                comparison,
-            }
-        })
-        .collect()
-}
-
-/// How one copy differs from its note's committed source.
-fn comparison(
-    root: &std::path::Path,
-    index: &mneme_notes::vault::NoteIndex,
-    conflict: &mneme_notes::vault::sync::Conflict,
-) -> Result<Vec<mneme_notes::vault::sync::Line>, String> {
-    let note = index
-        .at_path(&conflict.original)
-        .ok_or_else(|| format!("{} is not a committed note yet", conflict.original))?;
-    let current = index
-        .source(note.document)
-        .ok_or_else(|| format!("{} could not be read", conflict.original))?;
-    let other = copy_text(root, &conflict.copy).map_err(|error| error.to_string())?;
-    Ok(mneme_notes::vault::sync::compare(current, &other))
-}
-
-/// The text of a copy: UTF-8 within the index's source bound.
-fn copy_text(root: &std::path::Path, copy: &str) -> Result<String, crate::model::UiError> {
-    let bytes = mneme_store::payload::read_working_file(root, copy)?
-        .ok_or_else(|| crate::model::UiError::State(format!("{copy} is gone")))?;
+/// Decode a side of the comparison within the index's source bound.
+fn review_text(bytes: Vec<u8>, path: &str) -> Result<String, crate::model::UiError> {
     if bytes.len() > mneme_notes::vault::INDEX_SOURCE_LIMIT {
         return Err(crate::model::UiError::State(format!(
-            "{copy} is larger than {} KiB",
-            mneme_notes::vault::INDEX_SOURCE_LIMIT / 1024
+            "{path} exceeds the source bound"
         )));
     }
     String::from_utf8(bytes)
-        .map_err(|_| crate::model::UiError::State(format!("{copy} is not UTF-8 text")))
+        .map_err(|_| crate::model::UiError::State(format!("{path} is not UTF-8 text")))
 }
 
 fn io_error(error: &std::io::Error) -> crate::model::UiError {
@@ -318,69 +306,245 @@ fn io_error(error: &std::io::Error) -> crate::model::UiError {
 }
 
 impl super::Vault {
-    /// Settle one conflict a folder sync reported and say what was done. The
-    /// copy must still be named as a copy of the note, and a note with unsaved
-    /// changes is not replaced.
+    /// Compare conflicts against a single committed snapshot. Never attach a
+    /// token to a comparison that was unavailable or exceeded its bound.
+    pub(crate) fn compare_conflicts(
+        &self,
+        conflicts: Vec<mneme_notes::vault::sync::Conflict>,
+    ) -> Result<Vec<Conflicted>, crate::model::UiError> {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        Ok(conflicts
+            .into_iter()
+            .filter(|item| !mneme_notes::vault::templates::is_path(&item.original))
+            .enumerate()
+            .map(|(position, conflict)| {
+                let read = if position < CONFLICT_COMPARE_LIMIT {
+                    self.compare_conflict(&reads, &conflict)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err(format!(
+                        "only the first {CONFLICT_COMPARE_LIMIT} conflicts are compared"
+                    ))
+                };
+                let (comparison, review) = match read {
+                    Ok((lines, review)) => (Ok(lines), Some(review)),
+                    Err(reason) => (Err(reason), None),
+                };
+                Conflicted {
+                    conflict,
+                    comparison,
+                    review,
+                }
+            })
+            .collect())
+    }
+
+    fn compare_conflict(
+        &self,
+        reads: &mneme_doc::DocumentReads,
+        conflict: &mneme_notes::vault::sync::Conflict,
+    ) -> Result<(Vec<mneme_notes::vault::sync::Line>, ConflictReview), crate::model::UiError> {
+        let original = self.conflict_note(reads, &conflict.original)?;
+        let current = review_text(
+            reads.source_bytes(original.record.record_id)?,
+            &conflict.original,
+        )?;
+        let note = ReviewedNote::of(reads, &original, digest(current.as_bytes()));
+        let other = review_text(working_bytes(&self.root, &conflict.copy)?, &conflict.copy)?;
+        Ok((
+            mneme_notes::vault::sync::compare(&current, &other),
+            ConflictReview {
+                conflict: conflict.clone(),
+                note,
+                copy_digest: digest(other.as_bytes()),
+            },
+        ))
+    }
+
+    fn conflict_note(
+        &self,
+        reads: &mneme_doc::DocumentReads,
+        path: &str,
+    ) -> Result<mneme_doc::DocumentView, crate::model::UiError> {
+        let note = reads
+            .document_by_path(path)
+            .filter(|note| note.record.scope == self.scope)
+            .ok_or_else(|| stale_review(path))?;
+        if !reads
+            .snapshot()
+            .records
+            .iter()
+            .any(|record| record.record_id == note.source.source && record.scope == self.scope)
+        {
+            return Err(crate::model::UiError::Denied);
+        }
+        Ok(note)
+    }
+
+    /// Settle exactly the versions the caller compared, never a later copy at
+    /// the same path. Neither side may have changed or gained a draft.
     pub fn settle_conflict(
         &self,
-        conflict: &mneme_notes::vault::sync::Conflict,
+        review: &ConflictReview,
         resolution: Resolution,
     ) -> Result<String, crate::model::UiError> {
-        if mneme_notes::vault::sync::copy_of(&conflict.copy).as_deref()
-            != Some(conflict.original.as_str())
-        {
+        let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
+        self.settle_conflict_in(&mut workspace, review, resolution)
+    }
+
+    fn settle_conflict_in(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        review: &ConflictReview,
+        resolution: Resolution,
+    ) -> Result<String, crate::model::UiError> {
+        let conflict = &review.conflict;
+        let (original, base) =
+            self.check_reviewed_note(workspace, &conflict.original, review.note)?;
+        let inventory = crate::model::DraftStore::new(&self.root).discover(review.note.document);
+        if !inventory.complete || !inventory.candidates.is_empty() {
             return Err(crate::model::UiError::State(format!(
-                "{} is not a copy of {}",
-                conflict.copy, conflict.original
+                "could not establish that {} has no unsaved changes; save or discard drafts first",
+                conflict.original
             )));
         }
-        let working = mneme_store::payload::working_directory(&self.root)?;
-        let copy = working.join(mneme_store::payload::validate_relative_path(
-            &conflict.copy,
-        )?);
+        let copy = working_bytes(&self.root, &conflict.copy)?;
+        if digest(&copy) != review.copy_digest {
+            return Err(stale_review(&conflict.copy));
+        }
+        let expected_note = match resolution {
+            Resolution::UseOther => {
+                self.save_reviewed_copy(workspace, review, base, original, &copy)?
+            }
+            Resolution::KeepCurrent | Resolution::KeepBoth => review.note,
+        };
+        let result = self.consume_reviewed_copy(workspace, review, expected_note, resolution);
+        match resolution {
+            Resolution::UseOther => result.map_err(|error| {
+                crate::model::UiError::Conflict(format!(
+                    "the reviewed version was saved; conflict cleanup needs attention: {error}"
+                ))
+            }),
+            Resolution::KeepCurrent | Resolution::KeepBoth => result,
+        }
+    }
+
+    fn check_reviewed_note(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        path: &str,
+        expected: ReviewedNote,
+    ) -> Result<(mneme_doc::DocumentView, mneme_core::WorkspaceRevisionId), crate::model::UiError>
+    {
+        let reads = mneme_doc::Documents::new(workspace).current_reads()?;
+        let note = self.conflict_note(&reads, path)?;
+        if ReviewedNote::of(&reads, &note, expected.digest) != expected {
+            return Err(stale_review(path));
+        }
+        check_working_digest(&self.root, path, expected.digest)?;
+        Ok((note, reads.snapshot().revision))
+    }
+
+    fn save_reviewed_copy(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        review: &ConflictReview,
+        base_revision: mneme_core::WorkspaceRevisionId,
+        original: mneme_doc::DocumentView,
+        copy: &[u8],
+    ) -> Result<ReviewedNote, crate::model::UiError> {
+        let saved = mneme_doc::Documents::new(workspace).save_source(
+            mneme_doc::ImportRequest {
+                actor: self.actor.clone(),
+                scope: self.scope.clone(),
+                base_revision,
+                idempotency_key: format!(
+                    "ui-settle-{base_revision}-{}-{}",
+                    review.note.document, review.copy_digest
+                ),
+                document_id: Some(review.note.document),
+                path: review.conflict.original.clone(),
+                title: Some(original.title),
+                policy: super::import_policy(),
+                render_config: super::import_render_config(),
+            },
+            copy,
+        )?;
+        if !saved.publications.iter().any(|outcome| {
+            outcome.path == review.conflict.original
+                && outcome.state == mneme_store::PublicationState::Published
+        }) {
+            return Err(crate::model::UiError::Conflict(
+                "the reviewed text was committed but not published; the conflict copy was kept"
+                    .to_owned(),
+            ));
+        }
+        Ok(ReviewedNote {
+            document: saved.document_id,
+            revision: saved.document_revision,
+            source: saved.source,
+            digest: saved.source_digest,
+            generation: review.note.generation,
+        })
+    }
+
+    fn consume_reviewed_copy(
+        &self,
+        workspace: &mut mneme_store::Workspace,
+        review: &ConflictReview,
+        expected_note: ReviewedNote,
+        resolution: Resolution,
+    ) -> Result<String, crate::model::UiError> {
+        let conflict = &review.conflict;
+        // Move the directory entry before the last comparison. A writer can
+        // create a new file at the old path, but we never unlink that path.
+        let mut detached =
+            mneme_store::payload::quarantine_working_file(&self.root, &conflict.copy)?;
+        // Explicit recovery below never overwrites a copy that appeared at the
+        // original path, even on a filesystem without hard links.
+        detached.keep();
+        let entry = detached
+            .entry()
+            .ok_or_else(|| stale_review(&conflict.copy))?;
+        let result = self
+            .check_reviewed_note(workspace, &conflict.original, expected_note)
+            .and_then(|_| self.finish_resolution(review, resolution, entry));
+        match result {
+            Ok(message) => Ok(message),
+            Err(error) => Err(restore_copy(entry, error)),
+        }
+    }
+
+    fn finish_resolution(
+        &self,
+        review: &ConflictReview,
+        resolution: Resolution,
+        entry: &mneme_store::payload::QuarantinedFile,
+    ) -> Result<String, crate::model::UiError> {
+        let conflict = &review.conflict;
+        match entry.read()? {
+            mneme_store::payload::WorkingEntry::Regular(bytes)
+                if digest(&bytes) == review.copy_digest => {}
+            mneme_store::payload::WorkingEntry::Regular(_)
+            | mneme_store::payload::WorkingEntry::Absent
+            | mneme_store::payload::WorkingEntry::NotRegular => {
+                return Err(stale_review(&conflict.copy));
+            }
+        }
         match resolution {
             Resolution::KeepCurrent => {
-                std::fs::remove_file(&copy).map_err(|error| io_error(&error))?;
+                entry.remove()?;
                 Ok(format!(
                     "kept {}; the other version was deleted",
                     conflict.original
                 ))
             }
             Resolution::UseOther => {
-                let text = copy_text(&self.root, &conflict.copy)?;
-                let index = self.index()?;
-                let note = index.at_path(&conflict.original).ok_or_else(|| {
-                    crate::model::UiError::State(format!(
-                        "{} is not a committed note yet",
-                        conflict.original
-                    ))
-                })?;
-                let mut controller = self.open_note(note.document)?;
-                if controller.state().draft.is_some() {
-                    return Err(crate::model::UiError::State(format!(
-                        "\"{}\" has unsaved changes; save or discard them first",
-                        controller.state().title
-                    )));
-                }
-                controller.set_draft(text)?;
-                controller.save_draft()?;
-                std::fs::remove_file(&copy).map_err(|error| io_error(&error))?;
+                entry.remove()?;
                 Ok(format!("{} now holds the other version", conflict.original))
             }
-            Resolution::KeepBoth => {
-                let kept = (1..=KEPT_NAME_ATTEMPTS)
-                    .map(|attempt| mneme_notes::vault::sync::kept_name(&conflict.original, attempt))
-                    .find(|name| !working.join(name).exists())
-                    .ok_or_else(|| {
-                        crate::model::UiError::State(format!(
-                            "no free name is left beside {}",
-                            conflict.original
-                        ))
-                    })?;
-                let target = working.join(mneme_store::payload::validate_relative_path(&kept)?);
-                std::fs::rename(&copy, target).map_err(|error| io_error(&error))?;
-                Ok(format!("kept both: the other version is now {kept}"))
-            }
+            Resolution::KeepBoth => keep_both(&self.root, entry, &conflict.original),
         }
     }
 
@@ -410,9 +574,149 @@ impl super::Vault {
     }
 }
 
+impl ReviewedNote {
+    fn of(
+        reads: &mneme_doc::DocumentReads,
+        note: &mneme_doc::DocumentView,
+        digest: mneme_core::ContentDigest,
+    ) -> ReviewedNote {
+        ReviewedNote {
+            document: note.record.record_id,
+            revision: note.record.revision_id,
+            source: note.source,
+            digest,
+            generation: reads.snapshot().eligibility_generation,
+        }
+    }
+}
+
+fn digest(bytes: &[u8]) -> mneme_core::ContentDigest {
+    mneme_core::ContentDigest::of_source_bytes(bytes)
+}
+
+fn stale_review(path: &str) -> crate::model::UiError {
+    crate::model::UiError::Conflict(format!(
+        "{path} changed since the comparison; review both versions again"
+    ))
+}
+
+fn working_bytes(root: &std::path::Path, path: &str) -> Result<Vec<u8>, crate::model::UiError> {
+    match mneme_store::payload::inspect_working_file(root, path)? {
+        mneme_store::payload::WorkingEntry::Regular(bytes) => Ok(bytes),
+        mneme_store::payload::WorkingEntry::Absent
+        | mneme_store::payload::WorkingEntry::NotRegular => Err(stale_review(path)),
+    }
+}
+
+fn check_working_digest(
+    root: &std::path::Path,
+    path: &str,
+    expected: mneme_core::ContentDigest,
+) -> Result<(), crate::model::UiError> {
+    if digest(&working_bytes(root, path)?) != expected {
+        return Err(stale_review(path));
+    }
+    Ok(())
+}
+
+fn restore_copy(
+    entry: &mneme_store::payload::QuarantinedFile,
+    reason: crate::model::UiError,
+) -> crate::model::UiError {
+    match rename_no_replace(entry.path(), entry.target()) {
+        Ok(()) => reason,
+        Err(error) => crate::model::UiError::Conflict(format!(
+            "{reason}; could not restore the copy without overwriting a path ({error}); check {}",
+            entry.path().display()
+        )),
+    }
+}
+
+fn keep_both(
+    root: &std::path::Path,
+    entry: &mneme_store::payload::QuarantinedFile,
+    original: &str,
+) -> Result<String, crate::model::UiError> {
+    let working = mneme_store::payload::working_directory(root)?;
+    for attempt in 1..=KEPT_NAME_ATTEMPTS {
+        let kept = mneme_notes::vault::sync::kept_name(original, attempt);
+        let target = working.join(mneme_store::payload::validate_relative_path(&kept)?);
+        match rename_no_replace(entry.path(), &target) {
+            Ok(()) => return Ok(format!("kept both: the other version is now {kept}")),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(io_error(&error)),
+        }
+    }
+    Err(crate::model::UiError::State(format!(
+        "no free name is left beside {original}"
+    )))
+}
+
+/// Rename without ever replacing an entry created by the sync tool.
+fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(std::io::Error::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EDITED_COPY: &str = "# Beds\nNew work saved during publication.\n";
+    const REVIEWED_COPY: &str = "# Beds\nReviewed other version.\n";
+
+    struct UpdateDuringSave(std::path::PathBuf);
+
+    impl mneme_store::FaultInjector for UpdateDuringSave {
+        fn inject(&self, point: mneme_store::FaultPoint) -> bool {
+            if point == mneme_store::FaultPoint::AfterFileReplace {
+                std::fs::write(&self.0, EDITED_COPY).expect("external edit during publication");
+            }
+            false
+        }
+    }
+
+    #[test]
+    fn a_copy_edited_during_publication_stays_after_the_reviewed_text_commits() {
+        let temp = tempfile::tempdir().expect("folder");
+        let original = temp.path().join("Beds.md");
+        let copy = temp
+            .path()
+            .join("Beds.sync-conflict-20260501-101010-ABCDEFG.md");
+        std::fs::write(&original, "# Beds\nCurrent version.\n").expect("original");
+        std::fs::write(&copy, REVIEWED_COPY).expect("copy");
+        let scope =
+            mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "garden").expect("scope");
+        let vault =
+            super::super::Vault::ensure_folder(temp.path(), "ui-test", scope).expect("vault");
+        let report = vault.sync_folder(&super::Scan::empty()).expect("scan");
+        let review = report.conflicts[0].review().expect("reviewed copy");
+        let config = mneme_store::WorkspaceConfig::new(
+            Box::new(mneme_store::SystemClock),
+            Box::new(UpdateDuringSave(copy.clone())),
+        );
+        let mut workspace = mneme_store::Workspace::open(vault.root(), config).expect("workspace");
+        let error = vault
+            .settle_conflict_in(&mut workspace, review, super::Resolution::UseOther)
+            .expect_err("the newer copy cannot be consumed");
+        assert!(error.to_string().contains("reviewed version was saved"));
+        assert_eq!(
+            std::fs::read_to_string(&copy).expect("edited copy is still at its path"),
+            EDITED_COPY
+        );
+        assert_eq!(
+            std::fs::read_to_string(&original).expect("published note"),
+            REVIEWED_COPY
+        );
+        let index = vault.index().expect("index");
+        assert_eq!(index.source(review.note.document), Some(REVIEWED_COPY));
+    }
 
     #[test]
     fn an_unchanged_file_keeps_its_digest_and_a_changed_one_is_read_again() {

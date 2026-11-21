@@ -115,7 +115,10 @@ pub(super) enum Syncing {
     /// Show or hide how one copy differs from its note.
     Compare(String),
     /// Settle the conflict of one copy.
-    Settle(String, mneme_desktop::notes::folder::Resolution),
+    Settle(
+        Box<mneme_desktop::notes::folder::ConflictReview>,
+        mneme_desktop::notes::folder::Resolution,
+    ),
     /// Keep the workspace out of git and Syncthing.
     IgnoreWorkspace,
     /// Leave the inbox for a note with an unfinished merge.
@@ -996,6 +999,12 @@ fn conflict_commands(state: &State) -> Vec<(String, Message)> {
             format!("Show differences for “{note}”"),
             Message::Syncing(Syncing::Compare(copy.clone())),
         ));
+        let Some(review) = item
+            .review()
+            .filter(|_| state.compared_copy.as_ref() == Some(copy))
+        else {
+            continue;
+        };
         for (label, resolution) in [
             (
                 "Keep this version of",
@@ -1012,7 +1021,7 @@ fn conflict_commands(state: &State) -> Vec<(String, Message)> {
         ] {
             commands.push((
                 format!("{label} “{note}”"),
-                Message::Syncing(Syncing::Settle(copy.clone(), resolution)),
+                Message::Syncing(Syncing::Settle(Box::new(review.clone()), resolution)),
             ));
         }
     }
@@ -2005,20 +2014,21 @@ pub(super) fn syncing(state: &mut State, action: Syncing) -> iced::Task<Message>
             };
             iced::Task::none()
         }
-        Syncing::Settle(copy, resolution) => {
-            let Some(conflict) = state
+        Syncing::Settle(review, resolution) => {
+            if !state
                 .conflicts
                 .iter()
-                .find(|item| item.conflict.copy == copy)
-                .map(|item| item.conflict.clone())
-            else {
-                state.message = format!("{copy} is no longer in conflict");
+                .any(|item| item.review() == Some(&review))
+                || state.compared_copy.as_deref() != Some(review.copy())
+            {
+                state.message =
+                    "that comparison is no longer shown; review the current versions".to_owned();
                 return iced::Task::none();
-            };
+            }
             commands::begin_command(
                 state,
                 commands::CommandInstruction::Note(commands::NoteInstruction::Settle {
-                    conflict,
+                    review,
                     resolution,
                 }),
             )
