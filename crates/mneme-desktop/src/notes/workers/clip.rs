@@ -80,7 +80,23 @@ struct FetchResponse {
 }
 
 /// Invoke one configured worker with the URL and fixed fetch bounds on stdin.
+///
+/// The invocation owns its control, so it runs to completion or its deadline.
 pub fn fetch(settings: &Settings, url: &str) -> Result<Page, String> {
+    fetch_with(settings, url, &mneme_recall::inference::InvocationControl::new())
+}
+
+/// Invoke the configured fetcher, stopping its worker when `control` is
+/// cancelled.
+///
+/// Cancellation reaches the host supervisor, which kills and reaps the worker
+/// before returning a cancelled outcome; no page is parsed from a stopped
+/// fetch.
+pub fn fetch_with(
+    settings: &Settings,
+    url: &str,
+    control: &mneme_recall::inference::InvocationControl,
+) -> Result<Page, String> {
     if url.len() > URL_LIMIT {
         return Err("URL exceeds the 8 KiB clip limit".to_owned());
     }
@@ -102,7 +118,7 @@ pub fn fetch(settings: &Settings, url: &str) -> Result<Page, String> {
         &invocation,
         request,
         limits(),
-        &mneme_recall::inference::InvocationControl::new(),
+        control,
     );
     match outcome.status {
         mneme_recall::inference::InvocationStatus::Complete => {

@@ -1083,6 +1083,8 @@ enum Message {
     ExportSelection(String),
     RunExport,
     CancelExport,
+    /// Stop the dispatched command, transcription or note load that is running.
+    CancelWork,
     ExportFinished(Result<String, String>),
     CreateNote,
     OpenNote(mneme_core::RecordId),
@@ -2870,6 +2872,7 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::StartImport(kind) => start_import(state, kind),
         Message::ImportGraph => handle_import_graph(state),
         Message::CancelImport => cancel_import(state),
+        Message::CancelWork => commands::cancel_work(state),
         Message::CreateNote => handle_create_note(state).unwrap_or_else(iced::Task::none),
         Message::ClipUrl(url) => update_page_url(state, url),
         Message::SubmitClip => handle_clip_submit(state),
@@ -3633,6 +3636,11 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
         state.navigation.is_delete_armed = false;
         state.message = "deletion cancelled".to_owned();
         return Some(iced::Task::none());
+    }
+    // Escape is also the stop for a dispatched command: it is the only work
+    // that holds the workspace, so it answers before anything behind it runs.
+    if state.work.command.instruction.is_some() {
+        return Some(commands::cancel_work(state));
     }
     // Escape is the cancellation for a running load: the handler records a new
     // generation, so the read that was in flight discards its result instead of

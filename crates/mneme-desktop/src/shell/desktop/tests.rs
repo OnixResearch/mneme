@@ -5,6 +5,7 @@
 use super::*;
 
 mod canvas;
+mod cancel;
 mod hover;
 mod keystrokes;
 mod pieces;
@@ -3719,12 +3720,14 @@ fn deliver_command_from(
         .clone()
         .expect("command in flight");
     let vault = state.vault.clone().expect("vault");
+    let control = state.work.command.control.clone().unwrap_or_default();
     let request = commands::CommandRequest {
         generation: state.work.command.generation,
         document: subject,
         vault,
         controller,
         instruction,
+        control,
     };
     let result = commands::run_command(request);
     let message = Message::CommandFinished {

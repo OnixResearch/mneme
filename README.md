@@ -62,8 +62,9 @@ LongMemEval_S and held-out SciFact [retrieval benchmarks](docs/benchmarks.md#wei
 the optional experiment in issue #5 remains blocked on Noble #37, and issues
 #3, #4, #6 and #18 remain externally blocked as recorded in the plan materials;
 image support does not include OCR, automatic captions or visual retrieval;
-the desktop refuses a
-second command while one runs and cannot cancel a dispatched one; native
+the desktop stops a running page fetch or voice transcription, while every
+other dispatched command runs to completion and a second command is refused
+until the running one answers; native
 screen-reader support is unavailable in the pinned Iced fork; and the kernel
 proofs cover the translation of the kernel only, as
 [the trusted base](#trusted-base-and-non-claims) records. Project direction

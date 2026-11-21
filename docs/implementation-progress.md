@@ -2428,9 +2428,11 @@ Remaining limits:
   20 µs per record on a warm handle in a release build); a freshly opened
   handle verifies every record blob once.
 - A view refuses above 1,000,000 history entries.
-- A desktop command cannot be cancelled once dispatched, and a second command
-  is refused while one runs. Each edit persists the edited note's own draft
-  on the UI thread.
+- A dispatched page fetch and a running transcription can be stopped; every
+  other desktop command runs to completion rather than aborting a write, so
+  cancelling it names the command and keeps the workspace, and a second command
+  is refused until the running one answers. Each edit persists the edited
+  note's own draft on the UI thread.
 - `mneme memory beliefs --include-hypothetical` lists every hypothesis scope
   for the local operator, who is authorized for every scope; API sessions see
   only the scopes in their allowlist.

@@ -619,9 +619,13 @@ every two seconds and shows nothing.
 Commands (`commands.rs`) are the draft save, refresh, draft discard, rebase
 and save-as-copy, property, binding, table-cell and proposal commits, and note
 creation, rename, archive and restore. A command runs on a detached copy of the
-open note's controller. At most one command is in flight; a commit cannot be
-cancelled, so a second command is refused with a message and nothing is queued.
-The footer shows the running command ("saving the draft …").
+open note's controller. At most one command is in flight. The header's Cancel
+control, and Escape, stop a dispatched page fetch at its worker and a running
+transcription; a command with no stop point, or one already past its transition
+into its writes, is named as uncancellable and keeps the workspace. A second
+command is refused with a message until the running one answers, and nothing is
+queued; a late result from a superseded generation never clears a newer
+command. The footer shows the running command ("saving the draft …").
 
 When a command finishes:
 
@@ -711,9 +715,11 @@ candidate, not evidence that its application-wide completion gates have passed.
   source editor, keyboard shortcuts, text fields, typed controls, and textual
   status cues work, but OS screen-reader support remains unsupported and is not
   claimed.
-- A command cannot be cancelled once dispatched, and commands are refused
-  rather than queued while one runs. Until the workspace has opened, the
-  window accepts no workspace action.
+- Only a page fetch and a transcription have a stop point; every other command
+  runs to completion rather than aborting a write, so cancelling it reports the
+  command and keeps the workspace, and commands are refused rather than queued
+  while one runs. Until the workspace has opened, the window accepts no
+  workspace action.
 - The post-commit recovery test uses the workspace's `AfterCommit` fault
   boundary without an external publication intent because this slice has no
   publication-facing control. The desktop save path asks `replay_outcome` for

@@ -41,7 +41,7 @@ pub(super) fn header_bar(
     } else {
         "Dark mode"
     };
-    let row = iced::widget::row![
+    let mut row = iced::widget::row![
         iced::widget::container(iced::widget::space())
             .width(10)
             .height(10)
@@ -59,6 +59,9 @@ pub(super) fn header_bar(
     ]
     .spacing(mneme_desktop::design::SPACE_MD)
     .align_y(iced::Alignment::Center);
+    if let Some(cancel) = cancel_work_button(state) {
+        row = row.push(cancel);
+    }
     let legend = iced::widget::text(navigation::chords::shortcut_hint(state))
         .size(mneme_desktop::design::TEXT_XS)
         .style(mneme_desktop::design::faint_text);
@@ -81,6 +84,31 @@ pub(super) fn header_bar(
         .padding([10, 14])
         .style(mneme_desktop::design::header)
         .into()
+}
+
+/// The work a Cancel control would stop, if any is running.
+fn running_work(state: &State) -> Option<&'static str> {
+    if state.work.command.instruction.is_some() {
+        Some("Cancel command")
+    } else if editing::voice::is_transcribing(state) {
+        Some("Stop transcription")
+    } else if state.work.load_wait != LoadWait::Idle {
+        Some("Cancel load")
+    } else {
+        None
+    }
+}
+
+/// The button that stops the work that is running.
+fn cancel_work_button(state: &State) -> Option<iced::Element<'_, Message>> {
+    let label = running_work(state)?;
+    Some(
+        iced::widget::button(iced::widget::text(label).size(mneme_desktop::design::TEXT_SM))
+            .padding([5, 10])
+            .style(mneme_desktop::design::secondary_button)
+            .on_press(Message::CancelWork)
+            .into(),
+    )
 }
 
 pub(in crate::shell::desktop) fn bold_font() -> iced::Font {

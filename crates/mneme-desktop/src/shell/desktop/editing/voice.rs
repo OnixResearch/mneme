@@ -214,6 +214,11 @@ pub(in crate::shell::desktop) const fn is_ticking(state: &State) -> bool {
     state.voice.running.is_some() || state.voice.recording.is_some()
 }
 
+/// Whether a transcription is running and can be stopped.
+pub(in crate::shell::desktop) fn is_transcribing(state: &State) -> bool {
+    state.voice.running.is_some()
+}
+
 pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced::Task<Message> {
     match event {
         Event::Statuses {

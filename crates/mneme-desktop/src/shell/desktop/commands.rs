@@ -2,8 +2,11 @@
 //!
 //! A command commits, or changes the workspace, so it never runs on the UI
 //! thread while the shell dispatches in `Background` mode. At most one command
-//! is in flight: a commit is atomic and cannot be cancelled, so a second command
-//! is refused instead of queued (DesktopAudit-10).
+//! is in flight: a commit is atomic, so a second command is refused instead of
+//! queued (DesktopAudit-10). A command whose long work watches one cancellation
+//! request can be stopped before it commits; the slot is released only when the
+//! stopped command answers, and a command without a safe stop point runs to its
+//! end (workspace-interface: cancellation for long operations).
 
 use super::*;
 
@@ -336,6 +339,97 @@ impl CommandInstruction {
             CommandInstruction::WebClip { .. } => Panel::Header,
         }
     }
+
+    /// Whether this command watches a cancellation request.
+    ///
+    /// Only the page fetch has a stop point before its first commit: the host
+    /// kills and reaps the configured fetcher, so the page is never imported.
+    /// Every other instruction commits as one atomic workspace step, imports a
+    /// graph or syncs a folder in committed batches, or imports images in
+    /// order, so it runs to its end and the shell reports that it cannot stop.
+    fn cancellation(&self) -> Cancellation {
+        match self {
+            CommandInstruction::WebClip { .. } => Cancellation::Watched,
+            CommandInstruction::Document(_)
+            | CommandInstruction::Note(_)
+            | CommandInstruction::FolderSync(_)
+            | CommandInstruction::ImageImport { .. } => Cancellation::Unwatched,
+        }
+    }
+}
+
+/// Whether a dispatched command has a stop point before it commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cancellation {
+    /// Its long work watches one request and stops before committing.
+    Watched,
+    /// It commits as one step, so it runs to its end.
+    Unwatched,
+}
+
+/// The point a watched command has reached: running, past its one transition
+/// to committing, or stopping.
+const RUNNING: u8 = 0;
+const COMMITTING: u8 = 1;
+const CANCELLED: u8 = 2;
+
+/// One command's cancellation request, shared with the work it dispatched.
+///
+/// The shell keeps the requester and the running command keeps a copy, so a
+/// request reaches a worker already in flight. The phase makes the request and
+/// the transition to committing one atomic choice: whichever wins, the shell
+/// and the command agree on whether the stop can still take effect. Resetting
+/// is never needed: each command's control belongs to that dispatch alone.
+#[derive(Clone, Default)]
+pub(super) struct CommandControl {
+    phase: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl CommandControl {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask the command's long work to stop, unless it has already started to
+    /// commit. Returns whether the stop can still take effect.
+    pub(super) fn cancel(&self) -> bool {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        if self
+            .phase
+            .compare_exchange(RUNNING, CANCELLED, order, order)
+            .is_err()
+        {
+            return false;
+        }
+        self.cancelled.store(true, order);
+        true
+    }
+
+    /// Cross the command's last stop point, unless a stop won the choice.
+    pub(super) fn begin_commit(&self) -> bool {
+        self.phase
+            .compare_exchange(
+                RUNNING,
+                COMMITTING,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_ok()
+    }
+
+    /// Whether a stop was requested.
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.phase.load(std::sync::atomic::Ordering::Relaxed) == CANCELLED
+    }
+
+    /// The same request as the bounded worker invocation's control; the worker
+    /// has no use for the phase, only for whether it must stop.
+    fn invocation(&self) -> mneme_recall::inference::InvocationControl {
+        mneme_recall::inference::InvocationControl::from_shared(std::sync::Arc::clone(
+            &self.cancelled,
+        ))
+    }
 }
 
 /// The panel that reports a command's outcome, success or failure.
@@ -640,6 +734,10 @@ pub(super) struct InFlight {
     pub(super) status: String,
     /// The editor edit count when the running command started.
     pub(super) edit_mark: u64,
+    /// The running command's cancellation request, when it has a stop point.
+    pub(super) control: Option<CommandControl>,
+    /// Whether the running command was asked to stop and has not answered.
+    pub(super) is_cancel_requested: bool,
 }
 
 /// Owned inputs for one command that runs off the UI thread.
@@ -650,6 +748,8 @@ pub(super) struct CommandRequest {
     pub(super) controller: Option<mneme_desktop::model::WorkspaceController>,
     pub(super) vault: mneme_desktop::notes::Vault,
     pub(super) instruction: CommandInstruction,
+    /// The request that stops this command before its next commit.
+    pub(super) control: CommandControl,
 }
 
 /// What a successful command leaves the shell to adopt.
@@ -719,6 +819,8 @@ pub(super) enum CommitEffect {
 pub(super) struct CommandFailure {
     pub(super) message: String,
     pub(super) is_unavailable: bool,
+    /// The command stopped on its own cancellation request before committing.
+    pub(super) is_cancelled: bool,
     pub(super) controller: Option<Box<mneme_desktop::model::WorkspaceController>>,
 }
 
@@ -736,6 +838,18 @@ fn failure(message: String, is_unavailable: bool) -> CommandFailure {
     CommandFailure {
         message,
         is_unavailable,
+        is_cancelled: false,
+        controller: None,
+    }
+}
+
+/// The failure a command reports when its own control stopped it before the
+/// first commit.
+fn cancelled(reason: &str) -> CommandFailure {
+    CommandFailure {
+        message: reason.to_owned(),
+        is_unavailable: false,
+        is_cancelled: true,
         controller: None,
     }
 }
@@ -761,6 +875,7 @@ fn save_failure(
     CommandFailure {
         message: save_failure_message(controller.state(), error),
         is_unavailable: controller.state().unavailable.is_some(),
+        is_cancelled: false,
         controller: Some(Box::new(controller)),
     }
 }
@@ -773,6 +888,7 @@ fn command_failure(
     CommandFailure {
         message: error.to_string(),
         is_unavailable: controller.state().unavailable.is_some(),
+        is_cancelled: false,
         controller: Some(Box::new(controller)),
     }
 }
@@ -1108,14 +1224,24 @@ fn web_clip_command(
     vault: &mneme_desktop::notes::Vault,
     url: &str,
     settings: &mneme_desktop::notes::workers::clip::Settings,
+    control: &CommandControl,
 ) -> Result<CommandOutcome, CommandFailure> {
-    let page = mneme_desktop::notes::workers::clip::fetch(settings, url)
-        .map_err(|error| failure(error, false))?;
+    let page =
+        mneme_desktop::notes::workers::clip::fetch_with(settings, url, &control.invocation())
+            .map_err(|error| stop_or_failure(control, error))?;
     let captured = mneme_desktop::notes::workers::clip::captured_now()
-        .map_err(|error| failure(error, false))?;
+        .map_err(|error| stop_or_failure(control, error))?;
     let clipped =
         mneme_desktop::notes::workers::clip::import_html(&page.html, &page.final_url, &captured)
-            .map_err(|error| failure(error, false))?;
+            .map_err(|error| stop_or_failure(control, error))?;
+    // The command's last stop point: a stop that wins this transition discards
+    // the page, and one that arrives later is refused as uncancellable while
+    // this one commit finishes.
+    if !control.begin_commit() {
+        return Err(cancelled(
+            "the page was read but stopped before it was committed",
+        ));
+    }
     let document = vault
         .create_note_from_source(
             &clipped.title,
@@ -1132,6 +1258,16 @@ fn web_clip_command(
             is_focus_requested: true,
         },
     })
+}
+
+/// Report work stopped by its own request as a cancellation, and any other
+/// reason as a failure.
+fn stop_or_failure(control: &CommandControl, error: String) -> CommandFailure {
+    if control.is_cancelled() {
+        cancelled("the page was stopped before it was imported")
+    } else {
+        failure(error, false)
+    }
 }
 
 /// Create one note and announce it.
@@ -1595,6 +1731,7 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
     let label = request.instruction.label();
     let subject = request.document;
     let generation = request.generation;
+    let control = request.control;
     let instruction = request.instruction;
     let outcome = match instruction {
         CommandInstruction::Document(instruction) => match request.controller.take() {
@@ -1616,7 +1753,7 @@ pub(super) fn run_command(mut request: CommandRequest) -> CommandResult {
             key,
         } => import_images_command(&request.vault, images, scope, base, key),
         CommandInstruction::WebClip { url, settings } => {
-            web_clip_command(&request.vault, &url, &settings)
+            web_clip_command(&request.vault, &url, &settings, &control)
         }
     };
     CommandResult {
@@ -1653,10 +1790,17 @@ pub(super) fn begin_command(
         return iced::Task::none();
     }
     if let Some(running) = state.work.command.instruction.as_ref() {
-        state.message = format!(
-            "a command is already running ({}); it must finish before another starts",
-            running.label()
-        );
+        state.message = if state.work.command.is_cancel_requested {
+            format!(
+                "{} is stopping; another command can start after it answers",
+                running.label()
+            )
+        } else {
+            format!(
+                "a command is already running ({}); it must finish before another starts",
+                running.label()
+            )
+        };
         return iced::Task::none();
     }
     let Some(vault) = state.vault.clone() else {
@@ -1711,9 +1855,16 @@ fn start_command(
     controller: Option<crate::model::WorkspaceController>,
 ) -> CommandRequest {
     let label = instruction.label();
+    let cancellation = instruction.cancellation();
     state.work.command.instruction = Some(instruction.clone());
     state.work.command.generation = state.work.command.generation.saturating_add(1);
+    state.work.command.control = match cancellation {
+        Cancellation::Watched => Some(CommandControl::new()),
+        Cancellation::Unwatched => None,
+    };
+    state.work.command.is_cancel_requested = false;
     let generation = state.work.command.generation;
+    let control = state.work.command.control.clone().unwrap_or_default();
     state.work.command.edit_mark = state.edit_sequence;
     // The periodic folder sync runs quietly; its result is reported only when
     // it imported or found something.
@@ -1728,6 +1879,7 @@ fn start_command(
         controller,
         vault,
         instruction,
+        control,
     }
 }
 
@@ -1737,6 +1889,54 @@ fn begin_command_background(request: CommandRequest) -> iced::Task<Message> {
             result: Delivery::new(result),
         }
     })
+}
+
+/// Cancel the work that is running: a command with a stop point, a
+/// transcription, or the newest note load.
+///
+/// A command's slot stays locked until the stopped command answers, so a late
+/// result from abandoned work can never overlap the next command. A command
+/// past its stop point, or without one, is named and left to finish.
+pub(super) fn cancel_work(state: &mut State) -> iced::Task<Message> {
+    if let Some(running) = state.work.command.instruction.as_ref() {
+        let label = running.label();
+        return cancel_running_command(state, label);
+    }
+    if super::editing::voice::is_transcribing(state) {
+        return super::editing::voice::update(state, super::editing::voice::Event::Cancel);
+    }
+    if super::cancel_load(state) {
+        return iced::Task::none();
+    }
+    state.message = "nothing is running to cancel".to_owned();
+    iced::Task::none()
+}
+
+/// Ask the running command to stop, or say why it must finish first.
+fn cancel_running_command(state: &mut State, label: &'static str) -> iced::Task<Message> {
+    if state.work.command.is_cancel_requested {
+        state.message =
+            format!("{label} is already stopping; another command can start after it answers");
+        return iced::Task::none();
+    }
+    let Some(control) = state.work.command.control.as_ref() else {
+        state.message = format!(
+            "cannot cancel {label}: it has no stop point before its writes, so it must finish before another command starts"
+        );
+        return iced::Task::none();
+    };
+    if !control.cancel() {
+        // The stop lost the atomic choice with the command's transition to
+        // committing: that one commit is under way and is never aborted.
+        state.message = format!(
+            "cannot cancel {label}: it has started its one commit, so it must finish before another command starts"
+        );
+        return iced::Task::none();
+    }
+    state.work.command.is_cancel_requested = true;
+    state.work.command.status = format!("stopping {label} …");
+    state.message = format!("asked {label} to stop; it keeps the workspace until it answers");
+    iced::Task::none()
 }
 
 /// Whether another note was opened since the command was dispatched.
@@ -2143,12 +2343,29 @@ fn apply_folder_sync(
 
 /// Apply one completed command, unless a newer command superseded it.
 pub(super) fn apply_command(state: &mut State, result: CommandResult) -> iced::Task<Message> {
-    let finished = state.work.command.instruction.take();
-    state.work.command.status.clear();
+    // Check the generation before taking anything: a result from a command the
+    // shell already replaced must not take or clear the newer command's slot.
     if result.generation != state.work.command.generation {
         state.message = format!(
             "{} finished after a newer command; its result was discarded",
             result.label
+        );
+        return super::start_queued_images(state);
+    }
+    let finished = state.work.command.instruction.take();
+    state.work.command.status.clear();
+    state.work.command.control = None;
+    state.work.command.is_cancel_requested = false;
+    if let Err(failure) = &result.outcome
+        && failure.is_cancelled
+    {
+        let panel = finished
+            .as_ref()
+            .map_or(Panel::Header, CommandInstruction::panel);
+        report(
+            state,
+            panel,
+            format!("cancelled {}: {}", result.label, failure.message),
         );
         return super::start_queued_images(state);
     }
