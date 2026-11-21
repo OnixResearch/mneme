@@ -167,7 +167,7 @@ fn run_restore_backup(
     root: std::path::PathBuf,
     archive: std::path::PathBuf,
 ) -> Result<std::process::ExitCode, crate::CliError> {
-    let report = mneme_store::portable::restore(&archive, &root, workspace_config())
+    let report = mneme_store::portability::restore(&archive, &root, workspace_config())
         .map_err(store_error)?;
     print_json(&serde_json::json!({
         "destination": report.destination.display().to_string(),
@@ -185,7 +185,7 @@ fn run_restore_backup(
 }
 
 /// Counted omissions as stable JSON objects.
-fn omissions_json(omissions: &[mneme_store::portable::PortableOmission]) -> Vec<serde_json::Value> {
+fn omissions_json(omissions: &[mneme_store::portability::PortableOmission]) -> Vec<serde_json::Value> {
     omissions
         .iter()
         .map(|omission| {
