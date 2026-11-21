@@ -535,9 +535,9 @@ in the report.
 GitHub Actions runs the Specifications gate on every pull request and push to
 `main`. On `main`, a passing Specifications job is followed by the ten
 completion gates through the same `node scripts/loop-state.mjs verify`
-controller when a read-only Rats deploy key is configured. [Hosted
-verification](docs/hosted-verification.md) names the documented subset, the
-repository secret and the public input transports.
+controller when a read-only Rats deploy key is configured.
+[Hosted verification](docs/hosted-verification.md) names the documented subset,
+the repository secret and the public input transports.
 
 ### Octet lint gate
 

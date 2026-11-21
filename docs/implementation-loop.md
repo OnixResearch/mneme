@@ -119,9 +119,8 @@ GitHub Actions does not replace this controller. The
 `main`. On `main`, after the Specifications job passes and when a read-only
 `brittonr/rats` deploy key is configured as the `MNEME_RATS_DEPLOY_KEY`
 repository secret, it runs the full `node scripts/loop-state.mjs verify`
-controller. [Hosted
-verification](hosted-verification.md) names the gates in the subset, the exact
-administrator setup and the public input URL rewrites.
+controller. [Hosted verification](hosted-verification.md) names the gates in the
+subset, the exact administrator setup and the public input URL rewrites.
 
 ## OpenSpec lifecycle
 
