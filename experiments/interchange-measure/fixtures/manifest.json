@@ -1,0 +1,28 @@
+{
+  "fixture": "decision-workspace-investigation.json",
+  "fixtureSha256": "48e4ebb8505aff9cb4cb852999d04c14e504c65cecf52ca6e6e6abd2a771df21",
+  "fixtureBytes": 6543,
+  "authored": true,
+  "synthetic": true,
+  "appSpecRevision": "b9e564877141b1da30b3647268dd569a33d1673c",
+  "appSourceRevision": "2ed47a9f2b239e28060a10049d1b9d6aed5763c0",
+  "contract": {
+    "types": {
+      "path": "crates/mneme-desktop/src/model/research/types.rs",
+      "sha256": "d2a02b1c2ed7464035d1f4c477bf29ed3fa1bbb3ab4d98140ce05d0abfc72582"
+    },
+    "passage": {
+      "path": "crates/mneme-desktop/src/model/research/passage.rs",
+      "sha256": "f9e495dc35a2b819ab57945d05f590d80f8e5d44c751c2aaf8ba5f8f5b2f9a1e"
+    },
+    "native": {
+      "path": "crates/mneme-desktop/src/model/research/native.rs",
+      "sha256": "630f517d45cbff88f977dca8793ac98f7cd44a18d26fa833e0abe59ce051a826"
+    }
+  },
+  "engineRevision": "9f17d7e59ff954dab7390c4db7f655f5e6fb011d",
+  "weaveRevision": "57a9212bfc107dd1191d3c439b3975c1b4cafc51",
+  "weaveCrate": "universal-weave 0.13.1",
+  "decisionWorkspaceSpec": "openspec/specs/decision-workspace/spec.md",
+  "containsPrivateData": false
+}
