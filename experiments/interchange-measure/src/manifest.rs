@@ -57,14 +57,18 @@ pub fn verify(
 ) -> Result<(), String> {
     verify_fixture(manifest, fixture_bytes)?;
     verify_contract(manifest, repo_root)?;
-    verify_pins(manifest, repo_root, crate_dir)?;
     if !manifest.authored || !manifest.synthetic || manifest.contains_private_data {
         return Err("the fixture must be authored, synthetic and free of private data".to_owned());
     }
-    if manifest.app_spec_revision.len() != 40 || manifest.app_source_revision.len() != 40 {
+    if !is_commit_id(&manifest.app_spec_revision) || !is_commit_id(&manifest.app_source_revision) {
         return Err("app revision pins must be full 40-character commit ids".to_owned());
     }
+    verify_pins(manifest, repo_root, crate_dir)?;
     Ok(())
+}
+
+fn is_commit_id(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn verify_fixture(manifest: &Manifest, bytes: &[u8]) -> Result<(), String> {
@@ -109,10 +113,20 @@ fn verify_pins(
     repo_root: &std::path::Path,
     crate_dir: &std::path::Path,
 ) -> Result<(), String> {
-    let root = std::fs::read_to_string(repo_root.join("Cargo.toml"))
-        .map_err(|error| format!("cannot read the workspace manifest: {error}"))?;
+    // The experiment uses a frozen engine pin, not whatever engine the app
+    // has subsequently advanced to. Read the original manifest from Git.
+    let subject = format!("{}:Cargo.toml", manifest.app_source_revision);
+    let pinned = std::process::Command::new("git")
+        .current_dir(repo_root)
+        .args(["show", &subject])
+        .output()
+        .map_err(|error| format!("cannot read the frozen workspace manifest: {error}"))?;
+    if !pinned.status.success() {
+        return Err("the frozen application commit is required in this Git checkout".to_owned());
+    }
+    let root = std::str::from_utf8(&pinned.stdout).map_err(|error| error.to_string())?;
     let engine = format!("rev = \"{}\"", manifest.engine_revision);
-    if !root.contains(engine.as_str()) || !root.contains("mneme-core") {
+    if !root.lines().any(|line| line.starts_with("mneme-core = ") && line.contains(&engine)) {
         return Err("the workspace manifest does not pin mneme-core to the manifest revision".to_owned());
     }
     let experiment = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
