@@ -1,0 +1,157 @@
+{
+  "format": "mneme.mermaid-experiment-cases",
+  "version": 1,
+  "description": "Mermaid shapes exercised against Mneme's bounded flowchart/sequence subset and two native backends. Generated cases never appear as committed source bytes.",
+  "cases": [
+    {
+      "id": "accepted-flowchart-shapes",
+      "category": "accepted",
+      "mneme": "drawing",
+      "source": "flowchart TD\nA[Start] -->|yes| B{Decision}\nB -.-> C(Stop)"
+    },
+    {
+      "id": "accepted-flowchart-lr-thick",
+      "category": "accepted",
+      "mneme": "drawing",
+      "source": "flowchart LR\nA[Start] --> B\nB --- C\nC ==> D(End)"
+    },
+    {
+      "id": "accepted-sequence-messages-note",
+      "category": "accepted",
+      "mneme": "drawing",
+      "source": "sequenceDiagram\nparticipant A as Alice\nparticipant B as Bob\nA->>B: hello\nB-->>A: reply\nNote over A,B: completed"
+    },
+    {
+      "id": "accepted-sequence-note-right",
+      "category": "accepted",
+      "mneme": "drawing",
+      "source": "sequenceDiagram\nparticipant A as Alice\nB-->>A: reply\nNote right of A: done"
+    },
+    {
+      "id": "extension-sequence-single-arrow",
+      "category": "extension",
+      "mneme": "fallback:malformed",
+      "source": "sequenceDiagram\nA->B: hi"
+    },
+    {
+      "id": "unsupported-class-diagram",
+      "category": "unsupported",
+      "mneme": "fallback:unsupported",
+      "source": "classDiagram\nA-->B"
+    },
+    {
+      "id": "unsupported-gantt",
+      "category": "unsupported",
+      "mneme": "fallback:unsupported",
+      "source": "gantt\ntitle A\nsection S\nTask :a1, 2024-01-01, 2d"
+    },
+    {
+      "id": "malformed-flowchart-no-destination",
+      "category": "malformed",
+      "mneme": "fallback:malformed",
+      "source": "flowchart TD\nA -->"
+    },
+    {
+      "id": "malformed-flowchart-direction",
+      "category": "malformed",
+      "mneme": "fallback:malformed",
+      "source": "flowchart XX\nA --> B"
+    },
+    {
+      "id": "empty-source",
+      "category": "malformed",
+      "mneme": "fallback:malformed",
+      "source": ""
+    },
+    {
+      "id": "unknown-kind",
+      "category": "malformed",
+      "mneme": "fallback:unsupported",
+      "source": "notADiagram\nA --> B"
+    },
+    {
+      "id": "unsafe-javascript-link",
+      "category": "unsafe",
+      "mneme": "fallback:malformed",
+      "source": "flowchart TD\nA --> B\nclick A \"javascript:alert(1)\""
+    },
+    {
+      "id": "unsafe-html-label",
+      "category": "unsafe",
+      "mneme": "fallback:malformed",
+      "source": "flowchart TD\nA[\"<script>alert(1)</script>\"] --> B"
+    },
+    {
+      "id": "boundary-source-16384",
+      "category": "accepted",
+      "mneme": "drawing",
+      "generate": { "kind": "source-bytes", "bytes": 16384 }
+    },
+    {
+      "id": "boundary-lines-128",
+      "category": "accepted",
+      "mneme": "drawing",
+      "generate": { "kind": "lines", "lines": 128 }
+    },
+    {
+      "id": "boundary-nodes-64",
+      "category": "accepted",
+      "mneme": "drawing",
+      "generate": { "kind": "nodes", "nodes": 64 }
+    },
+    {
+      "id": "over-source-bytes-16385",
+      "category": "over-limit",
+      "mneme": "fallback:over-source",
+      "generate": { "kind": "source-bytes", "bytes": 16385 }
+    },
+    {
+      "id": "over-pele-default-source-50001",
+      "category": "over-limit",
+      "mneme": "fallback:over-source",
+      "generate": { "kind": "source-bytes", "bytes": 50001 }
+    },
+    {
+      "id": "boundary-upstream-source-16mib",
+      "category": "over-limit",
+      "mneme": "fallback:over-source",
+      "generate": { "kind": "upstream-source-bytes", "bytes": 16777216 }
+    },
+    {
+      "id": "over-upstream-source-16mib",
+      "category": "over-limit",
+      "mneme": "fallback:over-source",
+      "generate": { "kind": "upstream-source-bytes", "bytes": 16777217 }
+    },
+    {
+      "id": "over-lines-129",
+      "category": "over-limit",
+      "mneme": "fallback:over-lines",
+      "generate": { "kind": "lines", "lines": 129 }
+    },
+    {
+      "id": "over-nodes-65",
+      "category": "over-limit",
+      "mneme": "fallback:over-items",
+      "generate": { "kind": "nodes", "nodes": 65 }
+    },
+    {
+      "id": "over-events-65",
+      "category": "over-limit",
+      "mneme": "fallback:over-items",
+      "generate": { "kind": "events", "events": 65 }
+    },
+    {
+      "id": "over-participants-17",
+      "category": "over-limit",
+      "mneme": "fallback:over-items",
+      "generate": { "kind": "participants", "participants": 17 }
+    },
+    {
+      "id": "over-label-81",
+      "category": "over-limit",
+      "mneme": "fallback:over-label",
+      "generate": { "kind": "label-bytes", "bytes": 81 }
+    }
+  ]
+}
