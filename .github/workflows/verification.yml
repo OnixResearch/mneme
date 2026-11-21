@@ -91,8 +91,8 @@ jobs:
           cache: npm
       - name: Install Nix
         uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0, installs Nix 2.36.0
-      # The five public OnixResearch inputs are pinned with SSH URLs. Rewrite
-      # exactly those URLs to anonymous HTTPS; brittonr/rats stays on SSH.
+      # The public OnixResearch sources are pinned with SSH URLs. Rewrite that
+      # namespace to anonymous HTTPS; brittonr/rats stays on SSH.
       - name: Fetch public OnixResearch sources over HTTPS
         run: |
           config="$RUNNER_TEMP/mneme_gitconfig"
@@ -101,6 +101,36 @@ jobs:
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
           echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
+      # bounded-exec is a Cargo Git dependency of the pinned engine's Crane
+      # checks, not an app flake.lock input; keep it inside the asserted bound.
+      - name: Verify the public source rewrites
+        run: |
+          urls=(
+            ssh://git@github.com/OnixResearch/mneme-core.git
+            ssh://git@github.com/OnixResearch/octet
+            ssh://git@github.com/OnixResearch/cairn.git
+            ssh://git@github.com/OnixResearch/valence.git
+            ssh://git@github.com/OnixResearch/onix-artifact.git
+            ssh://git@github.com/OnixResearch/bounded-exec.git
+            git+ssh://git@github.com/OnixResearch/octet
+            git+ssh://git@github.com/OnixResearch/bounded-exec.git
+            git@github.com:OnixResearch/valence.git
+          )
+          for url in "${urls[@]}"; do
+            resolved="$(git ls-remote --get-url "$url")"
+            case "$resolved" in
+              https://github.com/OnixResearch/*) ;;
+              *)
+                echo "::error title=Source rewrite::$url resolved to $resolved"
+                exit 1
+                ;;
+            esac
+          done
+          rats="$(git ls-remote --get-url ssh://git@github.com/brittonr/rats.git)"
+          if [ "$rats" != "ssh://git@github.com/brittonr/rats.git" ]; then
+            echo "::error title=Source rewrite::brittonr/rats must stay on SSH, got $rats"
+            exit 1
+          fi
       - name: Install the locked planning tooling
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install the read-only Rats deploy key

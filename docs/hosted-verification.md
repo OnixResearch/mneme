@@ -68,10 +68,10 @@ while the key exists.
 
 ## Public OnixResearch inputs
 
-`mneme-core`, `octet`, `cairn`, `valence` and `onix-artifact` are public, but
-their pins spell SSH URLs in `flake.nix`, `flake.lock`, `Cargo.toml` and
-`Cargo.lock`. Hosted runners have no SSH identity for those repositories, so
-the full job rewrites exactly those URLs in the runner's global Git config:
+`mneme-core`, `octet`, `cairn`, `valence`, `onix-artifact` and `bounded-exec`
+are public, but their pins use SSH URLs. Hosted runners have no SSH identity for
+those repositories, so the full job rewrites the whole `OnixResearch` SSH
+namespace in the runner's global Git config:
 
 ```text
 ssh://git@github.com/OnixResearch/      -> https://github.com/OnixResearch/
@@ -88,6 +88,16 @@ inherit credentials. The pinned revisions and NAR hashes stay in the committed
 files and remain enforced, including by `scripts/verify-core-dependency.mjs`;
 the workflow edits no manifest, lockfile or pin.
 
+`bounded-exec` is not an input in this repository's `flake.lock`. The pinned
+engine's Crane checks fetch it as a Cargo Git dependency at the engine lock's
+revision, which is why the rewrite is by namespace rather than by an app
+lockfile list. Before any gate runs, the full job asserts that this URL and the
+five flake-lock inputs resolve to HTTPS and that `brittonr/rats` still resolves
+to SSH. The Specifications-only lane never evaluates Crane or Octet, so it is
+unchanged and remains available without a secret. The engine's own workflow
+needs the same rewrite; it lives in the engine repository, and this app does
+not change that pin.
+
 Nix is installed by the pinned `cachix/install-nix-action` revision, which
 installs Nix 2.36.0. That fetcher runs Git for Git inputs, so the same rewrites
 and `GIT_SSH_COMMAND` apply. Nix's own access token from the install action is
@@ -100,8 +110,9 @@ would be: the three SSH URLs in `flake.nix` (`octet`, `mnemeCore`, and the
 `ratsSrc` fetch), a regenerated `flake.lock`, the eleven `mneme-core` entries in
 `Cargo.toml` and their `Cargo.lock` sources, and `CORE_REPO_URL` in
 `scripts/verify-core-dependency.mjs`, which currently requires the exact SSH
-spelling. `ratsSrc` must remain SSH while Rats is private. The runner-local
-rewrite avoids touching those pins for a hosted run.
+spelling. `ratsSrc` must remain SSH while Rats is private, and the engine's
+`bounded-exec` Cargo pin is outside this repository. The runner-local rewrite
+covers both for a hosted run and avoids touching those pins.
 
 ## Delegated credentials
 
