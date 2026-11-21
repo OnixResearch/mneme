@@ -1593,7 +1593,11 @@ impl ReplacementReviewBuilder<'_> {
                 mneme_doc::MAX_BATCH_DOCUMENTS
             )));
         }
-        for (line, (before, after)) in source.lines().zip(after.lines()).enumerate() {
+        // A literal replacement cannot introduce or remove line separators.
+        // `lines` keeps LF/CRLF handling, but omits an empty final segment:
+        // put it back so deleting the last line's text still gets reviewed.
+        let after_lines = after.lines().chain(std::iter::once(""));
+        for (line, (before, after)) in source.lines().zip(after_lines).enumerate() {
             if before == after {
                 continue;
             }
