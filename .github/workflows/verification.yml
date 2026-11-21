@@ -101,6 +101,8 @@ jobs:
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git+ssh://git@github.com/OnixResearch/"
           git config --file "$config" --add url."https://github.com/OnixResearch/".insteadOf "git@github.com:OnixResearch/"
           echo "GIT_CONFIG_GLOBAL=$config" >>"$GITHUB_ENV"
+      - name: Install the locked planning tooling
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install the read-only Rats deploy key
         env:
           MNEME_RATS_DEPLOY_KEY: ${{ secrets.MNEME_RATS_DEPLOY_KEY }}
@@ -118,8 +120,6 @@ jobs:
           # -F /dev/null keeps a runner-local ~/.ssh/config out of the picture;
           # the key is the only identity and host keys are verified strictly.
           echo "GIT_SSH_COMMAND=ssh -F /dev/null -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$known_hosts -o ConnectTimeout=30" >>"$GITHUB_ENV"
-      - name: Install the locked planning tooling
-        run: npm ci --ignore-scripts --no-audit --no-fund
       # The local gates compile the desktop crate through the gitignored
       # vendor/rats path dependency, so materialize the exact pinned revision.
       - name: Check out the pinned Rats source
