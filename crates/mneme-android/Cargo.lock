@@ -1932,9 +1932,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mneme-consolidation"
+version = "0.1.0"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
+dependencies = [
+ "mneme-core",
+ "mneme-kernel",
+ "mneme-memory",
+ "mneme-recall",
+ "mneme-store",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "mneme-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "mneme-kernel",
  "num-bigint",
@@ -1947,7 +1962,7 @@ dependencies = [
 [[package]]
 name = "mneme-datalog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -1964,6 +1979,7 @@ dependencies = [
  "iced",
  "iced-widgets",
  "image",
+ "mneme-consolidation",
  "mneme-core",
  "mneme-doc",
  "mneme-memory",
@@ -1974,8 +1990,10 @@ dependencies = [
  "num-bigint",
  "ratcore",
  "rodio",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "wasmi",
 ]
@@ -1983,7 +2001,7 @@ dependencies = [
 [[package]]
 name = "mneme-doc"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "image",
  "mneme-core",
@@ -1996,12 +2014,12 @@ dependencies = [
 [[package]]
 name = "mneme-kernel"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 
 [[package]]
 name = "mneme-memory"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "ed25519-dalek",
  "mneme-core",
@@ -2016,12 +2034,13 @@ name = "mneme-notes"
 version = "0.1.0"
 dependencies = [
  "mneme-core",
+ "serde",
 ]
 
 [[package]]
 name = "mneme-recall"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -2038,7 +2057,7 @@ dependencies = [
 [[package]]
 name = "mneme-retention"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -2050,7 +2069,7 @@ dependencies = [
 [[package]]
 name = "mneme-store"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=5cd68ef6f767775b13dcb12480474d1904a36299#5cd68ef6f767775b13dcb12480474d1904a36299"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=e0a0832279e72b57c57838e7cc1b1b34c107d9a5#e0a0832279e72b57c57838e7cc1b1b34c107d9a5"
 dependencies = [
  "getrandom 0.4.3",
  "mneme-core",
@@ -2961,6 +2980,7 @@ dependencies = [
  "cpal",
  "dasp_sample",
  "num-rational",
+ "rtrb",
  "symphonia",
  "thiserror 2.0.21",
 ]
@@ -2979,6 +2999,12 @@ checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rusqlite"
