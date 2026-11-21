@@ -56,6 +56,11 @@ Vault-wide literal replacement SHALL show each changed note, line, before text, 
 - **WHEN** the reader reviews and commits a replacement in two folder-vault notes
 - **THEN** both notes and their files change in one revision, with each change shown before commit
 
+#### Scenario: A replacement empties the last line
+
+- **WHEN** an empty replacement removes all text on a final line without a line ending
+- **THEN** the review shows that line's text changing to empty, including when it is the only line in the note or another note changes in the same commit
+
 #### Scenario: A matching note has an unsaved draft
 
 - **WHEN** the reader previews a replacement that would affect a note with an unsaved draft

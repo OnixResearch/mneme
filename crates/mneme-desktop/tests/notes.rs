@@ -1094,6 +1094,84 @@ fn a_folder_vault_imports_files_in_place_and_follows_external_edits() {
 }
 
 #[test]
+fn replacing_all_of_a_one_line_source_reviews_and_publishes_empty_text() {
+    let temp = tempfile::tempdir().expect("folder");
+    let vault = replacement_folder(temp.path(), &[("one.md", "obsolete")]);
+    assert_terminal_replacement(&vault, temp.path(), &[("one.md", 1, "", "")]);
+}
+
+#[test]
+fn replacement_reviews_and_commits_every_changed_line_in_a_mixed_batch() {
+    let temp = tempfile::tempdir().expect("folder");
+    let vault = replacement_folder(
+        temp.path(),
+        &[
+            ("lf.md", "# LF\nobsolete"),
+            ("crlf.md", "# CRLF\r\nobsolete"),
+            ("ordinary.md", "# Ordinary\r\nobsolete item\r\n"),
+        ],
+    );
+    assert_terminal_replacement(
+        &vault,
+        temp.path(),
+        &[
+            ("lf.md", 2, "", "# LF\n"),
+            ("crlf.md", 2, "", "# CRLF\r\n"),
+            ("ordinary.md", 2, " item", "# Ordinary\r\n item\r\n"),
+        ],
+    );
+}
+
+fn replacement_folder(
+    folder: &std::path::Path,
+    files: &[(&str, &str)],
+) -> mneme_desktop::notes::Vault {
+    for (path, text) in files {
+        std::fs::write(folder.join(path), text).expect("file");
+    }
+    let vault = mneme_desktop::notes::Vault::ensure_folder(folder, "ui-test", scope())
+        .expect("open folder");
+    let report = vault
+        .sync_folder(&mneme_desktop::notes::folder::Scan::empty())
+        .expect("sync");
+    assert_eq!(report.added, files.len());
+    vault
+}
+
+fn assert_terminal_replacement(
+    vault: &mneme_desktop::notes::Vault,
+    folder: &std::path::Path,
+    expected: &[(&str, usize, &str, &str)],
+) {
+    let preview = vault
+        .preview_replace("obsolete", "obsolete", "")
+        .expect("preview");
+    assert_eq!(preview.changes.len(), expected.len());
+    for (path, line, after, _) in expected {
+        let change = preview
+            .changes
+            .iter()
+            .find(|change| change.path == *path)
+            .expect("reviewed change");
+        assert_eq!((change.line, change.after.as_str()), (*line, *after));
+        assert_eq!(change.before, format!("obsolete{after}"));
+    }
+    let revision = vault
+        .commit_replace(&preview)
+        .expect("commit reviewed replacement");
+    let index = vault.index().expect("index");
+    assert_eq!(index.key().revision, revision);
+    for (path, _, _, source) in expected {
+        let document = index.at_path(path).expect("note").document;
+        assert_eq!(index.source(document), Some(*source));
+        assert_eq!(
+            std::fs::read_to_string(folder.join(path)).expect("published"),
+            *source
+        );
+    }
+}
+
+#[test]
 fn copies_a_sync_tool_left_are_compared_and_settled() {
     let temp = tempfile::tempdir().expect("temp");
     let folder = temp.path().join("garden");
