@@ -3958,7 +3958,10 @@ The capture branches and portable-backup source are combined on the exact
 engine pin `c0d4105`. OpenSpec and warnings-denied workspace Clippy passed on
 the combined code. The initial evaluation passed all capture and backup cases;
 five comparator self-tests refused the changed fixture manifest until their
-synthetic manifest binding was renewed. This is not a completion receipt.
+synthetic manifest binding was renewed. A replay with the rebound manifest
+`sha256:33284edb33645882bf76a146519f68cee7b6d7907de672e770973ed7b8c6750b`
+passed all 513 registered acceptance cases. This is not a completion receipt
+for the active changes, and does not include physical-device tests.
 
 The five capture changes remain active. The retained [OCR](handwriting-pages.md),
 [dictation](live-dictation.md), [Android](android-media.md), and
