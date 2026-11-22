@@ -401,23 +401,44 @@ fn record_accuracy(
     }
 }
 
-fn record_runtime_limits(bounds: &mut Bounds<'_>, attempt: &super::Attempt) {
-    let thresholds = bounds.thresholds;
-    if let Some(limit) = thresholds.max_real_time_factor {
-        bounds.maximum("real-time-factor", attempt.runtime.real_time_factor, limit);
+/// Apply the same frozen runtime policy when scoring and when admitting a decision.
+fn visit_runtime_limits(
+    runtime: &super::Runtime,
+    thresholds: &super::Thresholds,
+    mut check_limit: impl FnMut(&'static str, Option<bool>, std::fmt::Arguments<'_>),
+) {
+    let limits = [
+        (
+            "real-time-factor",
+            runtime.real_time_factor,
+            thresholds.max_real_time_factor,
+        ),
+        (
+            "stable-text-ms",
+            runtime.stable_text_ms,
+            thresholds.max_stable_text_ms,
+        ),
+        (
+            "human-correction-ms",
+            runtime.human_correction_ms,
+            thresholds.max_human_correction_ms,
+        ),
+    ];
+    for (name, observed, limit) in limits {
+        if let Some(limit) = limit {
+            check_limit(
+                name,
+                observed.map(|actual| actual <= limit),
+                format_args!("observed {observed:?}; preregistered maximum {limit}"),
+            );
+        }
     }
     if let Some(limit) = thresholds.max_peak_worker_bytes {
         check_limit(
             "peak-worker-bytes",
-            attempt
-                .runtime
-                .peak_worker_bytes
-                .map(|value| value <= limit),
-            format!(
-                "observed {:?}; maximum {limit}",
-                attempt.runtime.peak_worker_bytes
-            ),
-        ));
+            runtime.peak_worker_bytes.map(|actual| actual <= limit),
+            format_args!("observed {:?}; maximum {limit}", runtime.peak_worker_bytes),
+        );
     }
 }
 
@@ -708,5 +729,100 @@ mod tests {
         report.attempts[0].transcript =
             "a human correction substituted for model output".to_owned();
         assert!(!super::report_population(&report, &frozen));
+    }
+
+    fn reviewed_oracle() -> (crate::capture::Report, crate::capture::Freeze) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut frozen = seeded_frozen(directory.path());
+        let page = crate::capture::Asset {
+            id: "p1".to_owned(),
+            path: "p1.jpg".to_owned(),
+            sha256: "1".repeat(64),
+            modality: super::super::Modality::Page,
+            split: super::super::Split::HeldOut,
+        };
+        let mut report = seeded_report();
+        report.attempts.reserve_exact(2);
+        for index in 0..2 {
+            let mut attempt = report.attempts[index].clone();
+            attempt.id = format!("{}:0:{}", page.id, attempt.phase);
+            attempt.asset.clone_from(&page.id);
+            attempt.original_sha256.clone_from(&page.sha256);
+            attempt.admitted_sha256 = Some(page.sha256.clone());
+            report.attempts.push(attempt);
+        }
+        frozen
+            .asset_sha256
+            .insert(page.id.clone(), page.sha256.clone());
+        frozen.selected_assets.push(page);
+        report.denominator = 4;
+        report.unit_attempt_denominator = 4;
+        report
+            .dispositions
+            .insert(super::super::Disposition::Complete, 4);
+        report
+            .checks
+            .push(super::check("observed", Some(true), "unit fixture"));
+        (report, frozen)
+    }
+
+    #[test]
+    fn decision_requires_both_initial_modalities() {
+        let (mut report, mut frozen) = reviewed_oracle();
+        assert!(super::is_eligible(&report, &frozen, &frozen.build));
+        assert_eq!(frozen.selected_assets.pop().unwrap().id, "p1");
+        assert!(frozen.asset_sha256.remove("p1").is_some());
+        report.attempts.truncate(2);
+        report.denominator = 2;
+        report.unit_attempt_denominator = 2;
+        report
+            .dispositions
+            .insert(super::super::Disposition::Complete, 2);
+        assert!(super::report_population(&report, &frozen));
+        assert!(!super::is_eligible(&report, &frozen, &frozen.build));
+    }
+
+    #[test]
+    fn decision_rechecks_required_runtime_measurements() {
+        let (mut report, mut frozen) = reviewed_oracle();
+        let budget_ms = 120.0;
+        frozen.profile.thresholds.max_stable_text_ms = Some(budget_ms);
+        for attempt in &mut report.attempts {
+            attempt.runtime.stable_text_ms = Some(budget_ms);
+        }
+        assert!(super::is_eligible(&report, &frozen, &frozen.build));
+        for measurement in [None, Some(budget_ms + 1.0)] {
+            report.attempts[0].runtime.stable_text_ms = measurement;
+            assert!(!super::is_eligible(&report, &frozen, &frozen.build));
+        }
+    }
+
+    #[test]
+    fn decision_refuses_missing_or_over_budget_worker_memory() {
+        let (mut report, mut frozen) = reviewed_oracle();
+        let max_bytes = 8_192;
+        frozen.profile.thresholds.max_peak_worker_bytes = Some(max_bytes);
+        for attempt in &mut report.attempts {
+            attempt.runtime.peak_worker_bytes = Some(max_bytes);
+        }
+        assert!(super::is_eligible(&report, &frozen, &frozen.build));
+        for measurement in [None, Some(max_bytes + 1)] {
+            report.attempts[0].runtime.peak_worker_bytes = measurement;
+            assert!(!super::is_eligible(&report, &frozen, &frozen.build));
+        }
+    }
+
+    #[test]
+    fn decision_refuses_a_different_build_or_engine() {
+        let (report, frozen) = reviewed_oracle();
+        assert!(super::is_eligible(&report, &frozen, &frozen.build));
+        let mut lifecycle_build = frozen.build.clone();
+        lifecycle_build.executable_sha256 = "different executable".to_owned();
+        assert!(!super::is_eligible(&report, &frozen, &lifecycle_build));
+        lifecycle_build
+            .executable_sha256
+            .clone_from(&frozen.build.executable_sha256);
+        lifecycle_build.engine_source = "different engine".to_owned();
+        assert!(!super::is_eligible(&report, &frozen, &lifecycle_build));
     }
 }
