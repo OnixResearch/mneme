@@ -15,8 +15,7 @@ source inspection alone.
 ## 2. Durable media and recovery
 
 - [x] 2.1 Persist exclusive, generation-fenced versioned journals and handle flushed temporaries without overwrite. Both the strict `ui/live-dictation` uncertain-delivery fixture and the [packaged process-kill recovery](../../../docs/live-dictation.md#retained-recovery-after-process-death) passed. The process-kill run verified a durable acknowledged final; the fixture separately checks uncertain acknowledgement and preservation of a flushed temporary.
-- [ ] 2.2 Retain exact WAV under a stable pin and publish frozen endpoint finals via ordinary durable media jobs, retrying idempotently without reinference. Verify the retained-audio fixture and actual search/playback after saving the draft.
-  Partial: [explicit CLI recovery](../../../docs/live-dictation.md#retained-recovery-after-process-death) recovered exact complete PCM and published the durable passage twice without a new workspace revision on the second recovery. Native search and playback of this original remain to be verified.
+- [x] 2.2 Retain exact WAV under a stable pin and publish frozen endpoint finals via ordinary durable media jobs, retrying idempotently without reinference. The `ui/live-dictation` retained-audio fixture passed. [Explicit CLI recovery](../../../docs/live-dictation.md#retained-recovery-after-process-death) replayed publication without new recognition or a new revision on the second recovery. The [packaged desktop](../../../docs/live-dictation.md#playback-of-a-recovered-passage) saved the recovered draft, opened the located search result, and played its retained original into a monitored virtual output.
 - [ ] 2.3 Remove cancelled/non-retained capture and expose original unavailability; preserve source times across silence and refuse lost-sample mappings. Verify non-retained/forget fixtures and actual seek after a pause.
   Partial: both [native non-retained sessions](../../../docs/live-dictation.md#native-virtual-input-verification) removed temporary capture and exposed original unavailability; this does not verify retained seek after a pause.
 - [ ] 2.4 Apply scope and forget barriers before delayed writes and purge every owned artifact. Verify the scope/forget fixture and a real active-session forget/cleanup receipt.
@@ -25,7 +24,7 @@ source inspection alone.
 
 - [x] 3.1 Bind actual sherpa online executable/model/argv/socket identity and stream continuous PCM without repeated file transcription. Receipt: the official v1.12.20 runtime passed identity admission; both [fresh read-speech streams](../../../docs/live-dictation.md#fresh-read-speech-pilot-outcome) delivered two ordered nonempty finals over one connection each. This verifies the adapter, not that both streams met the latency gate.
 - [ ] 3.2 Complete native Media controls and CLI listen/status/recover/publication worker, keeping ordinary voice notes available without streaming. Parent runs the commands in `docs/live-dictation.md` and obtains native UI/input evidence.
-  Partial: the packaged CLI exercised listen, status, recover and durable publication with live virtual input. The native non-retained runs exercised start, provisional display, Stop and edit detachment; native retained playback and recovery controls are not covered by those runs.
+  Partial: the packaged CLI exercised listen, status, recover and durable publication with live virtual input. The native runs exercised start, provisional display, Stop, edit detachment and retained playback via Media search. Recovery was invoked through the CLI, not the native recovery controls.
 
 ## 4. Measurement and integration
 

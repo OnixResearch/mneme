@@ -4145,8 +4145,28 @@ killed a real packaged listener after its first acknowledged final and stopped
 the recognizer before two explicit recoveries. The retained PCM matched the
 complete frames in the interrupted capture, the draft bytes were unchanged,
 and the second recovery kept the same passage and workspace revision. This and
-the passing uncertain-delivery fixture verify task 2.1. Physical microphone
-behavior and retained playback or search through the native editor remain open.
+the passing uncertain-delivery fixture verify task 2.1.
+
+## Retained dictation playback
+
+`model::audio::Player` now configures the in-memory decoder with the exact
+byte length and seeks before passing it to the mixer. A stopped output
+callback can no longer block the editor's seek. Playback starts at the
+selected interval and the UI reports the original-time position. All eight
+`model::audio` tests passed, including the retained WAV interval regression.
+Scoped rustfmt and warnings-denied desktop Clippy passed. Strict Octet was
+clean and full Octet accepted 4,734 findings with no new or stale identities
+after the baseline refresh. Dependency and engine pins are unchanged.
+
+The [packaged Xvfb replay](live-dictation.md#playback-of-a-recovered-passage)
+saved the recovered draft and played its located search result; all four
+waveform witnesses matched at the virtual sink. The replay report SHA-256 is
+`560d90078bcfcffa2d89389a8b9b142c6be3d2609252e00cf08ac3acde340358`.
+This and the preceding recovery and retained-audio fixture verify task 2.2.
+Next, seek to a later retained utterance after silence using the actual
+desktop, and exercise native recovery and physical input interruption. This
+does not close [#55](https://github.com/OnixResearch/mneme/issues/55) or
+qualify the recognizer's latency.
 
 ## Evidence and handoff
 
