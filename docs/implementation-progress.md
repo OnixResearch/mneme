@@ -4004,6 +4004,15 @@ the flake-check log SHA-256 is
 These are source-bound local checks, not the full-product controller recording
 completion or evidence for any omitted platform.
 
+The same Nix package passed the installed CLI `workspace init` and `status`
+and desktop `--help` with an empty `PATH`, isolated `HOME` and no development
+shell. In an isolated Xvfb window, the packaged desktop created a note, took
+keyboard focus, persisted and autosaved a draft, and saved the next edit by
+Ctrl+S in 553 ms, below the gate's 1,500 ms autosave-attribution boundary.
+The `mneme-capture-packaged-ui.HaEGJi/native.log` SHA-256 is
+`f2d4504f0047595cd6ce3cc90d2b4d1ebdb5980d2135b5fa13872777a1fc3d28`.
+This checks the packaged native editor, not pen, microphone or phone input.
+
 The headless engine and proof receipts from the scoped-backup verification
 remain applicable to the unchanged engine Git revision, NAR hash and verifier
 script. The retained logs match that run's recorded digests; the proof log
