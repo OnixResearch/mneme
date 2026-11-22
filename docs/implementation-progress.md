@@ -4324,6 +4324,14 @@ derivation, with no trust or source change. The installed smoke passed
 `747a9027150a122eb1a77ca2c80da1650d8f77bed9a2b06726c4a38f3732ab11`, and
 `capture-installed-smoke.zS5odI`
 `22a9d1f2018550c740a9ba704e70a4c4f30aeae5a5acd11b5505a0ad0d845429`.
+On the same source tree, `nix flake check --no-write-lock-file --option
+builders '' --max-jobs 1 --cores 4` passed all nine `x86_64-linux` checks,
+including sandboxed Rust checks, strict Octet and the full-catalog ratchet.
+The `capture-local-flake.LgtWU3` receipt manifest SHA-256 is
+`222d8210d7936b64f4bc2e0e2d33c7429977deb19e4f1662ed89c6b0616be7d4`.
+The local reruns resolve the builder refusal; they do not verify other
+platforms or record full-product completion while the plan is active.
+
 The [Android debug APK](android-media.md#integrated-candidate-apk) also built;
 its packaged classes and signatures were inspected, not installed or run.
 The exact Linux package passed all 26

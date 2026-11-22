@@ -38,5 +38,6 @@ source-bound verification. Source implementation alone is not completion.
 ## 5. Qualification and closeout
 
 - [x] 5.1 Run targeted Rust/native ink suites, strict acceptance and strict active OpenSpec validation; record exact commands and outcomes. Receipt: `cargo test --locked -p mneme-desktop --lib ink --all-features` 33 passed; `cargo test --locked -p mneme-notes --lib linking::media::tests` 7 passed; `mneme eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report /tmp/mneme-bench/qualify-ink/acceptance.json` satisfied (510 passed, 0 failed; `ui/native-ink` passed); `node scripts/openspec.mjs validate add-native-ink --strict --no-interactive` valid.
-- [ ] 5.2 Integrate plan/capability inventory and source-bound receipts without weakening gates.
+- [x] 5.2 Integrate plan/capability inventory and source-bound receipts without weakening gates.
+  Receipt: the plan and required-capability inventory include native ink as active, with six passing `ui/native-ink` cases and [source-bound integration checks](../../../docs/implementation-progress.md#capture-integration-checks) at `205de78`.
 - [ ] 5.3 Archive and populate the baseline only after implementation and required native/model/physical evidence exist.

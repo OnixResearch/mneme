@@ -35,4 +35,5 @@ on an installed physical phone.
 - [ ] 4.2 Run pinned Android build and physical supported-phone permission, offline recording/picker/camera, restart, original playback/page navigation, correction and folder-transport scenarios.
   Partial: the [integrated build](../../../docs/android-media.md#integrated-candidate-apk) passed at `205de78`; no physical phone was connected to install or run it.
 - [ ] 4.3 Record exact APK/source/toolchain/device/runtime/model identities, unavailable prerequisites and all attempted dispositions; run normal formatting/lint/OpenSpec/source-bound gates and update parent-owned plan/receipts.
+  Partial: the [host integration gates](../../../docs/implementation-progress.md#capture-integration-checks) and [APK build receipt](../../../docs/android-media.md#integrated-candidate-apk) passed. Installed device, Android runtime and worker identities still need a physical run.
 - [ ] 4.4 Archive only after relevant implementation verification and physical/transport evidence exist; otherwise retain this active change and the explicit outstanding prerequisites.

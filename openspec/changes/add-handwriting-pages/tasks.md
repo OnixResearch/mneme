@@ -47,3 +47,4 @@ summarizes them.
 - [x] 3.5 Keep private samples/results local; commit only synthetic or properly redistributable regression fixtures.
   Receipt: `git ls-files` at `fa5498b` lists no JPEG, PNG, PDF, WAV or FLAC and nothing from the notebook or LibriSpeech corpora; every qualification input and output stays under `/tmp`.
 - [ ] 3.6 Complete integrated source-bound gates and global plan/document updates; archive only after implemented behavior and qualification evidence exist.
+  Partial: the [source-bound integration gates](../../../docs/implementation-progress.md#capture-integration-checks) passed on `205de78`, and the [coverage map](../../../docs/implementation-coverage.md#active-capture-changes) records the active change. Native mapping and held-out qualification still gate archival.
