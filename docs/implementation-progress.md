@@ -3931,6 +3931,27 @@ The x86_64 Linux run passed 768 Rust tests, 484 strict acceptance cases,
 128 inventoried kernel theorems on the exact engine pin, the Nix package,
 and all 12 application flake checks (4,036 accepted full-profile Octet findings).
 
+## Scoped vault backup and restore: 2026-11-22
+
+[#60](https://github.com/OnixResearch/mneme/issues/60) adds
+`mneme workspace backup` and `mneme workspace restore-backup`. The
+[commands](sync.md#scoped-vault-backup-and-restore) preserve committed history,
+attachments and memory records in one scope. Restore verifies the archive,
+reinstalls retention decisions before replay, and publishes only to a new
+destination. Drafts and live SQLite files are not copied. A checksum detects
+damage; it does not encrypt or authenticate the archive.
+
+The exact `mneme-core` pin `c0d41054837a5b2eb6c8aa98f4037f79c6c27eba`
+passed 842 Rust tests and both Octet checks. App verification on x86_64 Linux
+passed all ten gates in run `2026-11-22T00-52-55-841Z-5b7e2f8c`, completed at
+`2026-11-22T01:16:17.956Z`, with source fingerprint
+`8bf22e43b9f1e3a10bdc1b1abfc6faa3fd177a49833a25bc4e1c3334face42ae`.
+The run passed 769 Rust tests, 486 strict acceptance cases and 128 inventoried
+kernel theorems, plus the Nix package and flake checks (4,045 accepted
+full-profile Octet findings). The standard Nix sandbox paths, one build at a
+time, and a tmpfs checkout avoided the earlier storage and path refusals;
+no gate was changed or skipped.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
