@@ -22,6 +22,50 @@ fn stdout(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+#[test]
+fn capture_freezes_and_reads_originals_from_a_bare_manifest_name() {
+    let scratch = tempfile::tempdir().expect("scratch directory");
+    let controls = scratch.path().join("controls");
+    let generated = run(&[
+        "eval",
+        "capture",
+        "generate",
+        "--directory",
+        controls.to_str().expect("UTF-8 test path"),
+    ]);
+    assert!(generated.status.success(), "{}", stderr(&generated));
+    let from_corpus = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_mneme"))
+            .current_dir(&controls)
+            .args(["eval", "capture"])
+            .args(args)
+            .args(["--corpus", "corpus.json", "--truth", "truth.private.json"])
+            .arg("--source")
+            .arg(repository())
+            .output()
+            .expect("command runs from the corpus directory")
+    };
+    let frozen = from_corpus(&[
+        "freeze",
+        "--profile",
+        "profile.control.json",
+        "--destination",
+        "freeze.json",
+    ]);
+    assert!(frozen.status.success(), "{}", stderr(&frozen));
+    let evaluated = from_corpus(&["run", "--freeze", "freeze.json", "--directory", "run"]);
+    assert_eq!(evaluated.status.code(), Some(1), "{}", stderr(&evaluated));
+    let report: serde_json::Value = serde_json::from_slice(&evaluated.stdout).expect("report");
+    assert_eq!(report["lane"], "deterministic-lifecycle");
+    assert_eq!(report["completed"], true);
+    let attempts = report["attempts"].as_array().expect("attempts");
+    assert!(attempts.iter().any(|attempt| {
+        attempt["phase"] == "initial"
+            && attempt["admitted-sha256"].as_str().is_some()
+            && attempt["admitted-sha256"] == attempt["original-sha256"]
+    }));
+}
+
 fn stderr(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
