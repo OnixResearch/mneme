@@ -4208,6 +4208,27 @@ interruption with no late insertion. Native Cancel during opening, individual
 dictation playback controls, lost-sample refusal and the outstanding streaming
 qualification also remain open for [#55](https://github.com/OnixResearch/mneme/issues/55).
 
+## Dictation input interruption
+
+In the [packaged Linux interruption fixture](live-dictation.md#input-interruption-and-timed-original-refusal),
+closing the private Pulse server after the first acknowledged final left ALSA
+in error while the recognizer stayed up. The baseline published a timed
+original anyway. The recorder now distinguishes input failure from a normal
+capture bound. Desktop and CLI persist the clock refusal before publication.
+The repaired desktop reported **Interrupted**, disabled playback and saved
+the exact first-final draft. Packaged `mneme dictation recover` run offline
+on a vault copy refused the WAV without changing notes or records.
+
+`cargo test --locked --offline -p mneme-desktop --lib dictat` passed 15 tests,
+including recovery refusal for a valid WAV with an input error or reported
+lost samples. Scoped format and warnings-denied Clippy passed. Strict Octet
+was clean; the ratchet accepted all 4,733 identities with zero new or stale.
+The rebuilt package passed all seven `ui/live-dictation` cases (report SHA-256
+`349eba1ca8626df28b743e75e303e67b520eca566364c43c51d74ba003427c95`).
+Together with the previous seek and cleanup runs, this verifies task 2.3.
+Physical microphone interruption and Cancel during opening still lack native
+hardware evidence. This is not a new speech-quality or latency qualification.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

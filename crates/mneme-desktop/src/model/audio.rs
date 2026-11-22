@@ -314,6 +314,8 @@ pub struct Recorded {
     /// The input stopped before it was asked to: the recording holds what
     /// was heard until then.
     pub is_cut_short: bool,
+    /// The microphone failed, so the recorded bytes cannot establish a clock.
+    pub has_input_error: bool,
     /// Samples heard but not written because the disk fell behind; the
     /// recording is shorter than the time it took by these.
     pub lost_samples: u64,
@@ -328,6 +330,18 @@ impl Recorded {
         self.samples
             .checked_div(u64::from(self.channels))
             .ok_or_else(|| "the recording declares no channels".to_owned())
+    }
+
+    pub(super) fn check_clock(&self) -> Result<(), &'static str> {
+        if self.has_input_error {
+            Err("microphone was interrupted")
+        } else if self.is_unresponsive {
+            Err("microphone did not close")
+        } else if self.lost_samples != 0 {
+            Err("capture lost samples")
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -455,6 +469,7 @@ impl Recording {
                     sample_rate,
                     samples: self.samples.load(std::sync::atomic::Ordering::Relaxed),
                     is_cut_short: true,
+                    has_input_error: false,
                     lost_samples: 0,
                     is_unresponsive: true,
                 })
@@ -702,6 +717,7 @@ mod imp {
             sample_rate,
             samples: heard.samples,
             is_cut_short: heard.is_cut_short,
+            has_input_error: heard.has_input_error,
             lost_samples: heard.lost_samples,
             is_unresponsive: false,
         })
@@ -774,6 +790,7 @@ mod imp {
         samples: u64,
         lost_samples: u64,
         is_cut_short: bool,
+        has_input_error: bool,
     }
 
     /// One chunk read from the input: its PCM bytes, the interleaved samples
@@ -878,12 +895,16 @@ mod imp {
         let (mut samples, mut lost_samples) = (0_u64, 0_u64);
         let frame_samples = u64::from(channels);
         let mut is_cut_short = false;
+        let mut has_input_error = false;
         while !stop.load(std::sync::atomic::Ordering::Relaxed)
             && !is_cut_short
             && samples < max_samples
         {
             let mut read = read_chunk(&mut microphone, channels)?;
-            is_cut_short = read.is_ended;
+            // Rodio's live input iterator ends only after a stream error.
+            // A successfully closed WAV header does not establish continuity.
+            has_input_error = read.is_ended;
+            is_cut_short = has_input_error;
             if samples.saturating_add(read.count) > max_samples {
                 clip(
                     &mut read,
@@ -931,6 +952,7 @@ mod imp {
             samples,
             lost_samples,
             is_cut_short,
+            has_input_error,
         })
     }
 

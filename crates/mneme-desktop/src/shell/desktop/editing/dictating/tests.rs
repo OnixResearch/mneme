@@ -334,10 +334,7 @@ fn recovering_a_cancelled_retained_session_discards_the_recording() -> Result<()
     let vault = active.store.vault().clone();
     let pin = mneme_desktop::model::dictation::publication::capture_pin(&active.journal)?;
     // One millisecond of valid 16 kHz mono PCM. An invalid WAV masks admission.
-    let mut wav =
-        b"RIFFD\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data \0\0\0"
-            .to_vec();
-    wav.extend_from_slice(&[0x11; 32]);
+    let wav = millisecond_wav();
     assert_eq!(mneme_desktop::model::audio::probe(&wav)?.duration_ms, 1);
     std::fs::write(&path, wav).map_err(|error| error.to_string())?;
     // Simulate process exit after the Cancel fence, before capture cleanup.
@@ -377,6 +374,84 @@ fn recovering_a_cancelled_retained_session_discards_the_recording() -> Result<()
         vault
             .open_note(document)
             .map_err(|e| e.to_string())?
+            .draft_source(),
+        source
+    );
+    Ok(())
+}
+
+fn millisecond_wav() -> Vec<u8> {
+    let mut wav = Vec::with_capacity(76);
+    wav.extend_from_slice(
+        b"RIFFD\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data \0\0\0",
+    );
+    wav.extend_from_slice(&[0x11; 32]);
+    wav
+}
+
+#[test]
+fn a_failed_input_cannot_publish_its_capture_after_reopen() -> Result<(), String> {
+    for (has_input_error, lost_samples) in [(true, 0), (false, 16)] {
+        assert_unavailable_after_reopen(has_input_error, lost_samples)?;
+    }
+    Ok(())
+}
+
+fn assert_unavailable_after_reopen(has_input_error: bool, lost_samples: u64) -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let mut final_event = hypothesis(0, "Preserve the finalized words.", true);
+    final_event.end_frame = 1;
+    accept(&mut state, final_event);
+    accept(&mut state, hypothesis(1, "Never insert these words", false));
+    let source = state.editor.text();
+    let mut active = state.dictating.active.take().expect("active input");
+    let document = active.target.document;
+    let path = active.store.audio_path();
+    let vault = active.store.vault().clone();
+    let pin = mneme_desktop::model::dictation::publication::capture_pin(&active.journal)?;
+    let wav = millisecond_wav();
+    std::fs::write(&path, &wav).map_err(|error| error.to_string())?;
+    let recorded = mneme_desktop::model::audio::Recorded {
+        path: path.clone(),
+        channels: 1,
+        sample_rate: 16_000,
+        samples: 16,
+        is_cut_short: true,
+        has_input_error,
+        lost_samples,
+        is_unresponsive: false,
+    };
+    assert!(active.journal.finish_capture(Ok(recorded)).is_err());
+    active.store.save(&active.journal)?;
+    let session = active.journal.session_id;
+    drop(active.store);
+    let (store, journal) =
+        mneme_desktop::model::dictation::files::Store::reopen(&vault, document, &session)?;
+    assert!(journal.audio_has_gaps);
+    assert!(journal.provisional.is_none());
+    assert_eq!(
+        store.audio_bytes()?,
+        wav,
+        "fixture has valid recoverable PCM"
+    );
+    let reopened = Active {
+        store,
+        journal,
+        target: active.target,
+        runner: None,
+        recording: None,
+    };
+    let (journal, result) = complete_session(reopened, false, Ok(()));
+    assert!(result.is_err());
+    assert!(!journal.original_available);
+    assert!(
+        vault.audio_bytes(pin).is_err(),
+        "the gapped original was admitted"
+    );
+    assert_eq!(
+        vault
+            .open_note(document)
+            .map_err(|error| error.to_string())?
             .draft_source(),
         source
     );

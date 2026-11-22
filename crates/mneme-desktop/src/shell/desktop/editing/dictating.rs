@@ -143,6 +143,7 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
                     .last_error
                     .clone()
                     .unwrap_or_else(|| "dictation finished".to_owned()),
+                Err(error) if journal.audio_has_gaps => error,
                 Err(error) => {
                     format!("dictation stopped; recovery/publication remains available: {error}")
                 }
@@ -758,36 +759,11 @@ fn close_capture(
     is_discard_requested: bool,
     saved: Result<(), String>,
 ) -> Result<(), String> {
-    if let Some(recording) = active.recording.take() {
-        let recorded = recording.stop()?;
-        active.journal.captured_frames = active.journal.captured_frames.max(recorded.frames()?);
-        if recorded.lost_samples != 0 || recorded.is_unresponsive {
-            active.journal.audio_has_gaps = true;
-            active.journal.original_available = false;
-            active.journal.original_unavailable_reason = Some(
-                "capture lost samples or did not close; original time cannot be established"
-                    .to_owned(),
-            );
-            if active.journal.lifecycle != mneme_desktop::model::dictation::Lifecycle::Cancelled {
-                active.journal.fence(
-                    mneme_desktop::model::dictation::Lifecycle::Interrupted,
-                    "capture lost samples or input did not stop",
-                );
-            }
-            active.store.save(&active.journal)?;
-            return Err(
-                "capture lost samples or input did not stop; no timed original was published"
-                    .to_owned(),
-            );
-        }
-        if recorded.is_cut_short
-            && active.journal.lifecycle == mneme_desktop::model::dictation::Lifecycle::Complete
-        {
-            active.journal.fence(
-                mneme_desktop::model::dictation::Lifecycle::Interrupted,
-                "microphone ended before Stop; only durable finals were inserted",
-            );
-        }
+    if let Some(recording) = active.recording.take()
+        && let Err(error) = active.journal.finish_capture(recording.stop())
+    {
+        active.store.save(&active.journal)?;
+        return Err(error);
     }
     saved?;
     mneme_desktop::model::dictation::publication::finish(

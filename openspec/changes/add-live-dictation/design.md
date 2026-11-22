@@ -102,7 +102,10 @@ the last real PCM frame sent when its response arrived. This is a conservative
 utterance interval, not a word timestamp or acoustic boundary. Silence remains
 on the original clock. Server-added EOF padding cannot create an interval on
 the original. Lost/uncertain audio is marked unavailable for original-time
-publication rather than manufacturing alignment. Non-retained and cancelled
+publication rather than manufacturing alignment. In particular, a microphone
+stream error can leave a structurally valid WAV. Desktop and CLI persist that
+clock refusal in the session before attempting publication. Explicit recovery
+may replay durable finals but cannot publish that WAV. Non-retained and cancelled
 capture bytes are removed; finalized note text is preserved, with an explicit
 original-unavailable reason. Current scope and forget barriers fence delayed
 writes and the registered participant supplies owned cleanup.

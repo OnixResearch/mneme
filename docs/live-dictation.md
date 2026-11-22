@@ -499,3 +499,34 @@ screenshots and native cleanup receipt. Archive SHA-256:
 `da0a1e7a4733ae86b8d136eeeae796ec3675e9006b920545966db358b1c33fd4`.
 These runs exercised virtual input only, not physical microphone disconnection
 or Cancel while a native microphone open is pending.
+
+## Input interruption and timed-original refusal
+
+The packaged Linux desktop in Xvfb used a private ALSA/Pulse microphone and
+the pinned sherpa-onnx server. After the first final reached the durable
+draft, the fixture shut down only the private audio server, leaving the
+recognizer running. ALSA reported an input error in both runs.
+
+- Before the fix (`a37`), the editor preserved the first final and the panel
+  showed **Interrupted**, but Mneme still retained the WAV and published its
+  transcript with source times. Closing the WAV did not establish continuity
+  of the capture clock.
+- After the fix (`a38`), the panel showed **Interrupted** and **original time
+  cannot be established**, with Play disabled. Save preserved the exact
+  first-final draft. No original or transcript was admitted; the questionable
+  WAV remained a session-owned temporary, not a playable original.
+
+On a copy of the repaired run's vault, packaged `mneme dictation recover`
+returned exit 2 with the recognizer offline. The refusal survived reopening:
+the WAV, working notes, workspace records and acknowledged finals were
+unchanged. The `a_failed_input_cannot_publish_its_capture_after_reopen`
+regression separately tests both an input error and a nonzero lost-sample
+count with a valid WAV.
+
+The private `streaming/mneme-dictation-input-loss.tar.gz` retains both runs,
+the recovery refusal and the scoped checks. Archive SHA-256:
+`923b4205150f6afac3aa8c0fd08ae663de52a6886ab9195250d836492e99b145`.
+The settled Xvfb screenshot has SHA-256
+`27693d15dcf03580327210ad7b7930cc63da34eb3e4812512b69a39a16bdb024`.
+This verifies a reported virtual-device failure, not disconnection of a
+physical microphone or detection of every possible driver-level sample loss.

@@ -253,6 +253,38 @@ impl Journal {
         self.last_error = Some(reason.into());
     }
 
+    /// Account for the recorder's outcome before publishing or recovering
+    /// timed audio. The caller must persist a refusal as well as a success.
+    pub fn finish_capture(
+        &mut self,
+        outcome: Result<super::audio::Recorded, String>,
+    ) -> Result<(), String> {
+        let result = outcome.and_then(|recorded| {
+            self.captured_frames = self.captured_frames.max(recorded.frames()?);
+            recorded.check_clock()?;
+            if recorded.is_cut_short && self.lifecycle == Lifecycle::Complete {
+                self.fence(
+                    Lifecycle::Interrupted,
+                    "capture ended before Stop; only durable finals were inserted",
+                );
+            }
+            Ok(())
+        });
+        if let Err(reason) = &result {
+            self.audio_has_gaps = true;
+            self.original_available = false;
+            self.original_unavailable_reason =
+                Some(format!("original time cannot be established: {reason}"));
+            if !matches!(
+                self.lifecycle,
+                Lifecycle::Cancelled | Lifecycle::TargetClosed
+            ) {
+                self.fence(Lifecycle::Interrupted, reason.as_str());
+            }
+        }
+        result
+    }
+
     /// Replace the current partial hypothesis, or clear it when text is empty.
     pub fn revise(
         &mut self,

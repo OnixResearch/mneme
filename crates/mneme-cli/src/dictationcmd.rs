@@ -276,39 +276,17 @@ fn finish(
 ) -> Result<std::process::ExitCode, crate::CliError> {
     // Always close capture and clean non-retained bytes, even if a barrier or
     // journal write failed. A lost response leaves a discoverable journal.
-    let recorded = session.recording.stop().map_err(cli)?;
-    session.live.journal.captured_frames = session
+    let capture = session
         .live
         .journal
-        .captured_frames
-        .max(recorded.frames().map_err(cli)?);
+        .finish_capture(session.recording.stop());
     session.live.journal.elapsed_ms = mneme_desktop::model::elapsed_ms(started);
+    let saved = session.live.store.save(&session.live.journal);
     if session.live.is_non_retained {
         session.live.store.discard_audio().map_err(cli)?;
     }
-    if recorded.lost_samples != 0 || recorded.is_unresponsive {
-        session.live.journal.audio_has_gaps = true;
-        session.live.journal.original_unavailable_reason = Some(
-            "audio lost samples or did not close; original time cannot be established".to_owned(),
-        );
-        session.live.journal.fence(
-            mneme_desktop::model::dictation::Lifecycle::Interrupted,
-            "audio lost samples or did not close",
-        );
-        session
-            .live
-            .store
-            .save(&session.live.journal)
-            .map_err(cli)?;
-        return Err(cli(
-            "audio lost samples or did not close; no original-time mapping is published",
-        ));
-    }
-    session
-        .live
-        .store
-        .save(&session.live.journal)
-        .map_err(cli)?;
+    saved.map_err(cli)?;
+    capture.map_err(cli)?;
     let published = mneme_desktop::model::dictation::publication::finish(
         &mut session.live.store,
         &mut session.live.journal,
