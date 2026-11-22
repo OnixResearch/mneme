@@ -3,7 +3,7 @@
 Checkboxes record observed verification, not planned coverage.
 
 - [ ] 1.1 Implement native versioned corpus/truth/profile/freeze/report contracts and exact-digest redistributable audio/page/PDF/ink generation. Verify `capture generate`, private corpus intake and cross-split duplicate rejection.
-- [ ] 1.2 Freeze withheld independent truth, allowed hints, executed adapter/model/runtime/configuration/engine identities and thresholds. Verify mutation of an asset, truth, model, configuration or binary refuses the frozen run before inference.
+- [x] 1.2 Freeze withheld independent truth, allowed hints, executed adapter/model/runtime/configuration/engine identities and thresholds. Receipt: the [integrated preflight controls](../../../docs/capture-evaluation.md#integrated-deterministic-replay) separately refused changed asset bytes, withheld truth, executable, Whisper model bytes and configuration before inference.
 - [ ] 1.3 Execute production voice/page/ink capture and durable jobs, both searches, exact original access, selected corrections and actual reprocessing. Verify registered product fixtures and pinned real-model runs without scoring human corrections as machine output.
 - [ ] 1.4 Report speech WER, technical/number errors, silence hallucinations, seek, coverage and correction edits; page CER/WER, missed/source regions, reading order and formulas. Verify independent scorer vectors, omissions, duplicates and Unicode boundaries.
 - [ ] 1.5 Retain every planned attempt and all five dispositions, unit charges, failures and unknown measurements across interruption. Verify output lock contention, interrupted intake/job recovery and the complete denominator fixture.

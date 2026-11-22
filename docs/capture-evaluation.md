@@ -317,8 +317,15 @@ creating a run or consuming its freeze. Its lifecycle replay again passed all
 26 checks. See `preflight-cli.LKPAyC` under the same local run directory;
 `lifecycle/report.json` SHA-256 is
 `2160760ccd2b4b742216f790ba4342fc164ad5a4a75c51a3e51ac463c47c58fd`.
-Natural corpus and physical evidence remain open; these tests do not substitute
-for them.
+
+The same binary separately refused a one-byte change to a private copy of the
+pinned Whisper model and a thread-count change to its `recognizer.json`. Both
+returned the artifact-identity diagnostic (exit 2), before creating a run or
+consuming the freeze. The local controls are in `mneme-frozen-identity.yySgj3`,
+with freeze SHA-256 `f9fab4083bf61d64627f493bbf56d2d52f8e5cfdd99bf1a577972c02cd99f720`.
+The first model probe timed out with a 15-second outer deadline; the retained
+refusal is from the longer bounded probe. No inference ran in these controls.
+Natural corpus and physical evidence remain open.
 
 ## Parent integration and verification commands
 
