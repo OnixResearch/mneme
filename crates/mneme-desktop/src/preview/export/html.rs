@@ -201,8 +201,18 @@ fn render_block(
             pin,
             caption,
         } => {
-            if mneme_notes::linking::media::is_audio_target(target) {
+            if crate::model::media::ink::parse_target(target).is_ok() {
+                html.push_str("<p class=\"ink-omitted\">Editable ink not exported: ");
+                escape(caption, html);
+                html.push_str(". Exact original: ");
+                escape(target, html);
+                html.push_str("</p>");
+            } else if mneme_notes::linking::media::is_audio_target(target) {
                 render_audio(caption, html);
+            } else if mneme_notes::linking::media::is_pages_target(target) {
+                html.push_str("<p class=\"pages-omitted\">Retained pages not exported: ");
+                escape(caption, html);
+                html.push_str(". Export the exact original from Media.</p>");
             } else {
                 render_image(*pin, caption, context, html);
             }

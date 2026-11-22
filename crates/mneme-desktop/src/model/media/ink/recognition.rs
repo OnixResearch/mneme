@@ -1,0 +1,339 @@
+//! Ink is a portable input adapter to the shared official page pipeline, not
+//! another recognizer. Jobs read exact original JSON and return stroke IDs.
+
+pub const ACTOR: &str = "mneme-handwriting";
+const CONFIG_BYTES: u64 = 64 * 1024;
+pub const RASTER_RULES: &str = "mneme-ink-raster/1; selected layer and whole intersecting strokes; page-unit crop plus authored-width padding; white RGBA; longest side 2048, at most 2 pixels/page-unit; authored widths/colors, no inferred pressure; 64Mi pixel-work bound; normalized regions inverse-mapped to retained stroke paths";
+
+#[derive(Clone, Debug)]
+pub struct Artifacts {
+    pub image: mneme_core::SourcePin,
+    pub mapping: mneme_core::SourcePin,
+    pub image_digest: mneme_core::ContentDigest,
+}
+
+fn configuration(
+    path: &std::path::Path,
+) -> Result<(String, crate::notes::workers::handwriting::Settings), String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot open handwriting configuration: {error}"))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, CONFIG_BYTES + 1), &mut bytes)
+        .map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).map_or(true, |length| length > CONFIG_BYTES) {
+        return Err("handwriting configuration exceeds 64 KiB".to_owned());
+    }
+    let json = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let settings = crate::notes::workers::handwriting::Settings::from_json(&json)?;
+    Ok((json, settings))
+}
+
+impl crate::notes::Vault {
+    /// Retain the exact noncanonical image and its declared map as derivatives
+    /// of the exact original. Core forgetting and exchange follow this ancestry.
+    pub fn ink_raster(
+        &self,
+        capture: mneme_core::SourcePin,
+        selection: &crate::model::media::ink::raster::Selection,
+    ) -> Result<(crate::model::media::ink::raster::Image, Artifacts), crate::model::UiError> {
+        let drawing = self.ink_document(capture)?;
+        let raster =
+            super::raster::render(&drawing, selection).map_err(crate::model::UiError::State)?;
+        let mapping = serde_json::to_vec(&raster.mapping)?;
+        let image_digest = mneme_core::ContentDigest::of_source_bytes(&raster.bytes);
+        let seed = format!(
+            "ink-raster:{}:{}:{}:{}",
+            capture.source().to_hex(),
+            capture.revision().to_hex(),
+            image_digest.to_hex(),
+            mneme_core::ContentDigest::of_source_bytes(&mapping).to_hex()
+        );
+        let image = mneme_core::SourcePin::new(
+            crate::model::derived_record_id(&seed)?,
+            crate::model::derived_revision_id(&seed)?,
+        );
+        let map_seed = format!("{seed}:mapping");
+        let map = mneme_core::SourcePin::new(
+            crate::model::derived_record_id(&map_seed)?,
+            crate::model::derived_revision_id(&map_seed)?,
+        );
+        let (records, blobs) = self.raster_sources(capture, &raster, &mapping, [image, map])?;
+        let mut workspace = self.open_workspace_handle()?;
+        mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
+            mneme_memory::Batch {
+                actor: self.actor().to_owned(),
+                scope: self.scope().clone(),
+                idempotency_key: seed,
+                records,
+                source_blobs: blobs,
+                publications: Vec::new(),
+            },
+        )?;
+        Ok((
+            raster,
+            Artifacts {
+                image,
+                mapping: map,
+                image_digest,
+            },
+        ))
+    }
+
+    /// Source drafts for a raster image of the ink and its stroke map, the
+    /// image derived from the capture and the map from the image.
+    fn raster_sources(
+        &self,
+        capture: mneme_core::SourcePin,
+        raster: &super::raster::Image,
+        mapping: &[u8],
+        [image, map]: [mneme_core::SourcePin; 2],
+    ) -> Result<
+        (
+            Vec<mneme_store::RecordDraft>,
+            Vec<mneme_store::SourceBlobDraft>,
+        ),
+        crate::model::UiError,
+    > {
+        let mut records = Vec::with_capacity(2);
+        let mut blobs = Vec::with_capacity(2);
+        for (pin, bytes, media_type, parent, extent, frame) in [
+            (
+                image,
+                raster.bytes.as_slice(),
+                "image/png",
+                capture,
+                Some(mneme_core::MediaExtent::Pages { page_count: 1 }),
+                Some(mneme_core::CoordinateFrame::Pixels {
+                    width: raster.width,
+                    height: raster.height,
+                }),
+            ),
+            (
+                map,
+                mapping,
+                "application/vnd.mneme.ink-raster-map+json",
+                image,
+                None,
+                None,
+            ),
+        ] {
+            let (record, blob) = mneme_memory::build_source_with_provenance(
+                pin.source(),
+                pin.revision(),
+                self.scope(),
+                mneme_memory::SourceOptions {
+                    bytes,
+                    media_type,
+                    entity: None,
+                    path_hint: None,
+                },
+                mneme_memory::SourceProvenance {
+                    acquisition: mneme_core::Acquisition::Authored,
+                    derived_from: Some(parent),
+                    media_extent: extent,
+                    media_transform: None,
+                    media_frame: frame,
+                    ink_inventory: None,
+                    correction: None,
+                },
+            )?;
+            records.push(record);
+            blobs.push(blob);
+        }
+        Ok((records, blobs))
+    }
+}
+
+/// Bytes in the engine's key for one selected ink region.
+const SELECTION_KEY_BYTES: usize = 16;
+/// Domain separation for selection keys.
+const SELECTION_KEY_DOMAIN: &str = "mneme.ink-selection.v1\0";
+
+/// The engine's identity of one selected ink region: its layer and the exact
+/// set of selected stroke IDs. Reprocessing the same strokes replaces only
+/// that region's earlier reading; other regions of the page stay searched.
+pub fn selection_key<'a>(
+    layer: &str,
+    strokes: impl IntoIterator<Item = &'a str>,
+) -> Result<[u8; SELECTION_KEY_BYTES], String> {
+    let mut ids: Vec<&str> = strokes.into_iter().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let capacity = ids.iter().map(|id| id.len().saturating_add(1)).fold(
+        SELECTION_KEY_DOMAIN.len().saturating_add(layer.len()),
+        usize::saturating_add,
+    );
+    let mut encoded = String::with_capacity(capacity);
+    encoded.push_str(SELECTION_KEY_DOMAIN);
+    encoded.push_str(layer);
+    for id in ids {
+        encoded.push('\0');
+        encoded.push_str(id);
+    }
+    mneme_core::ContentDigest::of_source_bytes(encoded.as_bytes())
+        .as_bytes()
+        .first_chunk::<SELECTION_KEY_BYTES>()
+        .copied()
+        .ok_or_else(|| "a selection key needs a full digest".to_owned())
+}
+
+/// All selection and raster facts are part of the recognizer/job identity.
+/// Changing a setting is a new run, never a replacement of corrected text.
+/// The job reads only the selected region of its page, never another page.
+pub fn job(
+    vault: &crate::notes::Vault,
+    capture: mneme_core::SourcePin,
+    selection: &crate::model::media::ink::raster::Selection,
+    config: &std::path::Path,
+) -> Result<mneme_consolidation::recognition::Job, String> {
+    let config = config.canonicalize().map_err(|error| error.to_string())?;
+    let (json, settings) = configuration(&config)?;
+    let config_digest = mneme_core::ContentDigest::of_source_bytes(json.as_bytes()).to_hex();
+    let mut recognizer = settings.recognizer()?;
+    let (raster, artifacts) = vault
+        .ink_raster(capture, selection)
+        .map_err(|error| error.to_string())?;
+    let key = selection_key(
+        &selection.layer,
+        raster
+            .mapping
+            .strokes
+            .iter()
+            .map(|stroke| stroke.id.as_str()),
+    )?;
+    let plan = mneme_consolidation::recognition::UnitPlan::Region {
+        page: selection.page,
+        key,
+    };
+    let selection_json = serde_json::to_string(selection).map_err(|error| error.to_string())?;
+    // Keep the configured, digest-pinned mneme executable from the shared
+    // recognizer, but route it through this image-to-stroke protocol adapter.
+    recognizer.worker.args = vec![
+        "ink".into(),
+        "worker".into(),
+        "--handwriting-config".into(),
+        config.into_os_string(),
+        "--config-digest".into(),
+        config_digest.into(),
+        "--selection".into(),
+        selection_json.clone().into(),
+        "--raster-digest".into(),
+        artifacts.image_digest.to_hex().into(),
+    ];
+    recognizer.adapter.push_str("; mneme ink worker/1; same official handwriting pipeline; image regions mapped to exact selected stroke IDs");
+    recognizer.preprocessing.push_str(&format!("; {RASTER_RULES}; page telemetry describes this derived raster, not original ink units; raster={}/{}; mapping={}/{}", artifacts.image.source().to_hex(), artifacts.image.revision().to_hex(), artifacts.mapping.source().to_hex(), artifacts.mapping.revision().to_hex()));
+    recognizer
+        .configuration
+        .push_str(&format!("; ink-selection={selection_json}"));
+    let identity = format!("{capture:?}\n{recognizer:?}\n{plan:?}");
+    let digest = mneme_core::ContentDigest::of_source_bytes(identity.as_bytes()).to_hex();
+    Ok(mneme_consolidation::recognition::Job {
+        job_id: format!(
+            "ink:{}:{}:{digest}",
+            capture.source().to_hex(),
+            capture.revision().to_hex()
+        ),
+        actor: ACTOR.to_owned(),
+        scope: vault.scope().clone(),
+        access: mneme_memory::Access::Operator,
+        media: capture,
+        recognizer,
+        plan,
+        limits: mneme_consolidation::recognition::Limits {
+            max_units: 1,
+            max_attempts_per_unit: 3,
+            unit: mneme_recall::inference::MediaInvocationLimits {
+                max_media_bytes: mneme_notes::ink::MAX_DOCUMENT_BYTES,
+                max_output_bytes: 4 * 1024 * 1024,
+                max_wall_time: std::time::Duration::from_secs(900),
+            },
+            max_run_time: mneme_consolidation::recognition::MAX_RUN_TIME,
+        },
+    })
+}
+
+/// Worker implementation shared by CLI dispatch and edge fixtures. Provider
+/// classes/scores/alternatives pass through; an unplaceable block refuses the
+/// answer rather than fabricating a stroke link. No local ink files are written.
+pub fn recognize(
+    config: &std::path::Path,
+    config_digest: &str,
+    selection: &crate::model::media::ink::raster::Selection,
+    raster_digest: &str,
+    original: &[u8],
+) -> Result<serde_json::Value, String> {
+    let (json, settings) = configuration(config)?;
+    if mneme_core::ContentDigest::of_source_bytes(json.as_bytes()).to_hex() != config_digest {
+        return Err("handwriting settings changed after this ink job was prepared".to_owned());
+    }
+    let document = super::decode(original)?;
+    let raster = super::raster::render(&document, selection)?;
+    if mneme_core::ContentDigest::of_source_bytes(&raster.bytes).to_hex() != raster_digest {
+        return Err("ink raster differs from the retained derivative".to_owned());
+    }
+    let answer = crate::notes::workers::handwriting::recognize_png(&settings, &raster.bytes)?;
+    map_answer(answer, &raster.mapping)
+}
+
+pub fn map_answer(
+    mut answer: serde_json::Value,
+    mapping: &crate::model::media::ink::raster::Mapping,
+) -> Result<serde_json::Value, String> {
+    let object = answer
+        .as_object_mut()
+        .ok_or("handwriting answer is not an object")?;
+    if object.get("status").and_then(serde_json::Value::as_str) == Some("unsupported") {
+        return Ok(answer);
+    }
+    let segments = object
+        .get_mut("segments")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or("handwriting answer has no segments")?;
+    let mut mapped = Vec::with_capacity(segments.len());
+    for mut segment in segments.drain(..) {
+        let location = segment
+            .get("location")
+            .ok_or("handwriting segment has no location")?;
+        if location.get("kind").and_then(serde_json::Value::as_str) != Some("region")
+            || location.get("frame").and_then(serde_json::Value::as_str) != Some("normalized")
+        {
+            return Err(
+                "handwriting must return inverse-oriented normalized raster regions".to_owned(),
+            );
+        }
+        let number = |field: &str| {
+            location
+                .get(field)
+                .and_then(serde_json::Value::as_f64)
+                .ok_or_else(|| format!("region has no finite {field}"))
+        };
+        let ids = mapping.locate(super::raster::Rect {
+            x: number("x")?,
+            y: number("y")?,
+            width: number("width")?,
+            height: number("height")?,
+        })?;
+        if ids.is_empty() {
+            return Err("a recognized block does not intersect any retained selected stroke; no fabricated stroke citation was published".to_owned());
+        }
+        segment["location"] =
+            serde_json::json!({"kind":"strokes", "layer":mapping.selection.layer, "strokes":ids});
+        if let Some(identity) = segment
+            .get_mut("block")
+            .and_then(|block| block.get_mut("identity"))
+            && let Some(text) = identity.as_str()
+            && let Some(suffix) = text.strip_prefix("page-0/")
+        {
+            *identity = format!("page-{}/{suffix}", mapping.selection.page).into();
+        }
+        mapped.push(segment);
+    }
+    *segments = mapped;
+    // The run covers only the selected region, so the worker's own status
+    // and detected-block coverage stand. Its page report describes the
+    // derived raster, whose regions are normalized to the crop rather than
+    // the ink page; the raster and its stroke map are retained as their own
+    // sources, so the report is not published as ink-page provenance.
+    object.remove("page");
+    Ok(answer)
+}

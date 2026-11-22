@@ -39,6 +39,22 @@ The inspected Iced dependency uses `https://github.com/ibaryshnikov/iced`,
 dependency uses the same source and revision. Preserve this family when adding
 direct application dependencies; the committed Cargo lock pins the full commit.
 
+Both Mneme workspaces patch that source to
+[`brittonr/iced@92cf9ec`](https://github.com/brittonr/iced/commit/92cf9ec9f01d1e8db51757d2fc508c2277be8641)
+(branch `mneme/canvas-transform`): `1296490` plus the upstream fix
+[iced-rs/iced@76b32d4](https://github.com/iced-rs/iced/commit/76b32d4906c0023ade37192a16570f9eb100e2b6).
+Without it, the tiny-skia renderer drew canvas paths and text as
+`translate · scale` and transformed canvas clips twice, so at a scale factor
+`s ≠ 1` a canvas `t` logical pixels from the window origin drew `(s − 1)·t`
+physical pixels up and left of its layout: ink, the link graph, canvas boards,
+formulas, diagrams and page highlights were all affected on HiDPI screens.
+Manifests keep naming the `ibaryshnikov/iced` revision, so the application and
+`iced-widgets` still share one type family; the `[patch]` swaps that source in
+every crate that uses it. Rats itself still resolves the unpatched fork and
+should move to `brittonr/iced` too. `shell::ink::tests::
+strokes_render_where_they_were_drawn_on_a_fractional_scale_display` renders at
+scale 1.75 and fails on the unpatched renderer.
+
 The Rats dependency and its Nix source/vendor integration are in place.
 Evaluating `ratsSrc` needs the user's authorized private Git access; credentials
 must stay out of manifests, lockfiles, build outputs, and the Nix store. The

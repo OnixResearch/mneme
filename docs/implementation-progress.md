@@ -3952,6 +3952,22 @@ full-profile Octet findings). The standard Nix sandbox paths, one build at a
 time, and a tmpfs checkout avoided the earlier storage and path refusals;
 no gate was changed or skipped.
 
+## Capture integration candidate
+
+The capture branches and portable-backup source are combined on the exact
+engine pin `c0d4105`. OpenSpec and warnings-denied workspace Clippy passed on
+the combined code. The initial evaluation passed all capture and backup cases;
+five comparator self-tests refused the changed fixture manifest until their
+synthetic manifest binding was renewed. This is not a completion receipt.
+
+The five capture changes remain active. The retained [OCR](handwriting-pages.md),
+[dictation](live-dictation.md), [Android](android-media.md), and
+[lifecycle](capture-evaluation.md) receipts name their earlier source subjects.
+The Android APK has no physical-device receipt. The paced dictation run missed
+its final-latency gate. Neither the desktop/phone controls nor a new Nix build
+can substitute for natural held-out handwriting, interactive speech edits,
+physical pen input, or phone/desktop transfer.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

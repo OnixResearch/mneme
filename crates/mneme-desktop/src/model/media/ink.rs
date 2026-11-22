@@ -1,0 +1,335 @@
+//! Retained editable ink originals. A pin always names immutable JSON, not
+//! the newest drawing. Recognition, previews and draft files are derivatives.
+
+mod editing;
+pub mod raster;
+pub mod recognition;
+#[cfg(test)]
+mod tests;
+
+pub use editing::{Recovery, Saved, Session};
+
+pub const MEDIA_TYPE: &str = "application/vnd.mneme.ink+json";
+const HISTORY_BOUND: usize = 256;
+
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub document: mneme_core::RecordId,
+    pub title: String,
+    pub capture: mneme_core::SourcePin,
+}
+
+#[derive(Clone, Debug)]
+pub struct History {
+    /// Newest first, including the current revision; every pin opens exactly.
+    pub pins: Vec<mneme_core::SourcePin>,
+    pub has_more: bool,
+}
+
+pub fn target(pin: mneme_core::SourcePin) -> String {
+    mneme_notes::linking::media::target(mneme_notes::linking::media::Medium::Ink, pin)
+}
+
+pub fn parse_target(text: &str) -> Result<mneme_core::SourcePin, String> {
+    let reference = mneme_notes::linking::media::parse_target(text)
+        .filter(|reference| reference.medium == mneme_notes::linking::media::Medium::Ink)
+        .ok_or_else(|| "expected mneme-ink:SOURCE/REVISION".to_owned())?;
+    Ok(mneme_core::SourcePin::new(
+        reference.source,
+        reference.revision,
+    ))
+}
+
+pub fn decode(bytes: &[u8]) -> Result<mneme_notes::ink::Document, String> {
+    if bytes.len() > mneme_notes::ink::MAX_DOCUMENT_BYTES {
+        return Err("ink JSON exceeds 8 MiB".to_owned());
+    }
+    let document: mneme_notes::ink::Document =
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid ink: {error}"))?;
+    document.validate()?;
+    Ok(document)
+}
+
+pub fn encode(document: &mneme_notes::ink::Document) -> Result<Vec<u8>, String> {
+    document.validate()?;
+    let bytes = serde_json::to_vec(document).map_err(|error| error.to_string())?;
+    if bytes.len() > mneme_notes::ink::MAX_DOCUMENT_BYTES {
+        return Err("ink JSON exceeds 8 MiB".to_owned());
+    }
+    Ok(bytes)
+}
+
+/// Update ink embeds only. A bare target, ordinary hyperlink, quoted citation,
+/// or target inside code remains pinned to its exact original revision.
+pub fn replace_embeds(source: &str, old: &str, new: &str) -> Option<String> {
+    let mut output = String::with_capacity(source.len());
+    let mut is_fenced = false;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```")
+            || trimmed.starts_with("~~~")
+            || trimmed.trim_end() == "----"
+            || trimmed.trim_end() == "...."
+        {
+            is_fenced = !is_fenced;
+        }
+        if !is_fenced {
+            let mut line_copied = 0;
+            for (at, _) in line.match_indices(old) {
+                let before = &line[..at];
+                let after = &line[at + old.len()..];
+                let is_asciidoc = (before.ends_with("image::") || before.ends_with("image:"))
+                    && after.starts_with('[')
+                    && before.bytes().filter(|byte| *byte == b'`').count() % 2 == 0;
+                let is_markdown = before.ends_with("](")
+                    && after.starts_with(')')
+                    && before.rfind("![").is_some_and(|start| {
+                        let label = &before[start + 2..before.len() - 2];
+                        !label.contains("](")
+                            && !label.contains('`')
+                            && !before[..start].ends_with('\\')
+                            && before[..start].bytes().filter(|byte| *byte == b'`').count() % 2 == 0
+                    });
+                if is_asciidoc || is_markdown {
+                    output.push_str(&line[line_copied..at]);
+                    output.push_str(new);
+                    line_copied = at + old.len();
+                }
+            }
+            output.push_str(&line[line_copied..]);
+        } else {
+            output.push_str(line);
+        }
+    }
+    (output != source).then_some(output)
+}
+
+/// The revision a drafted ink original takes, and the one it replaces.
+struct Revision {
+    pin: mneme_core::SourcePin,
+    predecessor: Option<mneme_core::RevisionId>,
+}
+
+fn drafts(
+    revision: Revision,
+    scope: &mneme_core::ScopeId,
+    document: &mneme_notes::ink::Document,
+    bytes: &[u8],
+    origin: (mneme_core::Acquisition, Option<mneme_core::SourcePin>),
+) -> Result<(mneme_store::RecordDraft, mneme_store::SourceBlobDraft), crate::model::UiError> {
+    let Revision { pin, predecessor } = revision;
+    // A layer with no strokes declares no stroke ids and is left out, so a
+    // blank or fully erased drawing is still saved, with an empty inventory.
+    let layer_count = document.pages.iter().map(|page| page.layers.len()).sum();
+    let mut entries = Vec::with_capacity(layer_count);
+    for (page, original) in document.pages.iter().enumerate() {
+        let page =
+            u32::try_from(page).map_err(|error| crate::model::UiError::State(error.to_string()))?;
+        for layer in original
+            .layers
+            .iter()
+            .filter(|layer| !layer.strokes.is_empty())
+        {
+            let strokes = layer
+                .strokes
+                .iter()
+                .map(|stroke| stroke.id.clone())
+                .collect();
+            entries.push((page, layer.id.clone(), strokes));
+        }
+    }
+    let inventory = mneme_core::InkInventory::new(entries)
+        .map_err(|error| crate::model::UiError::State(error.to_owned()))?;
+    let page_count = u32::try_from(document.pages.len())
+        .map_err(|error| crate::model::UiError::State(error.to_string()))?;
+    let (mut record, blob) = mneme_memory::build_source_with_provenance(
+        pin.source(),
+        pin.revision(),
+        scope,
+        mneme_memory::SourceOptions {
+            bytes,
+            media_type: MEDIA_TYPE,
+            entity: None,
+            path_hint: None,
+        },
+        mneme_memory::SourceProvenance {
+            acquisition: origin.0,
+            derived_from: origin.1,
+            media_extent: Some(mneme_core::MediaExtent::InkPages { page_count }),
+            media_transform: None,
+            // Each page's exact page-unit frame lives in the versioned JSON.
+            // Region coordinates shared across unequal pages are normalized.
+            media_frame: Some(mneme_core::CoordinateFrame::Normalized),
+            ink_inventory: Some(&inventory),
+            correction: None,
+        },
+    )?;
+    record.predecessor = predecessor;
+    Ok((record, blob))
+}
+
+impl crate::notes::Vault {
+    pub fn create_ink(
+        &self,
+        title: &str,
+        capabilities: mneme_notes::ink::Capabilities,
+    ) -> Result<Note, crate::model::UiError> {
+        let identity = mneme_store::payload::random_hex(16)?;
+        self.import_ink_from(
+            &mneme_notes::ink::Document::new(identity, capabilities),
+            title,
+            mneme_core::Acquisition::Captured,
+            None,
+        )
+    }
+
+    /// Import editable JSON, not a flattened image. Recognition is never run.
+    pub fn import_ink(
+        &self,
+        drawing: &mneme_notes::ink::Document,
+        title: &str,
+    ) -> Result<Note, crate::model::UiError> {
+        self.import_ink_from(drawing, title, mneme_core::Acquisition::Imported, None)
+    }
+
+    fn import_ink_from(
+        &self,
+        drawing: &mneme_notes::ink::Document,
+        title: &str,
+        acquisition: mneme_core::Acquisition,
+        parent: Option<mneme_core::SourcePin>,
+    ) -> Result<Note, crate::model::UiError> {
+        let title = self.free_title(&crate::notes::validate_title(title)?)?;
+        let bytes = encode(drawing).map_err(crate::model::UiError::State)?;
+        let seed = format!("ink-import:{}", mneme_store::payload::random_hex(16)?);
+        let capture = mneme_core::SourcePin::new(
+            crate::model::derived_record_id(&seed)?,
+            crate::model::derived_revision_id(&seed)?,
+        );
+        let (record, blob) = drafts(
+            Revision {
+                pin: capture,
+                predecessor: None,
+            },
+            self.scope(),
+            drawing,
+            &bytes,
+            (acquisition, parent),
+        )?;
+        super::intake::patiently(
+            || {
+                let mut workspace = self.open_workspace_handle()?;
+                mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
+                    mneme_memory::Batch {
+                        actor: self.actor().to_owned(),
+                        scope: self.scope().clone(),
+                        idempotency_key: seed.clone(),
+                        records: vec![record.clone()],
+                        source_blobs: vec![blob.clone()],
+                        publications: Vec::new(),
+                    },
+                )?;
+                Ok(())
+            },
+            "the workspace kept changing; no ink was committed",
+        )?;
+        let source = format!("# {title}\n\n![Ink]({})\n", target(capture));
+        let document = super::intake::patiently(
+            || self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source),
+            &format!(
+                "ink retained at {}; its note was not created",
+                target(capture)
+            ),
+        )
+        .map_err(|error| {
+            crate::model::UiError::State(format!(
+                "ink retained at {}; create a note embedding this exact target: {error}",
+                target(capture),
+            ))
+        })?;
+        Ok(Note {
+            document,
+            title,
+            capture,
+        })
+    }
+
+    /// Recheck current scope and barriers, then open the exact old or new pin.
+    pub fn ink_document(
+        &self,
+        capture: mneme_core::SourcePin,
+    ) -> Result<mneme_notes::ink::Document, crate::model::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let view =
+            mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
+        let source = view.source_at(capture.source(), capture.revision())?;
+        if source.record.scope != *self.scope() {
+            return Err(crate::model::UiError::Denied);
+        }
+        if source.media_type.as_ref().map(mneme_core::Symbol::as_str) != Some(MEDIA_TYPE) {
+            return Err(crate::model::UiError::State(
+                "the source is not native ink".to_owned(),
+            ));
+        }
+        let bytes = self.original_bytes(capture, mneme_notes::ink::MAX_DOCUMENT_BYTES)?;
+        decode(&bytes).map_err(crate::model::UiError::State)
+    }
+
+    pub fn ink_original(
+        &self,
+        capture: mneme_core::SourcePin,
+    ) -> Result<Vec<u8>, crate::model::UiError> {
+        // Validate type, inventory and current access before returning exact bytes.
+        self.ink_document(capture)?;
+        self.original_bytes(capture, mneme_notes::ink::MAX_DOCUMENT_BYTES)
+    }
+
+    pub fn latest_ink(
+        &self,
+        source: mneme_core::RecordId,
+    ) -> Result<mneme_core::SourcePin, crate::model::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let view =
+            mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
+        let revision = view.current_source_revision(source)?;
+        let pin = mneme_core::SourcePin::new(source, revision);
+        self.ink_document(pin)?;
+        Ok(pin)
+    }
+
+    pub fn ink_history(
+        &self,
+        source: mneme_core::RecordId,
+    ) -> Result<History, crate::model::UiError> {
+        let current = self.latest_ink(source)?;
+        let mut workspace = self.open_workspace_handle()?;
+        let view =
+            mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).view()?;
+        let mut next = Some(current.revision());
+        let mut pins = Vec::with_capacity(HISTORY_BOUND);
+        while let Some(revision) = next {
+            if pins.len() == HISTORY_BOUND {
+                return Ok(History {
+                    pins,
+                    has_more: true,
+                });
+            }
+            let retained = view.source_at(source, revision)?;
+            if retained.record.scope != *self.scope() {
+                return Err(crate::model::UiError::Denied);
+            }
+            if !matches!(
+                view.source_status_for(&retained)?,
+                mneme_memory::SourceStatus::Retained(_)
+            ) {
+                break;
+            }
+            pins.push(mneme_core::SourcePin::new(source, revision));
+            next = retained.record.predecessor;
+        }
+        Ok(History {
+            pins,
+            has_more: false,
+        })
+    }
+}

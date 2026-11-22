@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod daily;
+pub mod exchange;
 pub mod folder;
 pub mod graph;
 pub mod intake;

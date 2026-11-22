@@ -650,13 +650,7 @@ impl iced::widget::canvas::Program<Message> for CanvasProgram<'_> {
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = iced::widget::canvas::Frame::with_bounds(
-            renderer,
-            iced::Rectangle::new(
-                iced::Point::new(-bounds.x, -bounds.y),
-                iced::Size::new(bounds.width + bounds.x, bounds.height + bounds.y),
-            ),
-        );
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         frame.fill_rectangle(
             iced::Point::ORIGIN,
             bounds.size(),

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$ROOT/crates/mneme-android"
 PACKAGE="ch.onixresearch.mneme"
-ACTIVITY="$PACKAGE/android.app.NativeActivity"
+ACTIVITY="$PACKAGE/.MnemeActivity"
 LIB_NAME="mneme_android"
 TARGET="aarch64-linux-android"
 ABI="arm64-v8a"
@@ -55,8 +55,8 @@ done
 
 BT="$ANDROID_HOME/build-tools/35.0.0"
 NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-for tool in "$ANDROID_HOME/platforms/android-35/android.jar" "$BT/aapt2" \
-  "$BT/zipalign" "$BT/apksigner" "$JAVA_HOME/bin/jar" "$NDK_BIN/aarch64-linux-android24-clang";
+for tool in "$ANDROID_HOME/platforms/android-35/android.jar" "$BT/aapt2" "$BT/d8" \
+  "$BT/zipalign" "$BT/apksigner" "$JAVA_HOME/bin/jar" "$JAVA_HOME/bin/javac" "$NDK_BIN/aarch64-linux-android24-clang";
 do
   [[ -x "$tool" || -f "$tool" ]] || die "missing required Android build input: $tool"
 done
@@ -74,15 +74,22 @@ SO="$CARGO_TARGET_DIR/$TARGET/release/lib$LIB_NAME.so"
 [[ -f "$SO" ]] || die "built library not found: $SO"
 WORK="$CARGO_TARGET_DIR/mneme-android-apk"
 rm -rf "$WORK"
-mkdir -p "$WORK/lib/$ABI"
+mkdir -p "$WORK/lib/$ABI" "$WORK/classes" "$WORK/dex"
 cp "$SO" "$WORK/lib/$ABI/"
 cp "$APP_DIR/AndroidManifest.xml" "$WORK/AndroidManifest.xml"
+mapfile -t JAVA_SOURCES < <(find "$APP_DIR/java" -name '*.java' -type f | sort)
+"$JAVA_HOME/bin/javac" --release 8 -encoding UTF-8 -classpath "$ANDROID_HOME/platforms/android-35/android.jar" \
+  -d "$WORK/classes" "${JAVA_SOURCES[@]}"
+"$JAVA_HOME/bin/jar" cf "$WORK/bridge.jar" -C "$WORK/classes" .
+"$BT/d8" --lib "$ANDROID_HOME/platforms/android-35/android.jar" --min-api 24 \
+  --output "$WORK/dex" "$WORK/bridge.jar"
 
 (
   cd "$WORK"
   "$BT/aapt2" link -I "$ANDROID_HOME/platforms/android-35/android.jar" \
     --manifest AndroidManifest.xml -o base.apk --min-sdk-version 24 --target-sdk-version 35
   "$JAVA_HOME/bin/jar" uf0 base.apk "lib/$ABI/lib$LIB_NAME.so"
+  "$JAVA_HOME/bin/jar" uf base.apk -C dex classes.dex
   "$BT/zipalign" -p -f 4 base.apk aligned.apk
   KEYSTORE="${MNEME_ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
   [[ -f "$KEYSTORE" ]] || die "debug keystore not found: $KEYSTORE"

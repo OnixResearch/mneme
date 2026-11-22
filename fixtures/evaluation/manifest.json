@@ -2,6 +2,10 @@
   "format": "mneme.evaluation-fixtures",
   "version": 1,
   "fixtures": [
+    {"id":"ui-live-dictation","suite":"ui/live-dictation","path":"ui/live-dictation.json",
+     "description":"Deterministic session, native draft delivery, uncertain restart, original-clock publication and forget fences; not speech qualification."},
+    {"id": "capture-evaluation", "suite": "evaluation/capture", "path": "evaluation/capture.json",
+     "description": "Independent capture scorers plus real vault correction/reprocess, editable ink and job adversaries; not model qualification."},
     {"id": "decision-workspace", "suite": "ui/research", "path": "ui/research.json",
      "description": "Production-store investigations, attributed decisions, independent support/impact, native owner boundaries and exact retained passage citations; synthetic, no model or historical benchmark run."},
     {"id": "direction-context", "suite": "direction/context", "path": "direction/context.json",
@@ -559,10 +563,22 @@
       "description": "Audio imported and kept before transcription, transcribed later by durable whisper.cpp jobs, and searched, corrected, reprocessed, cancelled and forgotten truthfully."
     },
     {
+      "id": "ui-handwriting-pages",
+      "suite": "ui/handwriting-pages",
+      "path": "ui/handwriting-pages.json",
+      "description": "Synthetic surface contracts for page original admission, exact-region search, structured reading/order/telemetry preservation through corrections and reprocessing, partial coverage, scope and forgetting. Not real-model qualification."
+    },
+    {
       "id": "ui-media-exchange",
       "suite": "ui/media-exchange",
       "path": "ui/media-exchange.json",
       "description": "Recordings larger than a signed bundle carried beside it as verified chunks between two vaults, shown arriving until whole, resumed after damage and loss, refused once forgotten, and never held back by a transfer that cannot start within the pending bound."
+    },
+    {
+      "id": "ui-native-ink",
+      "suite": "ui/native-ink",
+      "path": "ui/native-ink.json",
+      "description": "Editable retained ink, finalized-gesture recovery, exact selected-stroke raster maps, correction history, scope, forgetting and signed exchange. Synthetic contract data, not model or device qualification."
     },
     {
       "id": "keys-spelling",

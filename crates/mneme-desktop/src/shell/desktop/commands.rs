@@ -210,6 +210,18 @@ fn write_pdf(
             output.omitted_audio
         ));
     }
+    if output.omitted_pages > 0 {
+        notices.push(format!(
+            "{} retained page original(s) named, not embedded",
+            output.omitted_pages
+        ));
+    }
+    if output.omitted_ink > 0 {
+        notices.push(format!(
+            "{} editable ink original(s) named, not flattened or exported",
+            output.omitted_ink
+        ));
+    }
     if output.omitted_views > 0 {
         notices.push(format!(
             "{} dynamic vault view(s) not expanded",

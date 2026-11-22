@@ -284,7 +284,7 @@ impl<M: Messages> iced::widget::canvas::Program<M> for FormulaCanvas<'_> {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = canvas_frame(renderer, bounds);
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         let ink = theme.palette().text;
         for glyph in &self.layout.glyphs {
             draw_canvas_text(
@@ -329,7 +329,7 @@ impl<M: Messages> iced::widget::canvas::Program<M> for DiagramCanvas<'_> {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = canvas_frame(renderer, bounds);
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         let ink = theme.palette().text;
         let accent = theme.palette().primary;
         let background = theme.palette().background;
@@ -341,25 +341,6 @@ impl<M: Messages> iced::widget::canvas::Program<M> for DiagramCanvas<'_> {
         }
         vec![frame.into_geometry()]
     }
-}
-
-/// A frame for drawing a canvas at `bounds` in canvas coordinates.
-///
-/// The pinned tiny-skia backend records a canvas's clip translated by the
-/// canvas origin and translates it again when drawing, so a frame clipped to
-/// the canvas's own size draws nothing away from the window origin. A clip
-/// reaching back to the window origin covers the whole canvas.
-pub fn canvas_frame(
-    renderer: &iced::Renderer,
-    bounds: iced::Rectangle,
-) -> iced::widget::canvas::Frame {
-    iced::widget::canvas::Frame::with_bounds(
-        renderer,
-        iced::Rectangle::new(
-            iced::Point::new(-bounds.x, -bounds.y),
-            iced::Size::new(bounds.width + bounds.x, bounds.height + bounds.y),
-        ),
-    )
 }
 
 fn canvas_text(

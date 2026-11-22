@@ -148,14 +148,14 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             segment,
         } => {
             focus_segment(state, capture, (text, segment));
-            iced::Task::none()
+            super::pages::preview::follow_focus(state)
         }
         Event::Step(_) | Event::EditFocused if state.context_tab != ContextTab::Media => {
             super::super::handle_context_tab(state, ContextTab::Media)
         }
         Event::Step(is_forward) => {
             step(state, is_forward);
-            iced::Task::none()
+            super::pages::preview::follow_focus(state)
         }
         Event::Play => play(state),
         Event::Stop => {
@@ -205,7 +205,11 @@ fn review(state: &mut State, event: Event) -> iced::Task<Message> {
             segment,
         } => {
             start_edit(state, capture, text, segment);
-            focus_editor(state)
+            focus_segment(state, capture, (text, segment));
+            iced::Task::batch([
+                super::pages::preview::follow_focus(state),
+                focus_editor(state),
+            ])
         }
         Event::EditFocused => edit_focused(state),
         Event::EditChanged(buffer) => {

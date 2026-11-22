@@ -220,6 +220,10 @@ pub(in crate::shell::desktop) fn is_transcribing(state: &State) -> bool {
 }
 
 pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced::Task<Message> {
+    if matches!(event, Event::StartRecording) && super::dictating::is_active(state) {
+        state.voice.message = "stop live dictation before starting a voice note".to_owned();
+        return iced::Task::none();
+    }
     match event {
         Event::Statuses {
             identities,

@@ -1,0 +1,69 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "evaluation/capture",
+  "cases": [
+    {
+      "id": "speech-numbers-and-seek-are-independent-errors",
+      "expect": "independent-scorer-vector",
+      "value": {
+        "kind": "score", "min-iou": 0.5,
+        "truth": {
+          "asset": "a1", "transcript": "Paddle 42", "labels": ["technical", "numbers"],
+          "technical": ["Paddle"], "numbers": ["42"], "queries": [], "corrections": [],
+          "segments": [{"id": "s1", "text": "Paddle 42", "order": 0, "formula": false,
+            "location": {"kind": "audio", "start-ms": 0.0, "end-ms": 1000.0, "channel": 0}}]
+        },
+        "transcript": "Paddle 43",
+        "observed": [{"text-pin": "raw", "span-start": 0, "span-end": 8, "text": "Paddle 43", "corrected": false,
+          "block-identity": null, "block-reading": null, "block-label": null, "block-order": null,
+          "location": {"kind": "audio", "start-ms": 100.0, "end-ms": 900.0, "channel": 0}}],
+        "expected": {"word-errors": 1, "character-errors": 1, "technical-errors": 0, "number-errors": 1,
+          "missed-regions": 0, "source-accuracy": 1.0, "coverage": 1.0, "reading-order-error": null,
+          "formula-errors": 0, "silence-words": null, "seek-error-ms": 100.0}
+      }
+    },
+    {
+      "id": "duplicate-page-regions-cannot-cover-another-page-or-formula",
+      "expect": "independent-scorer-vector",
+      "value": {
+        "kind": "score", "min-iou": 0.5,
+        "truth": {
+          "asset": "p1", "transcript": "x=1\nx=2", "labels": ["formula", "page-order"],
+          "technical": [], "numbers": [], "queries": [], "corrections": [],
+          "segments": [
+            {"id": "f1", "text": "x=1", "order": 0, "formula": true, "location": {"kind": "region", "page": 0, "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1}},
+            {"id": "f2", "text": "x=2", "order": 1, "formula": true, "location": {"kind": "region", "page": 1, "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1}}
+          ]
+        },
+        "transcript": "x=1\nx=2",
+        "observed": [
+          {"text-pin": "raw", "span-start": 0, "span-end": 2, "text": "x=1", "corrected": false, "block-identity": "f1", "block-reading": "Structure", "block-label": "formula", "block-order": 0,
+            "location": {"kind": "region", "page": 0, "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1}},
+          {"text-pin": "raw", "span-start": 4, "span-end": 6, "text": "x=2", "corrected": false, "block-identity": "f2", "block-reading": "Structure", "block-label": "formula", "block-order": 1,
+            "location": {"kind": "region", "page": 0, "x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1}}
+        ],
+        "expected": {"word-errors": 0, "character-errors": 0, "technical-errors": 0, "number-errors": 0,
+          "missed-regions": 1, "source-accuracy": 0.5, "coverage": 0.5, "reading-order-error": null,
+          "formula-errors": 3, "silence-words": null, "seek-error-ms": null}
+      }
+    },
+    {
+      "id": "silence-hallucinations-do-not-have-a-zero-wer",
+      "expect": "independent-scorer-vector",
+      "value": {
+        "kind": "score", "min-iou": 0.5,
+        "truth": {"asset": "a0", "transcript": "", "labels": ["silence"], "technical": [], "numbers": [], "segments": [], "queries": [], "corrections": []},
+        "transcript": "invented words", "observed": [],
+        "expected": {"word-errors": 2, "character-errors": 14, "technical-errors": 0, "number-errors": 0,
+          "missed-regions": 0, "source-accuracy": null, "coverage": null, "reading-order-error": null,
+          "formula-errors": 0, "silence-words": 2, "seek-error-ms": null}
+      }
+    },
+    {"id": "voice-capture-search-correct-reprocess-keeps-human-selection", "expect": "production-protocol-control", "value": {"kind": "product", "modality": "audio"}},
+    {"id": "page-capture-search-correct-reprocess-keeps-human-selection", "expect": "production-protocol-control", "value": {"kind": "product", "modality": "page"}},
+    {"id": "ink-move-erase-undo-keeps-old-pins-and-forget-fences-them", "expect": "production-edit-history", "value": {"kind": "ink-edits"}},
+    {"id": "hostile-jobs-late-completion-and-restart-cannot-publish-stale-text", "expect": "production-jobs", "value": {"kind": "jobs"}},
+    {"id": "originals-over-two-mib-transfer-resume-and-obey-forget", "expect": "production-large-exchange", "value": {"kind": "transfer", "seconds": 90}}
+  ]
+}

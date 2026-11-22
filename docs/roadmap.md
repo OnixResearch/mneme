@@ -1,7 +1,7 @@
 # Roadmap and dependency plan
 
-The admitted plan is complete: all eighty-two changes (sixty-eight product
-capabilities and fourteen tooling capabilities) are implemented and archived.
+Eighty-two changes (sixty-eight product capabilities and fourteen tooling
+capabilities) are implemented and archived. Phase 20 remains active.
 The eleven issue-driven changes were archived on 2026-11-14. The measured
 semantic reader arm was identical to lexical retrieval, so semantic retrieval
 remains opt-in; all 28 bounded model-extractor calls were malformed, so
@@ -462,6 +462,13 @@ rules. Kiln's standing-policy decisions and live campaigns stay with Kiln.
 and memory records into a fresh workspace. Its omission report distinguishes
 material excluded by scope, retention, or schema support. It does not merge
 into an existing vault or synchronize a live database.
+
+## Phase 20: capture qualification
+
+Handwriting pages, editable ink, live dictation, Android capture and the
+capture evaluation have distinct OpenSpec changes. Their checked tasks record
+device-free evidence separately from native and real-model outcomes. These
+changes are active; candidate packaging is not physical device qualification.
 
 ## Deferred decisions
 

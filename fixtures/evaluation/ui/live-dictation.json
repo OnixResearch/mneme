@@ -1,0 +1,14 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/live-dictation",
+  "cases": [
+    {"id":"revised-partials-and-ordered-exactly-once-finals","expect":"revised-partials-and-ordered-exactly-once-finals"},
+    {"id":"manual-edits-and-target-changes-fence-delivery","expect":"manual-edits-and-target-changes-fence-delivery"},
+    {"id":"stop-cancel-and-interruption-reject-late-hypotheses","expect":"stop-cancel-and-interruption-reject-late-hypotheses"},
+    {"id":"uncertain-delivery-and-flushed-temporaries-survive-restart","expect":"uncertain-delivery-and-flushed-temporaries-survive-restart"},
+    {"id":"retained-audio-publishes-original-clock-and-retries-idempotently","expect":"retained-audio-publishes-original-clock-and-retries-idempotently"},
+    {"id":"non-retained-originals-stay-unavailable","expect":"non-retained-originals-stay-unavailable"},
+    {"id":"scope-and-forgetting-fence-and-clean-session-state","expect":"scope-and-forgetting-fence-and-clean-session-state"}
+  ]
+}

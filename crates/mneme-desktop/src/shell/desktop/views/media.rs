@@ -3,15 +3,14 @@
 
 use super::*;
 
-/// Width an original image is drawn at.
-const ORIGINAL_WIDTH: f32 = 300.0;
-
 /// The open note's media, and voice notes, which make notes of their own and
 /// so need no open note.
 pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     if state.controller.is_none() {
         return iced::widget::column![
             super::voice::section(state),
+            super::pages::section(state),
+            editing::ink::intake(state),
             muted("Open a note to review the media it references."),
         ]
         .spacing(mneme_desktop::design::SPACE_SM)
@@ -43,6 +42,9 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
         content = content.push(detached_editor(edit));
     }
     content = content.push(super::voice::section(state));
+    content = content.push(super::pages::section(state));
+    content = content.push(editing::ink::intake(state));
+    content = content.push(editing::dictating::section(state));
     if let Some(review) = state.media.review.as_ref() {
         // A detached correction whose original the note no longer embeds.
         if let Some(edit) = state
@@ -75,6 +77,8 @@ fn medium_card<'a>(
         .spacing(mneme_desktop::design::SPACE_SM);
     if medium.kind == mneme_notes::linking::media::Medium::Audio {
         card = card.push(super::voice::transcription(state, medium));
+    } else {
+        card = card.push(super::pages::recognition(state, medium));
     }
     if medium.selected.is_empty() {
         card = card.push(muted("No recognized text yet."));
@@ -104,6 +108,8 @@ fn header(medium: &mneme_desktop::model::media::Medium) -> iced::Element<'_, Mes
     let kind = match medium.kind {
         mneme_notes::linking::media::Medium::Audio => "Audio",
         mneme_notes::linking::media::Medium::Image => "Image",
+        mneme_notes::linking::media::Medium::Pages => "Retained pages",
+        mneme_notes::linking::media::Medium::Ink => "Editable ink",
     };
     let extent = match medium.extent {
         Some(mneme_core::MediaExtent::Audio {
@@ -132,6 +138,13 @@ fn header(medium: &mneme_desktop::model::media::Medium) -> iced::Element<'_, Mes
         iced::widget::text(format!("{extent} · {original}"))
             .size(mneme_desktop::design::TEXT_XS)
             .style(mneme_desktop::design::faint_text),
+        iced::widget::text(format!(
+            "Original source {}\nrevision {}",
+            medium.pin.source().to_hex(),
+            medium.pin.revision().to_hex()
+        ))
+        .size(mneme_desktop::design::TEXT_XS)
+        .style(mneme_desktop::design::faint_text),
     ]
     .into()
 }
@@ -156,7 +169,24 @@ fn original<'a>(
     }
     match medium.kind {
         mneme_notes::linking::media::Medium::Audio => transport(state, medium),
-        mneme_notes::linking::media::Medium::Image => image_original(state, medium),
+        mneme_notes::linking::media::Medium::Image | mneme_notes::linking::media::Medium::Pages => {
+            super::pages::original(state, medium)
+        }
+        mneme_notes::linking::media::Medium::Ink => {
+            let location = state
+                .media
+                .focus
+                .as_ref()
+                .filter(|focus| focus.capture == medium.pin)
+                .and_then(|focus| focus.location.clone());
+            iced::widget::button("Open exact ink revision / focused strokes")
+                .on_press(Message::Ink(editing::ink::Event::Open {
+                    capture: medium.pin,
+                    location,
+                }))
+                .style(mneme_desktop::design::secondary_button)
+                .into()
+        }
     }
 }
 
@@ -221,44 +251,10 @@ fn transport<'a>(
     .into()
 }
 
-/// The original page with the focused region outlined.
-fn image_original<'a>(
-    state: &'a State,
-    medium: &'a mneme_desktop::model::media::Medium,
-) -> iced::Element<'a, Message> {
-    let target =
-        mneme_notes::linking::media::target(mneme_notes::linking::media::Medium::Image, medium.pin);
-    let Some(PreviewImage::Ready { handle, .. }) = state.attachments.cache.get(&target) else {
-        return muted("The original image loads with the note's preview.");
-    };
-    let height = match medium.frame.map(frame_size) {
-        Some((width, height)) if width > 0.0 => {
-            #[allow(unknown_lints, lossy_cast)] // display geometry only
-            let ratio = (height / width) as f32;
-            ORIGINAL_WIDTH * ratio
-        }
-        Some(_) | None => ORIGINAL_WIDTH,
-    };
-    let region = state
-        .media
-        .focus
-        .as_ref()
-        .filter(|focus| focus.capture == medium.pin)
-        .and_then(|focus| focus.location.as_ref())
-        .and_then(normalized_region);
-    iced::widget::stack![
-        iced::widget::image(handle.clone())
-            .width(ORIGINAL_WIDTH)
-            .height(height),
-        iced::widget::canvas(Highlight { region })
-            .width(ORIGINAL_WIDTH)
-            .height(height),
-    ]
-    .into()
-}
-
 /// A page region as fractions of the page.
-fn normalized_region(location: &mneme_core::MediaLocation) -> Option<(f32, f32, f32, f32)> {
+pub(super) fn normalized_region(
+    location: &mneme_core::MediaLocation,
+) -> Option<(f32, f32, f32, f32)> {
     let mneme_core::MediaLocation::PageRegion {
         frame: used,
         x,
@@ -297,8 +293,10 @@ fn frame_size(frame: mneme_core::CoordinateFrame) -> (f64, f64) {
 }
 
 /// The outline of a focused page region over its original.
-struct Highlight {
-    region: Option<(f32, f32, f32, f32)>,
+pub(super) struct Highlight {
+    pub(super) region: Option<(f32, f32, f32, f32)>,
+    /// Regions a recognizer detected on this page but could not read.
+    pub(super) unread: Vec<(f32, f32, f32, f32)>,
 }
 
 impl iced::widget::canvas::Program<Message> for Highlight {
@@ -312,10 +310,28 @@ impl iced::widget::canvas::Program<Message> for Highlight {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        let mut frame = mneme_desktop::preview::view::canvas_frame(renderer, bounds);
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         // A clear rectangle over the page repaints all of it when the focus
         // moves, so no edge of the previous outline is left behind.
         frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), iced::Color::TRANSPARENT);
+        let warning = theme.palette().danger;
+        for (x, y, width, height) in &self.unread {
+            let top_left = iced::Point::new(x * bounds.width, y * bounds.height);
+            let size = iced::Size::new(width * bounds.width, height * bounds.height);
+            frame.stroke(
+                &iced::widget::canvas::Path::rectangle(top_left, size),
+                iced::widget::canvas::Stroke {
+                    style: iced::widget::canvas::Style::Solid(warning),
+                    width: 2.0,
+                    line_cap: iced::widget::canvas::LineCap::Butt,
+                    line_join: iced::widget::canvas::LineJoin::Miter,
+                    line_dash: iced::widget::canvas::LineDash {
+                        segments: &[6.0, 4.0],
+                        offset: 0,
+                    },
+                },
+            );
+        }
         if let Some((x, y, width, height)) = self.region {
             let accent = theme.palette().primary;
             let top_left = iced::Point::new(x * bounds.width, y * bounds.height);
@@ -346,8 +362,17 @@ fn text_block<'a>(
     text: &'a mneme_desktop::model::media::Text,
 ) -> iced::Element<'a, Message> {
     let mut block = iced::widget::column![labels(text)].spacing(mneme_desktop::design::SPACE_XS);
+    block = block.push(muted(&text.provenance));
+    for telemetry in &text.telemetry {
+        block = block.push(muted(telemetry));
+    }
     match &text.content {
         Err(reason) => return block.push(muted(reason.as_str())).into(),
+        Ok(content) if content.is_empty() => {
+            block = block.push(muted(
+                "No readable text in this result; this is not evidence that the page is blank.",
+            ));
+        }
         Ok(content) if text.segments.is_empty() => {
             block = block.push(
                 iced::widget::text(content.as_str())
@@ -490,9 +515,13 @@ fn segment_row<'a>(
     });
     iced::widget::row![
         iced::widget::button(iced::widget::column![
-            iced::widget::text(location_label(segment.location.as_ref()))
-                .size(mneme_desktop::design::TEXT_XS)
-                .style(mneme_desktop::design::faint_text),
+            iced::widget::text(format!(
+                "{} · {}",
+                location_label(segment.location.as_ref()),
+                reading_label(segment.block.as_ref())
+            ))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::faint_text),
             iced::widget::text(segment.text.as_str()).size(mneme_desktop::design::TEXT_SM),
         ])
         .width(iced::Length::Fill)
@@ -519,6 +548,26 @@ fn segment_row<'a>(
     .spacing(mneme_desktop::design::SPACE_XS)
     .align_y(iced::Alignment::Center)
     .into()
+}
+
+/// Reading classifications remain visible after human text corrections.
+fn reading_label(block: Option<&mneme_core::RecognitionBlock>) -> String {
+    let Some(block) = block else {
+        return "reading class not supplied".to_owned();
+    };
+    let reading = match block.reading() {
+        mneme_core::RecognitionReading::Literal => "Literal transcription",
+        mneme_core::RecognitionReading::Structure => "Recovered structure",
+        mneme_core::RecognitionReading::Interpretation => "Semantic interpretation (not verified)",
+    };
+    let order = block
+        .order()
+        .map_or_else(String::new, |order| format!(" · order {order}"));
+    format!(
+        "{reading} · {} · block {}{order}",
+        block.label(),
+        block.identity()
+    )
 }
 
 /// A correction being written; when the passage now reads otherwise than
@@ -615,6 +664,22 @@ fn comparison<'a>(
     medium: &'a mneme_desktop::model::media::Medium,
     alternative: &'a mneme_desktop::model::media::Text,
 ) -> iced::Element<'a, Message> {
+    let mut details = iced::widget::column![labels(alternative), muted(&alternative.provenance)]
+        .spacing(mneme_desktop::design::SPACE_XS);
+    for telemetry in &alternative.telemetry {
+        details = details.push(muted(telemetry));
+    }
+    for segment in &alternative.segments {
+        details = details.push(
+            iced::widget::text(format!(
+                "{} · {}",
+                location_label(segment.location.as_ref()),
+                reading_label(segment.block.as_ref())
+            ))
+            .size(mneme_desktop::design::TEXT_XS)
+            .style(mneme_desktop::design::muted_text),
+        );
+    }
     let selected: String = medium
         .selected
         .iter()
@@ -654,6 +719,7 @@ fn comparison<'a>(
         (Ok(_), Err(error)) => lines = lines.push(muted(error.message())),
     }
     iced::widget::column![
+        details,
         lines,
         iced::widget::button(
             iced::widget::text("Use this recognition").size(mneme_desktop::design::TEXT_XS)

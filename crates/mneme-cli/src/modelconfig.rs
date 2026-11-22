@@ -2,11 +2,28 @@
 
 use std::io::Read as _;
 
+/// The signals the cancellation handler covers, by number and name.
+const HANDLED_SIGNALS: [(u32, &str); 3] = [(1, "SIGHUP"), (2, "SIGINT"), (15, "SIGTERM")];
+
 /// Keep the supervisor alive long enough to terminate and reap its worker on
 /// Ctrl-C, termination, or hangup. This handler belongs to the CLI, not the engine.
+///
+/// A parent that ignores one of those signals (`nohup`, a script's background
+/// job) meant this run to be immune to it, and the handler can only take all
+/// three. The run then installs none and says so: a signal still at its
+/// default ends it like a crash, and retrying resumes the uncertain unit.
 pub(crate) fn interruptible_control()
 -> Result<mneme_recall::inference::InvocationControl, crate::CliError> {
     let control = mneme_recall::inference::InvocationControl::new();
+    let ignored = ignored_signals();
+    if !ignored.is_empty() {
+        eprintln!(
+            "note: the parent ignores {}, so this run installs no cancellation handler; \
+             a signal that ends it leaves its unit to resume on retry",
+            ignored.join(", ")
+        );
+        return Ok(control);
+    }
     let cancelled = control.shared_flag();
     ctrlc::try_set_handler(move || {
         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -17,6 +34,33 @@ pub(crate) fn interruptible_control()
         ))
     })?;
     Ok(control)
+}
+
+/// The handled signals this process inherited as ignored. Linux reports the
+/// inherited mask in `/proc/self/status`; elsewhere none are known, and the
+/// handler's own refusal reports an ignored signal.
+fn ignored_signals() -> Vec<&'static str> {
+    let mask = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigIgn:"))
+                .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+        });
+    let Some(mask) = mask else {
+        return Vec::new();
+    };
+    HANDLED_SIGNALS
+        .into_iter()
+        .filter(|(number, _)| {
+            number
+                .checked_sub(1)
+                .and_then(|bit| 1_u64.checked_shl(bit))
+                .is_some_and(|flag| mask & flag != 0)
+        })
+        .map(|(_, name)| name)
+        .collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -186,4 +230,33 @@ pub(crate) fn generative(
     invocation.validate().map_err(crate::CliError::Message)?;
     limits.validate().map_err(crate::CliError::Message)?;
     Ok((invocation, limits))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(unknown_lints, no_expect, clippy::expect_used)]
+
+    /// Set in the re-executed child that runs with hangup ignored.
+    const CHILD: &str = "MNEME_TEST_IGNORED_HANGUP_CHILD";
+
+    /// `nohup` and a script's background jobs start a command with a signal
+    /// ignored. A model command must still start, not refuse because it cannot
+    /// install its cancellation handler.
+    #[test]
+    #[allow(unknown_lints, ambient_env)] // the re-executed child marks itself
+    fn an_ignored_hangup_does_not_refuse_the_run() {
+        if std::env::var_os(CHILD).is_some() {
+            assert!(super::interruptible_control().is_ok());
+            return;
+        }
+        let test = std::env::current_exe().expect("test binary");
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("trap '' HUP; exec \"$0\" --exact modelconfig::tests::an_ignored_hangup_does_not_refuse_the_run")
+            .arg(&test)
+            .env(CHILD, "1")
+            .status()
+            .expect("re-executed test");
+        assert!(status.success());
+    }
 }

@@ -8,5 +8,6 @@
 
 pub mod assistant;
 pub mod clip;
+pub mod handwriting;
 pub mod plugins;
 pub mod recognizer;

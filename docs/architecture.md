@@ -63,7 +63,7 @@ fixtures. This language decision supersedes earlier JavaScript adapter proposals
 
 | Repository | Owned code | Dependency boundary |
 | --- | --- | --- |
-| `OnixResearch/mneme` | `mneme-notes` (pure notes core), `mneme-desktop`, `mneme-cli`, `mneme-eval`, application specifications and acceptance fixtures | One immutable engine revision; no backend source copies or required sibling checkout |
+| `OnixResearch/mneme` | `mneme-notes` (pure notes core), `mneme-desktop`, `mneme-tablet` (stylus input on Wayland), `mneme-cli`, `mneme-eval`, application specifications and acceptance fixtures | One immutable engine revision; no backend source copies or required sibling checkout |
 | [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core) | Eleven backend libraries, their tests, `proofs/kernel` and the proof verifier | No desktop, CLI, Rats or Iced dependencies; independent Rust, lint and proof verification |
 
 The engine is headless, not wholly pure: its store, retention, document and

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "id": "synthetic-ink-smoke",
+  "capabilities": {"has_stylus":false,"has_pressure":false,"has_tilt":false},
+  "pages": [{"id":"page-1","frame":{"width":1000.0,"height":1400.0},"layers":[{"id":"layer-1","strokes":[
+    {"id":"stroke-a","pen":"pen","input":"mouse","color":[20,30,40,255],"width":3.0,"offset":{"x":0.0,"y":0.0},"samples":[
+      {"point":{"x":50.0,"y":50.0},"time_ms":0,"pressure":null,"tilt_x":null,"tilt_y":null},
+      {"point":{"x":50.0,"y":150.0},"time_ms":100,"pressure":null,"tilt_x":null,"tilt_y":null},
+      {"point":{"x":120.0,"y":150.0},"time_ms":180,"pressure":null,"tilt_x":null,"tilt_y":null}
+    ]}
+  ]}]}]
+}

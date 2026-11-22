@@ -390,6 +390,7 @@ fn memo_review_with(
                 time_base,
                 channel: 0,
             }),
+            block: None,
         };
     mneme_desktop::model::media::Review {
         document: review.document,
@@ -420,6 +421,9 @@ fn memo_review_with(
                 model: "fixture".to_owned(),
                 covers: mneme_core::CapturePart::Whole,
                 coverage: (1, 1),
+                provenance: "fixture".to_owned(),
+                telemetry: Vec::new(),
+                page: None,
                 machine_output: None,
             }],
             alternatives: Vec::new(),

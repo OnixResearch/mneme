@@ -100,6 +100,10 @@ pub(super) fn route_name(route: mneme_desktop::shell::mobile::Route) -> &'static
         mneme_desktop::shell::mobile::Route::Capture => "Capture",
         mneme_desktop::shell::mobile::Route::Inbox => "Inbox",
         mneme_desktop::shell::mobile::Route::Proposal => "Proposal",
+        mneme_desktop::shell::mobile::Route::Ink => "Ink",
+        mneme_desktop::shell::mobile::Route::MediaCapture => "MediaCapture",
+        mneme_desktop::shell::mobile::Route::Media => "Media",
+        mneme_desktop::shell::mobile::Route::Exchange => "Exchange",
     }
 }
 

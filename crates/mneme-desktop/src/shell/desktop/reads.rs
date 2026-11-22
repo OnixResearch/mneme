@@ -771,7 +771,10 @@ pub(super) fn apply_read(state: &mut State, result: ReadResult) -> iced::Task<Me
         }
         ReadOutcome::Media(outcome) => {
             editing::media::apply_review(state, outcome);
-            editing::voice::refresh(state)
+            iced::Task::batch([
+                editing::voice::refresh(state),
+                editing::pages::refresh(state),
+            ])
         }
         ReadOutcome::Mentions(outcome) => {
             apply_mentions(state, outcome);

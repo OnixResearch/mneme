@@ -59,7 +59,7 @@ impl crate::notes::Vault {
     ) -> Result<ImportedAudio, crate::model::UiError> {
         let title = self.free_title(&crate::notes::validate_title(title)?)?;
         let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
-        let drafts = self.audio_drafts(bytes, &title, origin, probe)?;
+        let drafts = self.audio_drafts(bytes, &title, origin, probe, None)?;
         let capture = patiently(
             || self.commit_audio(&drafts),
             "the vault kept changing for two minutes while the original was saved, most likely by a running transcription; nothing was saved, so try again when it finishes",
@@ -81,10 +81,81 @@ impl crate::notes::Vault {
         })
     }
 
+    /// Retry an owned capture with a stable admission identity. Crash recovery
+    /// finds an already-created note even after it was renamed or archived.
+    pub fn import_audio_owned(
+        &self,
+        bytes: &[u8],
+        title: &str,
+        origin: &AudioOrigin,
+        key: &str,
+    ) -> Result<ImportedAudio, crate::model::UiError> {
+        if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(crate::model::UiError::State(
+                "invalid owned capture key".to_owned(),
+            ));
+        }
+        let probe = crate::model::audio::probe(bytes).map_err(crate::model::UiError::State)?;
+        let title = crate::notes::validate_title(title)?;
+        let drafts = self.audio_drafts(bytes, &title, origin, probe, Some(key))?;
+        let capture = patiently(
+            || self.commit_audio(&drafts),
+            "the vault kept changing while the captured original was saved",
+        )?;
+        // Replay of a previously admitted but now forgotten original is denied.
+        self.audio_bytes(capture)?;
+        if let Some((document, title)) = self.note_for_capture(capture)? {
+            return Ok(ImportedAudio {
+                document,
+                title,
+                capture,
+                probe,
+            });
+        }
+        let title = self.free_title(&title)?;
+        let target = mneme_notes::linking::media::target(
+            mneme_notes::linking::media::Medium::Audio,
+            capture,
+        );
+        let source = format!("# {title}\n\n![{title}]({target})\n");
+        let document = patiently(
+            || self.create_note_from_source(&title, mneme_notes::Format::Markdown, &source),
+            "the original was saved; retry creating its note",
+        )?;
+        Ok(ImportedAudio {
+            document,
+            title,
+            capture,
+            probe,
+        })
+    }
+
+    /// An existing in-scope note that names exactly this original. Used only
+    /// by recoverable intake, never as an authorization check for its bytes.
+    pub fn note_for_capture(
+        &self,
+        capture: mneme_core::SourcePin,
+    ) -> Result<Option<(mneme_core::RecordId, String)>, crate::model::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
+        for note in reads.list_sources_in(self.scope()) {
+            let bytes = reads.source_bytes(note.document_id)?;
+            if let Ok(source) = std::str::from_utf8(&bytes)
+                && mneme_notes::linking::media::references(source)
+                    .iter()
+                    .any(|r| r.source == capture.source() && r.revision == capture.revision())
+            {
+                let title = self.open_note(note.document_id)?.state().title.clone();
+                return Ok(Some((note.document_id, title)));
+            }
+        }
+        Ok(None)
+    }
+
     /// `title`, or the first of `title 2`, `title 3`, … whose note path is
     /// free. Recordings are titled to the minute, and two made in one minute
     /// are two notes; the title is chosen before anything is committed.
-    fn free_title(&self, title: &str) -> Result<String, crate::model::UiError> {
+    pub(super) fn free_title(&self, title: &str) -> Result<String, crate::model::UiError> {
         let mut workspace = self.open_workspace_handle()?;
         let working = mneme_store::payload::working_directory(self.root())?;
         for variant in 1..=MAX_TITLE_VARIANTS {
@@ -118,10 +189,15 @@ impl crate::notes::Vault {
         title: &str,
         origin: &AudioOrigin,
         probe: crate::model::audio::Probe,
+        owned_key: Option<&str>,
     ) -> Result<AudioDrafts, crate::model::UiError> {
+        let identity = match owned_key {
+            Some(key) => key.to_owned(),
+            None => mneme_store::payload::random_hex(16)?,
+        };
         let seed = format!(
             "audio-capture:{}:{}:{title}",
-            mneme_store::payload::random_hex(16)?,
+            identity,
             mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
         );
         let record = super::super::derived_record_id(&seed)?;
@@ -208,7 +284,7 @@ struct AudioDrafts {
 /// [`COMMIT_PATIENCE`], then refuse with `refusal`; nothing was committed
 /// by a refused attempt.
 #[allow(unknown_lints, ambient_clock)] // waiting out other commits is measured in time
-fn patiently<T>(
+pub(super) fn patiently<T>(
     mut commit: impl FnMut() -> Result<T, crate::model::UiError>,
     refusal: &str,
 ) -> Result<T, crate::model::UiError> {

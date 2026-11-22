@@ -34,6 +34,7 @@ fn run_case(case: &crate::cases::Case) -> Result<(), String> {
         }
         "a-small-recording-travels-inside-its-bundle" => small_case(&transfer),
         "a-transfer-that-cannot-start-holds-back-no-other" => bound_case(&transfer),
+        "a-newer-bundle-arrives-before-an-older-partial-bundle" => reordered_case(&transfer),
         other => Err(format!("unknown media exchange acceptance case {other}")),
     }
 }
@@ -616,6 +617,53 @@ fn forgetting_case(transfer: &TransferCase) -> Result<(), String> {
         return Err("the forgotten recording's text is searchable".to_owned());
     }
     Ok(())
+}
+
+/// First expose only an incomplete old transfer, then deliver a newer signed
+/// snapshot before the older bundle returns. Both sources must stay exact and
+/// the delayed older bundle cannot create duplicate text or regress state.
+fn reordered_case(transfer: &TransferCase) -> Result<(), String> {
+    let devices = Devices::new()?;
+    let first = devices.record(transfer)?;
+    let export = devices.export()?;
+    devices.trust(&export)?;
+    let chunks = devices.chunk_files(&export)?;
+    let held = take_chunks(&chunks)?;
+    let partial = devices.import()?;
+    let path = partial["bundles"][0]["bundle"]
+        .as_str()
+        .ok_or("partial import named no immutable bundle")?;
+    let old_bundle = std::fs::read(path).map_err(super::voicenotes::err)?;
+    std::fs::remove_file(path).map_err(super::voicenotes::err)?;
+    put_chunks(&chunks, &held)?;
+    let second = devices.record(&TransferCase {
+        title: format!("{} newer", transfer.title),
+        seconds: transfer.seconds,
+    })?;
+    devices.export()?;
+    let newer = devices.import()?;
+    if !pending(&newer).is_empty() {
+        return Err(format!(
+            "newer snapshot did not finish both originals: {newer}"
+        ));
+    }
+    devices.arrived(&first)?;
+    devices.arrived(&second)?;
+    std::fs::write(path, old_bundle).map_err(super::voicenotes::err)?;
+    let reordered = devices.import()?;
+    let added = reordered["bundles"]
+        .as_array()
+        .ok_or("late import named no bundles")?
+        .iter()
+        .filter_map(|bundle| bundle["imported"].as_u64())
+        .sum::<u64>();
+    if added != 0 || !pending(&reordered).is_empty() {
+        return Err(format!(
+            "delayed older bundle changed or stranded an arrived original: {reordered}"
+        ));
+    }
+    devices.arrived(&first)?;
+    devices.arrived(&second)
 }
 
 fn small_case(transfer: &TransferCase) -> Result<(), String> {

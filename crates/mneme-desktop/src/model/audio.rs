@@ -8,6 +8,8 @@
 //! stops at the interval's end. A machine without an audio output reports
 //! that instead of playing.
 
+mod pcm;
+
 /// The largest audio original admitted, the most one recognition unit reads.
 pub const MAX_AUDIO_BYTES: usize = 256 * 1024 * 1024;
 /// The largest audio file read for import, in bytes: the same bound, checked
@@ -56,7 +58,7 @@ pub fn probe(bytes: &[u8]) -> Result<Probe, String> {
             "the audio is larger than the {MAX_AUDIO_BYTES}-byte bound"
         ));
     }
-    let (channels, sample_rate, samples) = imp::decode(bytes)?;
+    let (channels, sample_rate, samples) = pcm::decode(bytes)?;
     if channels > MAX_AUDIO_CHANNELS {
         return Err(format!(
             "the audio has {channels} channels; at most {MAX_AUDIO_CHANNELS} are admitted"
@@ -128,7 +130,7 @@ pub fn unit_ends(
         .and_then(|scaled| scaled.checked_div(u128::from(time_base.denominator())))
         .and_then(|ms| u64::try_from(ms).ok())
         .ok_or("the original's duration cannot be measured")?;
-    let loudness = imp::loudness(original, PLAN_FRAME_MS)?;
+    let loudness = pcm::loudness(original, PLAN_FRAME_MS)?;
     let quiet = quiet_ends(&loudness, duration_ms, chunk_ms);
     let mut ends = Vec::with_capacity(quiet.len().saturating_add(1));
     for end_ms in quiet {
@@ -320,6 +322,46 @@ pub struct Recorded {
     pub is_unresponsive: bool,
 }
 
+impl Recorded {
+    /// Whole audio frames written: interleaved samples per channel.
+    pub fn frames(&self) -> Result<u64, String> {
+        self.samples
+            .checked_div(u64::from(self.channels))
+            .ok_or_else(|| "the recording declares no channels".to_owned())
+    }
+}
+
+/// One bounded, contiguous block of little-endian signed 16-bit PCM from a
+/// recording, with its start in interleaved audio frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chunk {
+    pub start_frame: u64,
+    pub frames: u64,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+}
+
+/// Live PCM delivery. A nonzero lost-sample count means the recognizer must
+/// stop consuming this stream; the WAV recording continues independently.
+pub struct Stream {
+    chunks: std::sync::mpsc::Receiver<Chunk>,
+    lost_samples: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Stream {
+    /// Wait for one chunk without allowing the queue to grow beyond its cap.
+    pub fn recv_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Chunk, std::sync::mpsc::RecvTimeoutError> {
+        self.chunks.recv_timeout(timeout)
+    }
+
+    /// Samples which could not be written to either bounded stream queue.
+    pub fn lost_samples(&self) -> u64 {
+        self.lost_samples.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// How long Stop waits for the recording thread to finish its file.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -331,7 +373,15 @@ pub struct Recording {
     rate: (u16, u32),
     /// The recording thread's result once it has finished the file.
     done: std::sync::mpsc::Receiver<Result<Recorded, String>>,
-    thread: std::thread::JoinHandle<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        // A failed journal/draft write or a closing window must not leave a
+        // detached input recording for the rest of its four-hour bound.
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for Recording {
@@ -349,9 +399,21 @@ impl Recording {
         &self.path
     }
 
+    /// Actual input format, not the preferred format requested from a device.
+    pub fn format(&self) -> (u16, u32) {
+        self.rate
+    }
+
     /// Record the default input into a new WAV file at `path`.
     pub fn start(path: std::path::PathBuf) -> Result<Recording, String> {
         imp::start_recording(path)
+    }
+
+    /// Start a normal recoverable WAV recording and expose a bounded PCM
+    /// stream for incremental recognition. A slow recognizer is reported as
+    /// stream loss instead of growing an unbounded queue or altering the WAV.
+    pub fn start_streaming(path: std::path::PathBuf) -> Result<(Recording, Stream), String> {
+        imp::start_streaming(path)
     }
 
     /// Seconds recorded so far.
@@ -368,12 +430,16 @@ impl Recording {
     /// never lets its thread finish; after [`STOP_WAIT`] the recording is
     /// what was written, recovered as a recording the program stopped
     /// during is.
-    pub fn stop(self) -> Result<Recorded, String> {
+    pub fn stop(mut self) -> Result<Recorded, String> {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         match self.done.recv_timeout(STOP_WAIT) {
             Ok(result) => {
                 // The thread has sent its last word; it ends at once.
-                if self.thread.join().is_err() {
+                if self
+                    .thread
+                    .take()
+                    .is_some_and(|thread| thread.join().is_err())
+                {
                     return Err("the recording thread failed".to_owned());
                 }
                 result
@@ -381,10 +447,10 @@ impl Recording {
             Err(_) => {
                 // The thread waits on an input that stopped answering; it is
                 // left to end when the input does.
-                drop(self.thread);
+                drop(self.thread.take());
                 let (channels, sample_rate) = self.rate;
                 Ok(Recorded {
-                    path: self.path,
+                    path: std::mem::take(&mut self.path),
                     channels,
                     sample_rate,
                     samples: self.samples.load(std::sync::atomic::Ordering::Relaxed),
@@ -516,6 +582,8 @@ mod imp {
     /// Chunks waiting for the disk: about a minute of 16 kHz mono, so a
     /// slow disk never stops the input being drained.
     const WRITE_QUEUE_CHUNKS: usize = 256;
+    /// Chunks waiting for a recognizer: about four seconds at 16 kHz mono.
+    const STREAM_QUEUE_CHUNKS: usize = 16;
     /// Channel counts a recording asks the input for, in order: speech needs one.
     const RECORDING_CHANNELS: [u16; 2] = [1, 2];
     /// Sample rates a recording asks the input for, in order: 16 kHz is the
@@ -526,6 +594,33 @@ mod imp {
     /// Open the default input, then write what it hears to `path` until
     /// asked to stop.
     pub(super) fn start_recording(path: std::path::PathBuf) -> Result<super::Recording, String> {
+        start(path, None)
+    }
+
+    /// Open the default input and expose the same samples to a bounded stream.
+    pub(super) fn start_streaming(
+        path: std::path::PathBuf,
+    ) -> Result<(super::Recording, super::Stream), String> {
+        let (sender, chunks) = std::sync::mpsc::sync_channel(STREAM_QUEUE_CHUNKS);
+        let lost_samples = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let recording = start(path, Some((sender, lost_samples.clone())))?;
+        Ok((
+            recording,
+            super::Stream {
+                chunks,
+                lost_samples,
+            },
+        ))
+    }
+
+    /// Shared recorder construction for ordinary and live-stream captures.
+    fn start(
+        path: std::path::PathBuf,
+        stream: Option<(
+            std::sync::mpsc::SyncSender<super::Chunk>,
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+        )>,
+    ) -> Result<super::Recording, String> {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let samples = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (ready, opened) = std::sync::mpsc::sync_channel::<Result<(u16, u32), String>>(1);
@@ -535,7 +630,7 @@ mod imp {
             std::thread::Builder::new()
                 .name("mneme-recording".to_owned())
                 .spawn(move || {
-                    let result = record(&path, (&stop, &samples), &ready);
+                    let result = record(&path, (&stop, &samples), &ready, stream);
                     // Nobody waits once a stop gave up on an unanswering input.
                     if finished.send(result).is_err() {
                         eprintln!("a recording finished after it was given up");
@@ -552,7 +647,7 @@ mod imp {
             samples,
             rate,
             done,
-            thread,
+            thread: Some(thread),
         })
     }
 
@@ -578,8 +673,58 @@ mod imp {
             &std::sync::atomic::AtomicU64,
         ),
         ready: &std::sync::mpsc::SyncSender<Result<(u16, u32), String>>,
+        stream: Option<(
+            std::sync::mpsc::SyncSender<super::Chunk>,
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+        )>,
     ) -> Result<super::Recorded, String> {
-        let opened = rodio::microphone::MicrophoneBuilder::new()
+        let microphone = open_microphone().map_err(|error| refuse(ready, error))?;
+        let channels = rodio::Source::channels(&microphone).get();
+        let sample_rate = rodio::Source::sample_rate(&microphone).get();
+        let file =
+            create_file(path, channels, sample_rate).map_err(|error| refuse(ready, error))?;
+        if ready.send(Ok((channels, sample_rate))).is_err() {
+            return Err("the recording was abandoned".to_owned());
+        }
+        let max_samples = maximum_samples(channels, sample_rate)?;
+        let heard = capture(
+            microphone,
+            file,
+            (stop, written),
+            (channels, max_samples),
+            stream.as_ref(),
+        )?;
+        let mut file = heard.file;
+        finish(&mut file, (channels, sample_rate), heard.samples)?;
+        Ok(super::Recorded {
+            path: path.to_path_buf(),
+            channels,
+            sample_rate,
+            samples: heard.samples,
+            is_cut_short: heard.is_cut_short,
+            lost_samples: heard.lost_samples,
+            is_unresponsive: false,
+        })
+    }
+
+    /// Tell the caller waiting on `ready` why the recording could not start,
+    /// and return the error the thread ends with; a failed send means the
+    /// caller gave up.
+    fn refuse(
+        ready: &std::sync::mpsc::SyncSender<Result<(u16, u32), String>>,
+        error: String,
+    ) -> String {
+        if ready.send(Err(error.clone())).is_ok() {
+            error
+        } else {
+            "the recording was abandoned".to_owned()
+        }
+    }
+
+    /// Open the default input, preferring the channel counts and sample
+    /// rates speech needs.
+    fn open_microphone() -> Result<rodio::microphone::Microphone, String> {
+        rodio::microphone::MicrophoneBuilder::new()
             .default_device()
             .and_then(|builder| builder.default_config())
             .map(|builder| {
@@ -603,53 +748,24 @@ mod imp {
                         with_causes(&error)
                     )
                 })
-            });
-        let microphone = match opened {
-            Ok(microphone) => microphone,
-            Err(error) => {
-                // The caller waits on this channel; a failed send means it gave up.
-                let is_sent = ready.send(Err(error.clone())).is_ok();
-                return Err(if is_sent {
-                    error
-                } else {
-                    "the recording was abandoned".to_owned()
-                });
-            }
-        };
-        let channels = rodio::Source::channels(&microphone).get();
-        let sample_rate = rodio::Source::sample_rate(&microphone).get();
-        let created = std::fs::File::create(path)
+            })
+    }
+
+    /// Create a recording's file with a header that declares no data yet.
+    fn create_file(
+        path: &std::path::Path,
+        channels: u16,
+        sample_rate: u32,
+    ) -> Result<std::fs::File, String> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
             .and_then(|mut file| {
                 std::io::Write::write_all(&mut file, &super::wav_header(channels, sample_rate, 0))
                     .map(|()| file)
             })
-            .map_err(|error| format!("cannot write {}: {error}", path.display()));
-        let file = match created {
-            Ok(file) => file,
-            Err(error) => {
-                let is_sent = ready.send(Err(error.clone())).is_ok();
-                return Err(if is_sent {
-                    error
-                } else {
-                    "the recording was abandoned".to_owned()
-                });
-            }
-        };
-        if ready.send(Ok((channels, sample_rate))).is_err() {
-            return Err("the recording was abandoned".to_owned());
-        }
-        let heard = capture(microphone, file, (stop, written))?;
-        let mut file = heard.file;
-        finish(&mut file, (channels, sample_rate), heard.samples)?;
-        Ok(super::Recorded {
-            path: path.to_path_buf(),
-            channels,
-            sample_rate,
-            samples: heard.samples,
-            is_cut_short: heard.is_cut_short,
-            lost_samples: heard.lost_samples,
-            is_unresponsive: false,
-        })
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
     }
 
     /// What a capture wrote to its file.
@@ -658,6 +774,83 @@ mod imp {
         samples: u64,
         lost_samples: u64,
         is_cut_short: bool,
+    }
+
+    /// One chunk read from the input: its PCM bytes, the interleaved samples
+    /// they hold, and whether the input ended while it was read.
+    struct InputChunk {
+        bytes: Vec<u8>,
+        count: u64,
+        is_ended: bool,
+    }
+
+    fn no_channels() -> String {
+        "the input declares no channels".to_owned()
+    }
+
+    /// Read up to one chunk of whole frames from the input.
+    fn read_chunk(
+        microphone: &mut rodio::microphone::Microphone,
+        channels: u16,
+    ) -> Result<InputChunk, String> {
+        let mut bytes = Vec::with_capacity(RECORDING_CHUNK_SAMPLES.saturating_mul(2));
+        let mut count = 0_u64;
+        let chunk_samples = RECORDING_CHUNK_SAMPLES
+            - RECORDING_CHUNK_SAMPLES
+                .checked_rem(usize::from(channels))
+                .ok_or_else(no_channels)?;
+        for _ in 0..chunk_samples {
+            let Some(sample) = microphone.next() else {
+                return Ok(InputChunk {
+                    bytes,
+                    count,
+                    is_ended: true,
+                });
+            };
+            bytes.extend_from_slice(&super::pcm(sample).to_le_bytes());
+            count = count.saturating_add(1);
+        }
+        Ok(InputChunk {
+            bytes,
+            count,
+            is_ended: false,
+        })
+    }
+
+    /// Cut a chunk that would pass the recording's sample bound to the whole
+    /// frames that still fit in `room` samples.
+    fn clip(chunk: &mut InputChunk, room: u64, frame_samples: u64) -> Result<(), String> {
+        let whole = room.saturating_sub(room.checked_rem(frame_samples).ok_or_else(no_channels)?);
+        let byte_count = usize::try_from(whole)
+            .ok()
+            .and_then(|value| value.checked_mul(usize::from(super::PCM_BYTES)))
+            .ok_or("the recording reached its sample bound")?;
+        chunk.bytes.truncate(byte_count);
+        chunk.count = whole;
+        Ok(())
+    }
+
+    /// Offer a written chunk to a listening recognizer. A chunk it has no
+    /// room for, or that it stopped listening for, is counted as lost to it.
+    fn offer(
+        stream: Option<&(
+            std::sync::mpsc::SyncSender<super::Chunk>,
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+        )>,
+        chunk: super::Chunk,
+        count: u64,
+    ) {
+        if let Some((sender, lost)) = stream {
+            match sender.try_send(chunk) {
+                Ok(()) => {}
+                Err(
+                    std::sync::mpsc::TrySendError::Full(_)
+                    | std::sync::mpsc::TrySendError::Disconnected(_),
+                ) => {
+                    lost.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
     }
 
     /// Hand what the input hears to a writer thread a chunk at a time, until
@@ -670,32 +863,60 @@ mod imp {
             &std::sync::atomic::AtomicBool,
             &std::sync::atomic::AtomicU64,
         ),
+        (channels, max_samples): (u16, u64),
+        stream: Option<&(
+            std::sync::mpsc::SyncSender<super::Chunk>,
+            std::sync::Arc<std::sync::atomic::AtomicU64>,
+        )>,
     ) -> Result<Heard, String> {
-        let (chunks, queue) = std::sync::mpsc::sync_channel::<Vec<u8>>(WRITE_QUEUE_CHUNKS);
+        let (chunks, queue) =
+            std::sync::mpsc::sync_channel::<std::sync::Arc<Vec<u8>>>(WRITE_QUEUE_CHUNKS);
         let writer = std::thread::Builder::new()
             .name("mneme-recording-writer".to_owned())
             .spawn(move || write_chunks(file, &queue))
             .map_err(|error| format!("the recording could not start its writer: {error}"))?;
         let (mut samples, mut lost_samples) = (0_u64, 0_u64);
+        let frame_samples = u64::from(channels);
         let mut is_cut_short = false;
-        while !stop.load(std::sync::atomic::Ordering::Relaxed) && !is_cut_short {
-            let mut chunk = Vec::with_capacity(RECORDING_CHUNK_SAMPLES.saturating_mul(2));
-            let mut count = 0_u64;
-            for _ in 0..RECORDING_CHUNK_SAMPLES {
-                let Some(sample) = microphone.next() else {
-                    is_cut_short = true;
-                    break;
-                };
-                chunk.extend_from_slice(&super::pcm(sample).to_le_bytes());
-                count = count.saturating_add(1);
+        while !stop.load(std::sync::atomic::Ordering::Relaxed)
+            && !is_cut_short
+            && samples < max_samples
+        {
+            let mut read = read_chunk(&mut microphone, channels)?;
+            is_cut_short = read.is_ended;
+            if samples.saturating_add(read.count) > max_samples {
+                clip(
+                    &mut read,
+                    max_samples.saturating_sub(samples),
+                    frame_samples,
+                )?;
+                is_cut_short = true;
             }
-            match chunks.try_send(chunk) {
+            let count = read.count;
+            if count == 0 {
+                break;
+            }
+            let chunk = std::sync::Arc::new(read.bytes);
+            match chunks.try_send(chunk.clone()) {
                 Ok(()) => {
+                    let written_chunk = super::Chunk {
+                        start_frame: samples.checked_div(frame_samples).ok_or_else(no_channels)?,
+                        frames: count.checked_div(frame_samples).ok_or_else(no_channels)?,
+                        bytes: chunk,
+                    };
                     samples = samples.saturating_add(count);
                     written.store(samples, std::sync::atomic::Ordering::Relaxed);
+                    offer(stream, written_chunk, count);
                 }
                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                     lost_samples = lost_samples.saturating_add(count);
+                    if let Some((_, lost)) = stream {
+                        lost.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+                        // Never concatenate samples from after an unwritten
+                        // block. Even a process crash leaves a true prefix of
+                        // the original clock, not a compacted live recording.
+                        is_cut_short = true;
+                    }
                 }
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
             }
@@ -716,13 +937,29 @@ mod imp {
     /// Append each chunk to the recording file as it arrives.
     fn write_chunks(
         mut file: std::fs::File,
-        queue: &std::sync::mpsc::Receiver<Vec<u8>>,
+        queue: &std::sync::mpsc::Receiver<std::sync::Arc<Vec<u8>>>,
     ) -> Result<std::fs::File, String> {
         for chunk in queue {
-            std::io::Write::write_all(&mut file, &chunk)
+            std::io::Write::write_all(&mut file, chunk.as_slice())
                 .map_err(|error| format!("the recording could not be written: {error}"))?;
         }
         Ok(file)
+    }
+
+    /// Bound one recording by both the audio file byte cap and its maximum
+    /// decoded duration, counting interleaved sample values.
+    fn maximum_samples(channels: u16, sample_rate: u32) -> Result<u64, String> {
+        let by_duration = u64::from(sample_rate)
+            .saturating_mul(super::MAX_AUDIO_MS)
+            .saturating_mul(u64::from(channels))
+            / 1000;
+        // Interleaved samples the audio file byte cap holds after its header.
+        let by_file = super::MAX_AUDIO_BYTES
+            .checked_sub(super::WAV_HEADER_BYTES)
+            .and_then(|bytes| bytes.checked_div(usize::from(super::PCM_BYTES)))
+            .and_then(|samples| u64::try_from(samples).ok())
+            .ok_or("the audio byte bound holds no whole sample")?;
+        Ok(by_file.min(by_duration))
     }
 
     /// Write the sizes into the header of a finished recording.
@@ -739,77 +976,8 @@ mod imp {
             .map_err(|error| error.to_string())?;
         std::io::Write::write_all(file, &super::wav_header(channels, sample_rate, data_bytes))
             .map_err(|error| error.to_string())?;
-        std::io::Write::flush(file).map_err(|error| error.to_string())
-    }
-
-    /// The mean square of every `frame_ms` of an original, all channels
-    /// together. Frame `k` holds the samples from `k · frame_ms` to the next
-    /// frame's start, so it begins at its time even when a frame is not a
-    /// whole number of samples, as at 22.05 kHz.
-    pub(super) fn loudness(original: Vec<u8>, frame_ms: u64) -> Result<Vec<f32>, String> {
-        let decoder = rodio::Decoder::new(std::io::Cursor::new(original))
-            .map_err(|error| format!("the audio cannot be decoded: {error}"))?;
-        let channels = u64::from(rodio::Source::channels(&decoder).get());
-        let rate = u64::from(rodio::Source::sample_rate(&decoder).get());
-        if rate.saturating_mul(frame_ms) < 1000 {
-            return Err("the audio declares no sample rate".to_owned());
-        }
-        // The first interleaved sample of frame `index`.
-        let frame_start = |index: u64| {
-            index
-                .saturating_mul(rate)
-                .saturating_mul(frame_ms)
-                .checked_div(1000)
-                .map(|frames| frames.saturating_mul(channels))
-                .ok_or("the frame length is zero")
-        };
-        let max_frames = super::MAX_AUDIO_MS
-            .checked_div(frame_ms)
-            .and_then(|frames| usize::try_from(frames).ok())
-            .ok_or("the frame length is zero")?;
-        let mut loudness = Vec::new();
-        let mut decoded = decoder.peekable();
-        let mut start = 0_u64;
-        while decoded.peek().is_some() {
-            if loudness.len() > max_frames {
-                return Err("the audio is longer than four hours".to_owned());
-            }
-            let next = u64::try_from(loudness.len())
-                .map_err(|error| error.to_string())
-                .and_then(|index| frame_start(index.saturating_add(1)).map_err(str::to_owned))?;
-            let frame =
-                usize::try_from(next.saturating_sub(start)).map_err(|error| error.to_string())?;
-            start = next;
-            let (sum, count) = decoded
-                .by_ref()
-                .take(frame)
-                .fold((0.0_f32, 0_u16), |(sum, count), sample| {
-                    (sample.mul_add(sample, sum), count.saturating_add(1))
-                });
-            loudness.push(sum / f32::from(count.max(1)));
-        }
-        Ok(loudness)
-    }
-
-    /// Decode every sample of an original: its channels, sample rate and
-    /// interleaved sample count, never more than the duration bound holds.
-    pub(super) fn decode(bytes: &[u8]) -> Result<(u16, u32, u64), String> {
-        let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes.to_vec()))
-            .map_err(|error| format!("the audio cannot be decoded: {error}"))?;
-        let channels = rodio::Source::channels(&decoder).get();
-        let sample_rate = rodio::Source::sample_rate(&decoder).get();
-        let bound = u128::from(super::MAX_AUDIO_MS)
-            .saturating_mul(u128::from(sample_rate))
-            .saturating_mul(u128::from(channels))
-            .checked_div(super::MS_PER_SECOND)
-            .and_then(|samples| usize::try_from(samples).ok())
-            .ok_or("the audio declares no sample rate")?;
-        let samples = decoder.take(bound.saturating_add(1)).count();
-        if samples > bound {
-            return Err("the audio is longer than four hours".to_owned());
-        }
-        let samples = u64::try_from(samples).map_err(|error| error.to_string())?;
-        Ok((channels, sample_rate, samples))
+        std::io::Write::flush(file).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())
     }
 
     /// The default output device, opened when first needed, and the
@@ -883,21 +1051,20 @@ mod imp {
 
 #[cfg(target_os = "android")]
 mod imp {
-    /// Android does not record audio yet.
+    /// Phone acquisition is the permission/lifecycle-bound NativeActivity
+    /// port, not the desktop default-input API.
     pub(super) fn start_recording(_path: std::path::PathBuf) -> Result<super::Recording, String> {
-        Err("recording is not available on this device yet".to_owned())
+        Err("on Android, use foreground Voice / Page capture in the phone shell".to_owned())
+    }
+    /// Android does not expose a bounded PCM stream yet.
+    pub(super) fn start_streaming(
+        _path: std::path::PathBuf,
+    ) -> Result<(super::Recording, super::Stream), String> {
+        Err("live dictation is not available on this device yet".to_owned())
     }
 
-    /// Android does not decode audio yet.
-    pub(super) fn decode(_bytes: &[u8]) -> Result<(u16, u32, u64), String> {
-        Err("audio import is not available on this device yet".to_owned())
-    }
-
-    pub(super) fn loudness(_original: Vec<u8>, _frame_ms: u64) -> Result<Vec<f32>, String> {
-        Err("transcription is not available on this device yet".to_owned())
-    }
-
-    /// Android plays no audio yet.
+    /// The desktop player has no Android output; phone playback uses the
+    /// exact-pin NativeActivity PCM port in shell::mobile::media.
     #[derive(Default)]
     pub(super) struct Player;
 
@@ -907,7 +1074,7 @@ mod imp {
             _interval: super::Interval,
             _bytes: Vec<u8>,
         ) -> Result<(), String> {
-            Err("audio playback is not available on this device yet".to_owned())
+            Err("on Android, play the original through the phone Media review".to_owned())
         }
 
         pub(super) fn stop(&mut self) {}
@@ -960,7 +1127,7 @@ mod tests {
                 let sample: i16 = if index >= start { 8_000 } else { 0 };
                 wav.extend_from_slice(&sample.to_le_bytes());
             }
-            let loudness = imp::loudness(wav, PLAN_FRAME_MS).expect("loudness");
+            let loudness = pcm::loudness(wav, PLAN_FRAME_MS).expect("loudness");
             let first = loudness.iter().position(|level| *level > 0.0);
             assert_eq!(first, Some(2_950), "at {rate} Hz");
         }

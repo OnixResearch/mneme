@@ -7,9 +7,9 @@ evidence, relational views, and bounded reasoning in one local workspace. A
 person can read and correct the same memory that an agent recalls, with each
 claim linked to its sources, time, scope, and revision.
 
-**Status: complete for the admitted plan.** [`docs/plan.json`](docs/plan.json)
-lists eighty-two implemented and archived changes: sixty-eight product
-capabilities and fourteen tooling capabilities. This status does not claim that
+**Status: capture qualification in progress.** [`docs/plan.json`](docs/plan.json)
+keeps the eighty-two implemented and archived changes separate from the five
+active capture changes. This status does not claim that
 every optional experiment improved results or that every declared performance
 acceptance was met. The backend is owned by
 [OnixResearch/mneme-core](https://github.com/OnixResearch/mneme-core), preserving
@@ -26,8 +26,8 @@ establish broader model quality or a performance improvement. The pure
 decision kernel from `add-verified-decision-kernel` is what the shells call at
 [the decision points below](#the-decision-kernel).
 
-The application workspace owns `mneme-notes`, `mneme-desktop`, `mneme-eval` and
-`mneme-cli`; `crates/mneme-android`, the phone app, is a separate Cargo
+The application workspace owns `mneme-notes`, `mneme-desktop`, `mneme-tablet`,
+`mneme-eval` and `mneme-cli`; `crates/mneme-android`, the phone app, is a separate Cargo
 workspace over the same library. `mneme-notes` is the functional core of the notes experience (wiki
 links, the per-revision vault index, backlinks, search, list windows, tags,
 folders, note ranking, back-and-forward history and tabs, link rewrites on

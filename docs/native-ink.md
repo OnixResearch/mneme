@@ -1,0 +1,250 @@
+# Native ink
+
+Source implementation for [#54](https://github.com/OnixResearch/mneme/issues/54)
+and the active [change](../openspec/changes/add-native-ink/proposal.md).
+No build/test/lint/format, model inference, native interaction or device action
+was executed by the InkSurface source worker. Nothing here claims an archived
+baseline, measured model accuracy or physical pen qualification.
+
+## Data and controls
+
+An ink note embeds `mneme-ink:SOURCE/REVISION`. The editable JSON is retained,
+not a live file path or an OCR image. Each finalized gesture saves separately
+from recognition. A new revision preserves stable page/layer/stroke IDs and
+exact original sampled coordinates; movement changes offsets. Old citations
+remain exact. Writing, erasing, selection/move and navigation are explicit modes;
+wheel and −/+ zoom, and navigation drags pan. Undo/redo are themselves saved
+original revisions. Pen/pencil/highlighter, authored colors and widths do not
+infer input hardware capabilities.
+
+Desktop: Media → New ink note, open its note, then its ink embed or **Open exact
+ink revision / focused strokes**. Mobile: **Ink** creates a note; its embed
+opens the same drawing surface. Ordinary ink hyperlinks open the exact pin too.
+A normal JSON Canvas file card may point to the note's path; no Canvas node
+kind or interchange field is changed. HTML/PDF name ink as not exported rather
+than inventing a raster or reporting a missing image.
+
+Limits come from the pure ink model: 8 MiB JSON, 32 pages, 16 layers/page,
+4096 strokes/layer, 4096 samples/stroke, 32768 samples total and 32 undo entries.
+The native UI bounds width to 0.25–32 page units and zoom to 0.1–8. Optional
+pressure/tilt stay absent for mouse/finger input. Android accepts actual stylus
+tool reports and only axes its device advertises; the portable raster uses
+authored widths/colors, not guessed force.
+
+## Pens on the desktop
+
+On Wayland, iced's windowing layer (winit 0.30) never binds the tablet
+protocol, and a compositor that does not turn tablet tools into pointer input
+(niri does not) delivers no pen input to the window at all: the mouse draws,
+the pen does nothing. `crates/mneme-tablet` binds `zwp_tablet_manager_v2` on a
+second event queue of the window's own Wayland connection, once the first
+drawing surface mounts, and reports each contact made over the window. A
+contact reaches the surface through the same native pointer path as Android's
+packets, as `Input::Stylus` with the pressure (0..=1 from the protocol's
+0..=65535) and tilt (degrees) the tool reported in its current proximity; a
+tool that never reports an axis leaves it absent. The eraser end erases while
+the writing tool stays chosen. Pen, pencil, brush and airbrush tools draw;
+finger, mouse and lens tools are not reported. The pen does not press iced's
+buttons: niri sends tablet tools no pointer events, and only the drawing
+surface reads the tablet protocol. Verified on niri 26.04 with the aspen3 ELAN
+stylus; other compositors, X11 and macOS pens are untested.
+
+`mneme-tablet` holds the application's one `unsafe` call, adopting the
+window's `wl_display`; the crate denies unsafe code and allows that call alone.
+The reader lives in the stream of its reports, which iced's runtime drops
+before winit closes the connection.
+
+Canvas placement at fractional scales depends on the iced renderer fix
+described in [the Rats integration](rats-integration.md): before it, every
+stroke rendered `(s − 1)·t` physical pixels up and left of where it was drawn,
+with the mouse and the pen alike. The status and message lines sit below the
+canvas, so a message that changes length resizes the canvas from the bottom
+and never moves the page under the pen.
+
+## Recovery and exact history
+
+The existing owned `DraftStore` participant durably stages each finalized
+gesture before original publication. If saving the note's new embed conflicts,
+the message names the retained new pin. Reopening the old embed remains exact;
+**Use saved latest ink** explicitly adopts the saved original while preserving
+unrelated current prose. A divergent editor cannot replace another saved
+original; **Recover as a separate ink note** retains its finalized strokes in
+a separate source. Recovery never deletes another editor's artifact. Incomplete
+or corrupt recovery inventory is reported without hiding a retained drawing.
+
+History lists the newest 256 original revisions. Older exact pins remain
+addressable. Historical drawing views are read-only; **Text of this revision**
+inspects their recognition versions without substituting current strokes.
+Moving/erasing starts a new original pin with no silently transferred old text.
+The shared Media review performs text corrections and alternative selection;
+engine precedence keeps human corrections ahead of later machine output.
+
+Scope and current barriers are rechecked for exact reads, source publication,
+recovery and long-lived surfaces. Forgetting the ink source reaches its
+source-keyed journal and derived PNG/map/text through engine ancestry. Removing
+a note reference is not itself a claim that the independent original was
+forgotten. Signed media exchange uses existing authentication, transfer bounds
+and forget-before-arrival behavior, not a second ink transport or synced SQLite.
+
+## Recognition
+
+**Recognize / retry selection** uses retained strokes intersecting the selection
+of the active page/layer. It retains a deterministic noncanonical PNG and map
+with exact original ancestry, crop/frame, dimensions, stroke IDs, painted paths
+and pen radii. The longest side is at most 2048 pixels, at most two pixels per
+page unit, with a finite 64 Mi pixel-work bound. The worker verifies that exact
+raster digest and calls WorkerPages' `handwriting::recognize_png`, the same
+official pinned Paddle pipeline used for images/PDFs. No alternate OCR model or
+raw-VLM prompt path exists here.
+
+Normalized inverse-oriented raster regions map to actual painted strokes.
+Unplaceable blocks refuse publication rather than get nearest-ID citations.
+Literal/Structure/Interpretation block classes, reading order, optional provider
+scores, alternatives and detected-block coverage remain attributed. Page
+telemetry describes derivative pixels, explicitly named in preprocessing with
+the retained raster/map pins; it is not the original ink page's unit frame.
+An empty result never removes ink or proves a page blank.
+
+**Reprocess selection** creates another durable request. Recognize and Status
+find the newest `BASE-reprocess-N` request after restart, bounded to 128, using
+the same convention as page UI. The engine currently selects text at page
+granularity; separate region requests retain separate versions, but correction
+precedence remains page-wide. Ink output is partial with respect to that page
+selector; provider block counts are not an exhaustive original-page count.
+Other unselected pages report unsupported. Do not claim simultaneous exhaustive
+disjoint-region search or whole-page completeness from this interface.
+
+The Android package has no configured local Paddle runtime. It retains/edit ink
+offline and exchanges originals and desktop text/maps. ML Kit Digital Ink was
+evaluated as a dependency boundary only: Java/JNI calls, reviewed SDK packaging
+and explicit language-data downloads would be required under the same original,
+location, scope and classification contract. It is not linked or qualified.
+
+## Integration prerequisites
+
+The source worker does not change engine pins or copy sibling source:
+
+1. Integrate the parent pure ink commit and
+   `Editor::observe_capabilities(Capabilities)` preserving undo/redo. Only actual
+   Stylus samples promote observed flags.
+2. Integrate WorkerPages' `handwriting::{Settings,recognize_png}` and the engine
+   partial/coverage/page metadata protocol, including page-only empty results.
+3. Integrate SurfacePages' `Segment.block`, metadata display and block-preserving
+   correction path. Keep `PdfDocument.omitted_ink` alongside `omitted_pages`.
+4. PhoneMedia's actual `MnemeActivity` must delegate `dispatchTouchEvent`,
+   `inkConfigure` and `inkPoll` to supplied `InkInput.java`, disable it onPause,
+   and include it in the Gradle-free Java/dex build. Exact method snippets are in
+   the task handoff `/tmp/mneme-bench/InkSurface-interface.md`.
+5. Merge both runner poll deadlines and lifecycle hooks, and retain ink's raw
+   touch-before-Gesture branch. Do not overwrite the phone media shell's capture,
+   playback or suspend/resume behavior.
+6. Parent updates global plan/controller inventories, pins, constructor migrations,
+   receipts and final documentation before closeout.
+
+The old worktree engine pin does not supply the combined new protocol. A compile
+failure before integrating those dependencies is not evidence that model/device
+qualification ran. A missing pen bridge is visibly unavailable, not fake pen
+input. Android `NativeActivity` InputQueue routing must be physically proven to
+deliver real stylus events to the Activity hook; injected finger/mouse events
+cannot establish this.
+
+## Parent commands — not executed here
+
+After integrating the above source and exact pins:
+
+```sh
+nix develop -c cargo test --locked -p mneme-desktop --lib model::media::ink::tests
+nix develop -c cargo test --locked -p mneme-desktop --lib shell::ink::tests
+nix develop -c cargo test --locked -p mneme-notes linking::media::tests
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval run \
+  --fixtures fixtures/evaluation --required acceptance/required-capabilities.json \
+  --report /tmp/mneme-native-ink-acceptance.json
+nix develop -c node scripts/openspec.mjs validate add-native-ink --strict --no-interactive
+nix develop -c cargo run --locked -p mneme-desktop --bin mneme-desktop -- \
+  --workspace /tmp/mneme-ink-native --scope project:ink
+```
+
+CLI smoke over synthetic geometry; it is not real handwriting evidence:
+
+```sh
+mneme workspace init /tmp/mneme-ink-cli
+mneme ink import /tmp/mneme-ink-cli fixtures/ink/original.json \
+  --scope project:ink --title 'Ink smoke' > /tmp/mneme-ink-import.json
+PIN=$(jq -r .capture /tmp/mneme-ink-import.json)
+NOTE=$(jq -r .document /tmp/mneme-ink-import.json)
+mneme ink show /tmp/mneme-ink-cli "$PIN" --scope project:ink
+mneme ink original /tmp/mneme-ink-cli "$PIN" --scope project:ink \
+  --out /tmp/mneme-ink-exact-original.json
+mneme ink edit /tmp/mneme-ink-cli "$PIN" fixtures/ink/edits.json \
+  --scope project:ink --note "$NOTE" > /tmp/mneme-ink-edited.json
+NEW=$(jq -r .capture /tmp/mneme-ink-edited.json)
+mneme ink history /tmp/mneme-ink-cli "$NEW" --scope project:ink
+mneme ink show /tmp/mneme-ink-cli "$PIN" --scope project:ink
+mneme ink recover /tmp/mneme-ink-cli "$NEW" --scope project:ink --note "$NOTE"
+mneme ink raster /tmp/mneme-ink-cli "$NEW" --scope project:ink \
+  --selection fixtures/ink/selection.json --out /tmp/mneme-ink-selected.png
+```
+
+The CLI root must be initialized with `mneme workspace init` first, or use a
+fresh workspace created by the desktop. Import encodes validated input into its
+retained canonical JSON; compare two exact exports of the same pin byte-for-byte,
+not the whitespace of the external input file. Export destinations must be new
+files. Recover an inventoried artifact with `--index N`; add `--as-new-note`
+only for an explicit separate-note recovery.
+
+Real recognition uses the exact retained drawing and shared pinned worker:
+
+```sh
+mneme ink recognize /tmp/mneme-ink-cli "$NEW" --scope project:ink \
+  --selection fixtures/ink/selection.json --handwriting-config /ABS/handwriting.json
+mneme ink status /tmp/mneme-ink-cli "$NEW" --scope project:ink \
+  --selection fixtures/ink/selection.json --handwriting-config /ABS/handwriting.json
+mneme ink reprocess /tmp/mneme-ink-cli "$NEW" --scope project:ink \
+  --selection fixtures/ink/selection.json --handwriting-config /ABS/handwriting.json
+```
+
+The parent-owned CPU runtime inventory is
+`/tmp/mneme-bench/ocr-runtime-inventory.json`; containment is in
+`/tmp/mneme-bench/ocr-runtime-containment.md`. Its ready endpoint
+`http://127.0.0.1:18364` and 4 GiB cgroup are operational prerequisites, not an
+ink inference result. WorkerPages owns how the configured official pipeline
+uses its pinned runtime; do not start another unbounded model to bypass it.
+
+## Required actual-surface qualification
+
+- Desktop: write two distinct strokes; select/move one at multiple zoom/pan
+  states; fast erase across it; undo/redo; close/reopen; compare stable IDs and
+  old exact pins. Kill after a finalized stroke and after source commit but
+  before note publication; recover with unrelated note prose preserved.
+- Model: record every attempted selected-region official pipeline call,
+  empty/failure/partial outcomes, exact artifacts/settings/raster/map digests,
+  latency/resources and actual page/stroke search navigation. Correct wording,
+  reprocess, then move/erase; verify corrected old history and unaligned new ink.
+- Scope/exchange: use two trusted scoped devices; exchange originals/maps/text,
+  interrupt a large transfer, apply forgetting and attempt late work/import.
+- Device: distinguish the observed host ELAN stylus from the Pixel finger
+  touchscreen. Capture actual tool identity, sample timestamps and supported
+  optional axes from a real delivered pen gesture, then test navigation,
+  pressure/tilt absence, cancel, rotation/suspend/resume and reopen. Inventory or
+  injected mouse samples alone do not satisfy this acceptance.
+
+Until these are observed at the integrated source revision, the relevant active
+OpenSpec tasks and physical/model qualification remain open.
+
+## Desktop qualification, 2026-11-18
+
+Executed on Xvfb display `:96` with XTEST pointer input against the desktop
+build of `a348e01` and a rebuilt desktop carrying this change's in-place save:
+model, shell and acceptance receipts are recorded in
+`openspec/changes/add-native-ink/tasks.md` (1.1–1.3, 2.1, 4.3). Drawing,
+continuous whole-stroke erasing, selection/move, undo/redo, zoom/pan and
+post-zoom landing were exercised through actual pointer events; the canvas now
+stays mounted while a finalized gesture commits.
+
+Not executed, so still open: the real PaddleOCR-VL selected-region call and its
+page/layer/stroke search navigation (3.1–3.3), the platform-recognizer/ML Kit
+dependency check with a live export (3.4, 4.4), scope/forget and signed exchange
+through the CLI between two workspaces with a running worker (4.1, 4.2), and all
+Android/physical pen tasks (2.2, 2.3). The earlier limitation, a stroke
+starting in the frame where a status or message line count changed, is gone:
+those lines now sit below the canvas.

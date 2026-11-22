@@ -15,16 +15,20 @@ mod agentcmd;
 mod audiocmd;
 mod authimportcmd;
 mod benchmarkcmd;
+mod capturecmd;
 mod consolidatecmd;
 mod datalogcmd;
+mod dictationcmd;
 mod directioncmd;
 mod documentcmd;
 mod exchangecmd;
 mod imagecmd;
 mod implementationcmd;
 mod inetcmd;
+mod inkcmd;
 mod memorycmd;
 mod modelconfig;
+mod pagescmd;
 mod prologcmd;
 mod readercmd;
 mod researchcmd;
@@ -87,6 +91,21 @@ enum Command {
     Audio {
         #[command(subcommand)]
         command: audiocmd::Command,
+    },
+    /// Handwritten images/PDFs: originals, bounded renders and page jobs.
+    Pages {
+        #[command(subcommand)]
+        command: pagescmd::Command,
+    },
+    /// Editable retained ink originals, history, recovery and handwriting.
+    Ink {
+        #[command(subcommand)]
+        command: inkcmd::Command,
+    },
+    /// Incremental dictation, exact draft recovery and real-backend qualification.
+    Dictation {
+        #[command(subcommand)]
+        command: dictationcmd::Command,
     },
     /// Retained local PNG/JPEG image attachments.
     Image {
@@ -525,6 +544,11 @@ enum RecordCommand {
 
 #[derive(Subcommand)]
 enum EvalCommand {
+    /// Frozen speech/page/ink quality and production capture lifecycle evaluation.
+    Capture {
+        #[command(subcommand)]
+        command: capturecmd::Command,
+    },
     /// Measure Noble's I64 interaction net against its packed evaluator and
     /// direct Rust on identical synthetic rows (opt-in; issue #5).
     Inet(inetcmd::InetArgs),
@@ -844,6 +868,9 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Eval { command } => eval(command),
         Command::Document { command } => documentcmd::run(command),
         Command::Audio { command } => audiocmd::run(command),
+        Command::Pages { command } => pagescmd::run(command),
+        Command::Ink { command } => inkcmd::run(command),
+        Command::Dictation { command } => dictationcmd::run(command),
         Command::Image { command } => imagecmd::run(command),
         Command::Exchange { command } => exchangecmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
@@ -974,6 +1001,7 @@ fn stand_in(tool: StandInTool) -> Result<std::process::ExitCode, CliError> {
 
 fn eval(command: EvalCommand) -> Result<std::process::ExitCode, CliError> {
     match command {
+        EvalCommand::Capture { command } => capturecmd::run(command),
         EvalCommand::Inet(args) => inetcmd::run(args),
         EvalCommand::Reader(args) => readercmd::reader(args),
         EvalCommand::QualifyQwenCandidate(args) => readercmd::qualify_qwen(args),

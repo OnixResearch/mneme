@@ -9,6 +9,7 @@ mod comments;
 pub(super) mod engine;
 mod layouts;
 mod media;
+mod pages;
 mod spatial;
 mod voice;
 
@@ -1010,6 +1011,9 @@ pub(super) fn main_pane(
     state: &State,
     layout: mneme_desktop::design::ShellLayout,
 ) -> iced::Element<'_, Message> {
+    if state.ink.is_open() {
+        return editing::ink::pane(state);
+    }
     if state.research.is_open {
         return super::research::pane(state);
     }
@@ -3527,11 +3531,17 @@ fn card_block<'a>(
     match block {
         mneme_desktop::preview::Block::Image {
             caption, target, ..
-        } => named(if mneme_notes::linking::media::is_audio_target(target) {
-            format!("Audio: {caption}")
-        } else {
-            format!("Image: {caption}")
-        }),
+        } => named(
+            if mneme_desktop::model::media::ink::parse_target(target).is_ok() {
+                format!("Editable ink: {caption}")
+            } else if mneme_notes::linking::media::is_audio_target(target) {
+                format!("Audio: {caption}")
+            } else if mneme_notes::linking::media::is_pages_target(target) {
+                format!("Retained pages: {caption}")
+            } else {
+                format!("Image: {caption}")
+            },
+        ),
         mneme_desktop::preview::Block::Embed { target } => {
             named(format!("Embedded note: {target}"))
         }
@@ -4067,8 +4077,18 @@ pub(super) fn block_element<'a>(
             is_pinned,
             caption,
         }) => {
-            if mneme_notes::linking::media::is_audio_target(target) {
+            if let Ok(capture) = mneme_desktop::model::media::ink::parse_target(target) {
+                iced::widget::button(iced::widget::text(format!("{caption} · editable ink")))
+                    .on_press(Message::Ink(editing::ink::Event::Open {
+                        capture,
+                        location: None,
+                    }))
+                    .style(mneme_desktop::design::secondary_button)
+                    .into()
+            } else if mneme_notes::linking::media::is_audio_target(target) {
                 preview_audio(caption)
+            } else if mneme_notes::linking::media::is_pages_target(target) {
+                pages::embed(state, target, caption)
             } else {
                 preview_image(state, target, is_pinned, caption)
             }

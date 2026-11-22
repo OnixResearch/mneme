@@ -46,6 +46,12 @@ pub struct PdfDocument {
     /// Number of pinned audio references represented by omission notices.
     #[allow(unknown_lints, usize_in_public_api)] // bounded parsed audio blocks
     pub omitted_audio: usize,
+    /// Number of retained page originals represented by omission notices.
+    #[allow(unknown_lints, usize_in_public_api)] // bounded parsed page blocks
+    pub omitted_pages: usize,
+    /// Editable ink is not replaced by a raster in a document export.
+    #[allow(unknown_lints, usize_in_public_api)] // bounded parsed ink blocks
+    pub omitted_ink: usize,
     /// Number of dynamic vault-view blocks represented by omission notices.
     #[allow(unknown_lints, usize_in_public_api)] // bounded parsed view blocks
     pub omitted_views: usize,
@@ -268,6 +274,40 @@ mod tests {
         assert!(!files.iter().any(|file| file.path.starts_with("images/")));
         let pdf = super::pdf(&index, mneme_core::RecordId::from_bytes([6; 16])).expect("pdf");
         assert_eq!((pdf.omitted_audio, pdf.omitted_images), (1, 0));
+    }
+
+    #[test]
+    fn retained_pages_are_named_as_not_exported_and_point_to_their_original() {
+        let target = mneme_notes::linking::media::target(
+            mneme_notes::linking::media::Medium::Pages,
+            mneme_core::SourcePin::new(
+                mneme_core::RecordId::from_bytes([8; 16]),
+                mneme_core::RevisionId::from_bytes([9; 16]),
+            ),
+        );
+        let source = format!("# Field notes\n\n![Field notebook]({target})\n");
+        let index = catalog(&[("Field notes", "field.md", &source, 8)]);
+        let selected = super::select(&index, &super::Selection::Folder(String::new()))
+            .expect("folder selection");
+        let files = super::site(&index, &selected, &[]).expect("site");
+        let page = files
+            .iter()
+            .find(|file| file.path.ends_with(".html") && file.path != "index.html")
+            .expect("note page");
+        let html = String::from_utf8(page.bytes.clone()).expect("HTML text");
+        assert!(
+            html.contains(
+                "Retained pages not exported: Field notebook. Export the exact original from Media."
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("Image unavailable"), "{html}");
+        assert!(!files.iter().any(|file| file.path.starts_with("images/")));
+        let pdf = super::pdf(&index, mneme_core::RecordId::from_bytes([8; 16])).expect("pdf");
+        assert_eq!(
+            (pdf.omitted_pages, pdf.omitted_images, pdf.omitted_audio),
+            (1, 0, 0)
+        );
     }
 
     #[test]

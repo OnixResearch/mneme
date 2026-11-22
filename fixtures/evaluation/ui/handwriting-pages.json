@@ -1,0 +1,63 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/handwriting-pages",
+  "cases": [
+    {
+      "id": "an-original-is-retained-before-recognition-and-refusals-do-not-commit",
+      "expect": "an-original-is-retained-before-recognition-and-refusals-do-not-commit",
+      "value": {
+        "title": "Synthetic original grid",
+        "blocks": [], "query": "quartz", "replacement": "Corrected quartz 17"
+      }
+    },
+    {
+      "id": "search-opens-the-exact-pinned-page-region",
+      "expect": "search-opens-the-exact-pinned-page-region",
+      "value": {
+        "title": "Synthetic region grid", "query": "quartz", "replacement": "Corrected quartz 17",
+        "blocks": [{"text":"quartz λ計画 71", "identity":"line-1", "label":"text", "reading":"literal", "order":0, "region":[0.125,0.25,0.5,0.25]}]
+      }
+    },
+    {
+      "id": "corrections-preserve-readings-order-telemetry-and-old-citations",
+      "expect": "corrections-preserve-readings-order-telemetry-and-old-citations",
+      "value": {
+        "title":"Synthetic structured grid", "query":"quartz", "replacement":"quartz λ計画 17",
+        "blocks":[
+          {"text":"quartz λ計画 71", "identity":"line-1", "label":"text", "reading":"literal", "order":0, "region":[0.125,0.1,0.5,0.2]},
+          {"text":"E = mc^2", "identity":"formula-1", "label":"formula", "reading":"structure", "order":1, "region":[0.125,0.4,0.5,0.2]},
+          {"text":"possible feedback diagram", "identity":"diagram-1", "label":"diagram", "reading":"interpretation", "order":2, "region":[0.125,0.7,0.5,0.2]}
+        ]
+      }
+    },
+    {
+      "id":"reprocessing-and-restart-do-not-overwrite-corrections",
+      "expect":"reprocessing-and-restart-do-not-overwrite-corrections",
+      "value": {
+        "title":"Synthetic reprocessing grid", "query":"quartz", "replacement":"corrected quartz 17",
+        "blocks":[{"text":"quartz 71", "identity":"line-1", "label":"text", "reading":"literal", "order":0, "region":[0.1,0.2,0.5,0.2]}]
+      }
+    },
+    {
+      "id":"removing-a-block-keeps-later-utf8-regions-and-readings",
+      "expect":"removing-a-block-keeps-later-utf8-regions-and-readings",
+      "value": {
+        "title":"Synthetic removed block", "query":"quartz", "replacement":"",
+        "blocks":[
+          {"text":"quartz λ計画 71", "identity":"line-1", "label":"text", "reading":"literal", "order":0, "region":[0.125,0.1,0.5,0.2]},
+          {"text":"α = 17", "identity":"formula-1", "label":"formula", "reading":"structure", "order":1, "region":[0.125,0.4,0.5,0.2]},
+          {"text":"possible diagram", "identity":"diagram-1", "label":"diagram", "reading":"interpretation", "order":2, "region":[0.125,0.7,0.5,0.2]}
+        ]
+      }
+    },
+    {
+      "id":"partial-coverage-absent-scores-scope-and-forgetting-stay-explicit",
+      "expect":"partial-coverage-absent-scores-scope-and-forgetting-stay-explicit",
+      "value": {
+        "title":"Synthetic partial grid", "query":"quartz", "replacement":"quartz 17",
+        "blocks":[{"text":"quartz 71", "identity":"line-1", "label":"text", "reading":"literal", "order":0, "region":[0.1,0.2,0.5,0.2]}]
+      }
+    }
+  ]
+}

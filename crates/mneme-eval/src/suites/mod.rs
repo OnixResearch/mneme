@@ -19,6 +19,7 @@ pub mod consolidation;
 pub mod continuation;
 pub mod daily;
 pub mod datalog;
+pub mod dictation;
 pub mod direction;
 pub mod documents;
 pub mod editor;
@@ -28,10 +29,12 @@ pub mod exchange;
 pub mod exporting;
 pub mod folders;
 pub mod glancing;
+pub mod handwriting;
 pub mod history;
 pub mod images;
 pub mod import;
 pub mod inbox;
+pub mod ink;
 pub mod keys;
 pub mod lensing;
 pub mod markdown;
@@ -112,6 +115,7 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("prolog/proposals", prolog::proposals),
     ("prolog/modes", prolog::modes),
     ("evaluation/harness", evaluation::harness),
+    ("evaluation/capture", crate::capture::acceptance),
     ("evaluation/continuation", continuation::execute),
     ("evaluation/branching", branching::execute),
     ("evaluation/baselines", baselines::baselines),
@@ -167,8 +171,11 @@ pub const REGISTERED: &[(&str, Executor)] = &[
     ("ui/assist", assistant::run),
     ("ui/history", history::execute),
     ("ui/recognized-text", recognition::execute),
+    ("ui/handwriting-pages", handwriting::execute),
     ("ui/voice-notes", voicenotes::execute),
+    ("ui/live-dictation", dictation::execute),
     ("ui/media-exchange", mediaexchange::execute),
+    ("ui/native-ink", ink::execute),
     ("ui/research", research::execute),
     ("ui/glance", glancing::cards),
     ("ui/import", import::execute),

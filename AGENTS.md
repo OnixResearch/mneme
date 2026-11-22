@@ -2,9 +2,10 @@
 
 ## Current state
 
-This repository contains specifications and four application crates:
-`mneme-notes` (the pure notes core), `mneme-desktop`, `mneme-eval` and
-`mneme-cli`, plus the Android app `crates/mneme-android` in its own Cargo
+This repository contains specifications and five application crates:
+`mneme-notes` (the pure notes core), `mneme-desktop`, `mneme-tablet` (stylus
+input on Wayland), `mneme-eval` and `mneme-cli`, plus the Android app
+`crates/mneme-android` in its own Cargo
 workspace. Eleven backend libraries and the
 kernel proofs belong to private `OnixResearch/mneme-core`; the application
 consumes one exact engine revision, not a sibling checkout or local source copy.

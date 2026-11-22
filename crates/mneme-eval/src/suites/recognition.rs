@@ -277,13 +277,13 @@ impl Space {
                     mneme_core::RevisionId::from_bytes(*id.as_bytes()),
                     scope,
                     mneme_memory::RecognitionSegmentOptions {
+                        block: None,
                         run: Some(run),
                         text_source: text,
                         span: *span,
                         media_source: capture,
                         media_digest: digest,
                         location,
-                        block: None,
                     },
                 )
                 .map_err(err)?,
@@ -545,6 +545,7 @@ fn run_record(
         mneme_core::RevisionId::from_bytes(identity(spec.byte, 3)),
         scope,
         mneme_memory::RecognitionRunOptions {
+            page: None,
             input: capture,
             input_digest: digest,
             output: text,
@@ -561,7 +562,6 @@ fn run_record(
             scores: &[],
             alternatives: &[],
             covers: mneme_core::CapturePart::Whole,
-            page: None,
         },
     )
     .map_err(err)

@@ -1,9 +1,9 @@
 //! Media a note references, and corrections of recognized media text.
 //!
 //! A note references a retained medium through a pinned target,
-//! `mneme-image:<source>/<revision>` or `mneme-audio:<source>/<revision>`, in
-//! an image or audio macro or a Markdown embed. Recognized text of that medium
-//! is shown and searched with the note.
+//! `mneme-image:<source>/<revision>`, `mneme-pages:<source>/<revision>` or
+//! `mneme-audio:<source>/<revision>`, in an image or audio macro or a Markdown
+//! embed. Recognized text of that medium is shown and searched with the note.
 //!
 //! A correction replaces the text of one aligned segment. Every other segment
 //! keeps its text, so its span moves by the length the edit added or removed;
@@ -25,7 +25,9 @@ const AFTER_TARGET: &[char] = &[')', '[', ']', '>', '"', '\'', ' ', '\t', '\n', 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Medium {
     Image,
+    Pages,
     Audio,
+    Ink,
 }
 
 impl Medium {
@@ -33,7 +35,9 @@ impl Medium {
     pub const fn prefix(self) -> &'static str {
         match self {
             Medium::Image => "mneme-image:",
+            Medium::Pages => "mneme-pages:",
             Medium::Audio => "mneme-audio:",
+            Medium::Ink => "mneme-ink:",
         }
     }
 }
@@ -74,7 +78,7 @@ fn target_of(
 /// The medium a whole embed target names, when the target is exactly a
 /// pinned media target.
 pub fn parse_target(text: &str) -> Option<Reference> {
-    [Medium::Image, Medium::Audio]
+    [Medium::Image, Medium::Pages, Medium::Audio, Medium::Ink]
         .into_iter()
         .find_map(|medium| {
             let (source, revision) = parse_pin(text.strip_prefix(medium.prefix())?)?;
@@ -91,37 +95,43 @@ pub fn is_audio_target(text: &str) -> bool {
     parse_target(text).is_some_and(|reference| reference.medium == Medium::Audio)
 }
 
+/// Whether an embed target is exactly a pinned multi-page original target.
+pub fn is_pages_target(text: &str) -> bool {
+    parse_target(text).is_some_and(|reference| reference.medium == Medium::Pages)
+}
+
 /// The media a note's source references, in source order, each at most once
 /// and at most [`MAX_MEDIA_REFERENCES`] of them.
 pub fn references(source: &str) -> Vec<Reference> {
-    let mut found: Vec<(usize, Reference)> = [Medium::Image, Medium::Audio]
-        .into_iter()
-        .flat_map(|medium| {
-            source
-                .match_indices(medium.prefix())
-                .filter_map(move |(at, prefix)| {
-                    let is_bounded = source
-                        .get(..at)?
-                        .chars()
-                        .next_back()
-                        .is_none_or(|before| BEFORE_TARGET.contains(&before));
-                    if !is_bounded {
-                        return None;
-                    }
-                    let rest = source.get(at.saturating_add(prefix.len())..)?;
-                    parse_pin(rest).map(|(source, revision)| {
-                        (
-                            at,
-                            Reference {
-                                medium,
-                                source,
-                                revision,
-                            },
-                        )
+    let mut found: Vec<(usize, Reference)> =
+        [Medium::Image, Medium::Pages, Medium::Audio, Medium::Ink]
+            .into_iter()
+            .flat_map(|medium| {
+                source
+                    .match_indices(medium.prefix())
+                    .filter_map(move |(at, prefix)| {
+                        let is_bounded = source
+                            .get(..at)?
+                            .chars()
+                            .next_back()
+                            .is_none_or(|before| BEFORE_TARGET.contains(&before));
+                        if !is_bounded {
+                            return None;
+                        }
+                        let rest = source.get(at.saturating_add(prefix.len())..)?;
+                        parse_pin(rest).map(|(source, revision)| {
+                            (
+                                at,
+                                Reference {
+                                    medium,
+                                    source,
+                                    revision,
+                                },
+                            )
+                        })
                     })
-                })
-        })
-        .collect();
+            })
+            .collect();
     found.sort_by_key(|(at, _)| *at);
     let mut references: Vec<Reference> = Vec::with_capacity(found.len().min(MAX_MEDIA_REFERENCES));
     for (_, reference) in found {
@@ -300,10 +310,14 @@ mod tests {
     #[test]
     fn only_a_whole_canonical_target_names_a_medium() {
         let audio = target(Medium::Audio, pin(3));
+        let pages = target(Medium::Pages, pin(4));
         assert_eq!(parse_target(&audio), Some(reference(Medium::Audio, 3)));
+        assert_eq!(parse_target(&pages), Some(reference(Medium::Pages, 4)));
         assert!(reference(Medium::Audio, 3).names(pin(3)));
         assert!(!reference(Medium::Audio, 3).names(pin(4)));
         assert!(is_audio_target(&audio));
+        assert!(is_pages_target(&pages));
+        assert!(!is_pages_target(&target(Medium::Image, pin(3))));
         assert!(!is_audio_target(&target(Medium::Image, pin(3))));
         assert_eq!(parse_target(&format!("{audio} memo")), None);
         assert_eq!(parse_target(&format!("see {audio}")), None);
@@ -317,13 +331,18 @@ mod tests {
     fn references_are_found_in_source_order_once_each() {
         let audio = target(Medium::Audio, pin(2));
         let image = target(Medium::Image, pin(4));
+        let pages = target(Medium::Pages, pin(5));
         let source = format!(
-            "audio::{audio}[Memo]\n![Page]({image})\n![Again]({audio})\nmneme-audio:{}/short\n",
-            "a".repeat(32)
+            "audio::{audio}[Memo]\n![Page]({image})\n![Scan]({pages})\n![Again]({audio})\nmneme-audio:{}/short\n",
+            "a".repeat(32),
         );
         assert_eq!(
             references(&source),
-            vec![reference(Medium::Audio, 2), reference(Medium::Image, 4)]
+            vec![
+                reference(Medium::Audio, 2),
+                reference(Medium::Image, 4),
+                reference(Medium::Pages, 5),
+            ]
         );
     }
 

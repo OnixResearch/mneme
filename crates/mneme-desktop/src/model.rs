@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 pub mod audio;
 pub mod canvas;
 pub mod comments;
+pub mod dictation;
 pub mod direction;
 mod drafts;
 pub mod media;
@@ -3807,6 +3808,14 @@ fn open_workspace_with(
         checks_generation: true,
         inventory_locator: DraftStore::INVENTORY_LOCATOR.to_owned(),
     })?;
+    workspace.register_retention_participant(mneme_store::RetentionParticipant {
+        name: "mneme-live-dictation".to_owned(),
+        storage_role: "document-session-files".to_owned(),
+        supports_invalidation: true,
+        supports_purge: true,
+        checks_generation: true,
+        inventory_locator: ".mneme-ui/dictation".to_owned(),
+    })?;
     Ok(workspace)
 }
 
@@ -4873,6 +4882,16 @@ impl DocumentState {
                 .map_or(&self.source, |draft| &draft.source),
         );
     }
+}
+
+/// Whole milliseconds since `started`, saturating rather than wrapping.
+#[allow(unknown_lints, ambient_clock)] // live capture times itself on the wall clock
+pub fn elapsed_ms(started: std::time::Instant) -> u64 {
+    let elapsed = started.elapsed();
+    elapsed
+        .as_secs()
+        .saturating_mul(1000)
+        .saturating_add(u64::from(elapsed.subsec_millis()))
 }
 
 /// Compose a preview label without invoking HTML or a network fetch.

@@ -15,8 +15,11 @@
 use super::*;
 
 pub(super) mod comments;
+pub(super) mod dictating;
+pub(super) mod ink;
 pub(super) mod media;
 pub(super) mod outliner;
+pub(super) mod pages;
 pub(super) mod spatial;
 pub(super) mod voice;
 
@@ -169,6 +172,9 @@ pub(super) struct Completion {
 
 /// Apply one editor command.
 pub(super) fn update(state: &mut State, message: EditorMessage) -> iced::Task<Message> {
+    if matches!(message, EditorMessage::AutosaveTick) && dictating::is_active(state) {
+        return iced::Task::none();
+    }
     match message {
         EditorMessage::Undo => step_history(state, History::Undo),
         EditorMessage::Redo => step_history(state, History::Redo),
@@ -1766,11 +1772,18 @@ fn vim_command_press(
 /// Paste what the clipboard holds: an image is attached to the note, copied
 /// files are taken in as if dropped, and anything else, or a clipboard the
 /// system cannot read, is pasted as the window's clipboard text.
+/// With no note open an image becomes a new handwriting note, and a clipboard
+/// with neither an image nor files is reported rather than typed out of sight.
 pub(super) fn paste_held(
     state: &mut State,
     held: Result<Option<mneme_desktop::notes::intake::transfer::Held>, String>,
 ) -> iced::Task<Message> {
     match held {
+        Ok(Some(mneme_desktop::notes::intake::transfer::Held::Image(png)))
+            if state.controller.is_none() =>
+        {
+            pages::import_image(state, png)
+        }
         Ok(Some(mneme_desktop::notes::intake::transfer::Held::Image(png))) => {
             state.attachments.queue.push(commands::ImageSource {
                 origin: commands::ImageOrigin::Bytes(png),
@@ -1784,6 +1797,14 @@ pub(super) fn paste_held(
                 .map(|path| super::handle_drop(state, path))
                 .collect();
             iced::Task::batch(tasks)
+        }
+        Ok(None) if state.controller.is_none() => {
+            state.message = "The clipboard holds no image or copied files.".to_owned();
+            iced::Task::none()
+        }
+        Err(error) if state.controller.is_none() => {
+            state.message = format!("Clipboard unavailable: {error}");
+            iced::Task::none()
         }
         Ok(None) | Err(_) => {
             iced::clipboard::read().map(|text| Message::Editor(EditorMessage::PasteText(text)))

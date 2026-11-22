@@ -12,7 +12,9 @@
 pub const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 const TEXT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
+pub mod ink;
 pub mod intake;
+pub mod pages;
 
 /// One aligned segment of a recognized text.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +24,8 @@ pub struct Segment {
     pub text: String,
     /// Where the segment lies on the capture, when it can be mapped there.
     pub location: Option<mneme_core::MediaLocation>,
+    /// The pipeline's block identity, reading class and order, not a truth claim.
+    pub block: Option<mneme_core::RecognitionBlock>,
 }
 
 /// One recognized text of a medium at its current revision.
@@ -40,6 +44,14 @@ pub struct Text {
     pub covers: mneme_core::CapturePart,
     /// Units recognized of the units the run attempted.
     pub coverage: (u64, u64),
+    /// Exact model/runtime/preprocessing/configuration identities for inspection.
+    pub provenance: String,
+    /// Provider scores and alternate readings as telemetry, never confidence in truth.
+    pub telemetry: Vec<String>,
+    /// The recognizer's page report: raster frames, the turn it undid, and
+    /// the regions it detected but could not read. Its detected regions are
+    /// not exhaustive coverage of the page.
+    pub page: Option<mneme_core::RecognitionPage>,
     /// For a corrected text, the recognizer's output the correction replaced:
     /// an earlier revision, shown on request and never searched.
     pub machine_output: Option<Result<String, String>>,
@@ -169,12 +181,28 @@ impl crate::notes::Vault {
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
         let arrivals = arrivals(&workspace, self.scope())?;
         let view = recognition_view(&mut workspace, &reads)?;
+        let kind = view
+            .source_at(capture.source(), capture.revision())
+            .ok()
+            .filter(|source| source.record.scope == *self.scope())
+            .map_or(
+                mneme_notes::linking::media::Medium::Audio,
+                |source| match source.media_extent {
+                    Some(mneme_core::MediaExtent::InkPages { .. }) => {
+                        mneme_notes::linking::media::Medium::Ink
+                    }
+                    Some(mneme_core::MediaExtent::Pages { .. }) => {
+                        mneme_notes::linking::media::Medium::Image
+                    }
+                    _ => mneme_notes::linking::media::Medium::Audio,
+                },
+            );
         Ok(medium(
             &view,
             self.scope(),
             &arrivals,
             mneme_notes::linking::media::Reference {
-                medium: mneme_notes::linking::media::Medium::Audio,
+                medium: kind,
                 source: capture.source(),
                 revision: capture.revision(),
             },
@@ -574,6 +602,7 @@ fn shown(
                 .unwrap_or_default()
                 .to_owned(),
             location: view.location_on_capture(capture, segment.media_source, &segment.location),
+            block: segment.block.clone(),
         })
         .collect();
     segments.sort_by_key(|segment| (segment.span.start(), segment.span.end()));
@@ -586,9 +615,78 @@ fn shown(
         model: text.run.model.clone(),
         covers: text.run.covers,
         coverage: (text.run.coverage.completed(), text.run.coverage.total()),
+        provenance: format!(
+            "model: {}\nruntime: {}\nadapter: {}\npreprocessing: {}\nconfiguration: {}",
+            text.run.model,
+            text.run.runtime,
+            text.run.adapter,
+            text.run.preprocessing,
+            text.run.configuration,
+        ),
+        telemetry: text
+            .run
+            .scores
+            .iter()
+            .map(|score| {
+                format!(
+                    "provider telemetry · {} · {} = {}",
+                    score.provider(),
+                    score.metric(),
+                    score.value()
+                )
+            })
+            .chain(text.run.alternatives.iter().map(|alternative| {
+                let score = alternative
+                    .score()
+                    .map_or_else(String::new, |score| format!(" · provider score {score}"));
+                format!("alternate reading: {}{score}", alternative.text())
+            }))
+            .collect(),
+        page: text.run.page.clone(),
         machine_output: (text.is_corrected && text.run.output != text.pin)
             .then(|| read_text(view, text.run.output)),
     }
+}
+
+/// A recognizer's page report as plain lines: raster frames, the turn it
+/// undid, its block coverage, and each region it detected but could not
+/// read. Detection is not exhaustive coverage, and no detection is not a
+/// blank page.
+pub fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
+    let (source_width, source_height) = page.source_dimensions();
+    let (processed_width, processed_height) = page.processed_dimensions();
+    let coverage = page.reported_coverage().map_or_else(
+        || "unknown: no block was detected, which does not show the page is blank".to_owned(),
+        |coverage| {
+            format!(
+                "{} of {} detected blocks read",
+                coverage.completed(),
+                coverage.total()
+            )
+        },
+    );
+    let mut lines = Vec::with_capacity(page.missing().len().saturating_add(2));
+    lines.push(format!(
+        "Page {} report: input {source_width}×{source_height} px, read as {processed_width}×{processed_height} px after a {}° counter-clockwise turn, mapped back to the original",
+        page.index().saturating_add(1),
+        page.orientation_ccw_degrees()
+    ));
+    lines.push(format!(
+        "Block coverage: {coverage}; {} detected regions, not exhaustive coverage of the page",
+        page.detections().len()
+    ));
+    for region in page.missing() {
+        let order = region.order().map_or_else(
+            || "order unknown".to_owned(),
+            |order| format!("order {order}"),
+        );
+        lines.push(format!(
+            "Unread {} block {} ({order}); outlined on the original",
+            region.label(),
+            region.identity()
+        ));
+    }
+    lines
 }
 
 /// The bytes of one recognized text revision, or why they cannot be shown.
@@ -639,4 +737,57 @@ fn stale_as_conflict(error: mneme_memory::EvidenceError) -> super::UiError {
         ),
         other => super::UiError::from(other),
     }
+}
+
+/// Which durable recognition request a command addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The newest existing request, so a retry resumes it after a restart.
+    Newest,
+    /// A new request, so completed work runs again as another result.
+    Reprocess,
+}
+
+/// The most deliberate reprocess requests one recognizer configuration keeps.
+pub const MAX_REPROCESS_REQUESTS: u32 = 128;
+
+/// Address a recognition job's durable request. The base job is the shared
+/// initial request and each deliberate reprocess takes the next suffix, so
+/// after a restart a retry finds the newest request instead of continuing an
+/// already complete one.
+pub fn requested_job(
+    vault: &crate::notes::Vault,
+    mut job: mneme_consolidation::recognition::Job,
+    request: Request,
+) -> Result<mneme_consolidation::recognition::Job, String> {
+    let workspace = vault
+        .open_workspace_handle()
+        .map_err(|error| error.to_string())?;
+    let base = std::mem::take(&mut job.job_id);
+    job.job_id = String::with_capacity(base.len().saturating_add(24));
+    for index in 1..=MAX_REPROCESS_REQUESTS {
+        set_request(&mut job.job_id, &base, index)?;
+        let found = mneme_consolidation::recognition::status(&workspace, &job)
+            .map_err(|error| error.to_string())?;
+        if found.is_none() {
+            if request == Request::Newest {
+                set_request(&mut job.job_id, &base, index.saturating_sub(1))?;
+            }
+            return Ok(job);
+        }
+    }
+    match request {
+        Request::Reprocess => Err("this pinned recognizer already has 128 retained reprocess requests; choose a new recognizer configuration for another result".to_owned()),
+        Request::Newest => Ok(job),
+    }
+}
+
+fn set_request(identity: &mut String, base: &str, index: u32) -> Result<(), String> {
+    use std::fmt::Write as _;
+    identity.clear();
+    identity.push_str(base);
+    if index > 0 {
+        write!(identity, "-reprocess-{index}").map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }

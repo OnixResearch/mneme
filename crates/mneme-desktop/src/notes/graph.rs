@@ -326,18 +326,7 @@ impl<Message> iced::widget::canvas::Program<Message> for Canvas<'_, Message> {
         bounds: iced::Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<iced::widget::canvas::Geometry> {
-        // The pinned tiny-skia backend records a canvas's clip translated by
-        // the canvas origin and translates it again when drawing. A clip
-        // reaching back to the window origin keeps both the repainted region
-        // and the drawn region over the whole canvas; what lies outside the
-        // canvas is culled below instead.
-        let mut frame = iced::widget::canvas::Frame::with_bounds(
-            renderer,
-            iced::Rectangle::new(
-                iced::Point::new(-bounds.x, -bounds.y),
-                iced::Size::new(bounds.width + bounds.x, bounds.height + bounds.y),
-            ),
-        );
+        let mut frame = iced::widget::canvas::Frame::new(renderer, bounds.size());
         let area = iced::Rectangle::with_size(bounds.size());
         // A clear rectangle over the canvas makes the backend repaint all of
         // it, so no edge of a moved dot or label is left behind.

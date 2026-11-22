@@ -31,7 +31,7 @@ fn rev(byte: u8) -> mneme_core::RevisionId {
 const IMPORTED_SOURCE: &str =
     "= Cedar Notes\n:entity-id: 01010101010101010101010101010101\n\nExact source bytes.\n";
 
-pub(super) fn decode<T: serde::de::DeserializeOwned>(
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(
     case: &crate::cases::Case,
 ) -> Result<T, String> {
     let value = case
@@ -1946,7 +1946,7 @@ fn forget_source(
     Ok(())
 }
 
-pub(super) fn load_and_run(
+pub(crate) fn load_and_run(
     fixtures: &[crate::cases::ResolvedFixture],
     suite: &str,
     capability: &str,

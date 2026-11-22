@@ -300,6 +300,31 @@ const REPLACEMENT_REVIEW_PAGE_SIZE: usize = 20;
 /// How often playback reports its position.
 const PLAYBACK_TICK: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// A paste key press (Ctrl+V, Cmd+V on macOS) that no widget captured, so a
+/// focused text field keeps its own paste. Auto-repeat takes nothing in.
+fn uncaptured_paste(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key,
+        physical_key,
+        modifiers,
+        repeat: is_repeat,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    let is_paste = status == iced::event::Status::Ignored
+        && !is_repeat
+        && modifiers.command()
+        && !modifiers.alt()
+        && key.to_latin(physical_key) == Some('v');
+    is_paste.then_some(Message::Editor(editing::EditorMessage::Paste))
+}
+
 fn subscription(state: &State) -> iced::Subscription<Message> {
     let revalidate =
         iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Revalidate);
@@ -316,6 +341,11 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
         }
     });
     let mut subscriptions = vec![revalidate, resized, dropped];
+    // With no note open no editor takes Ctrl+V, so a paste no field captured
+    // takes in a clipboard image or copied files as a new note.
+    if state.controller.is_none() {
+        subscriptions.push(iced::event::listen_with(uncaptured_paste));
+    }
     // Autosave asks on a short timer only while there is a draft to save.
     if has_draft {
         subscriptions.push(
@@ -340,6 +370,18 @@ fn subscription(state: &State) -> iced::Subscription<Message> {
         subscriptions.push(
             iced::time::every(editing::voice::VOICE_TICK)
                 .map(|_| Message::Voice(editing::voice::Event::Tick)),
+        );
+    }
+    if editing::pages::is_ticking(state) {
+        subscriptions.push(
+            iced::time::every(editing::pages::TICK)
+                .map(|_| Message::Pages(editing::pages::Event::Tick)),
+        );
+    }
+    if editing::dictating::is_active(state) {
+        subscriptions.push(
+            iced::time::every(editing::dictating::TICK)
+                .map(|_| Message::Dictation(editing::dictating::Event::Tick)),
         );
     }
     iced::Subscription::batch(subscriptions)
@@ -628,6 +670,9 @@ struct State {
     /// The Media tab: the open note's media and their recognized text.
     media: editing::media::Panel,
     voice: editing::voice::Panel,
+    pages: editing::pages::Panel,
+    ink: editing::ink::State,
+    dictating: editing::dictating::Panel,
     /// The comment being written, and the comment it replies to.
     comment_draft: String,
     comment_reply: Option<mneme_core::RecordId>,
@@ -1159,6 +1204,9 @@ enum Message {
     /// A Media tab message.
     Media(editing::media::Event),
     Voice(editing::voice::Event),
+    Pages(editing::pages::Event),
+    Ink(editing::ink::Event),
+    Dictation(editing::dictating::Event),
     /// Grant, run and review plugins.
     Plugin(plugins::Action),
     Navigation(navigation::Action),
@@ -1564,16 +1612,7 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
     }
     let settings_problem = navigation::remembered::adopt_prefs(state, result.prefs);
     plugins::load(state);
-    let spell_problem = navigation::remembered::recall_spelling(state);
-    editing::outliner::recall(state);
-    state.vault = Some(vault);
-    editing::voice::load(state);
-    let inbox = reads::apply_notes(state, index);
-    let first = state
-        .notes
-        .iter()
-        .find(|note| !mneme_notes::vault::templates::is_path(&note.path))
-        .map(|note| note.document);
+    let (spell_problem, inbox, first) = adopt_vault(state, vault, index);
     let Some(document) = result.requested.or(first) else {
         let headline = if result.was_missing {
             format!("workspace created at {}", root.display())
@@ -1616,6 +1655,31 @@ fn apply_boot(state: &mut State, result: BootResult) -> iced::Task<Message> {
         is_focus_requested: false,
     };
     iced::Task::batch([begin_note_load(state, document, announcement), inbox])
+}
+
+/// Install the opened vault and load its per-vault features. Returns the
+/// spelling problem, the inbox read and the first non-template note.
+fn adopt_vault(
+    state: &mut State,
+    vault: crate::notes::Vault,
+    index: Result<mneme_notes::vault::NoteIndex, String>,
+) -> (
+    Option<String>,
+    iced::Task<Message>,
+    Option<mneme_core::RecordId>,
+) {
+    let spell_problem = navigation::remembered::recall_spelling(state);
+    editing::outliner::recall(state);
+    state.vault = Some(vault);
+    editing::voice::load(state);
+    editing::pages::load(state);
+    let inbox = reads::apply_notes(state, index);
+    let first = state
+        .notes
+        .iter()
+        .find(|note| !mneme_notes::vault::templates::is_path(&note.path))
+        .map(|note| note.document);
+    (spell_problem, inbox, first)
 }
 
 fn adopt_vault_paths(state: &mut State, vault: &mneme_desktop::notes::Vault) {
@@ -2004,6 +2068,7 @@ fn begin_note_load(
     }
     // Reads for the outgoing note must not repopulate a pane afterwards.
     reads::cancel_all(state);
+    editing::pages::preview::invalidate(state);
     state.attachments.cache.clear();
     state.attachments.pending.clear();
     state.attachments.message.clear();
@@ -2249,7 +2314,11 @@ fn apply_loaded_note(
         open_rendered_part(state);
     }
     apply_panels(state, loaded.panels);
-    finish_note_load(state, announcement, title, opened, pending_line.is_some())
+    let scan_dictation = editing::dictating::opened(state);
+    iced::Task::batch([
+        scan_dictation,
+        finish_note_load(state, announcement, title, opened, pending_line.is_some()),
+    ])
 }
 
 fn finish_note_load(
@@ -2307,6 +2376,8 @@ fn begin_history_if_shown(state: &mut State) -> iced::Task<Message> {
 /// Clear the panels that belong to the previously open note.
 fn reset_note_panels(state: &mut State) {
     editing::media::reset(state);
+    editing::pages::preview::invalidate(state);
+    editing::ink::reset(state);
     state.comments = None;
     state.comment_reply = None;
     state.table = None;
@@ -2327,6 +2398,7 @@ fn reset_note_panels(state: &mut State) {
 }
 
 fn clear_attachment_preview(state: &mut State) {
+    editing::pages::preview::invalidate(state);
     state.attachments.cache.clear();
     state.attachments.pending.clear();
     state.attachments.message.clear();
@@ -2420,6 +2492,7 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.preview_parts.clear();
     state.preview_source.clear();
     state.editing.active_part = None;
+    editing::pages::preview::invalidate(state);
     state.attachments.cache.clear();
     state.attachments.pending.clear();
     state.recall = mneme_desktop::model::RecallSession::new();
@@ -2762,6 +2835,8 @@ fn apply_note_settings(state: &mut State, action: NoteSettingsAction) -> iced::T
 
 fn update(state: &mut State, message: Message) -> iced::Task<Message> {
     let task = update_message(state, message);
+    let fence = editing::dictating::guard(state);
+    let task = iced::Task::batch([task, fence]);
     match plugins::due(state) {
         Some(layouts) => iced::Task::batch([task, layouts]),
         None => task,
@@ -2903,6 +2978,9 @@ fn update_other(state: &mut State, message: Message) -> iced::Task<Message> {
         Message::Comment(action) => editing::comments::update(state, action),
         Message::Media(event) => editing::media::update(state, event),
         Message::Voice(event) => editing::voice::update(state, event),
+        Message::Pages(event) => editing::pages::update(state, event),
+        Message::Ink(event) => editing::ink::update(state, event),
+        Message::Dictation(event) => editing::dictating::update(state, event),
         Message::FootnoteJump { source } => jump_footnote(state, source.as_deref()),
         Message::ToggleSource => toggle_source(state),
         Message::SetContextTab(tab) => handle_context_tab(state, tab),
@@ -3422,6 +3500,15 @@ pub(in crate::shell::desktop) fn open_daily_note(
 /// Open the note a link names. A `#Heading` part moves the caret to that
 /// heading once the note is open; a link of only `#Heading` stays in this note.
 fn open_link(state: &mut State, target: String) -> iced::Task<Message> {
+    if let Ok(capture) = mneme_desktop::model::media::ink::parse_target(&target) {
+        return editing::ink::update(
+            state,
+            editing::ink::Event::Open {
+                capture,
+                location: None,
+            },
+        );
+    }
     if let Some(reference) = mneme_notes::linking::blocks::parse_target(&target)
         .filter(|reference| reference.kind == mneme_notes::linking::blocks::ReferenceKind::Uuid)
     {
@@ -4146,7 +4233,17 @@ fn dropped_caption(path: &std::path::Path) -> String {
 /// note, a note file in this vault's folder opens and one from elsewhere is
 /// imported as a new note; anything else is refused with a reason.
 fn handle_drop(state: &mut State, path: std::path::PathBuf) -> iced::Task<Message> {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+    {
+        return editing::pages::import_file(state, path);
+    }
     match mneme_desktop::notes::intake::transfer::classify(&path) {
+        mneme_desktop::notes::intake::transfer::Dropped::Image if state.controller.is_none() => {
+            editing::pages::import_file(state, path)
+        }
         mneme_desktop::notes::intake::transfer::Dropped::Image => {
             let caption = dropped_caption(&path);
             state.attachments.queue.push(commands::ImageSource {
@@ -4158,7 +4255,7 @@ fn handle_drop(state: &mut State, path: std::path::PathBuf) -> iced::Task<Messag
         mneme_desktop::notes::intake::transfer::Dropped::Note => open_dropped_note(state, path),
         mneme_desktop::notes::intake::transfer::Dropped::Other => {
             state.message = format!(
-                "{} is not a PNG or JPEG image or a Markdown or AsciiDoc note",
+                "{} is not a PNG, JPEG, PDF, Markdown or AsciiDoc file",
                 path.display()
             );
             iced::Task::none()
@@ -4275,6 +4372,9 @@ fn local_today_from_system_clock() -> Option<String> {
 /// The read never opens the workspace on the UI thread; its result decides
 /// whether a refresh command is dispatched (DesktopAudit-1, DesktopAudit-10).
 fn handle_revalidate(state: &mut State) -> iced::Task<Message> {
+    if state.ink.is_open() {
+        return editing::ink::revalidate(state);
+    }
     state.local_date_ticks = state.local_date_ticks.saturating_add(1);
     if state.local_date_ticks >= LOCAL_DATE_CHECK_TICKS {
         state.local_date_ticks = 0;

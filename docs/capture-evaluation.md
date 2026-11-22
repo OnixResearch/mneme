@@ -1,0 +1,317 @@
+# Speech, pages and editable-ink evaluation
+
+Issue [#56](https://github.com/OnixResearch/mneme/issues/56), active change
+[`evaluate-capture-workflows`](../openspec/changes/evaluate-capture-workflows/proposal.md).
+Implementation is source-only until the integration owner records the commands
+below. No real-model, physical capture, held-out result or default decision is
+claimed by this document. No recorded negative outcome is overwritten.
+
+## Native commands
+
+```sh
+mneme eval capture generate --directory /private/new-controls
+mneme eval capture freeze --corpus /private/corpus/corpus.json \
+  --truth /private/corpus/truth.private.json --profile /private/profile.json \
+  --source /path/to/exact-integrated-source --destination /private/freeze.json
+mneme eval capture run --corpus /private/corpus/corpus.json \
+  --truth /private/corpus/truth.private.json --freeze /private/freeze.json \
+  --source /path/to/exact-integrated-source --directory /private/new-run
+mneme eval capture lifecycle --fixtures fixtures/evaluation \
+  --source /path/to/exact-integrated-source --directory /private/new-lifecycle
+mneme eval capture decide --report /private/new-run/report.json \
+  --lifecycle-report /private/new-lifecycle/report.json --decision defer \
+  --actor operator-name --reason 'Observed failures or missing evidence' \
+  --destination /private/new-decision.json
+```
+
+`generate`, `freeze`, `run`, `lifecycle` and decisions require new destinations.
+Generate also writes `profile.control.json` and an empty dedicated configuration
+directory, so its corpus can be frozen/run immediately in the explicitly
+deterministic lane without a model or invented missing-tool success.
+Only `run --resume` recovers an incomplete run in its originally claimed output
+directory. A held-out freeze is single-use; changing an arm needs a new named
+profile/freeze. Copying a freeze must not be used to conceal a repeated exposed
+comparison. Its on-disk claim is local custody, not a global tamper-proof ledger.
+
+`run` exits nonzero for deterministic controls, incomplete/unavailable evidence
+or unmet quality thresholds, **after retaining the report**. `lifecycle` exits
+zero only when every observed case passes. An infrastructure error is a CLI
+error, never a passing report. Decisions are attributed records; even
+`change-default` does not edit settings. `continue`/`change-default` require a
+complete real held-out arm and a passing lifecycle report from the same build.
+
+## Corpus, independent truth and privacy
+
+Use a private directory outside Git for originals, truth, reports and scratch
+workspaces. No capture corpus file can name an executable. Corpus version 1:
+
+```json
+{
+  "version": 1,
+  "identity": "private-notebook-2026-11",
+  "license": "private; caller has permission; do not redistribute",
+  "generator": null,
+  "assets": [
+    {"id":"a01","path":"originals/a01.wav","sha256":"EXACT_64_LOWERCASE_HEX","modality":"audio","split":"development"},
+    {"id":"p01","path":"originals/p01.jpg","sha256":"EXACT_64_LOWERCASE_HEX","modality":"page","split":"held-out"}
+  ]
+}
+```
+
+Digest placeholders above explain the schema; generate computes real digests
+and private operators supply exact original-file SHA-256. Paths are canonical
+relative paths contained within the corpus root. Supported modalities:
+`audio`, `page`, `pdf`, `ink`. IDs are opaque bounded alphanumeric/hyphen names,
+not transcript text. Duplicate bytes across splits are refused. Limits: at most
+1,000 originals, 256 MiB/file and 8 MiB manifest/truth/profile; product admission
+may impose tighter modality bounds. Reports/recovery reads are capped at
+256 MiB. Oversized scoring work remains unscored, not a zero error rate.
+
+Independent `truth.private.json` has version, corpus identity, `author`,
+`method` and one case for **every** asset. A case has `asset`, `transcript`,
+`labels`, `technical`, `numbers`, `segments`, `queries`, `corrections`.
+Example case, after independently reviewing the original:
+
+```json
+{
+  "asset":"a01", "transcript":"Use Rust task 17", "labels":["technical","numbers","fragmented-speech"],
+  "technical":["Rust"], "numbers":["17"],
+  "segments":[{"id":"s1","text":"Use Rust task 17","order":0,"formula":false,
+    "location":{"kind":"audio","start-ms":100.0,"end-ms":2100.0,"channel":0}}],
+  "queries":["Rust"],
+  "corrections":[{"target":"s1","replacement":"Use Rust task 19 reviewed","query":"19 reviewed"}]
+}
+```
+
+Locations are original audio milliseconds/channel, original normalized page
+regions (`kind:region`, zero-based `page`, `x/y/width/height`), or exact ink
+`kind:strokes`, `page`, `layer`, `strokes` IDs. Orders are unique across a case,
+including all PDF pages. Formula labels live on independent segments. A
+correction targets its independent region/interval/stroke set, not guessed model
+offsets. Queries and correction replacements are evaluator-only input. A query
+is plain words: quotes, a term starting with `-` or `/`, `OR` and the
+`tag:`/`path:`/`file:`/`line:`/`task:` fields are search syntax and are refused,
+so a query means exactly what production search matches.
+
+Freeze reads truth to validate its schema and digest. Initial inference does
+not deserialize truth. It receives only original bytes through the production
+engine header and operator-selected configuration. After all initial jobs
+finish, the evaluator loads truth, scores raw outputs and explicitly corrects
+selected segments. Reprocessing never receives those correction tasks.
+Reports/workspaces contain private expected and observed content; publication
+requires a separate privacy review. Input separation is not a sandbox against a
+malicious operator-supplied executable with filesystem access.
+
+### Required population for real quality qualification
+
+The selected split needs nonempty independently transcribed audio plus pages,
+each with locations, a query and a correction task. Its independent labels must
+cover the following matrix. A label is a claim about a corpus item that the
+operator must check; the evaluator cannot establish natural handwriting from
+its filename or label.
+
+| Family | Required independent labels |
+| --- | --- |
+| Audio | `technical`, `numbers`, `fragmented-speech`, `silence`, `noise`, `overlapping-speech-limit` |
+| Pages/PDF | `cursive`, `print`, `code`, `equation`, `strikeout`, `margin`, `page-order`, `rotated`, `poor-photo` |
+| Ink controls | retained editable original, stable stroke IDs, move/erase/undo, old revision reads and forget barriers |
+
+An overlap limit is retained as such; it is not a speaker-separation claim.
+Settings are selected on development examples before opening held-out outputs.
+Missing population/labels cannot support a positive default decision.
+
+`generate` creates 20 originals, split equally between development and held-out:
+eight PCM silence/noise/fragmented-tone/mixed-tone controls; eight original
+bitmap/vector print, connected-print, rotated and degraded image controls; two
+two-page PDFs; two editable ink documents. Geometry/PCM are newly authored CC0;
+no third-party font/recording is embedded. Every asset's exact digest is in the
+generated manifest. Connected print is **not human cursive**, tones are **not
+natural speech**, and generated controls intentionally cannot qualify the full
+real-modality population. Use caller-supplied authorized natural examples for
+those claims; do not relabel the controls as physical/model evidence.
+
+## Frozen profile and real adapters
+
+Version 1 profile:
+
+```json
+{
+  "version":1, "arm":"whisper-paddle-heldout-v1", "lane":"real-inference",
+  "split":"held-out", "repetitions":1,
+  "configuration":"/private/config-initial",
+  "reprocess-configuration":"/private/config-reprocess",
+  "allowed-vocabulary":["Mneme","Rust","PaddleOCR-VL"],
+  "hardware-note":"operator records actual runtime/accelerator containment, not a model-name inference",
+  "thresholds":{
+    "max-audio-wer":0.2, "max-page-cer":0.15, "max-page-wer":0.25,
+    "max-technical-error":0.1, "max-number-error":0.1, "max-silence-words":0,
+    "min-coverage":0.9, "min-region-iou":0.5, "max-seek-error-ms":250.0,
+    "max-reading-order-error":0.05, "max-formula-cer":0.2,
+    "min-product-success":1.0, "max-real-time-factor":null,
+    "max-stable-text-ms":null, "max-peak-worker-bytes":null,
+    "max-human-correction-ms":null
+  }
+}
+```
+
+These are explicit example preregistration thresholds, not observed results or
+a claim that the corpus meets them. Choose and retain the actual profile before
+the held-out run. `deterministic-lifecycle` is the other lane; it invokes the
+clearly labeled protocol-control worker and never authorizes model decisions.
+
+Use production `recognizer.json` for pinned whisper.cpp and `handwriting.json`
+for official PaddleOCR-VL v1.6; PDF import additionally uses the production
+`page-renderer.json`. See [voice notes](voice-notes.md) and the handwriting
+worker/surface documentation delivered with #52. Speech `prompt` must equal
+`allowed-vocabulary` joined with comma-space. A prompt is not an answer field.
+Missing/invalid configurations produce unavailable attempts; no raw VLM or
+network substitute is silently used. faster-whisper, Parakeet and Qwen require
+actual production adapters before a separately named arm can compare them.
+
+Freeze retains both config directories, actual recognizer definitions and
+file/model/runtime/adapter/preprocessing/decoding identities. It also binds the
+executed CLI SHA-256, Cargo.lock SHA-256, exact engine Git source/revision and
+toolchain-file SHA-256. The same binary/engine must run freeze, inference and
+lifecycle. A rebuild requires a new freeze. Reprocessing always dispatches a
+distinct job suffix, even for unchanged settings; a changed configuration is
+retained as a distinct phase, not reported as the original pipeline.
+
+## Reports and accounting
+
+`new-run` retains `freeze.json`, atomic `report.json`, synced `attempts.jsonl`,
+an exclusive `run.lock`, and isolated `workspaces/ASSET-REPETITION/` with capture
+receipt, agent-session config and the actual workspace. Import bytes are checked
+against the corpus digest. Ink reports retain both input SHA-256 and actual
+production-canonical JSON SHA-256, without pretending whitespace is immutable
+through canonical admission. Output digests bind raw machine text, not human
+corrections. Exact segment byte spans, original media locations, block metadata,
+provider telemetry and job progress are retained.
+
+Every planned initial/reprocess attempt is reserved before intake; incomplete
+rows remain explicitly unsettled/unavailable. `denominator` includes them all.
+Five disposition counts include partial/refused/unavailable/failed attempts;
+`unit-attempt-denominator`, `unknown-unit-attempts`, charged invocations and
+progress remain separately visible. A source that committed but lost its intake
+receipt is not silently imported again. `--resume` recovers its same run and
+does not implicitly authorize uncertain inference retries. Lifecycle controls
+exercise a separate explicit retry after process death.
+
+Quality includes WER, CER, contiguous technical phrase/number occurrence misses,
+truth search queries the recognized text does not hold, silence/noise
+hallucinated words, missed regions, located-output source precision,
+independently expected-region recall, mean IoU, page-first reading-order
+inversion fraction, per-region whitespace-folded formula CER and maximum audio
+boundary error. Empty references have undefined error rates, not
+zero. Unmatched formula truth contributes deletion errors. Numeric target
+scoring is literal, not a claim of semantic numeric normalization.
+
+The scorer is `mneme.capture-scorer/3`, and every freeze binds its identity:
+
+- Words are lowercased whitespace tokens with edge ASCII punctuation trimmed,
+  except edge `_`/`-` and a leading `.`; so `complaint.` and `2015.` match
+  `COMPLAINT` and `2015`, and `.env` keeps its dot. CER compares the same
+  normalized words joined by single spaces, so a reference written in capitals
+  (LibriSpeech) is not an error on every letter.
+- Location matching first pairs units one-to-one by overlap at the
+  `min-region-iou` threshold, so one result cannot cover two expected regions
+  of its own size. An expected region or stroke set still unmatched is then
+  located by the smallest strictly larger recognized unit that covers at least
+  that threshold of it, so one recognized paragraph locates the words or lines
+  it holds. Time intervals have no such rule; seek error stays measured against
+  the recognizer's own boundaries. Text never decides whether a unit was
+  located. Source precision counts distinct located recognized units; mean IoU
+  covers one-to-one pairs only, because a word and a paragraph have no
+  comparable overlap. A recognizer that returned one region for the whole page
+  would locate every word in it: coverage cannot detect over-large regions when
+  the truth is finer than the output.
+- A correction targeting a finer unit replaces, inside the recognized passage
+  that holds it, the run of as many tokens as the target has words that reads
+  closest to the target, keeping the passage's other text, as a reader would
+  edit it. A formula inside a larger unit is scored against the closest part of
+  that unit.
+- Reading order compares only expected units with an authored `order`. Truth
+  whose source gives no reading order (COCO annotation order) omits it, and the
+  measure is then not evaluable rather than scored against a guess.
+- A query is held when the selected recognized text contains each of its words
+  as a lowercase substring, which is how production search matches. Search
+  cannot find words the recognizer never wrote, so an unheld query is counted
+  in `query-misses` and its vault search, location and agent selection are not
+  product checks. Whatever recall returns for it must still be unique, rooted
+  in the capture and navigable. Deterministic lanes, whose recognizer is known
+  to write their queries, fail when the query is not held.
+
+Scorer 1 (case-sensitive raw CER, trailing periods kept, one-to-one matching
+only) was used by the natural held-out run of 2026-11-18. There, word-level
+COCO truth could never pair with paragraph-level recognized regions, so every
+page region and both word corrections counted as missed, and capitalized
+LibriSpeech references gave a CER near 0.84 beside a WER of 0.06. Scorer 2
+added the normalization and finer-unit location above but still failed a
+product check when a writer's misspelling was absent from correctly recognized
+text. Both reports are retained as scored; the
+[recorded qualification](#recorded-qualification) separates those scorer
+effects from recognizer results.
+
+Runtime has actual witnessed job wall time and audio real-time factor. Unknown
+worker memory/CPU/GPU, human correction time and file-run stable-text latency
+are null with reasons. Recovered jobs whose earlier wall time was not witnessed
+do not acquire an invented timing. `correction-edit-operations` is a minimum
+Unicode edit distance, **not human seconds or keystrokes**. Raw provider scores
+are telemetry, never calibrated confidence. Missing optional threshold
+measurements keep qualification inconclusive.
+
+Actual dictation measurements are separately produced by
+`mneme dictation qualify` from #55: one paced continuous online stream, per-event
+wall time, first provisional, finalized utterance latencies, transcript and
+resource snapshots with their source/config identities. Keep that named report
+alongside capture evidence. File transcription duration must never fill a
+dictation stable-text field. The capture report leaves it unknown rather than
+joining unbound external measurements or pretending repeated file inference is
+streaming.
+
+## Recorded qualification
+
+The candidate `c49cb3c` (engine `753edaab21e30923a9eb69488075ac51a55a2b91`)
+ran `mneme eval capture lifecycle` with a complete report: all 26 checks
+passed. The executable SHA-256 was
+`0c73b6c486be620647e56ab43c29e43df542c052125d96c825135ccbd9fdf18c`.
+In addition to the individual recognition and custody suites, the controls
+exercised voice and page capture → exact search → correction → reprocess,
+ink edits and forget fences, interrupted/superseded work, and originals above
+2 MiB transferred across two independent workspaces.
+
+These are deterministic lifecycle controls, not independent human scoring or
+physical capture. The [handwriting receipt](handwriting-pages.md#recorded-qualification)
+records the real PaddleOCR executions and the scoring limitations of the
+notebook experiment. The [paced dictation pilot](live-dictation.md#paced-file-pilot)
+missed its final-latency threshold. Neither result authorizes a default change.
+
+## Parent integration and verification commands
+
+Integrate page/ink/speech source and the exact reviewed engine pin first; this
+worktree intentionally does not copy another worker's files or edit engine pins.
+Then, from the pinned Nix environment, parent runs:
+
+```sh
+nix develop -c cargo test --locked -p mneme-eval capture::
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval capture --help
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval capture generate --directory /tmp/mneme-capture-controls-new
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval capture freeze --corpus /tmp/mneme-capture-controls-new/corpus.json --truth /tmp/mneme-capture-controls-new/truth.private.json --profile /tmp/mneme-capture-controls-new/profile.control.json --source . --destination /tmp/mneme-capture-control-freeze-new.json
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval capture run --corpus /tmp/mneme-capture-controls-new/corpus.json --truth /tmp/mneme-capture-controls-new/truth.private.json --freeze /tmp/mneme-capture-control-freeze-new.json --source . --directory /tmp/mneme-capture-control-run-new
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval capture lifecycle --fixtures fixtures/evaluation --source . --directory /tmp/mneme-capture-lifecycle-new
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval run --fixtures fixtures/evaluation --required acceptance/required-capabilities.json --report /tmp/mneme-capture-acceptance.json
+nix develop -c node scripts/openspec.mjs validate evaluate-capture-workflows --strict --no-interactive
+```
+
+Run real `freeze`/`run`/`decide` using the same built `mneme` executable, private
+independent natural audio/page truth and exact production configuration. Keep
+negative/inconclusive reports. Parent performs full Rust/Nix/Octet and engine
+proof checks, updates global plan/controller inventories and source-bound
+receipts, and archives only after actual evidence. A native UI/physical capture
+claim additionally needs the real surface and source playback/display proof.
+
+The observed development OCR runtime inventory and 4 GiB CPU-only containment
+are operator-owned inputs, not held-out results. The production page worker may
+start its own pinned private loopback server rather than use an already-running
+development server; parent must contain the actual job, not infer containment
+from another process's health response. Pen-capable host hardware inventory is
+not pressure/tilt proof; finger pressure on the phone is not active-stylus proof.

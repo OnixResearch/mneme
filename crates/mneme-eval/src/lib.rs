@@ -17,6 +17,7 @@
 
 pub mod benchmark;
 pub mod branching;
+pub mod capture;
 pub mod cases;
 pub mod comparisons;
 pub mod execution;

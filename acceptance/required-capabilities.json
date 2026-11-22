@@ -2,6 +2,23 @@
   "format": "mneme.required-capabilities",
   "version": 1,
   "capabilities": [
+    {
+      "capability": "capture-evaluation",
+      "change": "evaluate-capture-workflows",
+      "suites": ["evaluation/capture"],
+      "cases": {
+        "evaluation/capture": [
+          "speech-numbers-and-seek-are-independent-errors",
+          "duplicate-page-regions-cannot-cover-another-page-or-formula",
+          "silence-hallucinations-do-not-have-a-zero-wer",
+          "voice-capture-search-correct-reprocess-keeps-human-selection",
+          "page-capture-search-correct-reprocess-keeps-human-selection",
+          "ink-move-erase-undo-keeps-old-pins-and-forget-fences-them",
+          "hostile-jobs-late-completion-and-restart-cannot-publish-stale-text",
+          "originals-over-two-mib-transfer-resume-and-obey-forget"
+        ]
+      }
+    },
     {"capability": "typed-mcp-tools", "change": "add-typed-mcp-tools", "suites": ["api/typed-tools"],
      "cases": {"api/typed-tools": ["typed-recall-shares-api-result", "typed-future-contract-refused-before-fields"]}},
     {"capability": "draft-custody", "change": "fix-draft-custody", "suites": ["ui/draft-custody"],
@@ -1209,6 +1226,21 @@
       }
     },
     {
+      "capability": "handwriting-pages",
+      "change": "add-handwriting-pages",
+      "suites": ["ui/handwriting-pages"],
+      "cases": {
+        "ui/handwriting-pages": [
+          "an-original-is-retained-before-recognition-and-refusals-do-not-commit",
+          "search-opens-the-exact-pinned-page-region",
+          "corrections-preserve-readings-order-telemetry-and-old-citations",
+          "removing-a-block-keeps-later-utf8-regions-and-readings",
+          "reprocessing-and-restart-do-not-overwrite-corrections",
+          "partial-coverage-absent-scores-scope-and-forgetting-stay-explicit"
+        ]
+      }
+    },
+    {
       "capability": "portable-backup",
       "change": "add-portable-backup",
       "suites": ["workspace/portable"],
@@ -1233,6 +1265,38 @@
           "human-answers-apply-only-in-their-valid-scope",
           "research-projection-cannot-bypass-current-inputs",
           "declared-local-context-preserves-classes-and-optional-absence"
+        ]
+      }
+    },
+    {
+      "capability": "native-ink",
+      "change": "add-native-ink",
+      "suites": ["ui/native-ink", "ui/canvas"],
+      "cases": {
+        "ui/native-ink": [
+          "finalized-ink-reopens-after-move-erase-undo-redo",
+          "interrupted-note-publication-keeps-finalized-ink",
+          "selected-raster-maps-only-painted-retained-strokes",
+          "corrections-survive-reprocessing-and-ink-history",
+          "scope-and-forgetting-reach-ink-rasters-and-text",
+          "signed-exchange-keeps-editable-ink-and-raster-map"
+        ],
+        "ui/canvas": ["obsidian-round-trip-keeps-unknown-fields", "mneme-save-is-json-canvas"]
+      }
+    },
+    {
+      "capability": "live-dictation",
+      "change": "add-live-dictation",
+      "suites": ["ui/live-dictation"],
+      "cases": {
+        "ui/live-dictation": [
+          "revised-partials-and-ordered-exactly-once-finals",
+          "manual-edits-and-target-changes-fence-delivery",
+          "stop-cancel-and-interruption-reject-late-hypotheses",
+          "uncertain-delivery-and-flushed-temporaries-survive-restart",
+          "retained-audio-publishes-original-clock-and-retries-idempotently",
+          "non-retained-originals-stay-unavailable",
+          "scope-and-forgetting-fence-and-clean-session-state"
         ]
       }
     }

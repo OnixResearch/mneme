@@ -17,6 +17,7 @@
 
 pub mod direction;
 pub mod editing;
+pub mod ink;
 pub mod linking;
 pub mod listing;
 pub mod ports;

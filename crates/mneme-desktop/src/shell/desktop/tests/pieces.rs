@@ -273,16 +273,65 @@ fn a_dropped_note_file_from_elsewhere_becomes_a_new_note() {
     let document = state.controller.as_ref().expect("opened").state();
     assert_eq!(document.title, "Ideas");
     assert_eq!(document.source, "# Ideas\n\nGrow squash.\n");
+    let document_id = document.document;
     assert!(temp.path().exists());
     let _ = update(
         &mut state,
-        Message::FileDropped(outside.path().join("report.pdf")),
+        Message::FileDropped(outside.path().join("report.zip")),
+    );
+    assert!(state.message.contains("report.zip"), "{}", state.message);
+    assert_eq!(
+        state
+            .controller
+            .as_ref()
+            .expect("note unchanged")
+            .state()
+            .document,
+        document_id
     );
     assert!(
-        state.message.contains("is not a PNG or JPEG image"),
-        "{}",
-        state.message
+        state.attachments.queue.is_empty(),
+        "unsupported input entered the attachment queue"
     );
+}
+
+/// With no note open only a paste no field captured takes in the clipboard:
+/// a focused field's own paste, auto-repeat and Ctrl+Alt+V import nothing.
+#[test]
+fn only_an_uncaptured_paste_key_takes_in_the_clipboard() {
+    let press = |modifiers: iced::keyboard::Modifiers, is_repeat: bool| {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Character("v".into()),
+            modified_key: iced::keyboard::Key::Character("v".into()),
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyV),
+            location: iced::keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: is_repeat,
+        })
+    };
+    let window = iced::window::Id::unique();
+    let command = iced::keyboard::Modifiers::COMMAND;
+    let ignored = iced::event::Status::Ignored;
+    assert!(matches!(
+        uncaptured_paste(press(command, false), ignored, window),
+        Some(Message::Editor(editing::EditorMessage::Paste))
+    ));
+    let refused = [
+        uncaptured_paste(press(command, false), iced::event::Status::Captured, window),
+        uncaptured_paste(press(command, true), ignored, window),
+        uncaptured_paste(
+            press(command | iced::keyboard::Modifiers::ALT, false),
+            ignored,
+            window,
+        ),
+        uncaptured_paste(
+            press(iced::keyboard::Modifiers::empty(), false),
+            ignored,
+            window,
+        ),
+    ];
+    assert!(refused.iter().all(Option::is_none));
 }
 
 #[test]

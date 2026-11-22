@@ -1,0 +1,13 @@
+{
+  "format": "mneme.fixture-file",
+  "version": 1,
+  "suite": "ui/native-ink",
+  "cases": [
+    {"id":"finalized-ink-reopens-after-move-erase-undo-redo","expect":"finalized-ink-reopens-after-move-erase-undo-redo"},
+    {"id":"interrupted-note-publication-keeps-finalized-ink","expect":"interrupted-note-publication-keeps-finalized-ink"},
+    {"id":"selected-raster-maps-only-painted-retained-strokes","expect":"selected-raster-maps-only-painted-retained-strokes"},
+    {"id":"corrections-survive-reprocessing-and-ink-history","expect":"corrections-survive-reprocessing-and-ink-history","value":{"machine":"ink machlne word","corrected":"ink corrected café","query":"corrected","late":"late machine reading"}},
+    {"id":"scope-and-forgetting-reach-ink-rasters-and-text","expect":"scope-and-forgetting-reach-ink-rasters-and-text"},
+    {"id":"signed-exchange-keeps-editable-ink-and-raster-map","expect":"signed-exchange-keeps-editable-ink-and-raster-map"}
+  ]
+}

@@ -1,0 +1,198 @@
+# Live dictation: source candidate and parent qualification
+
+Issue [#55](https://github.com/OnixResearch/mneme/issues/55), active
+[proposal](../openspec/changes/add-live-dictation/proposal.md) and
+[requirements](../openspec/changes/add-live-dictation/specs/live-dictation/spec.md).
+The [paced-file pilot](#paced-file-pilot) ran the production streaming protocol
+without a physical microphone. It did not meet the frozen latency gate; no
+default or native-device qualification is claimed.
+
+## Native and CLI behavior
+
+Open an editable note, place the caret/selection in its source, and open
+**Media** (Alt+7) → **Live dictation**. Retain original audio is explicit and
+enabled initially. **Dictate into this note** opens only the configured online
+backend and one microphone. A provisional line stays outside the editor.
+Endpoint finals become individual undoable, persisted draft edits; selected
+words are preserved and insertion is after the selection. Save remains the
+ordinary note Save action.
+
+Manual editing, cursor/selection movement, note/draft switching, a dispatched
+workspace command, scope changes or a forget barrier stop automatic insertion.
+Stop discards the remaining partial. Cancel also removes temporary capture,
+but does not remove finalized words a person may already have corrected.
+Find interrupted dictation lists explicit recovery choices. Recovery never
+automatically reconnects a microphone or re-recognizes a recording.
+
+Retained finals have conservative source intervals, not word timestamps: from
+the server's original segment start through actual audio sent when that final
+arrived. Silence stays on that clock. The retained original and its recognition
+publication are independently recoverable. **Play** seeks one retained interval.
+A long pause makes the server end its segment with an empty final. That only
+clears the provisional line; it is not an utterance, and the next utterance keeps
+the server's segment number. The endpoint can fire after the next word has begun
+but before any token for it, so that utterance's retained interval starts at the
+last silent segment rather than the server's later segment start; playback may
+begin with up to one endpoint window of silence instead of clipping the first
+word. The server's segment start still identifies the utterance and is the
+origin of its stable-text latency.
+Non-retained/cancelled originals remain explicitly unavailable. An input with
+lost/uncertain samples never gains a made-up original-time mapping.
+
+Without `dictation.json`, use **New voice note** or `mneme audio import` and
+the existing `recognizer.json` transcription path. It is not relabelled as
+streaming. Live attribution currently supports Linux; other platforms retain
+the ordinary voice-note path and receive an explicit live-input refusal.
+
+```sh
+mneme dictation listen VAULT DOCUMENT --scope project:dictation \
+  --offset UTF8_BYTE_OFFSET --config /absolute/path/dictation.json --seconds 60
+mneme dictation status VAULT DOCUMENT --scope project:dictation
+mneme dictation recover VAULT DOCUMENT SESSION --scope project:dictation
+# Explicit non-retained input; Ctrl-C stops, it does not accept the last partial.
+mneme dictation listen VAULT DOCUMENT --scope project:dictation \
+  --offset UTF8_BYTE_OFFSET --config /absolute/path/dictation.json --seconds 60 --non-retained
+```
+
+The CLI writes recoverable draft source, not an implicit canonical note save.
+If independent drafts exist, choose the original draft in native recovery before
+recovering session finals; recovery refuses a different draft instead of merging.
+
+## Streaming profile
+
+`dictation.json` is read from the native configuration directory, or the CLI's
+explicit `--config` path. At most 64 KiB; unknown members refuse. All artifact
+paths are absolute and every SHA-256 names actual bytes. Required roles are
+runtime, encoder, decoder, joiner and tokens, exactly once each. Additional
+pinned runtime artifacts may be listed. The PID must own the configured socket
+and its actual executable and argv must match; PID alone is not identity.
+
+```json
+{
+  "endpoint": "127.0.0.1:6006",
+  "sample-rate": 16000,
+  "upstream-revision": "5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f",
+  "server-pid": 12345,
+  "artifacts": [
+    {"role":"runtime","path":"/absolute/sherpa-onnx-online-websocket-server","sha256":"ACTUAL_64_HEX_SHA256"},
+    {"role":"encoder","path":"/absolute/encoder.onnx","sha256":"ACTUAL_64_HEX_SHA256"},
+    {"role":"decoder","path":"/absolute/decoder.onnx","sha256":"ACTUAL_64_HEX_SHA256"},
+    {"role":"joiner","path":"/absolute/joiner.onnx","sha256":"ACTUAL_64_HEX_SHA256"},
+    {"role":"tokens","path":"/absolute/tokens.txt","sha256":"ACTUAL_64_HEX_SHA256"}
+  ],
+  "server-arguments": [
+    "--port=6006", "--sample-rate=16000", "--enable-endpoint=true", "--num-io-threads=1",
+    "--encoder=/absolute/encoder.onnx", "--decoder=/absolute/decoder.onnx",
+    "--joiner=/absolute/joiner.onnx", "--tokens=/absolute/tokens.txt"
+  ],
+  "max-session-seconds": 300
+}
+```
+
+The example contains visibly nonfunctional placeholder hashes/PID; it is not a
+qualified or installed profile. Parent supplies real pins and exact invocation
+flags under its runtime/resource custody. The native upstream server listens on
+IPv4 wildcard, so loopback client configuration does not itself firewall the
+server: operator containment must prevent unintended network access. The
+application never launches, downloads, installs or reconfigures that service.
+
+Model, runtime and model-license qualification remain external prerequisites.
+Sherpa-onnx is referenced through its Apache-2.0 source boundary; no upstream
+implementation is copied here. A selected model has its own license. The Rust
+WebSocket client is pinned to tungstenite 0.28.0 (MIT); the parent must regenerate
+Cargo.lock in the pinned environment before building this candidate.
+
+## Separate actual-backend measurement
+
+Prepare canonical PCM16 mono 16 kHz WAV and an independently authored UTF-8
+reference, freeze their SHA-256 values and thresholds before running. Use a
+natural multi-utterance recording with pauses, names and numbers; use separate
+silence/noise controls with their true empty references. Truth is loaded only
+after inference ends. Reuse neither report path nor result-selected thresholds.
+
+```sh
+mneme dictation qualify --config /absolute/path/dictation.json \
+  --audio /absolute/natural-multiple-utterances.wav --audio-sha256 FROZEN_AUDIO_SHA256 \
+  --reference /absolute/independent-reference.txt --reference-sha256 FROZEN_REFERENCE_SHA256 \
+  --max-wer 0.15 --max-first-provisional-ms 2000 --max-stable-utterance-ms 15000 \
+  --minimum-final-utterances 2 --report /absolute/new-streaming-attempt.json
+```
+
+Thresholds above are example owner choices, not observed results or an imposed
+quality standard. Format `mneme.streaming-dictation-qualification`, version 1,
+lane `actual-streaming-backend`, includes:
+
+- Every observed event's `sequence`, `text`, `start-frame`, `end-frame`,
+  `elapsed-ms` and `is-final`; finalized transcript and WER.
+- `first-provisional-ms`; `stable-utterances` with original intervals and
+  `stable-from-segment-start-ms`, not a claim of acoustic-end detection delay.
+  Per-final wall time also remains in `events`.
+- Frozen thresholds, expected minimum finals, backend/settings/artifact identity,
+  disposition/error and qualification decision. A failed/unavailable attempt
+  still gets its report; report paths use create-new semantics.
+- Server/client CPU ticks and snapshot RSS, process-lifetime peak RSS, raw CPU
+  tick delta, null unknown clock-tick frequency and GPU metrics. Snapshot RSS is
+  not run-isolated peak memory. Microphone hardware/permission/device latency is
+  not measured by paced-file injection; parent must record it independently.
+
+This lane streams each successive PCM block once over one online connection.
+It never repeats file transcription. It includes server compute, endpointing,
+network delivery and client observation. A model's chunk duration is not used
+as measured latency. Deterministic fixtures cannot satisfy actual speech or
+native-device acceptance.
+
+## Parent-owned verification commands (not executed here)
+
+Integrate source, engine pin, shared root hunks and regenerate Cargo.lock first.
+Run in the pinned Nix environment without formatting the external Rats checkout.
+
+```sh
+nix develop -c cargo test --locked -p mneme-desktop --lib model::dictation::streaming::tests
+nix develop -c cargo test --locked -p mneme-desktop --lib shell::desktop::editing::dictating::tests
+nix develop -c cargo test --locked -p mneme-cli --bin mneme dictationcmd::qualify::tests
+nix develop -c cargo run --locked -p mneme-cli --bin mneme -- eval run \
+  --fixtures fixtures/evaluation --required acceptance/required-capabilities.json \
+  --report /tmp/mneme-live-dictation-acceptance.json
+nix develop -c node scripts/openspec.mjs validate add-live-dictation --strict --no-interactive
+nix develop -c cargo run --locked -p mneme-desktop --bin mneme-desktop -- \
+  --workspace /tmp/mneme-live-dictation-vault --scope project:dictation
+```
+
+Native proof must include multiple real utterances, revised partials, earlier
+manual correction, cursor/selection movement, another note, closing the draft,
+Stop/Cancel, a failed device, process interruption, explicit recovery, scope and
+forget fences, retained seeking after silence and non-retained unavailability.
+The seven acceptance cases use synthetic endpoint events and a synthetic WAV
+through production journals/drafts/retention/jobs; they are not real inference.
+
+## Paced-file pilot
+
+`mneme dictation qualify` ran on Linux x86_64 from app `c49cb3c`, engine
+`753edaab21e30923a9eb69488075ac51a55a2b91`, binary SHA-256
+`0c73b6c486be620647e56ab43c29e43df542c052125d96c825135ccbd9fdf18c`.
+The CPU worker was the official [sherpa-onnx v1.12.20 Linux x64 no-TTS release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.20)
+at `5ce3d6d93a5f4fe11657bf11a6bf3a022eeef22f`, archive SHA-256
+`7200c1ee5b587d1bcb9a6974f88d4cc3a7d43020eb338b6801d6b9f5d2c565e4`, using
+`sherpa-onnx-streaming-zipformer-en-2023-06-26` int8 encoder/decoder/joiner.
+The server and client ran in a loopback-only network namespace under a 2 GiB
+memory cap, no swap, and a three-core CPU quota. The natural pilot uses the
+model release's `0.wav` and `1.wav`, concatenated with 1.8 s pauses and kept
+apart from their upstream `trans.txt` references. It is a public demo sample,
+not an unseen or representative test set.
+
+| Input | Wall | WER | First provisional | Nonempty finals | Gate |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Two natural clips | 26.996 s | 0 | 1.124 s | 2 (8.121 s, 18.719 s from segment start) | No: second final past 15 s |
+| Two seconds of silence | 2.047 s | 0 | None | 0 | Pass control |
+| Two seconds of synthetic noise | 2.054 s | 0 | None | 0 | Pass control |
+
+The predeclared natural limits were WER ≤ 0.15, first provisional ≤ 2.5 s,
+at least two finals and every final ≤ 15 s from its segment start. The raw
+natural report contains 86 events and its 265,555,968-byte server peak is a
+process-lifetime RSS observation, not run-isolated memory or device latency.
+The first three input attempts were refused before inference because ffmpeg's
+WAV included ancillary chunks; the second attempt used the required 44-byte
+PCM header without changing samples or limits. Local replay inputs, execution
+script, digests and both runs' reports are retained outside Git under the local
+media runtime cache (`streaming/mneme-qualification.Q3MVHb`). A real microphone,
+varied speakers, manual editing, and device loss remain unverified.

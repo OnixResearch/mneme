@@ -5,6 +5,7 @@ members = [
   "crates/mneme-eval",
   "crates/mneme-cli",
   "crates/mneme-notes",
+  "crates/mneme-tablet",
 ]
 exclude = ["vendor"]
 
@@ -29,6 +30,7 @@ mneme-api = { git = "ssh://git@github.com/OnixResearch/mneme-core.git", rev = "c
 mneme-desktop = { path = "crates/mneme-desktop" }
 mneme-eval = { path = "crates/mneme-eval" }
 mneme-notes = { path = "crates/mneme-notes" }
+mneme-tablet = { path = "crates/mneme-tablet" }
 clap = { version = "4.5", features = ["derive"] }
 # BLAKE3 identities for stack-owned bindings shared with Lattice.
 blake3 = "1.8"
@@ -70,3 +72,24 @@ cargo_check_args = ["--all-targets", "--all-features", "--ignore-rust-version"]
 # on overflow instead of silently producing a wrong revision or budget value.
 [profile.release]
 overflow-checks = true
+
+# The pinned iced fork's tiny-skia renderer draws canvas paths and canvas
+# text as `translate · scale` and transforms canvas clips twice, so a canvas
+# away from the window origin lands (s − 1)·t physical pixels up and left of
+# its layout whenever the scale factor s is not 1. brittonr/iced's
+# `mneme/canvas-transform` branch is that pinned revision plus upstream
+# iced-rs/iced@76b32d4 ("Fix transformation of `canvas` primitives in
+# `tiny_skia`"). Drop this patch when the pin moves to an iced with that fix.
+[patch."https://github.com/ibaryshnikov/iced"]
+iced = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_core = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_debug = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_futures = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_graphics = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_program = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_renderer = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_runtime = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_tiny_skia = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_wgpu = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_widget = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }
+iced_winit = { git = "https://github.com/brittonr/iced", rev = "92cf9ec9f01d1e8db51757d2fc508c2277be8641" }

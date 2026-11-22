@@ -33,7 +33,8 @@ search and the Inbox over a folder shared by a sync tool, not the full desktop.
 ## What carries over
 
 - **The toolkit.** Mneme pins the iced fork `ibaryshnikov/iced` at `1296490`
-  (0.15.0-dev). The Rats project runs the same fork on an Android phone in
+  (0.15.0-dev), patched with the upstream canvas-transform fix described in
+  [the Rats integration](rats-integration.md). The Rats project runs the same fork on an Android phone in
   `mobile/iced-showcase-mobile`: a `NativeActivity` library without Java or
   Kotlin, a winit event loop with the `android-native-activity` backend, the
   tiny-skia renderer drawing into a texture that wgpu presents, and touch

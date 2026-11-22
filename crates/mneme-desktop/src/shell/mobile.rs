@@ -4,6 +4,11 @@
 //! indexing, search, capture, Inbox reads, proposal decisions and conflict
 //! settlement stay in the existing desktop library and vault model.
 
+pub mod capture;
+mod ink;
+pub mod media;
+pub mod transport;
+
 pub const DEFAULT_VAULT_PATH: &str = "/sdcard/Sync/Mneme";
 const MOBILE_ACTOR: &str = "android-user";
 const SEARCH_LIMIT: usize = 50;
@@ -18,6 +23,10 @@ pub enum Route {
     Capture,
     Inbox,
     Proposal,
+    Ink,
+    MediaCapture,
+    Media,
+    Exchange,
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +61,28 @@ pub enum Message {
     ToggleSource,
     /// Follow a link in the rendered note.
     OpenLink(String),
+    NewInk,
+    OpenInk {
+        capture: mneme_core::SourcePin,
+        location: Option<mneme_core::MediaLocation>,
+    },
+    Ink(super::ink::Event),
+    OpenMediaCapture,
+    BeginMediaCapture(capture::Kind),
+    StopMediaCapture(String),
+    SaveMediaCapture(String),
+    DiscardMediaCapture(String),
+    NativeEvents(String),
+    PlatformFailed(String),
+    Media(media::Event),
+    Exchange(transport::Event),
+    OpenPassage {
+        document: mneme_core::RecordId,
+        passage: mneme_notes::search::PassageMatch,
+    },
+    Resumed,
+    Suspended,
+    Tick,
 }
 
 /// What a tap in a rendered note means on the phone: links open notes;
@@ -74,10 +105,11 @@ impl crate::preview::view::Messages for Message {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
     OpenAllFilesSettings,
+    NativeMedia(Vec<String>),
 }
 
 pub struct State {
@@ -106,6 +138,19 @@ pub struct State {
     is_source_shown: bool,
     /// The notes a followed link left, newest last, for Back.
     trail: Vec<mneme_core::RecordId>,
+    ink: Option<super::ink::Panel>,
+    ink_touch: Option<u64>,
+    capture_store: capture::Store,
+    captures: Vec<capture::JournalEntry>,
+    /// The admission worker; what it returns is the capture and its outcome.
+    capture_save: Option<
+        std::thread::JoinHandle<(capture::JournalEntry, Result<mneme_core::RecordId, String>)>,
+    >,
+    discard_capture: Option<String>,
+    native_effects: Vec<String>,
+    media: media::Pane,
+    transport: transport::Pane,
+    poll_ticks: u8,
 }
 
 impl State {
@@ -121,9 +166,11 @@ impl State {
         workspaces: impl Into<std::path::PathBuf>,
         scope_text: impl Into<String>,
     ) -> State {
+        let workspaces = workspaces.into();
+        let capture_root = workspaces.join("phone-media");
         let mut state = State {
             root: root.into(),
-            workspaces: workspaces.into(),
+            workspaces,
             scope_text: scope_text.into(),
             route: Route::Access,
             routes: Vec::new(),
@@ -143,8 +190,21 @@ impl State {
             rendered: Vec::new(),
             is_source_shown: false,
             trail: Vec::new(),
+            ink: None,
+            ink_touch: None,
+            capture_store: capture::Store::new(capture_root),
+            captures: Vec::new(),
+            capture_save: None,
+            discard_capture: None,
+            native_effects: Vec::new(),
+            media: media::Pane::default(),
+            transport: transport::Pane::default(),
+            poll_ticks: 0,
         };
         state.open_selected_folder();
+        if let Err(error) = state.reload_captures(true) {
+            state.status = Some(error);
+        }
         state
     }
 
@@ -201,14 +261,10 @@ impl State {
         match message {
             Message::Back => self.back(),
             Message::RequestStorageAccess => return Effect::OpenAllFilesSettings,
-            Message::FolderPath(path) => self.root = std::path::PathBuf::from(path),
-            Message::Scope(scope) => self.scope_text = scope,
-            Message::StorageSettingsFailed(error) => {
-                self.status = Some(format!("Cannot open Android storage settings: {error}"));
-            }
-            Message::PreferencesFailed(error) => {
-                self.status = Some(format!("Cannot save mobile vault preference: {error}"));
-            }
+            Message::FolderPath(path) => self.update_folder_path(path),
+            Message::Scope(scope) => self.update_scope_text(scope),
+            Message::StorageSettingsFailed(error) => self.update_storage_settings_failed(error),
+            Message::PreferencesFailed(error) => self.update_preferences_failed(error),
             Message::RetryAccess => self.open_selected_folder(),
             Message::Refresh => self.refresh_folder(),
             Message::OpenNote(document) => self.open_note(document),
@@ -231,8 +287,158 @@ impl State {
             }
             Message::ToggleSource => self.is_source_shown = !self.is_source_shown,
             Message::OpenLink(target) => self.follow_link(&target),
+            Message::NewInk => self.new_ink(),
+            Message::OpenInk { capture, location } => self.open_ink(capture, location.as_ref()),
+            Message::Ink(event) => self.ink_event(event),
+            Message::OpenMediaCapture => self.update_open_media_capture(),
+            Message::BeginMediaCapture(kind) => self.update_begin_media_capture(kind),
+            Message::StopMediaCapture(id) => self.update_stop_media_capture(id),
+            Message::SaveMediaCapture(id) => self.update_save_media_capture(id),
+            Message::DiscardMediaCapture(id) => {
+                if let Some(effect) = self.update_discard_media_capture(id) {
+                    return effect;
+                }
+            }
+            Message::NativeEvents(json) => self.update_native_media_events(&json),
+            Message::PlatformFailed(error) => self.update_platform_failed(error),
+            Message::Media(event) => self.media_event(event),
+            Message::Exchange(event) => self.transport_event(event),
+            Message::OpenPassage { document, passage } => {
+                self.update_open_passage(document, passage);
+            }
+            Message::Resumed => self.resume_media(),
+            Message::Suspended => self.suspend_media(),
+            Message::Tick => self.update_tick(),
         }
-        Effect::None
+        self.native_effect()
+    }
+
+    /// A vault path or scope change ends the open ink session first: that
+    /// canvas belongs to the vault being left.
+    fn update_folder_path(&mut self, path: String) {
+        self.leave_vault();
+        self.ink = None;
+        self.ink_touch = None;
+        self.root = std::path::PathBuf::from(path);
+    }
+
+    fn update_scope_text(&mut self, scope: String) {
+        self.leave_vault();
+        self.ink = None;
+        self.ink_touch = None;
+        self.scope_text = scope;
+    }
+
+    fn update_storage_settings_failed(&mut self, error: String) {
+        self.status = Some(format!("Cannot open Android storage settings: {error}"));
+    }
+
+    fn update_preferences_failed(&mut self, error: String) {
+        self.status = Some(format!("Cannot save mobile vault preference: {error}"));
+    }
+
+    fn update_open_media_capture(&mut self) {
+        self.push_route(Route::MediaCapture);
+        if let Err(error) = self.reload_captures(false) {
+            self.status = Some(error);
+        }
+    }
+
+    fn update_begin_media_capture(&mut self, kind: capture::Kind) {
+        if let Err(error) = self.begin_media_capture(kind) {
+            self.status = Some(error);
+        }
+    }
+
+    fn update_save_media_capture(&mut self, id: String) {
+        if let Err(error) = self.save_media_capture(&id) {
+            self.status = Some(error);
+        }
+    }
+
+    fn update_native_media_events(&mut self, json: &str) {
+        if let Err(error) = self.native_media_events(json) {
+            self.status = Some(error);
+        }
+    }
+
+    fn update_open_passage(
+        &mut self,
+        document: mneme_core::RecordId,
+        passage: mneme_notes::search::PassageMatch,
+    ) {
+        self.open_note(document);
+        if self
+            .controller
+            .as_ref()
+            .is_some_and(|controller| controller.state().document == document)
+        {
+            self.media_event(media::Event::Located(passage));
+        }
+    }
+
+    fn update_stop_media_capture(&mut self, id: String) {
+        if let Some(capture) = self.captures.iter().find(|c| c.id == id) {
+            let op = if capture.kind == capture::Kind::Record {
+                "stop-recording"
+            } else {
+                "abandon"
+            };
+            self.native_effects
+                .push(serde_json::json!({"op":op,"id":id}).to_string());
+        }
+    }
+
+    fn update_tick(&mut self) {
+        self.capture_tick();
+        self.media_tick();
+        self.transport_tick();
+        self.poll_ticks = self.poll_ticks.wrapping_add(1);
+        if self.poll_ticks.is_multiple_of(8)
+            && self.media.review.is_some()
+            && let Err(error) = self.reload_media()
+        {
+            self.clear_media();
+            self.status = Some(error);
+        }
+    }
+
+    fn update_platform_failed(&mut self, error: String) {
+        for capture in &mut self.captures {
+            if matches!(
+                capture.phase,
+                capture::Phase::Waiting | capture::Phase::Recording
+            ) {
+                capture.phase = capture::Phase::Uncertain;
+                capture.detail = format!(
+                    "Native request has no completion receipt; wait for a terminal result, stop it, or restart before recovering: {error}"
+                );
+                if let Err(failure) = self.capture_store.write(capture) {
+                    self.status = Some(failure);
+                }
+            }
+        }
+        self.status = Some(error);
+    }
+
+    fn update_discard_media_capture(&mut self, id: String) -> Option<Effect> {
+        if self.capture_save.is_some() {
+            self.status = Some(
+                "Wait for the capture's admission receipt before discarding staging.".to_owned(),
+            );
+            return Some(self.native_effect());
+        }
+        if self.discard_capture.as_ref() == Some(&id) {
+            if let Some(capture) = self.captures.iter_mut().find(|c| c.id == id)
+                && let Err(error) = self.capture_store.discard(capture)
+            {
+                self.status = Some(error);
+            }
+            self.discard_capture = None;
+        } else {
+            self.discard_capture = Some(id);
+        }
+        None
     }
 
     pub fn view(&self) -> iced::Element<'_, Message> {
@@ -245,6 +451,13 @@ impl State {
             Route::Capture => self.capture_view(),
             Route::Inbox => self.inbox_view(),
             Route::Proposal => self.proposal_view(),
+            Route::Ink => self.ink.as_ref().map_or_else(
+                || iced::widget::text("Ink unavailable; return to notes.").into(),
+                |panel| panel.view().map(Message::Ink),
+            ),
+            Route::MediaCapture => self.capture_media_view(),
+            Route::Media => self.media_view(),
+            Route::Exchange => self.exchange_view(),
         };
         let page = iced::widget::column![self.header(), self.status_view(), body]
             .spacing(crate::design::SPACE_SM)
@@ -267,6 +480,25 @@ impl State {
             Ok(_) => self.open_vault(),
             Err(error) => self.folder_access_failed(error),
         }
+    }
+
+    fn leave_vault(&mut self) {
+        self.clear_media();
+        self.vault = None;
+        self.controller = None;
+        self.listing = None;
+        self.search = None;
+        self.inbox = None;
+        self.proposal = None;
+        self.rendered.clear();
+        self.trail.clear();
+        self.captures.clear();
+        self.transport.folder.clear();
+        self.transport.report.clear();
+        self.folder_scan = crate::notes::folder::Scan::empty();
+        self.folder_report = None;
+        self.routes.clear();
+        self.route = Route::Access;
     }
 
     fn folder_access_failed(&mut self, error: std::io::Error) {
@@ -301,6 +533,8 @@ impl State {
             }
         };
         self.vault = Some(vault);
+        self.ink = None;
+        self.ink_touch = None;
         self.route = Route::List;
         self.routes.clear();
         self.refresh_folder();
@@ -318,6 +552,7 @@ impl State {
     }
 
     fn refresh_folder(&mut self) {
+        self.revalidate_ink();
         let result = match self.vault.as_ref() {
             Some(vault) => vault.sync_folder(&self.folder_scan),
             None => return,
@@ -401,6 +636,11 @@ impl State {
 
     /// Open a note and render it.
     fn show_note(&mut self, document: mneme_core::RecordId) {
+        self.ink = None;
+        self.ink_touch = None;
+        self.clear_media();
+        self.controller = None;
+        self.rendered.clear();
         let result = self
             .vault
             .as_ref()
@@ -426,6 +666,16 @@ impl State {
     /// Open the note, or the note holding the block, a link names; Back
     /// returns to the note the link was in.
     fn follow_link(&mut self, target: &str) {
+        if let Ok(capture) = crate::model::media::ink::parse_target(target) {
+            self.open_ink(capture, None);
+            return;
+        } else if let Some(reference) = mneme_notes::linking::media::parse_target(target) {
+            self.media_event(media::Event::Open(Some(mneme_core::SourcePin::new(
+                reference.source,
+                reference.revision,
+            ))));
+            return;
+        }
         if target.starts_with("https://") || target.starts_with("http://") {
             self.status = Some(format!("Web links do not open on the phone yet: {target}"));
             return;
@@ -589,6 +839,23 @@ impl State {
     }
 
     fn back(&mut self) {
+        if self.route == Route::Ink {
+            self.ink = None;
+            self.ink_touch = None;
+            self.routes.pop();
+            self.route = Route::Note;
+            if let Some(document) = self
+                .controller
+                .as_ref()
+                .map(|controller| controller.state().document)
+            {
+                self.show_note(document);
+            }
+            return;
+        }
+        if self.route == Route::Media {
+            self.clear_media();
+        }
         if self.route == Route::Note
             && let Some(previous) = self.trail.pop()
         {
@@ -610,6 +877,10 @@ impl State {
             Route::Capture => "Quick capture",
             Route::Inbox => "Inbox",
             Route::Proposal => "Review proposal",
+            Route::Ink => "Editable ink",
+            Route::MediaCapture => "Media capture",
+            Route::Media => "Media review",
+            Route::Exchange => "Device exchange",
         };
         let mut row = iced::widget::row![iced::widget::text(title).size(crate::design::TEXT_TITLE)]
             .spacing(crate::design::SPACE_SM)
@@ -676,6 +947,7 @@ impl State {
         let actions = iced::widget::row![
             action_button("Search", Message::OpenSearch, false),
             action_button("Capture", Message::StartCapture, true),
+            action_button("Ink", Message::NewInk, false),
             action_button("Inbox", Message::OpenInbox, false),
             action_button("Refresh", Message::Refresh, false),
         ]
@@ -704,6 +976,15 @@ impl State {
             .size(crate::design::TEXT_SM)
             .style(crate::design::muted_text),
             actions,
+            iced::widget::row![
+                action_button("Voice / Page", Message::OpenMediaCapture, true),
+                action_button(
+                    "Media exchange",
+                    Message::Exchange(transport::Event::Open),
+                    false
+                )
+            ]
+            .spacing(crate::design::SPACE_XS),
             iced::widget::scrollable(rows).height(iced::Length::Fill),
         ]
         .spacing(crate::design::SPACE_SM)
@@ -731,6 +1012,9 @@ impl State {
                 })
                 .style(crate::design::secondary_button)
                 .on_press(Message::ToggleSource),
+                iced::widget::button("Media")
+                    .style(crate::design::secondary_button)
+                    .on_press(Message::Media(media::Event::Open(None))),
             ]
             .spacing(crate::design::SPACE_SM),
             iced::widget::scrollable(if self.is_source_shown {
@@ -757,15 +1041,33 @@ impl State {
                 Err(crate::preview::view::ShellBlock::Image {
                     caption, target, ..
                 }) => {
-                    let kind = if mneme_notes::linking::media::is_audio_target(target) {
-                        "Audio"
-                    } else {
-                        "Image"
-                    };
-                    iced::widget::text(format!("{kind}: {caption}"))
-                        .size(crate::design::TEXT_SM)
-                        .style(crate::design::muted_text)
+                    if let Ok(capture) = crate::model::media::ink::parse_target(target) {
+                        iced::widget::button(iced::widget::text(format!("Ink: {caption}")))
+                            .on_press(Message::OpenInk {
+                                capture,
+                                location: None,
+                            })
+                            .into()
+                    } else if let Some(reference) =
+                        mneme_notes::linking::media::parse_target(target)
+                    {
+                        let pin = mneme_core::SourcePin::new(reference.source, reference.revision);
+                        iced::widget::button(iced::widget::text(format!(
+                            "Open original and recognized text: {caption}"
+                        )))
+                        .on_press(Message::Media(media::Event::Open(Some(pin))))
                         .into()
+                    } else {
+                        let kind = if mneme_notes::linking::media::is_audio_target(target) {
+                            "Audio"
+                        } else {
+                            "Image"
+                        };
+                        iced::widget::text(format!("{kind}: {caption}"))
+                            .size(crate::design::TEXT_SM)
+                            .style(crate::design::muted_text)
+                            .into()
+                    }
                 }
                 Err(crate::preview::view::ShellBlock::Embed(target)) => {
                     iced::widget::button(iced::widget::text(format!("↳ {target}")))
@@ -811,6 +1113,18 @@ impl State {
                     .first()
                     .map_or(hit.kind.label(), |line| line.text.as_str());
                 rows = rows.push(note_button(&hit.note.title, snippet, hit.note.document));
+                for passage in &hit.passages {
+                    rows = rows.push(
+                        iced::widget::button(iced::widget::text(format!(
+                            "Recognized passage: {}",
+                            passage.excerpt
+                        )))
+                        .on_press(Message::OpenPassage {
+                            document: hit.note.document,
+                            passage: passage.clone(),
+                        }),
+                    );
+                }
             }
             if search.hits.is_empty() {
                 rows = rows.push(iced::widget::text("No matching notes."));

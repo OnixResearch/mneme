@@ -63,3 +63,26 @@ pub(crate) fn open_all_files_access(android_app: &AndroidApp) -> Result<(), Stri
     })
     .map_err(|error| format!("Android could not open storage access settings: {error}"))
 }
+
+/// Marshal one already-authorized library effect onto the activity's UI thread.
+pub(crate) fn media_request(android_app: &AndroidApp, request: &str) -> Result<(), String> {
+    let vm = unsafe { JavaVM::from_raw(android_app.vm_as_ptr().cast()) };
+    vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<()> {
+        let raw: sys::jobject = android_app.activity_as_ptr() as _;
+        let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+        let json = env.new_string(request)?;
+        env.call_method(&*activity, jni::jni_str!("mediaRequest"), jni::jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&json)])?;
+        Ok(())
+    }).map_err(|error| format!("Android media request failed: {error}"))
+}
+
+pub(crate) fn media_poll(android_app: &AndroidApp) -> Result<String, String> {
+    let vm = unsafe { JavaVM::from_raw(android_app.vm_as_ptr().cast()) };
+    vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<String> {
+        let raw: sys::jobject = android_app.activity_as_ptr() as _;
+        let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&raw)? };
+        let value = env.call_method(&*activity, jni::jni_str!("mediaPoll"), jni::jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
+        let string = env.cast_local::<jni::objects::JString>(value)?;
+        string.try_to_string(env)
+    }).map_err(|error| format!("Android media event read failed: {error}"))
+}

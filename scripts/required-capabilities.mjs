@@ -83,4 +83,9 @@ export const expectedCapabilities = {
   'add-decision-workspace': 'decision-workspace',
   'add-project-direction-context': 'project-direction-context',
   'add-portable-backup': 'portable-backup',
+  'add-handwriting-pages': 'handwriting-pages',
+  'add-native-ink': 'native-ink',
+  'add-live-dictation': 'live-dictation',
+  'add-android-media': 'android-media',
+  'evaluate-capture-workflows': 'capture-evaluation',
 };

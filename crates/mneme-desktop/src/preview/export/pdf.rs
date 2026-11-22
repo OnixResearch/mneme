@@ -61,19 +61,17 @@ pub(super) fn render(
     source: &str,
 ) -> Result<super::PdfDocument, String> {
     let mut lines = Vec::with_capacity(source.lines().count().min(MAX_TEXT_LINES));
-    let mut omitted_images = 0usize;
-    let mut omitted_audio = 0usize;
-    let mut omitted_views = 0usize;
+    let mut omitted = Omitted {
+        images: 0,
+        audio: 0,
+        pages: 0,
+        ink: 0,
+        views: 0,
+    };
     append_wrapped(&mut lines, title, LineStyle::new(Font::Bold, 20, 0))?;
     blank(&mut lines)?;
     for block in crate::preview::parse_in(format, source) {
-        append_block(
-            &mut lines,
-            &block,
-            &mut omitted_images,
-            &mut omitted_audio,
-            &mut omitted_views,
-        )?;
+        append_block(&mut lines, &block, &mut omitted)?;
     }
     let page_count = lines.len().saturating_add(PAGE_LINES - 1) / PAGE_LINES;
     let first_font = page_count.saturating_add(3);
@@ -95,18 +93,27 @@ pub(super) fn render(
     Ok(super::PdfDocument {
         bytes,
         replacements: replacements.into_iter().collect(),
-        omitted_images,
-        omitted_audio,
-        omitted_views,
+        omitted_images: omitted.images,
+        omitted_audio: omitted.audio,
+        omitted_pages: omitted.pages,
+        omitted_ink: omitted.ink,
+        omitted_views: omitted.views,
     })
+}
+
+/// Embedded content a PDF cannot carry, counted by kind.
+struct Omitted {
+    images: usize,
+    audio: usize,
+    pages: usize,
+    ink: usize,
+    views: usize,
 }
 
 fn append_block(
     lines: &mut Vec<TextLine>,
     block: &crate::preview::Block,
-    omitted_images: &mut usize,
-    omitted_audio: &mut usize,
-    omitted_views: &mut usize,
+    omitted: &mut Omitted,
 ) -> Result<(), String> {
     match block {
         crate::preview::Block::Heading { level, text } => append_heading(lines, *level, text),
@@ -127,10 +134,26 @@ fn append_block(
         crate::preview::Block::Image {
             target, caption, ..
         } => {
-            if mneme_notes::linking::media::is_audio_target(target) {
-                append_audio(lines, caption, omitted_audio)
+            if crate::model::media::ink::parse_target(target).is_ok() {
+                omitted.ink = omitted.ink.saturating_add(1);
+                append_text_block(
+                    lines,
+                    &format!("[Editable ink not exported: {caption}. Exact original: {target}]"),
+                    LineStyle::new(Font::Regular, 10, 0),
+                )
+            } else if mneme_notes::linking::media::is_audio_target(target) {
+                append_audio(lines, caption, &mut omitted.audio)
+            } else if mneme_notes::linking::media::is_pages_target(target) {
+                omitted.pages = omitted.pages.saturating_add(1);
+                append_text_block(
+                    lines,
+                    &format!(
+                        "[Retained pages omitted: export the exact original from Media. {caption}]"
+                    ),
+                    LineStyle::new(Font::Regular, 10, 0),
+                )
             } else {
-                append_image(lines, caption, omitted_images)
+                append_image(lines, caption, &mut omitted.images)
             }
         }
         crate::preview::Block::Rule => append_text_block(
@@ -143,7 +166,7 @@ fn append_block(
             &format!("[[{target}]]"),
             LineStyle::new(Font::Regular, 11, 0),
         ),
-        crate::preview::Block::View { .. } => append_view(lines, omitted_views),
+        crate::preview::Block::View { .. } => append_view(lines, &mut omitted.views),
         crate::preview::Block::Table { header, rows, .. } => {
             append_table(lines, header.as_deref(), rows)
         }

@@ -63,11 +63,31 @@ impl AppState {
         self.shell.view()
     }
 
+    /// Raw touches stay native while an ink surface is open. The canvas
+    /// decides writing versus page navigation before Gesture can scroll.
+    pub(crate) fn route_touch(&mut self, event: &iced_winit::core::touch::Event, time_ms: u64) -> bool {
+        self.shell.route_touch(event, time_ms)
+    }
+
+    pub(crate) fn ink_pointer(&mut self, phase: mneme_desktop::shell::ink::PointerPhase, sample: mneme_desktop::shell::ink::PointerSample) {
+        self.shell.ink_pointer(phase, sample);
+    }
+
+    pub(crate) fn ink_surface(&self) -> Option<(String, iced::Rectangle)> { self.shell.ink_surface() }
+    pub(crate) fn ink_packets(&mut self, json: &str) -> Result<bool, String> { self.shell.ink_packets(json) }
+    pub(crate) fn suspend_ink(&mut self) { self.shell.suspend_ink(); }
+    pub(crate) fn revalidate_ink(&mut self) -> bool { self.shell.revalidate_ink() }
+    pub(crate) fn ink_input_failed(&mut self, detail: &str) { self.shell.ink_input_failed(detail); }
+
     pub(crate) fn is_root_route(&self) -> bool {
         matches!(
             self.shell.route(),
             mobile::Route::Access | mobile::Route::List
         )
+    }
+
+    pub(crate) fn ink_writing(&self) -> bool {
+        self.shell.ink_writing()
     }
 }
 

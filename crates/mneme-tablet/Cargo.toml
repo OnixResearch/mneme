@@ -1,0 +1,29 @@
+[package]
+name = "mneme-tablet"
+description = "Stylus input read from the compositor's tablet protocol on the window's own Wayland connection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["event"] }
+# `dlopen`, as winit uses it: the desktop must start on X11-only machines
+# that have no libwayland-client to link.
+wayland-backend = { version = "0.3", default-features = false, features = ["client_system", "dlopen"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+
+# The workspace forbids unsafe code. Adopting the window's `wl_display` takes
+# exactly one unsafe call (`wayland::adopt`), so this crate denies unsafe code
+# instead and allows that call alone. The other lints repeat
+# `[workspace.lints]`; keep them in step with it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+panic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"

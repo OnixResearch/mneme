@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "state": "complete",
+  "state": "active",
   "changes": [
     {
       "id": "project-versioned-openspec-work",
@@ -963,6 +963,41 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-21-add-portable-backup"
+    },
+    {
+      "id": "add-handwriting-pages",
+      "capability": "handwriting-pages",
+      "phase": 20,
+      "dependencies": ["add-image-attachments", "add-paste-and-drop", "add-recognized-text-review", "add-voice-notes", "add-evidence-memory", "add-retention-and-retraction", "add-workspace-ui", "add-notes-vault"],
+      "status": "in_progress"
+    },
+    {
+      "id": "add-native-ink",
+      "capability": "native-ink",
+      "phase": 20,
+      "dependencies": ["add-handwriting-pages", "add-recognized-text-review", "add-media-exchange", "add-canvas", "add-phone-reading"],
+      "status": "in_progress"
+    },
+    {
+      "id": "add-live-dictation",
+      "capability": "live-dictation",
+      "phase": 20,
+      "dependencies": ["add-voice-notes", "add-recognized-text-review", "fix-draft-custody", "add-editor-essentials", "add-retention-and-retraction", "extract-headless-engine"],
+      "status": "in_progress"
+    },
+    {
+      "id": "add-android-media",
+      "capability": "android-media",
+      "phase": 20,
+      "dependencies": ["add-android-companion", "add-phone-reading", "add-voice-notes", "add-recognized-text-review", "add-media-exchange", "add-record-exchange", "add-handwriting-pages", "add-native-ink"],
+      "status": "in_progress"
+    },
+    {
+      "id": "evaluate-capture-workflows",
+      "capability": "capture-evaluation",
+      "phase": 20,
+      "dependencies": ["add-memory-evaluation", "evaluate-hidden-answer-models", "add-recognized-text-review", "add-voice-notes", "add-media-exchange", "add-handwriting-pages", "add-native-ink", "add-live-dictation"],
+      "status": "in_progress"
     }
   ]
 }

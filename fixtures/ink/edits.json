@@ -1,0 +1,7 @@
+[
+  {"kind":"move","page":"page-1","layer":"layer-1","ids":["stroke-a"],"dx":30.0,"dy":20.0},
+  {"kind":"remove","page":"page-1","layer":"layer-1","ids":["stroke-a"]},
+  {"kind":"undo"},
+  {"kind":"redo"},
+  {"kind":"undo"}
+]
