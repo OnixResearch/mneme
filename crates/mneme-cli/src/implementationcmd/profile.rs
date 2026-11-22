@@ -37,6 +37,8 @@ const ADMITTED_GATES: &[(&str, &[&str])] = &[
             "mneme-eval",
             "-p",
             "mneme-cli",
+            "-p",
+            "mneme-tablet",
             "--",
             "--check",
         ],
@@ -497,8 +499,13 @@ fn parse_workspace_packages(source_text: &str) -> Result<Vec<String>, String> {
 }
 
 /// The workspace members the format gate names, in the controller's order.
-const REVIEWED_FORMAT_PACKAGES: [&str; 4] =
-    ["mneme-notes", "mneme-desktop", "mneme-eval", "mneme-cli"];
+const REVIEWED_FORMAT_PACKAGES: [&str; 5] = [
+    "mneme-notes",
+    "mneme-desktop",
+    "mneme-eval",
+    "mneme-cli",
+    "mneme-tablet",
+];
 
 fn parse_gate_entry(line: &str) -> Result<(String, Vec<String>), String> {
     let mut cursor = 0_usize;
@@ -696,28 +703,30 @@ fn parse_rats_identity(flake: &str) -> Result<(String, String), String> {
 }
 
 fn parse_iced_revision(cargo_lock: &str) -> Result<String, String> {
-    let mut revisions = std::collections::BTreeSet::new();
+    let mut locked = None;
     for line in cargo_lock.lines() {
+        let line = line.trim();
         let Some(source) = line
-            .trim()
             .strip_prefix("source = \"git+https://github.com/ibaryshnikov/iced?rev=")
+            .or_else(|| line.strip_prefix("source = \"git+https://github.com/brittonr/iced?rev="))
         else {
             continue;
         };
         let (_, fragment) = source
             .split_once('#')
             .ok_or_else(|| "Cargo.lock Iced source lacks a commit fragment".to_owned())?;
-        if !super::source::is_hex_digest(fragment.trim_end_matches('"'), 40) {
-            return Err("Cargo.lock Iced commit must be a full lowercase Git id".to_owned());
+        let revision = fragment
+            .strip_suffix('"')
+            .filter(|value| super::source::is_hex_digest(value, 40))
+            .ok_or_else(|| "Cargo.lock Iced commit must be a full lowercase Git id".to_owned())?;
+        // Cargo treats different source URLs as different crate families even at the same commit.
+        if locked.is_some_and(|(previous, _revision)| previous != line) {
+            return Err("Cargo.lock must pin one exact Iced fork source".to_owned());
         }
-        revisions.insert(fragment.trim_end_matches('"').to_owned());
+        locked = Some((line, revision));
     }
-    if revisions.len() != 1 {
-        return Err("Cargo.lock must pin one exact Iced fork commit".to_owned());
-    }
-    revisions
-        .into_iter()
-        .next()
+    locked
+        .map(|(_source, revision)| revision.to_owned())
         .ok_or_else(|| "Cargo.lock has no pinned Iced fork commit".to_owned())
 }
 
@@ -764,6 +773,17 @@ fn validate_source_identities(identities: &SourceIdentities) -> Result<(), Strin
 #[allow(clippy::expect_used)]
 mod tests {
     const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+    #[test]
+    fn equal_commits_in_distinct_forks_do_not_share_a_type_family() {
+        let upstream = r#"source = "git+https://github.com/ibaryshnikov/iced?rev=0123456#0123456789abcdef0123456789abcdef01234567""#;
+        let patch = r#"source = "git+https://github.com/brittonr/iced?rev=0123456#0123456789abcdef0123456789abcdef01234567""#;
+        let mixed = format!("{upstream}\n{patch}\n");
+        assert_eq!(
+            super::parse_iced_revision(&mixed).err().as_deref(),
+            Some("Cargo.lock must pin one exact Iced fork source")
+        );
+    }
 
     #[test]
     fn admitted_catalog_keeps_all_twelve_gates_and_kernel_proof_job() {

@@ -25,7 +25,7 @@ const toolingChange = (change) => change?.kind === 'tooling';
 // Every workspace member, named explicitly. `--all` would follow the `vendor/rats`
 // symlink and format the external Rats checkout, which Nix never sees.
 const workspacePackages = [
-  'mneme-notes', 'mneme-desktop', 'mneme-eval', 'mneme-cli',
+  'mneme-notes', 'mneme-desktop', 'mneme-eval', 'mneme-cli', 'mneme-tablet',
 ];
 const formatScope = workspacePackages.flatMap((name) => ['-p', name]);
 
