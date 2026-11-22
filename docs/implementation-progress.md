@@ -3992,6 +3992,24 @@ The profile receipt in `mneme-capture-profiles-exact.JQjYu0` has SHA-256
 the five active capture packages have no admitted slice maps. Profile generation
 is not gate execution or a Kiln acceptance result.
 
+On that same app commit (`98e7ab324a645a1e924b22f59fc41339001fe285`, tree
+`7d20915480815060ec241c71f5c288c33c7c97eb`), OpenSpec/docs, 863 Rust tests,
+doctests, all 513 strict acceptance cases, Nix packaging and all 12 x86_64-linux
+flake checks passed. Both packaged binaries ran outside the development shell.
+The local `mneme-capture-integrated-verify.ySJ9Yb` receipt retains the commands'
+dispositions and logs. Its acceptance report SHA-256 is
+`08e126629357a995d949569084df8a23c5beb3c650a0ad25d138e27d5342b866`;
+the flake-check log SHA-256 is
+`aaab754f4c275bae98a60804446292fe8b954ac91ca79a177a9ccdc977d33f0c`.
+These are source-bound local checks, not the full-product controller recording
+completion or evidence for any omitted platform.
+
+The headless engine and proof receipts from the scoped-backup verification
+remain applicable to the unchanged engine Git revision, NAR hash and verifier
+script. The retained logs match that run's recorded digests; the proof log
+reports 128 theorems over 47 functions, identical translation and standard
+axioms only. They were not freshly replayed for the app-only corpus path fix.
+
 The public-corpus evaluation probe exposed a CLI intake defect: freezing with
 `--corpus corpus.json` returned `ENOENT` before any worker ran. The path fix at
 `148019a` treats the empty lexical parent as the working directory while still

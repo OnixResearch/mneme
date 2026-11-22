@@ -342,6 +342,32 @@ The first model probe timed out with a 15-second outer deadline; the retained
 refusal is from the longer bounded probe. No inference ran in these controls.
 Natural corpus and physical evidence remain open.
 
+### Public development pilot
+
+The local `mneme-public-capture.rUgZhK` corpus used two public Sherpa-ONNX
+demonstration clips with upstream transcripts, generated silence and noise,
+and the first sorted School Notebooks EN test image
+(`en_hw2022_01_11.jpg`, dataset revision
+[`8f4edc0`](https://huggingface.co/datasets/ai-forever/school_notebooks_EN/tree/8f4edc041879a2e0162401ee1754a7555b660c6a)).
+Its independent COCO annotations supplied 248 word boxes, with reading order
+derived by sorting the 28 line groups top to bottom and words left to right.
+Audio extent labels refer to the whole clip, not independently timed speech
+boundaries. These public samples are development material, not an unseen
+comparison or a representative notebook corpus. The corpus, withheld truth,
+input preparation and original bytes stay outside Git.
+
+The debug-build arm from app `98e7ab3`, engine `c0d4105`, had a predeclared
+23-minute unit limit in a loopback-only network namespace, under an 8 GiB
+memory cap with no swap. Freezing took 5 min 47 s. The unit timed out after
+three initial audio attempts completed, before any page result and before
+scoring. All ten planned rows remained recorded: three complete and seven
+unsettled/unavailable. The retained `evidence.xnBGDP` freeze SHA-256 is
+`328e28add49d207af9438f833dec912da40e0de479984c435ac821c8119b520e`;
+the incomplete report SHA-256 is
+`37482cc8e86fed1640ed4f4f6d1b41a37f50a1929fd00240f3c27cd5d07f268e`.
+This deadline failure is not a PaddleOCR refusal: the page attempt had not
+settled. The earlier basename refusal also remains recorded separately.
+
 ## Parent integration and verification commands
 
 Integrate page/ink/speech source and the exact reviewed engine pin first; this
