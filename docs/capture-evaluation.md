@@ -39,6 +39,12 @@ Intake checks the bytes again before use. Changed input is a preflight refusal,
 not a model failure; an input that changes after preflight still cannot enter
 recognition under its old digest.
 
+Asset paths are always resolved relative to the corpus manifest directory.
+For example, from the generated corpus directory, `--corpus corpus.json`
+works for both `freeze` and `run`; its parent resolves to the working directory.
+The same canonical path confinement and digest checks apply as for an absolute
+manifest path.
+
 `run` exits nonzero for deterministic controls, incomplete/unavailable evidence
 or unmet quality thresholds, **after retaining the report**. `lifecycle` exits
 zero only when every observed case passes. An infrastructure error is a CLI

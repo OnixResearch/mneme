@@ -3981,6 +3981,26 @@ nine contributing strokes on page 1. The local screenshot
 `1f69100e722925553ba6fa93ccce05743d54f7d75fff18748a46efff5d90ba48`.
 This is exact-navigation evidence, not a physical stylus measurement.
 
+The exact candidate at `98e7ab3` restored local verifier profile generation:
+`mneme implementation profile --root <candidate> full-product` emitted all
+twelve gates, including the explicit kernel proof, native UI and installed
+package gates. The admitted Iced Git patch is checked against Cargo's actual
+locked source. The regression rejects equal commit IDs from different forks.
+The profile receipt in `mneme-capture-profiles-exact.JQjYu0` has SHA-256
+`ed850b44edfc20d0587291ec7112d6c757ef9e7e496bd5e8f91579f04182487b`.
+`implementation project` separately remained blocked with no runnable slices:
+the five active capture packages have no admitted slice maps. Profile generation
+is not gate execution or a Kiln acceptance result.
+
+The public-corpus evaluation probe exposed a CLI intake defect: freezing with
+`--corpus corpus.json` returned `ENOENT` before any worker ran. The path fix at
+`148019a` treats the empty lexical parent as the working directory while still
+canonicalizing and confining originals. The subprocess regression at `7635266`
+ran `capture generate`, `freeze` and `run` from the corpus directory and verified
+that an admitted original retained its exact SHA-256. It passed under the pinned
+Rust toolchain; the test log SHA-256 is
+`38c19bbefa88e818649cba093ff8f7da68de3cfb42e9689d3b519ff3d2f8c975`.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
