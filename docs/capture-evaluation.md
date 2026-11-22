@@ -202,6 +202,15 @@ receipt is not silently imported again. `--resume` recovers its same run and
 does not implicitly authorize uncertain inference retries. Lifecycle controls
 exercise a separate explicit retry after process death.
 
+In the local deterministic CLI probe `mneme-capture-resume.3ECjOJ`, the runner
+was stopped after the first capture committed, while its initial attempt was
+still unsettled. A competing `run --resume` was refused by the live output lock
+without changing the report. After killing the runner, the probe withheld the
+intake receipt to model its loss. Recovery reported interrupted intake rather
+than importing again; the workspace still held one working note and the
+original's exact SHA-256. The denominator stayed at 20. The final report's
+SHA-256 is `c04a13ba4f1ffde807984fe59a927e532f88360fa36b888ae46391c2fba6fb1e`.
+
 Quality includes WER, CER, contiguous technical phrase/number occurrence misses,
 truth search queries the recognized text does not hold, silence/noise
 hallucinated words, missed regions, located-output source precision,
