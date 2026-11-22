@@ -4041,11 +4041,20 @@ and two partial, 84/84 product checks and 26/26 separate lifecycle checks.
 The report-bound result was `defer`; the pilot did not change a default or
 qualify a held-out corpus. The debug timeout was retained rather than replaced.
 
+Decision admission now checks the frozen audio/page population and rechecks
+required runtime measurements instead of accepting a stale passing summary.
+Two targeted regressions failed before the fix. Afterward all 129
+`mneme-eval` library tests and warnings-denied Clippy passed; the separate
+controls reject missing or over-limit measurements and mismatched lifecycle
+executable/engine bindings. Local red and green logs are in
+`mneme-capture-decision.308Zdm`; the digest of `green.log` is
+`d176c663c12a4f866fc477dc0c47e362ea2cdfa3749fcee57e611b1d54dcd41c`.
+
 Remaining release and issue gates:
 
 | Work | Required evidence or authority |
 | --- | --- |
-| [#52](https://github.com/OnixResearch/mneme/issues/52), [#56](https://github.com/OnixResearch/mneme/issues/56) | Fresh, independently annotated speech and page examples that fill the missing evaluation families, verified seek boundaries and the outstanding decision controls. |
+| [#52](https://github.com/OnixResearch/mneme/issues/52), [#56](https://github.com/OnixResearch/mneme/issues/56) | Fresh, independently annotated speech and page examples that fill the missing evaluation families, with independently timed speech boundaries. The decision controls are verified. |
 | [#53](https://github.com/OnixResearch/mneme/issues/53), [#54](https://github.com/OnixResearch/mneme/issues/54), [#55](https://github.com/OnixResearch/mneme/issues/55) | A physical phone for capture, permission, restart and signed transfer; physical pen and live microphone/editor evidence. The attached emulator cannot supply these. |
 | [#49](https://github.com/OnixResearch/mneme/issues/49) | Its child behaviors and physical phone-to-desktop exchange are not yet qualified. |
 | [#17](https://github.com/OnixResearch/mneme/issues/17) | The [isolated builds, scratch-only allocation diagnostic and pipeline pilot](benchmarks.md#operation-local-scratch-candidate) completed. The isolated prototype passed byte/digest equivalence and 59 store tests; a profiling-only helper still warns with instrumentation disabled. At start load 4.60, the frozen timing comparison was not admitted. Its next command and load rule are retained with the receipts. |

@@ -51,6 +51,9 @@ zero only when every observed case passes. An infrastructure error is a CLI
 error, never a passing report. Decisions are attributed records; even
 `change-default` does not edit settings. `continue`/`change-default` require a
 complete real held-out arm and a passing lifecycle report from the same build.
+Decision admission checks the frozen asset population for both audio and a page
+or PDF, and re-evaluates configured runtime limits on every attempt. A passing
+summary cannot fill in a missing measurement.
 
 ## Corpus, independent truth and privacy
 
@@ -415,6 +418,14 @@ Packaged freeze SHA-256 `15c02736c9923c253530b22425c846b52afed0644aa31421745b281
 run `694497309b01701da127994bbf40ef4bb8958998e36d1dd0ba4f482d170d0746`,
 lifecycle `dde3d929093b698dce5755257cec14edfe4eae88a725b64ac709e89e9f63e9c1`,
 decision `03daee95da3966f1d4f0093f2713c0b9970588b78ebf3aa80f6f34e19e0bdc31`.
+
+The separate decision-admission unit controls reproduced two fail-open cases:
+a self-consistent audio-only population and a missing required runtime
+measurement could keep a passing summary. After the fix, the decision rejected
+those cases, over-budget latency and memory, and a mismatched executable or
+engine in the lifecycle build. The tests also accepted the matching synthetic
+control at the exact configured runtime bounds. These are decision-contract
+tests, not additional held-out recognizer results.
 
 ## Parent integration and verification commands
 

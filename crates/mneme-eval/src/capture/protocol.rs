@@ -299,7 +299,9 @@ pub(super) fn quality_checks(
     };
     record_error_rates(&mut bounds, quality, modality);
     record_accuracy(&mut bounds, quality, modality);
-    record_runtime_limits(&mut bounds, attempt);
+    visit_runtime_limits(&attempt.runtime, thresholds, |name, passed, detail| {
+        bounds.checks.push(check(name, passed, detail.to_string()));
+    });
     if let Some(words) = quality.silence_words {
         bounds.checks.push(check(
             "silence-hallucinations",
@@ -404,18 +406,8 @@ fn record_runtime_limits(bounds: &mut Bounds<'_>, attempt: &super::Attempt) {
     if let Some(limit) = thresholds.max_real_time_factor {
         bounds.maximum("real-time-factor", attempt.runtime.real_time_factor, limit);
     }
-    if let Some(limit) = thresholds.max_stable_text_ms {
-        bounds.maximum("stable-text-ms", attempt.runtime.stable_text_ms, limit);
-    }
-    if let Some(limit) = thresholds.max_human_correction_ms {
-        bounds.maximum(
-            "human-correction-ms",
-            attempt.runtime.human_correction_ms,
-            limit,
-        );
-    }
     if let Some(limit) = thresholds.max_peak_worker_bytes {
-        bounds.checks.push(check(
+        check_limit(
             "peak-worker-bytes",
             attempt
                 .runtime
@@ -524,8 +516,7 @@ fn is_eligible(
     frozen: &crate::capture::Freeze,
     build: &crate::capture::BuildIdentity,
 ) -> bool {
-    report_population(report, frozen)
-        && report.version == super::VERSION
+    report.version == super::VERSION
         && frozen.version == super::VERSION
         && report.lane == crate::capture::Lane::RealInference
         && frozen.profile.lane == report.lane
@@ -540,12 +531,39 @@ fn is_eligible(
         && &frozen.build == build
         && !report.checks.is_empty()
         && report.checks.iter().all(|check| check.passed == Some(true))
+        && has_initial_modalities(&frozen.selected_assets)
+        && report_population(report, frozen)
         && report.attempts.iter().all(|attempt| {
             attempt
                 .checks
                 .iter()
                 .all(|check| check.passed == Some(true))
+                && satisfies_runtime_limits(&attempt.runtime, &frozen.profile.thresholds)
         })
+}
+
+fn has_initial_modalities(assets: &[super::Asset]) -> bool {
+    let mut has_audio = false;
+    let mut has_page = false;
+    for asset in assets {
+        if asset.split != super::Split::HeldOut {
+            return false;
+        }
+        match asset.modality {
+            super::Modality::Audio => has_audio = true,
+            super::Modality::Page | super::Modality::Pdf => has_page = true,
+            super::Modality::Ink => {}
+        }
+    }
+    has_audio && has_page
+}
+
+fn satisfies_runtime_limits(runtime: &super::Runtime, thresholds: &super::Thresholds) -> bool {
+    let mut is_within_limits = true;
+    visit_runtime_limits(runtime, thresholds, |_, passed, _| {
+        is_within_limits &= passed == Some(true);
+    });
+    is_within_limits
 }
 
 fn report_population(report: &crate::capture::Report, frozen: &crate::capture::Freeze) -> bool {
