@@ -375,3 +375,37 @@ first attempt (`a10`, virtual ALSA stalled before the process-kill step), the
 successful attempt, before/after draft digests, WAV bytes, and the transcripts.
 Archive SHA-256:
 `fa7be9d6062bd9896c953eca7a7abf064c0d5ae4fc5823991aeb400b32c07777`.
+
+## Playback of a recovered passage
+
+The original desktop player queued the decoder and then waited on the audio
+callback to seek. With the virtual microphone's low-latency setting enabled
+in the private ALSA/Pulse fixture, output callbacks stalled. With that
+setting removed, a standalone probe of the old Rodio sequence still refused
+to seek the in-memory original: the decoder had not been given its byte
+length.
+
+The repair (`db10c04`) supplies the retained byte length, seeks before
+queueing audio, and limits playback to the passage duration. The position
+shown in Media remains on the original's clock. The device-free WAV test
+checks that a passage with a nonzero start emits neither its preceding nor
+its following samples.
+
+With no recognizer listening, attempt `a23` opened a copy of the recovered
+vault in the packaged desktop under Xvfb. Ctrl+S saved the recovered draft;
+search found the machine-recognized passage, and opening it focused the
+retained original. **Play passage** showed a moving position and returned to
+idle. The monitor matched four blocks of the 0–9.216 s original at cosine
+similarity ≥ 0.997; the pre- and post-play control windows were silent.
+The old package's matched run `a22` produced silence. A separate `aplay`
+control demonstrated that the monitor could carry the same PCM.
+
+The package's decoder source and dependency locks match the repair; its build
+preceded the Octet baseline refresh. The private
+`streaming/mneme-retained-playback.tar.gz` retains the successful and failed
+attempts, package identity, commands, monitor captures and screenshots.
+Archive SHA-256:
+`7ceb2bc6f9327cc30fea47c163935efd1af05e8fc6984ab6d498475402978108`.
+This verifies the packaged Linux search/playback path on a virtual device,
+not native recovery controls, a physical microphone or playback of a later
+utterance after a pause.
