@@ -26,6 +26,6 @@ source inspection alone.
 ## 4. Measurement and integration
 
 - [ ] 4.1 Run the actual qualification lane with independently pinned natural speech/reference, names/numbers and silence/noise controls; report first provisional, stable finals, WER and observed/unknown resources separately from deterministic fixtures.
-  Partial: two public natural utterances, silence and synthetic noise ran with the production streaming adapter. Names/numbers corpus breadth and the native microphone remain open; the measured pilot is not a default qualification.
+  Partial: two public natural utterances, silence and synthetic noise ran with the production adapter. The [paced diagnostic](../../../docs/live-dictation.md#paced-speech-end-diagnostic) separately measured signed final offsets against frozen amplitude-derived labels and preserved the segment-start gate failure. Fresh speech, names/numbers breadth and native microphone/editor evidence remain open; no default was qualified.
 - [ ] 4.2 Regenerate the dependency lock with the pinned WebSocket dependency, integrate shared root hunks/engine pin, run required gates and update source-bound fixture/Octet receipts.
 - [ ] 4.3 Only after the evidence exists, let the parent register final plan/global documentation, resolve issue acceptance and archive this change with its baseline. No premature archive or quality claim.

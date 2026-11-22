@@ -4090,6 +4090,24 @@ accepted 4,724 findings, with no new or stale findings on replay. Local evidence
 `mneme-projection-drift.ZkJru2`; `project.json` SHA-256 is
 `7e0c4a1f29aeebb30c97f1e9c8a2949ef4a1992ffd4ed64e4acad0354e8b081c`.
 
+## Dictation speech-end timing
+
+The [paced lane](live-dictation.md#paced-speech-end-diagnostic) now reports signed
+final offsets against independently supplied, exact-digest speech-end frames.
+It opens the labels after inference and refuses to qualify when requested
+labels drift, identify different audio or cannot be paired unambiguously.
+The earlier segment-start gate is unchanged. All four dictation CLI unit tests
+and warnings-denied Clippy for `mneme-cli` passed.
+
+The new report path was executed against pinned sherpa-onnx in a private,
+resource-bounded loopback unit. Two public, already exposed utterances had
+offsets of +2,002 and +1,700 ms from predeclared amplitude-derived boundaries.
+The natural attempt still failed the 15,000 ms segment-start limit. The silence
+control passed with timing `not-applicable`. This diagnostic demonstrates the
+instrument, not natural held-out accuracy or physical microphone/editor usage.
+The exact protocol, frozen rule, argv and reports are retained alongside the
+previous negative result.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

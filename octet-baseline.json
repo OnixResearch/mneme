@@ -10,7 +10,7 @@
     "profile_hash": "b3:6c8b185423c0ebbe0f15e79f1cdb45e8b0b36078b9f3e0fbf70a14744477101c",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:a4e76fd16829ad852e8727ea2c476a4e836bfaa7033d9d4897abd72808237c38",
+  "baseline_hash": "b3:52b0f4b6b73eea9c5aa0df26334f2e8cd25922591cb01cef2a53bb7214e59ac8",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -426,19 +426,6 @@
       "line": 268,
       "column": 87,
       "message": "function `run_retain` has 0 assertion(s) in 42 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
-      "stable_id": "b3:01aaee0bdd6151ca",
-      "semantic_id": "b3:01aaee0bdd6151ca",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 263,
-      "column": 25,
-      "message": "function `score_transcript` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme"
     },
     {
@@ -1424,7 +1411,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 405,
+      "line": 421,
       "column": 17,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -2022,7 +2009,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 352,
+      "line": 368,
       "column": 51,
       "message": "function `wav_pcm` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme"
@@ -4453,7 +4440,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 41,
+      "line": 49,
       "column": 37,
       "message": "function `resources` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme"
@@ -9035,6 +9022,19 @@
       "crate_name": "cli"
     },
     {
+      "stable_id": "b3:25c511768b969eb6",
+      "semantic_id": "b3:25c511768b969eb6",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 138,
+      "column": 97,
+      "message": "function `sample` has 0 assertion(s) in 22 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:25c7cfcecd967250",
       "semantic_id": "b3:25c7cfcecd967250",
       "identity_status": "computed",
@@ -11141,19 +11141,6 @@
       "crate_name": "mneme_eval"
     },
     {
-      "stable_id": "b3:2dac83d2dc79f530",
-      "semantic_id": "b3:2dac83d2dc79f530",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 71,
-      "column": 83,
-      "message": "function `run` has 0 assertion(s) in 43 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:2db25f5fa3d5c6b5",
       "semantic_id": "b3:2db25f5fa3d5c6b5",
       "identity_status": "computed",
@@ -11204,6 +11191,19 @@
       "column": 33,
       "message": "function `missing_card` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:2e0a5f059babd1a9",
+      "semantic_id": "b3:2e0a5f059babd1a9",
+      "identity_status": "computed",
+      "lint": "compound_condition",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 115,
+      "column": 12,
+      "message": "condition has 3 boolean operators",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:2e37420305a7fb8a",
@@ -11674,6 +11674,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:301b67a6db7e4a6f",
+      "semantic_id": "b3:301b67a6db7e4a6f",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 138,
+      "column": 1,
+      "message": "2 `u64` parameters are easy to swap by accident",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:302c20b6520f9df5",
       "semantic_id": "b3:302c20b6520f9df5",
       "identity_status": "computed",
@@ -11928,7 +11941,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 353,
+      "line": 369,
       "column": 8,
       "message": "condition has 7 boolean operators",
       "crate_name": "mneme"
@@ -16257,7 +16270,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 402,
+      "line": 418,
       "column": 18,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -17076,7 +17089,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 332,
+      "line": 348,
       "column": 29,
       "message": "unprotected unsigned multiplication may overflow",
       "crate_name": "mneme"
@@ -17310,7 +17323,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 405,
+      "line": 421,
       "column": 31,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -17873,6 +17886,19 @@
       "column": 92,
       "message": "function `draw_task` has 0 assertion(s) in 42 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:4c068e81df461ab7",
+      "semantic_id": "b3:4c068e81df461ab7",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 179,
+      "column": 5,
+      "message": "2 `u64` parameters are easy to swap by accident",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:4c13733cdc785645",
@@ -19598,7 +19624,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 118,
+      "line": 128,
       "column": 79,
       "message": "function `execute` has 0 assertion(s) in 40 lines (need 2+)",
       "crate_name": "mneme"
@@ -25591,7 +25617,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 370,
+      "line": 386,
       "column": 79,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme"
@@ -25825,7 +25851,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 123,
+      "line": 133,
       "column": 17,
       "message": "unprotected unsigned multiplication may overflow",
       "crate_name": "mneme"
@@ -28715,19 +28741,6 @@
       "column": 66,
       "message": "function `cancellation` has 0 assertion(s) in 62 lines (need 2+)",
       "crate_name": "mneme_eval"
-    },
-    {
-      "stable_id": "b3:74fae404e2e89063",
-      "semantic_id": "b3:74fae404e2e89063",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 203,
-      "column": 25,
-      "message": "function `paced_stream` has 0 assertion(s) in 29 lines (need 2+)",
-      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:750212162c300665",
@@ -32104,7 +32117,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 209,
+      "line": 220,
       "column": 52,
       "message": "unprotected unsigned multiplication may overflow",
       "crate_name": "mneme"
@@ -33001,7 +33014,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 370,
+      "line": 386,
       "column": 20,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme"
@@ -33157,7 +33170,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 404,
+      "line": 420,
       "column": 27,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -38695,7 +38708,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 407,
+      "line": 423,
       "column": 22,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -40021,7 +40034,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 315,
+      "line": 331,
       "column": 25,
       "message": "function `receive` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme"
@@ -41568,7 +41581,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 406,
+      "line": 422,
       "column": 22,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -45825,6 +45838,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:be49218eb947dee2",
+      "semantic_id": "b3:be49218eb947dee2",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 104,
+      "column": 34,
+      "message": "function `samples` has 0 assertion(s) in 33 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:be63d411381e2737",
       "semantic_id": "b3:be63d411381e2737",
       "identity_status": "computed",
@@ -48711,6 +48737,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:c9ea8d3a7e223b6c",
+      "semantic_id": "b3:c9ea8d3a7e223b6c",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
+      "line": 213,
+      "column": 25,
+      "message": "function `paced_stream` has 0 assertion(s) in 30 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:c9f442da4f952282",
       "semantic_id": "b3:c9f442da4f952282",
       "identity_status": "computed",
@@ -50427,6 +50466,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:d0e80bf4d58774a1",
+      "semantic_id": "b3:d0e80bf4d58774a1",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 66,
+      "column": 1,
+      "message": "2 `&str` parameters are easy to swap by accident",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:d0f6bcaeca7c14c2",
       "semantic_id": "b3:d0f6bcaeca7c14c2",
       "identity_status": "computed",
@@ -50763,6 +50815,19 @@
       "column": 29,
       "message": "function `run` has 0 assertion(s) in 60 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:d260beba65659d85",
+      "semantic_id": "b3:d260beba65659d85",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
+      "line": 274,
+      "column": 25,
+      "message": "function `score_transcript` has 0 assertion(s) in 40 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:d27231ec3be43f38",
@@ -53515,7 +53580,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 275,
+      "line": 287,
       "column": 23,
       "message": "unprotected unsigned multiplication may overflow",
       "crate_name": "mneme"
@@ -55556,7 +55621,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 386,
+      "line": 402,
       "column": 66,
       "message": "function `wer` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme"
@@ -55582,7 +55647,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
-      "line": 386,
+      "line": 402,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -55703,6 +55768,19 @@
       "column": 77,
       "message": "function `completion_strip` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:e71cff37d434c3e6",
+      "semantic_id": "b3:e71cff37d434c3e6",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify.rs",
+      "line": 79,
+      "column": 83,
+      "message": "function `run` has 0 assertion(s) in 45 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:e71d386124c2be68",
@@ -55846,6 +55924,19 @@
       "column": 73,
       "message": "function `read_hunspell_file` has 0 assertion(s) in 26 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:e7b5f54cebf2cb54",
+      "semantic_id": "b3:e7b5f54cebf2cb54",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 164,
+      "column": 5,
+      "message": "3 `u64` parameters are easy to swap by accident",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:e7ca52e31e325029",
@@ -56340,6 +56431,19 @@
       "column": 43,
       "message": "function `recover_for_open` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:e9ceaf05cb61598f",
+      "semantic_id": "b3:e9ceaf05cb61598f",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 30,
+      "column": 27,
+      "message": "function `record` has 0 assertion(s) in 35 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:e9d090872d781623",
@@ -57419,6 +57523,19 @@
       "column": 44,
       "message": "function `support_citations` has 0 assertion(s) in 44 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:ef2a52ce27515c9e",
+      "semantic_id": "b3:ef2a52ce27515c9e",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd/qualify/timing.rs",
+      "line": 72,
+      "column": 29,
+      "message": "function `load` has 0 assertion(s) in 26 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:ef52120fc9c67b18",

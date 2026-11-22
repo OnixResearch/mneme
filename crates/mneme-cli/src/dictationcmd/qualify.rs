@@ -3,6 +3,9 @@
 
 use std::io::Write;
 
+#[cfg(not(target_os = "android"))]
+mod timing;
+
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[arg(long)]
@@ -17,6 +20,11 @@ pub(crate) struct Args {
     reference: std::path::PathBuf,
     #[arg(long)]
     reference_sha256: String,
+    /// Optional independent speech-end frame labels, withheld until inference ends.
+    #[arg(long, requires = "speech_ends_sha256")]
+    speech_ends: Option<std::path::PathBuf>,
+    #[arg(long, requires = "speech_ends")]
+    speech_ends_sha256: Option<String>,
     /// Frozen before the run; not adjusted from its measured accuracy.
     #[arg(long)]
     max_wer: f64,
@@ -82,9 +90,11 @@ pub(crate) fn run(args: &Args) -> Result<std::process::ExitCode, crate::CliError
         .open(&args.report)
         .map_err(crate::dictationcmd::cli)?;
     let mut report = serde_json::json!({
-        "format":"mneme.streaming-dictation-qualification", "version":1,
+        "format":"mneme.streaming-dictation-qualification", "version":2,
         "lane":"actual-streaming-backend", "attempts":1, "disposition":"refused",
         "audio-sha256":args.audio_sha256, "reference-sha256":args.reference_sha256,
+        "speech-ends-sha256":args.speech_ends_sha256, "endpoint-timing":null,
+        "pacing-origin-elapsed-ms":null,
         "max-wer":args.max_wer, "backend":null, "events":[], "final-transcript":null,
         "max-first-provisional-ms":args.max_first_provisional_ms,
         "max-stable-utterance-ms":args.max_stable_utterance_ms,
@@ -202,6 +212,7 @@ fn paced_stream(
     frames: u64,
 ) -> Result<(), String> {
     let origin = std::time::Instant::now();
+    report["pacing-origin-elapsed-ms"] = serde_json::json!(connection.elapsed_ms());
     let mut event_bytes = 0usize;
     // A 100 ms PCM block is one new part of a single continuous stream.
     // While waiting for the next part, keep reading revisions and finals.
@@ -272,6 +283,7 @@ fn score_transcript(
     report["final-wer"] = serde_json::json!(score);
     // Silence has no first provisional; that is null, never a zero latency.
     let is_speech_expected = !words(reference).is_empty();
+    let has_requested_timing = timing::record(args, report, journal, is_speech_expected, frames)?;
     let duration_ms = frames * 1000 / 16_000;
     let is_incremental = !is_speech_expected
         || journal
@@ -292,7 +304,11 @@ fn score_transcript(
     report["final-utterance-count"] = serde_json::json!(final_count);
     report["disposition"] = serde_json::json!("complete");
     report["qualified"] = serde_json::json!(
-        score <= args.max_wer && is_incremental && has_enough_finals && is_latency_admitted
+        score <= args.max_wer
+            && is_incremental
+            && has_enough_finals
+            && is_latency_admitted
+            && has_requested_timing
     );
     Ok(())
 }

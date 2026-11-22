@@ -119,7 +119,7 @@ mneme dictation qualify --config /absolute/path/dictation.json \
 ```
 
 Thresholds above are example owner choices, not observed results or an imposed
-quality standard. Format `mneme.streaming-dictation-qualification`, version 1,
+quality standard. Format `mneme.streaming-dictation-qualification`, version 2,
 lane `actual-streaming-backend`, includes:
 
 - Every observed event's `sequence`, `text`, `start-frame`, `end-frame`,
@@ -134,6 +134,25 @@ lane `actual-streaming-backend`, includes:
   tick delta, null unknown clock-tick frequency and GPU metrics. Snapshot RSS is
   not run-isolated peak memory. Microphone hardware/permission/device latency is
   not measured by paced-file injection; parent must record it independently.
+
+To measure a final relative to an independently labeled speech end, add
+`--speech-ends /absolute/speech-ends.json --speech-ends-sha256 FROZEN_SHA256`.
+The JSON has `version: 1`, the exact `audio-sha256`, and `speech-end-frames`:
+strictly increasing, positive frame boundaries in the original 16 kHz WAV,
+one per expected utterance and an empty list for silence. Freeze these labels
+independently of model output. Like the reference text, the file is opened
+only after the connection closes. A changed digest, wrong original, or invalid
+labels prevent qualification.
+
+`endpoint-timing` records a signed `final-minus-paced-speech-end-ms`: observed
+final time minus the pacing origin and the labeled frame's time. This is
+relative to the *scheduled* original clock, not measured microphone latency.
+A block is sent at its start, so the offset can be negative. The scorer ignores
+empty and repeated final events and reports no offsets when counts differ or
+when an observed interval cannot locate exactly one matching speech end.
+Requested but incomplete timing cannot qualify. Annotated silence is
+`not-applicable`, not a measured zero. Without labels the timing field is null.
+These offsets do not replace or relax the segment-start latency gate.
 
 This lane streams each successive PCM block once over one online connection.
 It never repeats file transcription. It includes server compute, endpointing,
@@ -201,3 +220,31 @@ PCM header without changing samples or limits. Local replay inputs, execution
 script, digests and both runs' reports are retained outside Git under the local
 media runtime cache (`streaming/mneme-qualification.Q3MVHb`). A real microphone,
 varied speakers, manual editing, and device loss remain unverified.
+
+### Paced speech-end diagnostic
+
+The version 2 report was exercised against the same pinned sherpa-onnx CPU
+runtime and the exposed demonstration audio, in a new loopback-only unit with
+a 2 GiB/no-swap limit and three-core quota. Before inference, an independent
+amplitude rule selected the starts of the two longest quiet intervals
+(−40 dBFS or quieter for at least 350 ms), at original frames 97,938 and
+400,436. These are approximate amplitude-derived boundaries, not calibrated
+human acoustic annotations or new held-out material. The label digests and the
+unchanged thresholds were frozen before the run.
+
+| Final | From provider segment start | From paced amplitude label |
+| --- | ---: | ---: |
+| First | 8,123 ms | +2,002 ms |
+| Second | 18,727 ms | +1,700 ms |
+
+The natural attempt had zero word errors and a 1,126 ms first provisional.
+It still exited 1: the second final exceeded the unchanged 15,000 ms
+segment-start limit. Annotated silence exited 0 with zero words, no
+provisional and endpoint timing `not-applicable`. Neither run measures
+physical input or qualifies a default.
+
+The private `streaming/mneme-timing-v2.AvpZpu` receipt retains the actual
+executable, source/lock digests, arguments, frozen labels and all results.
+Report SHA-256: natural
+`df903c89ffbbbc2300e1bdf0cd6618a5ccd0a92a53b735a69bc252ed22472977`, silence
+`9b4ddab30ecbe64fdff511be97a045cda0988c6ff61ee894b8dceebc2ec7d6f2`.

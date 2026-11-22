@@ -78,3 +78,4 @@ One explicitly supported incremental backend SHALL be qualified on the actual ta
 
 - **WHEN** frozen audio is fed to one continuous recognizer connection
 - **THEN** a separate report retains every attempt and observed provisional/final event, independent-reference accuracy, wall-clock latency and measured or explicitly unknown resources
+- **AND** if independent speech-end labels were frozen, the report SHALL separately retain signed final offsets from the paced label clock and refuse qualification when the requested timing cannot be attributed unambiguously
