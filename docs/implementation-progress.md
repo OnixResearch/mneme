@@ -4108,6 +4108,16 @@ instrument, not natural held-out accuracy or physical microphone/editor usage.
 The exact protocol, frozen rule, argv and reports are retained alongside the
 previous negative result.
 
+The [fresh read-speech pilot](live-dictation.md#fresh-read-speech-pilot-outcome)
+then used four previously unused LibriSpeech clips from two readers with
+independent MFA phone timings, plus separate silence and noise controls.
+It finished all four attempts using the unchanged pinned adapter and rule.
+Both natural streams produced two finals, all five numbers were recovered,
+and one of three names was missed. One natural stream passed and one missed
+the segment-start limit at 16,148 ms. Both controls passed. This qualifies
+the pinned adapter's continuous delivery path (task 3.1), not its latency on
+the fresh pilot or desktop microphone/editor behavior. No default changed.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

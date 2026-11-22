@@ -19,13 +19,12 @@ source inspection alone.
 
 ## 3. Incremental adapter and product surfaces
 
-- [ ] 3.1 Bind actual sherpa online executable/model/argv/socket identity and stream continuous PCM without repeated file transcription. Parent verifies the pinned adapter and an actual multi-utterance run.
-  Partial: the official v1.12.20 runtime passed executable/argv/socket identity admission; a single paced PCM stream delivered 86 events and two ordered final utterances. The second final missed the predeclared latency gate. See [paced-file results](../../../docs/live-dictation.md#paced-file-pilot).
+- [x] 3.1 Bind actual sherpa online executable/model/argv/socket identity and stream continuous PCM without repeated file transcription. Receipt: the official v1.12.20 runtime passed identity admission; both [fresh read-speech streams](../../../docs/live-dictation.md#fresh-read-speech-pilot-outcome) delivered two ordered nonempty finals over one connection each. This verifies the adapter, not that both streams met the latency gate.
 - [ ] 3.2 Complete native Media controls and CLI listen/status/recover/publication worker, keeping ordinary voice notes available without streaming. Parent runs the commands in `docs/live-dictation.md` and obtains native UI/input evidence.
 
 ## 4. Measurement and integration
 
 - [ ] 4.1 Run the actual qualification lane with independently pinned natural speech/reference, names/numbers and silence/noise controls; report first provisional, stable finals, WER and observed/unknown resources separately from deterministic fixtures.
-  Partial: two public natural utterances, silence and synthetic noise ran with the production adapter. The [paced diagnostic](../../../docs/live-dictation.md#paced-speech-end-diagnostic) separately measured signed final offsets against frozen amplitude-derived labels and preserved the segment-start gate failure. Fresh speech, names/numbers breadth and native microphone/editor evidence remain open; no default was qualified.
+  Partial: four fresh LibriSpeech utterances from two readers, with independently estimated speech ends, names/numbers, silence and synthetic noise were measured through the production adapter. One natural stream missed the frozen segment-start limit and a name was missed; no default was qualified. Native microphone/editor evidence and broader speech coverage remain open.
 - [ ] 4.2 Regenerate the dependency lock with the pinned WebSocket dependency, integrate shared root hunks/engine pin, run required gates and update source-bound fixture/Octet receipts.
 - [ ] 4.3 Only after the evidence exists, let the parent register final plan/global documentation, resolve issue acceptance and archive this change with its baseline. No premature archive or quality claim.

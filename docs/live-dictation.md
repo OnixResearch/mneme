@@ -281,3 +281,33 @@ alone. No smartphone, microphone or editor behavior is measured.
 
 The frozen input inventory SHA-256 is
 `f2677a686109e98a2f2200ab7a784e31a8ddcf312bc71a8ad390b8e6264e764d`.
+
+### Fresh read-speech pilot: outcome
+
+All four streams settled under the frozen rule at `4b015ace`. The natural
+pilot did **not** qualify: `reader-6930` exceeded the 15,000 ms segment-start
+limit. The independent endpoint offsets include the configured endpoint pause;
+they are not the same clock or a substitute for the failed gate.
+
+| Stream | WER | First provisional | Segment start → final | MFA speech end → final | Gate |
+| --- | ---: | ---: | --- | --- | --- |
+| `reader-6930` | 5.45% | 1,126 ms | 7,833 / 16,148 ms | +1,663 / +1,728 ms | Fail |
+| `reader-1320` | 2.13% | 1,138 ms | 8,748 / 7,514 ms | +1,628 / +1,824 ms | Pass |
+| Silence | — | None | None | Not applicable | Pass |
+| Noise | — | None | None | Not applicable | Pass |
+
+The exact token checks recovered all five written numbers and two of three
+names; `BRAGELONNE` was missed. Neither control emitted a nonempty final.
+The loopback CPU unit used the same 2 GiB/no-swap and three-core quota as the
+demo. The shared server's largest lifetime RSS was 266,051,584 bytes; it is not
+per-stream peak memory. No microphone, speaker diversity beyond these two
+readers, spontaneous speech or device behavior was qualified. No defaults
+or limits changed.
+
+The private `streaming/mneme-fresh-speech.xiZmvz.tar.gz` receipt retains the
+public input clips/alignments, prepared streams, model and CLI digests, exact
+arguments, exit codes and all four raw reports. Archive SHA-256:
+`3c9b121f085958565522bb837df29c18c55dd70e57c1e09b38f60daf8c3c16f1`.
+The reducer reproduced the gate decisions and signed offsets without rerunning
+inference; its `summary.json` SHA-256 is
+`996244939bac80c86eed6055f5a3993d502c19a6b62b4dc8308a546b222c22d6`.
