@@ -1,0 +1,299 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {
+      "task": "1.1",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Editable ink is an immutable retained original",
+        "change:add-native-ink:spec:native-ink#requirement:Qualification states actual input capability"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.2",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Editable ink is an immutable retained original/scenario:Move and reopen a drawing",
+        "change:add-native-ink:spec:native-ink#requirement:Ink edits and text corrections preserve history"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.3",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Finalized gestures are recoverable independently of recognition",
+        "change:add-native-ink:spec:native-ink#requirement:Finalized gestures are recoverable independently of recognition/scenario:The original saved but the note changed",
+        "change:add-native-ink:spec:native-ink#requirement:Finalized gestures are recoverable independently of recognition/scenario:Recognition is unavailable"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.1",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Writing and navigation use distinct native input routes",
+        "change:add-native-ink:spec:native-ink#requirement:Writing and navigation use distinct native input routes/scenario:A pointer draws after zoom and pan",
+        "change:add-native-ink:spec:native-ink#requirement:Writing and navigation use distinct native input routes/scenario:A gesture is interrupted"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.2",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Writing and navigation use distinct native input routes",
+        "change:add-native-ink:spec:native-ink#requirement:Writing and navigation use distinct native input routes/scenario:A gesture is interrupted"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.3",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Qualification states actual input capability",
+        "change:add-native-ink:spec:native-ink#requirement:Qualification states actual input capability/scenario:A device has no observed active pen"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.1",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Selected recognition retains an exact raster and stroke mapping",
+        "change:add-native-ink:spec:native-ink#requirement:Recognition readings and coverage stay distinct",
+        "change:add-native-ink:spec:native-ink#requirement:Finalized gestures are recoverable independently of recognition/scenario:Recognition is unavailable"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.2",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Selected recognition retains an exact raster and stroke mapping",
+        "change:add-native-ink:spec:native-ink#requirement:Selected recognition retains an exact raster and stroke mapping/scenario:Recognize and open a selected region"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.3",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Recognition readings and coverage stay distinct",
+        "change:add-native-ink:spec:native-ink#requirement:Recognition readings and coverage stay distinct/scenario:Read a selection that mixes text and a diagram",
+        "change:add-native-ink:spec:native-ink#requirement:Ink edits and text corrections preserve history",
+        "change:add-native-ink:spec:native-ink#requirement:Ink edits and text corrections preserve history/scenario:Reprocess a corrected drawing then move a stroke"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.4",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Recognition readings and coverage stay distinct",
+        "change:add-native-ink:spec:native-ink#requirement:Finalized gestures are recoverable independently of recognition/scenario:Recognition is unavailable",
+        "change:add-native-ink:spec:native-ink#requirement:Qualification states actual input capability"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.1",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts",
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts/scenario:Forget or exchange an ink original"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.2",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts",
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts/scenario:Forget or exchange an ink original"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.3",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.4",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts",
+        "change:add-native-ink:spec:native-ink#requirement:Editable ink is an immutable retained original"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "5.1",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Editable ink is an immutable retained original",
+        "change:add-native-ink:spec:native-ink#requirement:Finalized gestures are recoverable independently of recognition",
+        "change:add-native-ink:spec:native-ink#requirement:Ink uses the shared note, retention and exchange contracts"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "5.2",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Qualification states actual input capability"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "5.3",
+      "obligations": [
+        "change:add-native-ink:spec:native-ink#requirement:Qualification states actual input capability"
+      ],
+      "prerequisites": [
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.6"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-canvas","task":"1.1"},
+        {"change":"add-phone-reading","task":"2.2"}
+      ],
+      "verificationProfile": "full-product"
+    }
+  ]
+}

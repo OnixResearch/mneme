@@ -1,0 +1,224 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {
+      "task": "1.1",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Sessions have stable bounded incremental state",
+        "change:add-live-dictation:spec:live-dictation#requirement:Sessions have stable bounded incremental state/scenario:Revised partials and two final utterances"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.2",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Provisional display is not committed text",
+        "change:add-live-dictation:spec:live-dictation#requirement:Provisional display is not committed text/scenario:A partial that states a command",
+        "change:add-live-dictation:spec:live-dictation#requirement:Final delivery protects the original editing target",
+        "change:add-live-dictation:spec:live-dictation#requirement:Final delivery protects the original editing target/scenario:Manual correction and another note"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.3",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Stop cancellation and interruption do not revive input",
+        "change:add-live-dictation:spec:live-dictation#requirement:Stop cancellation and interruption do not revive input/scenario:Cancel while a microphone is opening"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.1",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Restart handles uncertain endpoint delivery",
+        "change:add-live-dictation:spec:live-dictation#requirement:Restart handles uncertain endpoint delivery/scenario:Draft delivery succeeded but acknowledgement was lost"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.2",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Original availability and source time are truthful",
+        "change:add-live-dictation:spec:live-dictation#requirement:Original availability and source time are truthful/scenario:A retained utterance after a pause"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.3",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Original availability and source time are truthful",
+        "change:add-live-dictation:spec:live-dictation#requirement:Original availability and source time are truthful/scenario:Non-retained dictation",
+        "change:add-live-dictation:spec:live-dictation#requirement:Original availability and source time are truthful/scenario:A retained utterance after a pause"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.4",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Scope and forgetting fence owned state",
+        "change:add-live-dictation:spec:live-dictation#requirement:Scope and forgetting fence owned state/scenario:Forget before a delayed final"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.1",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Sessions have stable bounded incremental state",
+        "change:add-live-dictation:spec:live-dictation#requirement:Streaming qualification is distinct from fixtures"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.2",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Final delivery protects the original editing target",
+        "change:add-live-dictation:spec:live-dictation#requirement:Stop cancellation and interruption do not revive input",
+        "change:add-live-dictation:spec:live-dictation#requirement:Restart handles uncertain endpoint delivery"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.1",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Streaming qualification is distinct from fixtures",
+        "change:add-live-dictation:spec:live-dictation#requirement:Streaming qualification is distinct from fixtures/scenario:A paced actual backend run"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.2",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Streaming qualification is distinct from fixtures"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.3",
+      "obligations": [
+        "change:add-live-dictation:spec:live-dictation#requirement:Streaming qualification is distinct from fixtures"
+      ],
+      "prerequisites": [
+        {"change":"add-voice-notes","task":"1.3"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"fix-draft-custody","task":"1.1"},
+        {"change":"fix-draft-custody","task":"2.3"},
+        {"change":"add-editor-essentials","task":"2.1"},
+        {"change":"add-retention-and-retraction","task":"2.2"},
+        {"change":"extract-headless-engine","task":"1.5"}
+      ],
+      "verificationProfile": "full-product"
+    }
+  ]
+}

@@ -10,7 +10,7 @@
     "profile_hash": "b3:6c8b185423c0ebbe0f15e79f1cdb45e8b0b36078b9f3e0fbf70a14744477101c",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:2628056d37bafeeaa88463921e1a81b235ae7e59b40647f3287f448b7a44a9cf",
+  "baseline_hash": "b3:a4e76fd16829ad852e8727ea2c476a4e836bfaa7033d9d4897abd72808237c38",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -475,7 +475,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1562,
+      "line": 1573,
       "column": 19,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -546,19 +546,6 @@
       "crate_name": "mneme"
     },
     {
-      "stable_id": "b3:023a62d5b211e240",
-      "semantic_id": "b3:023a62d5b211e240",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1962,
-      "column": 43,
-      "message": "function `prerequisites` has 0 assertion(s) in 71 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:023dc6713eb742fa",
       "semantic_id": "b3:023dc6713eb742fa",
       "identity_status": "computed",
@@ -618,7 +605,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2458,
+      "line": 2389,
       "column": 39,
       "message": "function `fixture` has 0 assertion(s) in 46 lines (need 2+)",
       "crate_name": "mneme"
@@ -800,7 +787,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 918,
+      "line": 924,
       "column": 32,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -2074,7 +2061,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2018,
+      "line": 2033,
       "column": 25,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -3055,6 +3042,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:0c1b943fadd7dd1c",
+      "semantic_id": "b3:0c1b943fadd7dd1c",
+      "identity_status": "computed",
+      "lint": "allocation_in_loop",
+      "group": "tigerstyle::performance",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 2030,
+      "column": 23,
+      "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:0c270ebcec327a67",
       "semantic_id": "b3:0c270ebcec327a67",
       "identity_status": "computed",
@@ -3387,7 +3387,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1730,
+      "line": 1741,
       "column": 1,
       "message": "3 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -3556,7 +3556,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2302,
+      "line": 2233,
       "column": 91,
       "message": "function `directory_names` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme"
@@ -4505,7 +4505,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1740,
+      "line": 1751,
       "column": 38,
       "message": "function `load_baseline_specs` has 0 assertion(s) in 57 lines (need 2+)",
       "crate_name": "mneme"
@@ -5246,7 +5246,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1065,
+      "line": 1071,
       "column": 72,
       "message": "function `archived_change_history` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme"
@@ -5376,7 +5376,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1494,
+      "line": 1505,
       "column": 49,
       "message": "function `load_slice_map` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme"
@@ -5393,6 +5393,19 @@
       "column": 1,
       "message": "`#[allow(...)]` without justification comment",
       "crate_name": "cli"
+    },
+    {
+      "stable_id": "b3:16369b2981980aa3",
+      "semantic_id": "b3:16369b2981980aa3",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 1976,
+      "column": 43,
+      "message": "function `prerequisites` has 0 assertion(s) in 68 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:16453fce11045660",
@@ -5987,7 +6000,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2061,
+      "line": 2050,
       "column": 25,
       "message": "function `validate_entry_obligations` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme"
@@ -6589,19 +6602,6 @@
       "column": 22,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_notes"
-    },
-    {
-      "stable_id": "b3:1b82175114fa652b",
-      "semantic_id": "b3:1b82175114fa652b",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1296,
-      "column": 70,
-      "message": "function `detect_change_cycle` has 0 assertion(s) in 49 lines (need 2+)",
-      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:1b84443fe7b368e6",
@@ -7566,6 +7566,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:1f63337b18e78b93",
+      "semantic_id": "b3:1f63337b18e78b93",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 995,
+      "column": 95,
+      "message": "function `assemble_work_document` has 0 assertion(s) in 49 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:1f660aea06ce6299",
       "semantic_id": "b3:1f660aea06ce6299",
       "identity_status": "computed",
@@ -7664,7 +7677,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2235,
+      "line": 2166,
       "column": 64,
       "message": "function `validate_package_metadata` has 0 assertion(s) in 36 lines (need 2+)",
       "crate_name": "mneme"
@@ -7995,19 +8008,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:20b69cff2e89ab67",
-      "semantic_id": "b3:20b69cff2e89ab67",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1907,
-      "column": 29,
-      "message": "function `process_mapping_entry` has 0 assertion(s) in 35 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:20c302d9c3eef8c9",
       "semantic_id": "b3:20c302d9c3eef8c9",
       "identity_status": "computed",
@@ -8119,7 +8119,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1619,
+      "line": 1630,
       "column": 55,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -9055,7 +9055,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 653,
+      "line": 659,
       "column": 86,
       "message": "function `validate_optional_archive_path` has 0 assertion(s) in 31 lines (need 2+)",
       "crate_name": "mneme"
@@ -9659,19 +9659,6 @@
       "crate_name": "mneme_eval"
     },
     {
-      "stable_id": "b3:27a3bde389c61ccb",
-      "semantic_id": "b3:27a3bde389c61ccb",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2211,
-      "column": 81,
-      "message": "function `slice_work_version` has 0 assertion(s) in 23 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:27ace4eacb61a7a3",
       "semantic_id": "b3:27ace4eacb61a7a3",
       "identity_status": "computed",
@@ -9679,7 +9666,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 518,
+      "line": 524,
       "column": 8,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme"
@@ -10322,19 +10309,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:2a4fff7cb45c1c8b",
-      "semantic_id": "b3:2a4fff7cb45c1c8b",
-      "identity_status": "computed",
-      "lint": "allocation_in_loop",
-      "group": "tigerstyle::performance",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2171,
-      "column": 30,
-      "message": "String allocation constructor runs inside a loop",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:2a5afb126020214f",
       "semantic_id": "b3:2a5afb126020214f",
       "identity_status": "computed",
@@ -10907,6 +10881,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:2c6581a9f550cb25",
+      "semantic_id": "b3:2c6581a9f550cb25",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 2075,
+      "column": 28,
+      "message": "function `assemble_slice` has 0 assertion(s) in 43 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:2c908849c37cd479",
       "semantic_id": "b3:2c908849c37cd479",
       "identity_status": "computed",
@@ -11113,6 +11100,19 @@
       "column": 24,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:2d83c40f56a6c6b8",
+      "semantic_id": "b3:2d83c40f56a6c6b8",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 1922,
+      "column": 29,
+      "message": "function `process_mapping_entry` has 0 assertion(s) in 34 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:2da3dccade33b169",
@@ -11590,7 +11590,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 629,
+      "line": 635,
       "column": 25,
       "message": "function `validate_optional_experiment` has 0 assertion(s) in 23 lines (need 2+)",
       "crate_name": "mneme"
@@ -11746,7 +11746,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 863,
+      "line": 869,
       "column": 49,
       "message": "function `resolve_archived_source` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme"
@@ -11967,7 +11967,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1535,
+      "line": 1546,
       "column": 17,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -12942,7 +12942,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1662,
+      "line": 1673,
       "column": 22,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -13605,7 +13605,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2525,
+      "line": 2456,
       "column": 87,
       "message": "function `write_plan` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme"
@@ -13813,7 +13813,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1579,
+      "line": 1590,
       "column": 46,
       "message": "function `task_checkbox` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme"
@@ -15041,6 +15041,19 @@
       "crate_name": "mneme_notes"
     },
     {
+      "stable_id": "b3:3f04c552e8e8eda0",
+      "semantic_id": "b3:3f04c552e8e8eda0",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 2139,
+      "column": 81,
+      "message": "function `slice_work_version` has 0 assertion(s) in 26 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:3f0d65339bc88857",
       "semantic_id": "b3:3f0d65339bc88857",
       "identity_status": "computed",
@@ -15724,7 +15737,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1561,
+      "line": 1572,
       "column": 21,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -16218,7 +16231,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1842,
+      "line": 1857,
       "column": 29,
       "message": "function `process_package` has 0 assertion(s) in 57 lines (need 2+)",
       "crate_name": "mneme"
@@ -17648,7 +17661,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1560,
+      "line": 1571,
       "column": 19,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -17808,6 +17821,19 @@
       "column": 83,
       "message": "function `validate_questions` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:4bebbf148ec7734d",
+      "semantic_id": "b3:4bebbf148ec7734d",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 1307,
+      "column": 83,
+      "message": "function `dependency_first_changes` has 0 assertion(s) in 49 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:4becda4631ca309d",
@@ -19585,7 +19611,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1544,
+      "line": 1555,
       "column": 31,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -20417,7 +20443,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1575,
+      "line": 1586,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -21379,7 +21405,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2572,
+      "line": 2503,
       "column": 7,
       "message": "function `write_package` has 0 assertion(s) in 71 lines (need 2+)",
       "crate_name": "mneme"
@@ -22718,7 +22744,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1465,
+      "line": 1476,
       "column": 12,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -22848,7 +22874,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2565,
+      "line": 2496,
       "column": 5,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -23693,7 +23719,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1352,
+      "line": 1363,
       "column": 36,
       "message": "function `load_package` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme"
@@ -25467,6 +25493,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:68842d98ad6f42b5",
+      "semantic_id": "b3:68842d98ad6f42b5",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 1149,
+      "column": 61,
+      "message": "function `validate_plan` has 0 assertion(s) in 37 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:688f3092db93d475",
       "semantic_id": "b3:688f3092db93d475",
       "identity_status": "computed",
@@ -26540,7 +26579,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2259,
+      "line": 2190,
       "column": 8,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme"
@@ -26943,7 +26982,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1791,
+      "line": 1802,
       "column": 26,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -27580,7 +27619,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2449,
+      "line": 2380,
       "column": 1,
       "message": "`#[allow(...)]` without justification comment",
       "crate_name": "mneme"
@@ -27619,7 +27658,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 711,
+      "line": 717,
       "column": 51,
       "message": "function `load_package_directories` has 0 assertion(s) in 60 lines (need 2+)",
       "crate_name": "mneme"
@@ -27853,7 +27892,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1236,
+      "line": 1241,
       "column": 17,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -28234,19 +28273,6 @@
       "column": 9,
       "message": "same-crate enum `preview::Span` is matched exhaustively without a fallback; adding a variant will force this site to change",
       "crate_name": "mneme_desktop"
-    },
-    {
-      "stable_id": "b3:738ba73985e24f07",
-      "semantic_id": "b3:738ba73985e24f07",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 439,
-      "column": 43,
-      "message": "function `load_plan_inputs` has 0 assertion(s) in 54 lines (need 2+)",
-      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:739e1a699f980438",
@@ -29218,7 +29244,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 3083,
+      "line": 3103,
       "column": 64,
       "message": "function `historical_twelve_change_fixture` has 0 assertion(s) in 44 lines (need 2+)",
       "crate_name": "mneme"
@@ -29400,7 +29426,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1604,
+      "line": 1615,
       "column": 1,
       "message": "4 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -29504,7 +29530,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 947,
+      "line": 953,
       "column": 28,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -30823,19 +30849,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:7d88d81d1d80d70d",
-      "semantic_id": "b3:7d88d81d1d80d70d",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 396,
-      "column": 84,
-      "message": "function `project_inner` has 0 assertion(s) in 39 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:7d8e4d1958023506",
       "semantic_id": "b3:7d8e4d1958023506",
       "identity_status": "computed",
@@ -30908,7 +30921,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1700,
+      "line": 1711,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -31168,7 +31181,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1531,
+      "line": 1542,
       "column": 74,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -31369,19 +31382,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:7fa0216a53bc3e39",
-      "semantic_id": "b3:7fa0216a53bc3e39",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2034,
-      "column": 55,
-      "message": "function `finish` has 0 assertion(s) in 21 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:7fb949f3d22a1ea6",
       "semantic_id": "b3:7fb949f3d22a1ea6",
       "identity_status": "computed",
@@ -31432,19 +31432,6 @@
       "column": 31,
       "message": "function `revise` has 0 assertion(s) in 28 lines (need 2+)",
       "crate_name": "mneme_desktop"
-    },
-    {
-      "stable_id": "b3:8034a922c9a70f06",
-      "semantic_id": "b3:8034a922c9a70f06",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2133,
-      "column": 25,
-      "message": "function `validate_slice_graph` has 0 assertion(s) in 57 lines (need 2+)",
-      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:8039d1fd9558f96a",
@@ -32520,7 +32507,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1042,
+      "line": 1048,
       "column": 22,
       "message": "function `build_baseline_history` has 0 assertion(s) in 22 lines (need 2+)",
       "crate_name": "mneme"
@@ -33118,22 +33105,9 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 517,
+      "line": 523,
       "column": 25,
       "message": "function `validate_optional_experiments` has 0 assertion(s) in 47 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
-      "stable_id": "b3:87880def3df8bf7f",
-      "semantic_id": "b3:87880def3df8bf7f",
-      "identity_status": "computed",
-      "lint": "allocation_in_loop",
-      "group": "tigerstyle::performance",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2161,
-      "column": 28,
-      "message": "Vec allocation constructor runs inside a loop",
       "crate_name": "mneme"
     },
     {
@@ -33365,7 +33339,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1725,
+      "line": 1736,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -33755,7 +33729,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 587,
+      "line": 593,
       "column": 81,
       "message": "function `refuse_optional_cycles` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme"
@@ -34268,19 +34242,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:8bf27c28e0647048",
-      "semantic_id": "b3:8bf27c28e0647048",
-      "identity_status": "computed",
-      "lint": "allocation_in_loop",
-      "group": "tigerstyle::performance",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1304,
-      "column": 25,
-      "message": "Vec allocation constructor runs inside a loop",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:8c08c80d567619f3",
       "semantic_id": "b3:8c08c80d567619f3",
       "identity_status": "computed",
@@ -34444,7 +34405,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1640,
+      "line": 1651,
       "column": 32,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -35718,7 +35679,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2337,
+      "line": 2268,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -35861,7 +35822,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 547,
+      "line": 553,
       "column": 8,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme"
@@ -36426,19 +36387,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:93abe02d2d3966dc",
-      "semantic_id": "b3:93abe02d2d3966dc",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1804,
-      "column": 33,
-      "message": "function `build_slices` has 0 assertion(s) in 32 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:93ba0c6fd4318556",
       "semantic_id": "b3:93ba0c6fd4318556",
       "identity_status": "computed",
@@ -36589,7 +36537,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1679,
+      "line": 1690,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -37934,19 +37882,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:9b7722ebed685539",
-      "semantic_id": "b3:9b7722ebed685539",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 989,
-      "column": 95,
-      "message": "function `assemble_work_document` has 0 assertion(s) in 49 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:9b892554fd1d41c6",
       "semantic_id": "b3:9b892554fd1d41c6",
       "identity_status": "computed",
@@ -38149,7 +38084,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 595,
+      "line": 601,
       "column": 24,
       "message": "Vec allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -39540,7 +39475,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 764,
+      "line": 770,
       "column": 32,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -39826,7 +39761,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 692,
+      "line": 698,
       "column": 12,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme"
@@ -40521,19 +40456,6 @@
       "crate_name": "mneme_eval"
     },
     {
-      "stable_id": "b3:a621b31a260ae50b",
-      "semantic_id": "b3:a621b31a260ae50b",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2086,
-      "column": 28,
-      "message": "function `assemble_slice` has 0 assertion(s) in 43 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:a62c4eb088bdf6a5",
       "semantic_id": "b3:a62c4eb088bdf6a5",
       "identity_status": "computed",
@@ -40697,7 +40619,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2746,
+      "line": 2677,
       "column": 5,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -41581,7 +41503,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1686,
+      "line": 1697,
       "column": 1,
       "message": "3 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -43024,7 +42946,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1231,
+      "line": 1236,
       "column": 65,
       "message": "function `parse_expected_capabilities` has 0 assertion(s) in 49 lines (need 2+)",
       "crate_name": "mneme"
@@ -43674,7 +43596,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2505,
+      "line": 2436,
       "column": 5,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -43869,7 +43791,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2247,
+      "line": 2178,
       "column": 32,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -44935,7 +44857,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1441,
+      "line": 1452,
       "column": 25,
       "message": "function `load_package_specifications` has 0 assertion(s) in 47 lines (need 2+)",
       "crate_name": "mneme"
@@ -45949,7 +45871,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1564,
+      "line": 1575,
       "column": 26,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -46625,7 +46547,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1524,
+      "line": 1535,
       "column": 38,
       "message": "function `parse_tasks` has 0 assertion(s) in 48 lines (need 2+)",
       "crate_name": "mneme"
@@ -47015,7 +46937,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1519,
+      "line": 1530,
       "column": 1,
       "message": "3 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -47158,7 +47080,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 966,
+      "line": 972,
       "column": 29,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -48815,19 +48737,6 @@
       "crate_name": "mneme_eval"
     },
     {
-      "stable_id": "b3:ca076f6d11c2b03d",
-      "semantic_id": "b3:ca076f6d11c2b03d",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1143,
-      "column": 53,
-      "message": "function `validate_plan` has 0 assertion(s) in 38 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:ca0d27c60209decb",
       "semantic_id": "b3:ca0d27c60209decb",
       "identity_status": "computed",
@@ -49121,7 +49030,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1553,
+      "line": 1564,
       "column": 18,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -49836,7 +49745,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1786,
+      "line": 1797,
       "column": 12,
       "message": "unprotected unsigned addition may overflow",
       "crate_name": "mneme"
@@ -50239,7 +50148,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1610,
+      "line": 1621,
       "column": 38,
       "message": "function `parse_spec` has 0 assertion(s) in 68 lines (need 2+)",
       "crate_name": "mneme"
@@ -50265,7 +50174,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 630,
+      "line": 636,
       "column": 8,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme"
@@ -50863,7 +50772,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 930,
+      "line": 936,
       "column": 67,
       "message": "function `validate_loaded_packages` has 0 assertion(s) in 58 lines (need 2+)",
       "crate_name": "mneme"
@@ -51350,6 +51259,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:d4ab8b3f7542b3a6",
+      "semantic_id": "b3:d4ab8b3f7542b3a6",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 443,
+      "column": 43,
+      "message": "function `load_plan_inputs` has 0 assertion(s) in 56 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:d4d0a4e104127b6d",
       "semantic_id": "b3:d4d0a4e104127b6d",
       "identity_status": "computed",
@@ -51526,7 +51448,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 964,
+      "line": 970,
       "column": 27,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -52453,6 +52375,19 @@
       "column": 64,
       "message": "function `review_panel` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:d9b144c37ba581ff",
+      "semantic_id": "b3:d9b144c37ba581ff",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 1816,
+      "column": 33,
+      "message": "function `build_slices` has 0 assertion(s) in 33 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:d9b5b9dcf67972cc",
@@ -54314,6 +54249,19 @@
       "crate_name": "mneme"
     },
     {
+      "stable_id": "b3:e11e64aadbd856e3",
+      "semantic_id": "b3:e11e64aadbd856e3",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 395,
+      "column": 84,
+      "message": "function `project_inner` has 0 assertion(s) in 44 lines (need 2+)",
+      "crate_name": "mneme"
+    },
+    {
       "stable_id": "b3:e120677deac6b567",
       "semantic_id": "b3:e120677deac6b567",
       "identity_status": "computed",
@@ -55413,7 +55361,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1185,
+      "line": 1190,
       "column": 25,
       "message": "function `validate_plan_change` has 0 assertion(s) in 43 lines (need 2+)",
       "crate_name": "mneme"
@@ -58377,7 +58325,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 824,
+      "line": 830,
       "column": 49,
       "message": "function `resolve_package_source` has 0 assertion(s) in 35 lines (need 2+)",
       "crate_name": "mneme"
@@ -58728,7 +58676,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1097,
+      "line": 1103,
       "column": 25,
       "message": "function `capability_baseline` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme"
@@ -58832,7 +58780,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1587,
+      "line": 1598,
       "column": 9,
       "message": "foreign enum `std::option::Option` uses a `_` catch-all arm; handle new variants explicitly or document the fallback",
       "crate_name": "mneme"
@@ -59326,7 +59274,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1386,
+      "line": 1397,
       "column": 39,
       "message": "function `read_package_documents` has 0 assertion(s) in 46 lines (need 2+)",
       "crate_name": "mneme"
@@ -60353,7 +60301,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2344,
+      "line": 2275,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme"
@@ -60392,7 +60340,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 781,
+      "line": 787,
       "column": 25,
       "message": "function `audit_optional_change` has 0 assertion(s) in 39 lines (need 2+)",
       "crate_name": "mneme"
@@ -60435,6 +60383,19 @@
       "column": 54,
       "message": "function `reviewed_batch` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:fb931bbc28cf4326",
+      "semantic_id": "b3:fb931bbc28cf4326",
+      "identity_status": "computed",
+      "lint": "allocation_in_loop",
+      "group": "tigerstyle::performance",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
+      "line": 2029,
+      "column": 25,
+      "message": "String allocation constructor runs inside a loop",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:fb946b0ebc3722ed",
@@ -60951,7 +60912,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 1329,
+      "line": 1345,
       "column": 30,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"
@@ -61302,7 +61263,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-cli/src/implementationcmd/projection.rs",
-      "line": 2243,
+      "line": 2174,
       "column": 31,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme"

@@ -4064,9 +4064,31 @@ Remaining release and issue gates:
 | [#49](https://github.com/OnixResearch/mneme/issues/49) | Its child behaviors and physical phone-to-desktop exchange are not yet qualified. |
 | [#17](https://github.com/OnixResearch/mneme/issues/17) | The [isolated builds, scratch-only allocation diagnostic and pipeline pilot](benchmarks.md#operation-local-scratch-candidate) completed. The isolated prototype passed byte/digest equivalence and 59 store tests; a profiling-only helper still warns with instrumentation disabled. At start load 4.60, the frozen timing comparison was not admitted. Its next command and load rule are retained with the receipts. |
 | [#59](https://github.com/OnixResearch/mneme/issues/59) | An approved release revision/tag and a macOS build/signing host with a Developer ID and notarization authority for a distributable bundle. No tag or release was created. |
-| [#1](https://github.com/OnixResearch/mneme/issues/1)–[#4](https://github.com/OnixResearch/mneme/issues/4) | Selected OpenSpec slice maps and an admitted Lattice/Kiln attempt. Kiln #44 is complete; Lattice #6/#7 and Kiln #45–#47 still own worker admission, durable dispatch, independent acceptance and publication. |
+| [#1](https://github.com/OnixResearch/mneme/issues/1)–[#4](https://github.com/OnixResearch/mneme/issues/4) | The capture slice maps project locally. Native OpenSpec intake, independently trusted prerequisite receipts and an authorized Lattice/Kiln attempt with independent acceptance and publication are still needed. |
 | [#18](https://github.com/OnixResearch/mneme/issues/18) | Cairn #2 Rust item anchors and Octet #30 linkage intake; independent proof replay for #2 additionally needs the qualified Compiler Lab #217/Octet #31 cohort. |
 | [#19](https://github.com/OnixResearch/mneme/issues/19) | Explicit authorization for a live Qwen run on an admitted worker and fresh held-out material. No live call was made. |
+
+## OpenSpec prerequisite versions
+
+`mneme implementation project` previously changed a dependent slice's
+`expectedWorkVersion` when an archived prerequisite changed, but left the
+dependent `workVersion` unchanged. The new regression fails on that unchanged
+dependent digest in the old implementation, then passes with dependency-first
+projection and version-bound prerequisite hashing. It checks a direct and a
+transitive dependent in a reverse-ordered plan, and an unchanged independent
+slice. The compiled CLI ran all 29 `implementationcmd` tests and passed
+warnings-denied Clippy for `mneme-cli`.
+
+The rebuilt CLI projected the five active capture packages: 76 slices covered
+all 91 active requirement/scenario identities. All 82 archived packages and
+the baseline obligations were unchanged. Every slice remains blocked on
+trusted prerequisite receipts; none was accepted and the Kiln handoff stayed
+blocked. No capture task was checked or archived as a result. Strict OpenSpec
+validation passed for all five packages and `npm run check` passed all 57
+tooling tests. Strict Octet was clean; the refreshed full-catalog baseline
+accepted 4,724 findings, with no new or stale findings on replay. Local evidence is in
+`mneme-projection-drift.ZkJru2`; `project.json` SHA-256 is
+`7e0c4a1f29aeebb30c97f1e9c8a2949ef4a1992ffd4ed64e4acad0354e8b081c`.
 
 ## Evidence and handoff
 

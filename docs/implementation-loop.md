@@ -184,12 +184,24 @@ remain historical baseline: `baselineHistory` binds every archived package and
 task digest/identity and every current capability baseline spec digest and its
 requirement/scenario identities. None becomes ready work; checked task boxes,
 progress files, and premature archives never create accepted work. Missing or
-ambiguous sources and dependency cycles fail closed. The projection's Kiln
-handoff remains blocked because
-Kiln's admitted `WorkSourceKind` has no OpenSpec source. The exact field-by-field
+ambiguous sources and dependency cycles fail closed.
+
+Slice identities use the `mneme.openspec-work-version.v3` hash framing. Each
+prerequisite contributes its change, task, and exact expected version. Changing
+a prerequisite's source therefore changes downstream versions, including
+transitive dependents, without changing unrelated versions. The projection
+envelope is still v3, but earlier slice hashes are not current and must be
+rediscovered.
+
+The active capture changes carry `implementation-slices.json` maps. Each map
+binds the package's declared dependencies to specific tasks, not to completion
+of an entire prerequisite package. These maps allow the plan to be projected;
+they do not supply the missing trusted prerequisite receipts. The projection's
+Kiln handoff remains blocked because its admitted `WorkSourceKind` has no
+native OpenSpec source. The exact field-by-field
 comparison with Kiln's current `ImplementationWork`, `CandidateVerification`,
 `CiFact`, and `CiCheck` contracts—including their limits and fields Mneme
-deliberately does not synthesize—is in the active
+deliberately does not synthesize—is in the archived
 [projection design](../openspec/changes/archive/2026-11-14-project-versioned-openspec-work/design.md#handoff-and-limits).
 
 `profile` emits the exact admitted gate commands and source pins for `bootstrap`,

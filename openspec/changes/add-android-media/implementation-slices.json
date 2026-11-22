@@ -1,0 +1,412 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {
+      "task": "1.1",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Native qualification is separate evidence"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.2",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Foreground capture is independent of recognition",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit/scenario:Denial with leftover bytes",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit/scenario:Rapid pause and resume"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.3",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Foreground capture is independent of recognition/scenario:Offline memo and notebook page",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit/scenario:Denial with leftover bytes"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.4",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Foreground capture is independent of recognition",
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable",
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable/scenario:Changed PDF bytes"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.5",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable",
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable/scenario:Core committed before the capture journal completed",
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable/scenario:Discard a staged capture",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit/scenario:Denial with leftover bytes"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.1",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real",
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real/scenario:Delayed page render after navigation"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.2",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real",
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real/scenario:Two originals in one note"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.3",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real/scenario:Two originals in one note",
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real/scenario:Delayed page render after navigation"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.4",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Recognition and correction use shared authority",
+        "change:add-android-media:spec:android-media#requirement:Recognition and correction use shared authority/scenario:Correction and later worker result"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.5",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Recognition and correction use shared authority",
+        "change:add-android-media:spec:android-media#requirement:Recognition and correction use shared authority/scenario:Recognition on another device",
+        "change:add-android-media:spec:android-media#requirement:Foreground capture is independent of recognition/scenario:Offline memo and notebook page"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "2.6",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit",
+        "change:add-android-media:spec:android-media#requirement:Permission and activity outcomes are explicit/scenario:Rapid pause and resume"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.1",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Folder media exchange has one implementation"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.2",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Folder media exchange has one implementation"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.3",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Folder media exchange has one implementation/scenario:Missing or corrupt media",
+        "change:add-android-media:spec:android-media#requirement:Folder media exchange has one implementation/scenario:Forget before delayed arrival",
+        "change:add-android-media:spec:android-media#requirement:Recognition and correction use shared authority/scenario:Recognition on another device"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "3.4",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable",
+        "change:add-android-media:spec:android-media#requirement:Folder media exchange has one implementation"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.1",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Capture staging is owned and recoverable",
+        "change:add-android-media:spec:android-media#requirement:Recognition and correction use shared authority",
+        "change:add-android-media:spec:android-media#requirement:Folder media exchange has one implementation"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.2",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Foreground capture is independent of recognition/scenario:Offline memo and notebook page",
+        "change:add-android-media:spec:android-media#requirement:Original inspection and located review are real",
+        "change:add-android-media:spec:android-media#requirement:Native qualification is separate evidence"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.3",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Native qualification is separate evidence",
+        "change:add-android-media:spec:android-media#requirement:Native qualification is separate evidence/scenario:Qualification handoff without device actions"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "4.4",
+      "obligations": [
+        "change:add-android-media:spec:android-media#requirement:Native qualification is separate evidence",
+        "change:add-android-media:spec:android-media#requirement:Native qualification is separate evidence/scenario:Qualification handoff without device actions"
+      ],
+      "prerequisites": [
+        {"change":"add-android-companion","task":"2.2"},
+        {"change":"add-android-companion","task":"3.1"},
+        {"change":"add-phone-reading","task":"1.2"},
+        {"change":"add-voice-notes","task":"1.2"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-record-exchange","task":"1.3"},
+        {"change":"add-handwriting-pages","task":"1.1"},
+        {"change":"add-handwriting-pages","task":"1.2"},
+        {"change":"add-native-ink","task":"2.1"}
+      ],
+      "verificationProfile": "full-product"
+    }
+  ]
+}

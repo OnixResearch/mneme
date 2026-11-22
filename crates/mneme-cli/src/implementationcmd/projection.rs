@@ -316,9 +316,8 @@ struct PackageDocuments {
 
 struct SliceBuilder<'a> {
     packages_by_change: std::collections::HashMap<&'a str, &'a PackageSource>,
-    task_versions: std::collections::HashMap<(String, String), String>,
+    task_versions: std::collections::HashMap<(&'a str, &'a str), String>,
     slices: Vec<Slice>,
-    mappings: std::collections::HashMap<String, SliceMapEntry>,
     profiles: std::collections::HashMap<String, super::profile::VerificationContract>,
 }
 
@@ -331,8 +330,7 @@ struct PackageSliceView<'a> {
 
 struct PrerequisiteData {
     entries: Vec<Prerequisite>,
-    ids: Vec<(String, String)>,
-    missing_dependencies: Vec<String>,
+    has_missing_bindings: bool,
 }
 
 struct SliceIdentity<'a> {
@@ -347,7 +345,7 @@ struct SliceVersionInputs<'a> {
     package: &'a PackageSource,
     task: &'a TaskRecord,
     obligation_ids: &'a [String],
-    prerequisites: &'a [(String, String)],
+    prerequisites: &'a [Prerequisite],
     profile_id: &'a str,
     profile_digest: &'a str,
     mapping_digest: &'a str,
@@ -355,6 +353,7 @@ struct SliceVersionInputs<'a> {
 
 struct PlanInputs {
     plan: Plan,
+    dependency_order: Vec<usize>,
     plan_digest: String,
     capability_inventory_sha256: String,
     admitted_capabilities: Vec<CapabilityBinding>,
@@ -409,8 +408,13 @@ fn project_inner(root: &std::path::Path) -> Result<WorkDocument, (String, String
         &packages,
         &mut budget,
     )?;
-    let slices = build_slices(root, &packages, &inputs.profile.digest)
-        .map_err(|detail| ("slice-map-invalid".to_owned(), detail))?;
+    let slices = build_slices(
+        root,
+        &packages,
+        &inputs.dependency_order,
+        &inputs.profile.digest,
+    )
+    .map_err(|detail| ("slice-map-invalid".to_owned(), detail))?;
     if slices.len() > MAX_SLICES {
         return Err((
             "inventory-limit".to_owned(),
@@ -446,7 +450,8 @@ fn load_plan_inputs(
             format!("docs/plan.json: {error}"),
         )
     })?;
-    validate_plan(&plan).map_err(|detail| ("plan-invalid".to_owned(), detail))?;
+    let dependency_order =
+        validate_plan(&plan).map_err(|detail| ("plan-invalid".to_owned(), detail))?;
     let (capability_source, _, capability_inventory_sha256) = read_bounded(
         root,
         "scripts/required-capabilities.mjs",
@@ -483,6 +488,7 @@ fn load_plan_inputs(
         .map_err(|detail| ("profile-invalid".to_owned(), detail))?;
     Ok(PlanInputs {
         plan,
+        dependency_order,
         plan_digest,
         capability_inventory_sha256,
         admitted_capabilities,
@@ -1025,7 +1031,7 @@ fn assemble_work_document(parts: WorkDocumentParts) -> Result<WorkDocument, (Str
             target_schema: "kiln.implementation-work.v1".to_owned(),
             status: "blocked".to_owned(),
             source_kind: "OpenSpec task source is unsupported by Kiln WorkSourceKind".to_owned(),
-            reason: "Kiln currently accepts GitHubIssue and CairnTask only; mapping OpenSpec work to either would forge source authority".to_owned(),
+            reason: "Kiln does not admit native OpenSpec task identities; relabeling one as another source kind would misstate source authority".to_owned(),
         },
         acceptance: AcceptanceBoundary {
             authority: "Kiln candidate-verification executor".to_owned(),
@@ -1140,7 +1146,7 @@ fn validate_output_bound(projection: &WorkDocument) -> Result<(), (String, Strin
     Ok(())
 }
 
-fn validate_plan(plan: &Plan) -> Result<(), String> {
+fn validate_plan(plan: &Plan) -> Result<Vec<usize>, String> {
     if plan.format_version != 1
         || !["proposal-only", "active", "complete"].contains(&plan.state.as_str())
     {
@@ -1167,7 +1173,6 @@ fn validate_plan(plan: &Plan) -> Result<(), String> {
             }
         }
     }
-    detect_change_cycle(&plan.changes)?;
     if plan.state == "complete"
         && plan
             .changes
@@ -1176,7 +1181,7 @@ fn validate_plan(plan: &Plan) -> Result<(), String> {
     {
         return Err("plan state complete requires every change to be implemented".to_owned());
     }
-    Ok(())
+    dependency_first_changes(&plan.changes)
 }
 
 fn validate_plan_change<'a>(
@@ -1293,28 +1298,39 @@ fn parse_js_string(value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
-fn detect_change_cycle(changes: &[PlanChange]) -> Result<(), String> {
+#[derive(PartialEq, Eq)]
+enum DependencyVisit {
+    Visiting,
+    Resolved,
+}
+
+fn dependency_first_changes(changes: &[PlanChange]) -> Result<Vec<usize>, String> {
     let dependencies = changes
         .iter()
-        .map(|change| (change.id.as_str(), change.dependencies.as_slice()))
+        .enumerate()
+        .map(|(index, change)| (change.id.as_str(), (index, change.dependencies.as_slice())))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let mut state = std::collections::HashMap::<&str, u8>::with_capacity(changes.len());
+    let mut order = Vec::with_capacity(changes.len());
+    let mut state = std::collections::HashMap::with_capacity(changes.len());
     let mut next = Vec::with_capacity(changes.len());
+    let mut stack = Vec::with_capacity(changes.len());
     for change in changes {
-        let mut stack = Vec::with_capacity(changes.len());
-        stack.push((change.id.as_str(), false));
-        while let Some((id, leaving)) = stack.pop() {
-            if leaving {
-                state.insert(id, 2);
+        stack.push((change.id.as_str(), None));
+        while let Some((id, finishing_index)) = stack.pop() {
+            if let Some(index) = finishing_index {
+                state.insert(id, DependencyVisit::Resolved);
+                order.push(index);
                 continue;
             }
-            match state.get(id).copied().unwrap_or(0) {
-                2 => continue,
-                1 => return Err(format!("plan dependency graph contains a cycle at {id}")),
-                _ => {}
+            match state.get(id) {
+                Some(DependencyVisit::Resolved) => continue,
+                Some(DependencyVisit::Visiting) => {
+                    return Err(format!("plan dependency graph contains a cycle at {id}"));
+                }
+                None => {}
             }
-            state.insert(id, 1);
-            let dependencies = dependencies
+            state.insert(id, DependencyVisit::Visiting);
+            let (index, dependencies) = dependencies
                 .get(id)
                 .copied()
                 .ok_or_else(|| format!("plan change {id} is missing from its dependency graph"))?;
@@ -1327,20 +1343,15 @@ fn detect_change_cycle(changes: &[PlanChange]) -> Result<(), String> {
             stack
                 .try_reserve(next.len().saturating_add(1))
                 .map_err(|_| "plan dependency traversal exceeds available memory".to_owned())?;
-            stack.push((id, true));
+            stack.push((id, Some(index)));
             for dependency in next.iter().rev().copied() {
-                if state.get(dependency).copied() == Some(1) {
-                    return Err(format!(
-                        "plan dependency graph contains a cycle through {dependency}"
-                    ));
-                }
-                if state.get(dependency).copied() != Some(2) {
-                    stack.push((dependency, false));
+                if state.get(dependency) != Some(&DependencyVisit::Resolved) {
+                    stack.push((dependency, None));
                 }
             }
         }
     }
-    Ok(())
+    Ok(order)
 }
 
 fn load_package(
@@ -1800,6 +1811,7 @@ fn load_baseline_specs(
 fn build_slices(
     root: &std::path::Path,
     packages: &[PackageSource],
+    dependency_order: &[usize],
     default_profile_digest: &str,
 ) -> Result<Vec<Slice>, String> {
     let task_count = packages
@@ -1814,31 +1826,34 @@ fn build_slices(
         packages_by_change,
         task_versions: std::collections::HashMap::with_capacity(task_count),
         slices: Vec::with_capacity(task_count),
-        mappings: std::collections::HashMap::with_capacity(task_count),
         profiles: std::collections::HashMap::with_capacity(3),
     };
-    for package in packages {
-        for task in &package.view.tasks {
-            builder.task_versions.insert(
-                (package.view.change.id.clone(), task.id.clone()),
-                historical_task_version(package, task, default_profile_digest)?,
-            );
+    // Each slice can reference only declared change dependencies. The validated
+    // plan order therefore provides final prerequisite versions before hashing.
+    for &index in dependency_order {
+        let package = packages
+            .get(index)
+            .ok_or("package missing from dependency order")?;
+        if package.view.source_status == "current-source" && package.map.is_some() {
+            builder.process_package(root, package)?;
+        } else {
+            for task in &package.view.tasks {
+                builder.task_versions.insert(
+                    (package.view.change.id.as_str(), task.id.as_str()),
+                    historical_task_version(package, task, default_profile_digest)?,
+                );
+            }
         }
     }
-    for package in packages
-        .iter()
-        .filter(|package| package.view.source_status == "current-source")
-    {
-        builder.process_package(root, package)?;
-    }
-    builder.finish()
+    builder.slices.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(builder.slices)
 }
 
-impl SliceBuilder<'_> {
+impl<'a> SliceBuilder<'a> {
     fn process_package(
         &mut self,
         root: &std::path::Path,
-        package: &PackageSource,
+        package: &'a PackageSource,
     ) -> Result<(), String> {
         let Some((mapping, mapping_digest)) = package.map.as_ref() else {
             return Ok(());
@@ -1900,7 +1915,7 @@ impl SliceBuilder<'_> {
     fn process_mapping_entry<'entry>(
         &mut self,
         root: &std::path::Path,
-        view: &PackageSliceView<'_>,
+        view: &PackageSliceView<'a>,
         entry: &'entry SliceMapEntry,
         mapped_tasks: &mut std::collections::HashSet<&'entry str>,
         mapped_obligations: &mut std::collections::HashSet<&'entry str>,
@@ -1931,9 +1946,8 @@ impl SliceBuilder<'_> {
             },
             prerequisites,
         )?;
-        self.mappings.insert(slice.id.clone(), entry.clone());
         self.task_versions.insert(
-            (view.package.view.change.id.clone(), task.id.clone()),
+            (view.package.view.change.id.as_str(), task.id.as_str()),
             slice.work_version.clone(),
         );
         self.slices.push(slice);
@@ -1993,64 +2007,39 @@ impl SliceBuilder<'_> {
                     package.view.change.id, entry.task, prerequisite.change, prerequisite.task
                 ));
             }
-            if !ids.insert((prerequisite.change.clone(), prerequisite.task.clone())) {
+            if !ids.insert((prerequisite.change.as_str(), prerequisite.task.as_str())) {
                 return Err(format!(
                     "slice {}#{} repeats a prerequisite",
                     package.view.change.id, entry.task
                 ));
             }
         }
-        let mut sorted_ids = ids.into_iter().collect::<Vec<_>>();
-        sorted_ids.sort();
-        let mut entries = Vec::with_capacity(sorted_ids.len());
-        for (change, task_id) in &sorted_ids {
-            let version = self
-                .task_versions
-                .get(&(change.clone(), task_id.clone()))
-                .ok_or_else(|| {
-                    format!("prerequisite work unit {change}#{task_id} has no source version")
-                })?;
+        let has_missing_bindings = package
+            .view
+            .change
+            .dependencies
+            .iter()
+            .any(|dependency| !ids.iter().any(|(change, _)| *change == dependency));
+        let mut entries = Vec::with_capacity(ids.len());
+        for (change, task_id) in ids {
+            let version = self.task_versions.get(&(change, task_id)).ok_or_else(|| {
+                format!("prerequisite work unit {change}#{task_id} has no source version")
+            })?;
             entries.push(Prerequisite {
-                change: change.clone(),
-                task: task_id.clone(),
+                change: change.to_owned(),
+                task: task_id.to_owned(),
                 expected_work_version: version.clone(),
                 trusted_receipt: None,
                 status: "trusted-receipt-unavailable".to_owned(),
             });
         }
-        let mut missing_dependencies = Vec::with_capacity(package.view.change.dependencies.len());
-        for dependency in &package.view.change.dependencies {
-            if !sorted_ids.iter().any(|(change, _)| change == dependency) {
-                missing_dependencies.push(dependency.clone());
-            }
-        }
+        entries.sort_unstable_by(|left, right| {
+            (&left.change, &left.task).cmp(&(&right.change, &right.task))
+        });
         Ok(PrerequisiteData {
             entries,
-            ids: sorted_ids,
-            missing_dependencies,
+            has_missing_bindings,
         })
-    }
-
-    fn finish(mut self) -> Result<Vec<Slice>, String> {
-        let mut active_versions = std::collections::HashMap::with_capacity(self.slices.len());
-        for slice in &self.slices {
-            active_versions.insert(
-                (slice.change.clone(), slice.task.clone()),
-                slice.work_version.clone(),
-            );
-        }
-        for slice in &mut self.slices {
-            for prerequisite in &mut slice.prerequisites {
-                if let Some(version) =
-                    active_versions.get(&(prerequisite.change.clone(), prerequisite.task.clone()))
-                {
-                    prerequisite.expected_work_version = version.clone();
-                }
-            }
-        }
-        validate_slice_graph(&self.slices, &self.mappings)?;
-        self.slices.sort_by(|left, right| left.id.cmp(&right.id));
-        Ok(self.slices)
     }
 }
 
@@ -2084,24 +2073,24 @@ fn assemble_slice(
     identity: SliceIdentity<'_>,
     prerequisites: PrerequisiteData,
 ) -> Result<Slice, String> {
+    let mut obligation_ids = identity.entry.obligations.clone();
+    obligation_ids.sort_unstable();
     let work_version = slice_work_version(SliceVersionInputs {
         package: identity.package,
         task: identity.task,
-        obligation_ids: &identity.entry.obligations,
-        prerequisites: &prerequisites.ids,
+        obligation_ids: &obligation_ids,
+        prerequisites: &prerequisites.entries,
         profile_id: &identity.profile.id,
         profile_digest: &identity.profile.digest,
         mapping_digest: identity.mapping_digest,
     })?;
-    let readiness = if !prerequisites.missing_dependencies.is_empty() {
+    let readiness = if prerequisites.has_missing_bindings {
         "blocked-prerequisite-mapping"
     } else if !prerequisites.entries.is_empty() {
         "blocked-prerequisite-receipt-unavailable"
     } else {
         "ready-for-external-intake"
     };
-    let mut obligation_ids = identity.entry.obligations.clone();
-    obligation_ids.sort();
     Ok(Slice {
         id: format!(
             "{}#task:{}",
@@ -2127,67 +2116,6 @@ fn assemble_slice(
     })
 }
 
-fn validate_slice_graph(
-    slices: &[Slice],
-    refs: &std::collections::HashMap<String, SliceMapEntry>,
-) -> Result<(), String> {
-    let mut slice_ids = std::collections::HashSet::with_capacity(slices.len());
-    for slice in slices {
-        slice_ids.insert(slice.id.clone());
-    }
-    let mut state = std::collections::HashMap::<String, u8>::with_capacity(slices.len());
-    let mut stack = Vec::with_capacity(slices.len());
-    for slice in slices {
-        stack.clear();
-        stack.push((slice.id.clone(), false));
-        while let Some((id, leaving)) = stack.pop() {
-            if leaving {
-                state.insert(id, 2);
-                continue;
-            }
-            match state.get(&id).copied().unwrap_or(0) {
-                2 => continue,
-                1 => {
-                    return Err(format!(
-                        "implementation slice prerequisite graph contains a cycle at {id}"
-                    ));
-                }
-                _ => {}
-            }
-            state.insert(id.clone(), 1);
-            let entry = refs
-                .get(&id)
-                .ok_or_else(|| format!("slice {id} has no explicit mapping"))?;
-            let mut next = Vec::with_capacity(entry.prerequisites.len());
-            for prerequisite in &entry.prerequisites {
-                next.push(format!(
-                    "{}#task:{}",
-                    prerequisite.change, prerequisite.task
-                ));
-            }
-            next.sort();
-            stack
-                .try_reserve(next.len().saturating_add(1))
-                .map_err(|_| "implementation slice graph exceeds available memory".to_owned())?;
-            stack.push((id.clone(), true));
-            for dependency in next.into_iter().rev() {
-                if !slice_ids.contains(&dependency) {
-                    continue;
-                }
-                if state.get(&dependency).copied() == Some(1) {
-                    return Err(format!(
-                        "implementation slice prerequisite graph cycles through {dependency}"
-                    ));
-                }
-                if state.get(&dependency).copied() != Some(2) {
-                    stack.push((dependency, false));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn historical_task_version(
     package: &PackageSource,
     task: &TaskRecord,
@@ -2209,10 +2137,13 @@ fn historical_task_version(
 }
 
 fn slice_work_version(inputs: SliceVersionInputs<'_>) -> Result<String, String> {
-    let mut obligations = inputs.obligation_ids.to_vec();
-    obligations.sort();
+    let prerequisites = inputs
+        .prerequisites
+        .iter()
+        .map(|entry| (&entry.change, &entry.task, &entry.expected_work_version))
+        .collect::<Vec<_>>();
     let payload = serde_json::json!({
-        "schema": "mneme.openspec-work-version.v2",
+        "schema": "mneme.openspec-work-version.v3",
         "change": inputs.package.view.change.id,
         "capability": inputs.package.view.change.capability,
         "changeKind": inputs.package.view.change.kind,
@@ -2223,8 +2154,8 @@ fn slice_work_version(inputs: SliceVersionInputs<'_>) -> Result<String, String> 
         "packageSourceDigest": inputs.package.view.package_source_sha256,
         "sourceFiles": inputs.package.view.source_files,
         "mappingDigest": inputs.mapping_digest,
-        "obligations": obligations,
-        "prerequisites": inputs.prerequisites,
+        "obligations": inputs.obligation_ids,
+        "prerequisites": prerequisites,
         "profileId": inputs.profile_id,
         "profileDigest": inputs.profile_digest,
     });
@@ -3033,6 +2964,95 @@ mod tests {
                 && slice["readiness"] == "blocked-prerequisite-receipt-unavailable"
         }));
         assert!(slices.iter().all(|slice| slice["accepted"] == false));
+    }
+
+    #[test]
+    fn prerequisite_source_drift_invalidates_direct_and_transitive_work() {
+        let temp = fixture();
+        let root = temp.path();
+        let archived = "openspec/changes/archive/2026-11-13-released-change";
+        write_package(root, "released-change", "implemented", &[], true, &[]);
+        write(
+            root,
+            "openspec/specs/released-change-capability/spec.md",
+            BASELINE_SPEC,
+        );
+        write_package(
+            root,
+            "first-change",
+            "planned",
+            &[("released-change", "1.1")],
+            false,
+            &[],
+        );
+        write_package(
+            root,
+            "later-change",
+            "planned",
+            &[("first-change", "1.1")],
+            false,
+            &[],
+        );
+        write_plan(
+            root,
+            "active",
+            &[
+                change("later-change", "planned", &["first-change"], None),
+                change("first-change", "planned", &["released-change"], None),
+                change("active-change", "in_progress", &[], None),
+                change(
+                    "released-change",
+                    "implemented",
+                    &[],
+                    Some(archived.to_owned()),
+                ),
+            ],
+        );
+        let (before, is_valid) = project_fixture(root);
+        assert!(is_valid, "before: {before}");
+        let path = root.join(archived).join("tasks.md");
+        let tasks = std::fs::read_to_string(&path).expect("archived tasks");
+        std::fs::write(
+            path,
+            tasks.replace("first mapped behavior", "updated behavior"),
+        )
+        .expect("update archived prerequisite");
+        let (after, is_valid) = project_fixture(root);
+        assert!(is_valid, "after: {after}");
+        assert_ne!(
+            first_slice(&before, "first-change")["prerequisites"][0]["expectedWorkVersion"],
+            first_slice(&after, "first-change")["prerequisites"][0]["expectedWorkVersion"]
+        );
+        for id in ["first-change", "later-change"] {
+            let revised = first_slice(&after, id);
+            assert_ne!(
+                first_slice(&before, id)["workVersion"],
+                revised["workVersion"],
+                "{id}"
+            );
+            assert_eq!(
+                revised["readiness"],
+                "blocked-prerequisite-receipt-unavailable"
+            );
+            assert!(revised["acceptanceReceipt"].is_null());
+        }
+        assert_eq!(
+            first_slice(&after, "later-change")["prerequisites"][0]["expectedWorkVersion"],
+            first_slice(&after, "first-change")["workVersion"]
+        );
+        assert_eq!(
+            first_slice(&before, "active-change"),
+            first_slice(&after, "active-change")
+        );
+    }
+
+    fn first_slice<'a>(projection: &'a serde_json::Value, change: &str) -> &'a serde_json::Value {
+        projection["slices"]
+            .as_array()
+            .expect("slices")
+            .iter()
+            .find(|slice| slice["change"] == change && slice["task"] == "1.1")
+            .expect("first work slice")
     }
 
     #[test]

@@ -1,0 +1,209 @@
+{
+  "schema": "mneme.openspec-slice-map",
+  "version": 1,
+  "slices": [
+    {
+      "task": "1.1",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Original corpus and independent truth are separate"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.2",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Original corpus and independent truth are separate/scenario:Private expected transcript changes",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Held-out settings and artifact identities are frozen",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Held-out settings and artifact identities are frozen/scenario:A model is replaced at the same path"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.3",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Reprocessing preserves selected corrections",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Reprocessing preserves selected corrections/scenario:A new machine result follows a correction",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Quality and product correctness are distinct"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.4",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Quality and product correctness are distinct",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Quality and product correctness are distinct/scenario:A correct transcript cites the wrong page"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.5",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Every attempt and unknown measurement is retained",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Every attempt and unknown measurement is retained/scenario:Recognition is unavailable"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.6",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Lifecycle scenarios use real storage and jobs",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Lifecycle scenarios use real storage and jobs/scenario:The process stops after dispatch"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.7",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Large exchange obeys current barriers",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Large exchange obeys current barriers/scenario:Forgotten chunks arrive late"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.8",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Original corpus and independent truth are separate",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Held-out settings and artifact identities are frozen",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Every attempt and unknown measurement is retained",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Model decisions are scoped to reproducible evidence"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.9",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Model decisions are scoped to reproducible evidence",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Model decisions are scoped to reproducible evidence/scenario:Only synthetic controls have run"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "slice"
+    },
+    {
+      "task": "1.10",
+      "obligations": [
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Model decisions are scoped to reproducible evidence",
+        "change:evaluate-capture-workflows:spec:capture-evaluation#requirement:Lifecycle scenarios use real storage and jobs"
+      ],
+      "prerequisites": [
+        {"change":"add-memory-evaluation","task":"1.3"},
+        {"change":"add-memory-evaluation","task":"3.4"},
+        {"change":"evaluate-hidden-answer-models","task":"1.4"},
+        {"change":"add-recognized-text-review","task":"2.3"},
+        {"change":"add-recognized-text-review","task":"2.5"},
+        {"change":"add-voice-notes","task":"2.3"},
+        {"change":"add-media-exchange","task":"2.2"},
+        {"change":"add-handwriting-pages","task":"1.3"},
+        {"change":"add-native-ink","task":"3.2"},
+        {"change":"add-live-dictation","task":"1.1"}
+      ],
+      "verificationProfile": "full-product"
+    }
+  ]
+}
