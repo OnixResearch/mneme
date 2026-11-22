@@ -87,6 +87,55 @@ therefore remains **unmet**; the rejected candidate and this measurement do not
 close that issue. The frozen design and acceptance context are in
 [`scale-retained-workloads`](../openspec/changes/archive/2026-11-14-scale-retained-workloads/design.md).
 
+### Operation-local scratch candidate
+
+The new candidate reuses temporary canonical-encoding buffers inside one
+commit's manifest build. It does not cache record digests across commits or
+change the manifest format. The isolated source snapshot `readonly-source.ldCmzL`
+uses engine baseline `cfd7c548`, driver source `caa0cb9`, and the retained scratch
+patch. Byte/digest reuse regressions and 59 store tests passed, including stale
+base, idempotent replay and injected publication faults. The prototype remains
+out of the production engine.
+
+The [frozen rule](../openspec/changes/archive/2026-11-14-scale-retained-workloads/design.md#frozen-acceptance-rule)
+is unchanged: at least 10% lower pooled median and no more than 10% higher p95,
+on each of tmpfs and ZFS, using three alternating pairs per medium. The
+predeclared start condition is one-minute load below 4. Allocation sampling is
+a prerequisite diagnostic, not the latency comparison.
+
+| Warm single-record commit counter, median of five | Historical instrumented baseline | Isolated scratch prototype |
+| --- | ---: | ---: |
+| Bytes allocated | 83,076,079 | 71,563,791 |
+| Allocation calls | 1,805,893 | 1,501,558 |
+| Bytes allocated during canonical encoding | 34,606,908 | 22,325,276 |
+
+The clone and canonical-hash byte counters matched at every sample index.
+Peak retained encoding scratch was 6,406 bytes within a manifest build. The
+allocation receipt `allocations.pUgMGq/profile.json` has SHA-256
+`f7acf723056b06f07ded73174178b6d76c9131cb07374657fc78a07e29179581`.
+The baseline was measured earlier; this is not a matched timing comparison
+or a measured claim about live heap, throughput, or total memory.
+
+Actual release-driver builds for both arms are retained under
+`~/.cache/mneme-bench/sustained/readonly-source.ldCmzL/paired-build.gZ6NnM`.
+Their binary digests, exact source inventory, metadata and build logs are
+recorded there. The matched runner refuses other binaries or source drift.
+Start load was 4.60, so only the pipeline pilot was admitted. All six
+seed/measure/mixed invocations completed on tmpfs, three for each binary.
+The `2026-11-22T03-33-06-790Z-pilot/manifest.json` SHA-256 is
+`2b095e843f165846bce5d852e43796608dde5337e604023a0b78ae2678c62625`.
+This is a pipeline check, not a performance result or an adoption decision.
+
+While the isolated source exports still exist, the quiet-window run is:
+
+```bash
+receipt="$HOME/.cache/mneme-bench/sustained/readonly-source.ldCmzL/paired-build.gZ6NnM"
+cd /dev/shm/mneme-scaling-replay.Qqn9Ac/baseline
+NIX_CONFIG=$'min-free = 0\nmax-free = 0\nauto-optimise-store = false\nbuilders =\nsubstituters = https://cache.nixos.org' \
+  env -u LD_LIBRARY_PATH nix develop --no-write-lock-file -c node \
+  "$receipt/run-frozen.mjs" frozen "$receipt/baseline-sustained" "$receipt/candidate-sustained"
+```
+
 ## What is measured
 
 Every LongMemEval question and every LMEB scene gets a fresh scratch workspace.
