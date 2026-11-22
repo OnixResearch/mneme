@@ -4229,6 +4229,29 @@ Together with the previous seek and cleanup runs, this verifies task 2.3.
 Physical microphone interruption and Cancel during opening still lack native
 hardware evidence. This is not a new speech-quality or latency qualification.
 
+## Read-only dictation playback
+
+The native Media tab now separates **View utterances** from explicit recovery.
+It plays the retained interval through the shared transport, reports position
+on the original's clock, and stops on request or when the interval ends.
+Stop and note/scope/eligibility invalidation also reject a pending audio read.
+
+The [packaged offline runs](live-dictation.md#offline-playback-from-saved-utterances)
+matched **Play 2** to the retained original and verified that **Stop 2** ended
+output early. Viewing and playback left the note, reported journal state and
+workspace records unchanged. This completes the native controls in task 3.2.
+
+`cargo test --locked --offline -p mneme-desktop --lib -- dictat stop_rejects_a_pending_original_read --test-threads 4`
+passed 18 tests, including read-only viewing of an unacknowledged final, stale
+session-read rejection and Stop during audio load. Scoped rustfmt, desktop
+Clippy with warnings denied, strict Octet, and the full-catalog ratchet
+(4,733 accepted, none new or stale after baseline renewal) passed. The Linux
+Nix package passed all seven `ui/live-dictation` cases, report SHA-256
+`eaf9ee90e4db3c1225d9be8334be282ff09ba13fec4a6dcbd997263da05cc931`.
+The overall candidate is still active: physical-microphone and native
+Cancel-during-open checks, streaming qualification, and full integration
+remain open for [#55](https://github.com/OnixResearch/mneme/issues/55).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

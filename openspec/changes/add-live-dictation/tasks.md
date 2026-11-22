@@ -22,8 +22,7 @@ source inspection alone.
 ## 3. Incremental adapter and product surfaces
 
 - [x] 3.1 Bind actual sherpa online executable/model/argv/socket identity and stream continuous PCM without repeated file transcription. Receipt: the official v1.12.20 runtime passed identity admission; both [fresh read-speech streams](../../../docs/live-dictation.md#fresh-read-speech-pilot-outcome) delivered two ordered nonempty finals over one connection each. This verifies the adapter, not that both streams met the latency gate.
-- [ ] 3.2 Complete native Media controls and CLI listen/status/recover/publication worker, keeping ordinary voice notes available without streaming. Parent runs the commands in `docs/live-dictation.md` and obtains native UI/input evidence.
-  Partial: the packaged CLI exercised listen, status, recover and durable publication with live virtual input. Native runs exercised start, provisional display, Stop, Cancel, edit detachment, [explicit offline recovery and retained playback via Media search](../../../docs/live-dictation.md#native-recovery-and-seeking-after-a-pause). The individual dictation Play buttons were not exercised.
+- [x] 3.2 Complete native Media controls and CLI listen/status/recover/publication worker, keeping ordinary voice notes available without streaming. The packaged CLI exercised listen, status, recover and durable publication with live virtual input. Native runs exercised start, provisional display, Stop, Cancel, edit detachment and [explicit offline recovery](../../../docs/live-dictation.md#native-recovery-and-seeking-after-a-pause). The [packaged offline replay](../../../docs/live-dictation.md#offline-playback-from-saved-utterances) exercised read-only View utterances, original-time Play 2, and early Stop; the separate voice-note recording control remains available without streaming. Physical-device checks remain in 1.2, 1.3 and 4.1.
 
 ## 4. Measurement and integration
 

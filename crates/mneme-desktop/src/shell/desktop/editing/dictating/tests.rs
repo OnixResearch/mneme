@@ -82,6 +82,58 @@ fn accept(state: &mut State, event: mneme_desktop::model::dictation::streaming::
     state.dictating.active = Some(active);
 }
 
+fn abandoned(state: &mut State) -> Result<(crate::notes::Vault, mneme_core::RecordId), String> {
+    let mut active = state.dictating.active.take().expect("listening session");
+    active
+        .journal
+        .finalize(0, "Words not yet delivered.".to_owned(), 0, 16_000, 1000)?;
+    active.store.save(&active.journal)?;
+    Ok((active.store.vault().clone(), active.target.document))
+}
+
+#[test]
+fn viewing_utterances_does_not_replay_an_unacknowledged_final() -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let (vault, document) = abandoned(&mut state)?;
+    let inventory = || mneme_desktop::model::dictation::files::discover(&vault, document);
+    let before = inventory()?.pop().expect("abandoned journal");
+    assert!(before.journal.delivered.is_empty());
+    let source = state.editor.text();
+    let scan = state.dictating.session_scan;
+    apply_sessions(&mut state, scan, Delivery::new(inventory()));
+
+    let task = update(&mut state, Event::ViewSession(before.session));
+    assert!(task.units() == 0, "viewing launched a background effect");
+    assert_eq!(shown(&state.dictating), Some(&before.journal));
+    assert_eq!(state.editor.text(), source);
+    assert_eq!(
+        inventory()?.pop().expect("journal still exists").journal,
+        before.journal
+    );
+    Ok(())
+}
+
+#[test]
+fn an_old_session_read_cannot_show_text_after_invalidation() -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let (vault, document) = abandoned(&mut state)?;
+    let found = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+    let session = found[0].session.clone();
+    let scan = state.dictating.session_scan;
+    let delivery = Delivery::new(Ok(found));
+    super::super::super::invalidate_content_caches(&mut state, "test: eligibility changed");
+    let _task = update(
+        &mut state,
+        Event::Sessions {
+            scan,
+            result: delivery,
+        },
+    );
+    let _task = update(&mut state, Event::ViewSession(session));
+    assert!(shown(&state.dictating).is_none());
+    Ok(())
+}
+
 #[test]
 fn revised_partials_never_enter_the_draft_and_endpoint_finals_are_ordered_once() {
     let (_temp, mut state) = session();

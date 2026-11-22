@@ -26,8 +26,11 @@ pub(in crate::shell::desktop) struct Panel {
     pub(in crate::shell::desktop) machine_shown: Option<mneme_core::SourcePin>,
     /// A location to show once the note it belongs to is open and read.
     pub(in crate::shell::desktop) pending: Option<Target>,
-    pub(in crate::shell::desktop) player: mneme_desktop::model::audio::Player,
+    player: mneme_desktop::model::audio::Player,
     pub(in crate::shell::desktop) playback: mneme_desktop::model::audio::State,
+    pending_playback: Option<mneme_desktop::model::audio::Interval>,
+    pub(in crate::shell::desktop) playback_error:
+        Option<(mneme_desktop::model::audio::Interval, String)>,
     /// The newest request for an original's bytes; older answers are dropped.
     playback_generation: u64,
     /// The recall citation being placed on its capture, by request number;
@@ -163,7 +166,9 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
             iced::Task::none()
         }
         Event::Toggle => {
-            if state.media.playback != mneme_desktop::model::audio::State::Idle {
+            if state.media.pending_playback.is_some()
+                || state.media.playback != mneme_desktop::model::audio::State::Idle
+            {
                 stop(state);
                 iced::Task::none()
             } else if state.context_tab == ContextTab::Media {
@@ -514,9 +519,7 @@ pub(in crate::shell::desktop) fn reset(state: &mut State) {
     state.media.machine_shown = None;
     state.media.citation = None;
     state.media.message.clear();
-    state.media.player.stop();
-    state.media.playback = mneme_desktop::model::audio::State::Idle;
-    state.media.playback_generation = state.media.playback_generation.saturating_add(1);
+    stop(state);
 }
 
 /// Focus the selected segment at `location`, or the medium alone when no
@@ -615,9 +618,16 @@ fn step(state: &mut State, is_forward: bool) {
     }
 }
 
-fn stop(state: &mut State) {
+pub(in crate::shell::desktop) fn stop(state: &mut State) {
+    state.media.playback_generation = state.media.playback_generation.saturating_add(1);
+    state.media.pending_playback = None;
+    state.media.playback_error = None;
     state.media.player.stop();
     state.media.playback = mneme_desktop::model::audio::State::Idle;
+}
+
+pub(super) fn is_loading(state: &State, interval: mneme_desktop::model::audio::Interval) -> bool {
+    state.media.pending_playback == Some(interval)
 }
 
 /// Read the focused audio original and play its location.
@@ -630,11 +640,20 @@ fn play(state: &mut State) -> iced::Task<Message> {
         state.media.message = "the focused passage has no audio location to play".to_owned();
         return iced::Task::none();
     };
+    play_interval(state, interval)
+}
+
+/// One transport for recognized passages and retained dictation utterances.
+pub(super) fn play_interval(
+    state: &mut State,
+    interval: mneme_desktop::model::audio::Interval,
+) -> iced::Task<Message> {
+    stop(state);
     let Some(vault) = state.vault.clone() else {
-        state.media.message = "no workspace is open".to_owned();
+        state.media.playback_error = Some((interval, "no workspace is open".to_owned()));
         return iced::Task::none();
     };
-    state.media.playback_generation = state.media.playback_generation.saturating_add(1);
+    state.media.pending_playback = Some(interval);
     let generation = state.media.playback_generation;
     let read = move || {
         vault
@@ -664,20 +683,53 @@ fn loaded(
     interval: mneme_desktop::model::audio::Interval,
     outcome: Delivery<Result<Vec<u8>, String>>,
 ) {
-    if generation != state.media.playback_generation {
+    if generation != state.media.playback_generation || !is_loading(state, interval) {
         return;
     }
     let Some(outcome) = outcome.take() else {
         return;
     };
+    state.media.pending_playback = None;
     let played = outcome.and_then(|bytes| state.media.player.play(interval, bytes));
     match played {
         Ok(()) => {
             state.media.playback = state.media.player.poll();
-            state.media.message.clear();
         }
-        Err(error) => state.media.message = format!("playback unavailable: {error}"),
+        Err(error) => state.media.playback_error = Some((interval, error)),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn stop_rejects_a_pending_original_read() {
+    let (_temp, mut state) = super::super::tests::demo_state();
+    state.work.dispatch = LoadDispatch::Background;
+    let interval = mneme_desktop::model::audio::Interval {
+        capture: mneme_core::SourcePin::new(
+            mneme_core::RecordId::from_bytes([1; 16]),
+            mneme_core::RevisionId::from_bytes([2; 16]),
+        ),
+        start_seconds: 2.0,
+        end_seconds: 3.0,
+    };
+    let _load = play_interval(&mut state, interval);
+    assert!(is_loading(&state, interval));
+    let generation = state.media.playback_generation;
+    let _stop = update(&mut state, Event::Stop);
+    let _finished = update(
+        &mut state,
+        Event::Loaded {
+            generation,
+            interval,
+            outcome: Delivery::new(Err("original unavailable".to_owned())),
+        },
+    );
+    assert_eq!(
+        state.media.playback,
+        mneme_desktop::model::audio::State::Idle
+    );
+    assert!(!is_loading(&state, interval));
+    assert!(state.media.playback_error.is_none());
 }
 
 fn start_edit(

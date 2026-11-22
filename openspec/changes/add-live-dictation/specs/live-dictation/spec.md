@@ -52,6 +52,15 @@ A retained session SHALL associate finals with the exact captured original and i
 - **WHEN** a non-retained session stops
 - **THEN** finalized text remains, owned temporary audio is removed and source playback reports the original unavailable
 
+### Requirement: Saved utterances are reviewed without recovery
+
+Viewing the saved utterances of a session SHALL NOT replay draft delivery, publish recognition or open a microphone. Playback of a retained utterance SHALL work with the recognizer offline, expose its original-time position and allow it to stop.
+
+#### Scenario: Review a saved session with the recognizer offline
+
+- **WHEN** the reader opens saved utterances and plays one against the retained original without a recognizer
+- **THEN** the note, journal and recognized records stay unchanged, and the control shows the original-time position and can stop playback
+
 ### Requirement: Restart handles uncertain endpoint delivery
 
 Restart recovery SHALL require explicit session selection and SHALL NOT reconnect a microphone automatically. It SHALL replay only durable finals against the protected draft. A receipt or durable acknowledgement SHALL prevent duplicate or corrected-text replacement. Publication retries SHALL use the existing durable core job without reinference.

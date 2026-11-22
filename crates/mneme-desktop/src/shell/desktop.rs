@@ -2376,6 +2376,7 @@ fn begin_history_if_shown(state: &mut State) -> iced::Task<Message> {
 /// Clear the panels that belong to the previously open note.
 fn reset_note_panels(state: &mut State) {
     editing::media::reset(state);
+    editing::dictating::reset_review(state);
     editing::pages::preview::invalidate(state);
     editing::ink::reset(state);
     state.comments = None;
@@ -2493,6 +2494,8 @@ fn invalidate_content_caches(state: &mut State, reason: &str) {
     state.preview_source.clear();
     state.editing.active_part = None;
     editing::pages::preview::invalidate(state);
+    editing::media::stop(state);
+    editing::dictating::reset_review(state);
     state.attachments.cache.clear();
     state.attachments.pending.clear();
     state.recall = mneme_desktop::model::RecallSession::new();

@@ -8,6 +8,7 @@ mod tests;
 
 pub(in crate::shell::desktop) const TICK: std::time::Duration =
     std::time::Duration::from_millis(50);
+const MAX_SHOWN_UTTERANCES: usize = 64;
 
 #[derive(Debug)]
 pub(in crate::shell::desktop) struct Panel {
@@ -17,7 +18,9 @@ pub(in crate::shell::desktop) struct Panel {
     finishing: bool,
     pub(in crate::shell::desktop) keep_audio: bool,
     pub(in crate::shell::desktop) last: Option<mneme_desktop::model::dictation::Journal>,
-    pub(in crate::shell::desktop) recovered: Vec<mneme_desktop::model::dictation::files::Recovered>,
+    sessions: Vec<mneme_desktop::model::dictation::files::Recovered>,
+    session_scan: u64,
+    selected: Option<String>,
     pub(in crate::shell::desktop) message: String,
 }
 
@@ -30,7 +33,9 @@ impl Default for Panel {
             finishing: false,
             keep_audio: true,
             last: None,
-            recovered: Vec::new(),
+            sessions: Vec::new(),
+            session_scan: 0,
+            selected: None,
             message: String::new(),
         }
     }
@@ -76,6 +81,7 @@ pub(in crate::shell::desktop) struct Active {
 }
 
 type Started = std::sync::Arc<std::sync::Mutex<Option<Result<Active, String>>>>;
+type Sessions = Result<Vec<mneme_desktop::model::dictation::files::Recovered>, String>;
 
 #[derive(Clone, Debug)]
 pub(in crate::shell::desktop) enum Event {
@@ -94,16 +100,19 @@ pub(in crate::shell::desktop) enum Event {
     },
     FindSessions,
     Sessions {
-        document: mneme_core::RecordId,
-        generation: u64,
-        result: Result<Vec<mneme_desktop::model::dictation::files::Recovered>, String>,
+        scan: u64,
+        result: Delivery<Sessions>,
     },
+    ViewSession(String),
     Recover(String),
     Recovered {
         token: u64,
         result: Started,
     },
-    Play(u64),
+    Play {
+        capture: mneme_core::SourcePin,
+        sequence: u64,
+    },
 }
 
 pub(in crate::shell::desktop) fn is_active(state: &State) -> bool {
@@ -149,31 +158,19 @@ pub(in crate::shell::desktop) fn update(state: &mut State, event: Event) -> iced
                 }
             };
             state.dictating.last = Some(*journal);
+            state.dictating.selected = None;
             reads::begin_images(state)
         }
         Event::FindSessions => find_sessions(state),
-        Event::Sessions {
-            document,
-            generation,
-            result,
-        } => {
-            if state.controller.as_ref().is_none_or(|c| {
-                c.state().document != document || c.state().generation != generation
-            }) {
-                return iced::Task::none();
-            }
-            match result {
-                Ok(found) => {
-                    state.dictating.recovered = found;
-                    state.dictating.message =
-                        "sessions inspected; recovery never reconnects a microphone automatically"
-                            .to_owned();
-                }
-                Err(error) => state.dictating.message = error,
-            }
+        Event::Sessions { scan, result } => {
+            apply_sessions(state, scan, result);
             iced::Task::none()
         }
-        Event::Play(sequence) => play(state, sequence),
+        Event::ViewSession(session) => {
+            view_session(state, session);
+            iced::Task::none()
+        }
+        Event::Play { capture, sequence } => play(state, capture, sequence),
     }
 }
 
@@ -201,9 +198,14 @@ pub(in crate::shell::desktop) fn guard(state: &mut State) -> iced::Task<Message>
         .last
         .as_ref()
         .is_some_and(|j| !same_note(state, j))
+        || state
+            .dictating
+            .sessions
+            .first()
+            .is_some_and(|s| !same_note(state, &s.journal))
     {
-        state.dictating.last = None;
-        state.dictating.recovered.clear();
+        super::media::stop(state);
+        reset_review(state);
     }
     let has_changed = state
         .dictating
@@ -238,7 +240,7 @@ pub(in crate::shell::desktop) fn guard(state: &mut State) -> iced::Task<Message>
 
 fn same_note(state: &State, journal: &mneme_desktop::model::dictation::Journal) -> bool {
     state.controller.as_ref().is_some_and(|c| {
-        c.state().document.to_hex() == journal.target_document
+        mneme_core::RecordId::from_hex(&journal.target_document) == Ok(c.state().document)
             && c.state().generation == journal.generation
             && c.state().unavailable.is_none()
     }) && state
@@ -714,6 +716,7 @@ fn finish_active(state: &mut State, mut active: Active, cancelled: bool) -> iced
         .clone()
         .unwrap_or_else(|| "finishing dictation".to_owned());
     state.dictating.last = Some(active.journal.clone());
+    state.dictating.selected = None;
     state.dictating.finishing = true;
     // Fence is durable before waiting for the microphone. A barrier refusal is
     // visible, and no further text delivery occurs in either case.
@@ -783,73 +786,128 @@ fn find_sessions(state: &mut State) -> iced::Task<Message> {
         return iced::Task::none();
     };
     let document = controller.state().document;
-    let generation = controller.state().generation;
-    state.dictating.recovered.clear();
+    state.dictating.session_scan = state.dictating.session_scan.saturating_add(1);
+    let scan = state.dictating.session_scan;
     iced::Task::perform(
         async move {
-            let found = mneme_desktop::model::dictation::files::discover(&vault, document)?;
-            for session in found.iter().filter(|s| {
+            let mut found = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+            for session in found.iter_mut().filter(|s| {
                 s.journal.retention == mneme_desktop::model::dictation::Retention::NonRetained
             }) {
                 // Reopen acquires the exclusive lease before cleaning an abandoned
                 // non-retained capture. A live owner's files are never removed.
-                if let Err(error) = mneme_desktop::model::dictation::files::Store::reopen(
+                match mneme_desktop::model::dictation::files::Store::reopen(
                     &vault,
                     document,
                     &session.session,
-                ) && !error.starts_with("dictation is owned by another process:")
-                {
-                    return Err(error);
+                ) {
+                    Ok((_, journal)) => session.journal = journal,
+                    Err(error) if error.starts_with("dictation is owned by another process:") => {}
+                    Err(error) => return Err(error),
                 }
             }
-            mneme_desktop::model::dictation::files::discover(&vault, document)
+            Ok(found)
         },
         move |result| {
             Message::Dictation(Event::Sessions {
-                document,
-                generation,
-                result,
+                scan,
+                result: Delivery::new(result),
             })
         },
     )
+}
+
+fn apply_sessions(state: &mut State, scan: u64, result: Delivery<Sessions>) {
+    if scan != state.dictating.session_scan {
+        return;
+    }
+    match result.take() {
+        Some(Ok(found)) if found.first().is_none_or(|s| same_note(state, &s.journal)) => {
+            state.dictating.sessions = found;
+        }
+        Some(Err(error)) => state.dictating.message = error,
+        Some(Ok(_)) | None => {}
+    }
+}
+
+pub(in crate::shell::desktop) fn reset_review(state: &mut State) {
+    state.dictating.session_scan = state.dictating.session_scan.saturating_add(1);
+    state.dictating.sessions.clear();
+    state.dictating.last = None;
+    state.dictating.selected = None;
+    state.dictating.message.clear();
 }
 
 pub(in crate::shell::desktop) fn opened(state: &mut State) -> iced::Task<Message> {
     find_sessions(state)
 }
 
-fn play(state: &mut State, sequence: u64) -> iced::Task<Message> {
-    let played = || -> Result<(), String> {
-        let journal = state
-            .dictating
+fn view_session(state: &mut State, session: String) {
+    if state
+        .dictating
+        .sessions
+        .iter()
+        .any(|entry| entry.session == session && same_note(state, &entry.journal))
+    {
+        super::media::stop(state);
+        state.dictating.selected = Some(session);
+        state.dictating.message.clear();
+    }
+}
+
+fn shown(panel: &Panel) -> Option<&mneme_desktop::model::dictation::Journal> {
+    if let Some(session) = panel.selected.as_deref()
+        && !panel
             .last
             .as_ref()
-            .ok_or("no dictation session selected")?;
-        let vault = state.vault.as_ref().ok_or("vault closed")?;
-        if journal.target_scope != vault.scope().to_string() || !journal.original_available {
-            return Err(journal
-                .original_unavailable_reason
-                .clone()
-                .unwrap_or_else(|| "original unavailable".to_owned()));
-        }
-        let utterance = journal
-            .finalized
-            .get(usize::try_from(sequence).map_err(|e| e.to_string())?)
-            .ok_or("no utterance")?;
-        let pin = mneme_desktop::model::dictation::publication::capture_pin(journal)?;
-        let interval = mneme_desktop::model::audio::Interval {
-            start_seconds: utterance.source_start_frame as f64 / f64::from(journal.sample_rate),
-            end_seconds: utterance.end_frame as f64 / f64::from(journal.sample_rate),
-            capture: pin,
-        };
-        let bytes = vault.audio_bytes(pin).map_err(|e| e.to_string())?;
-        state.media.player.play(interval, bytes)
-    };
-    let mut played = played;
-    if let Err(error) = played() {
-        state.dictating.message = error;
+            .is_some_and(|last| last.session_id == session)
+    {
+        return panel
+            .sessions
+            .iter()
+            .find(|entry| entry.session == session)
+            .map(|entry| &entry.journal);
     }
-    iced::Task::none()
+    panel.last.as_ref()
+}
+
+fn retained_pin(
+    journal: &mneme_desktop::model::dictation::Journal,
+) -> Option<mneme_core::SourcePin> {
+    if !journal.original_available {
+        return None;
+    }
+    mneme_desktop::model::dictation::publication::capture_pin(journal).ok()
+}
+
+fn utterance_interval(
+    capture: mneme_core::SourcePin,
+    time_base: mneme_core::TimeBase,
+    utterance: &mneme_desktop::model::dictation::Utterance,
+) -> Option<mneme_desktop::model::audio::Interval> {
+    Some(mneme_desktop::model::audio::Interval {
+        capture,
+        start_seconds: mneme_desktop::model::audio::seconds(
+            utterance.source_start_frame,
+            time_base,
+        )?,
+        end_seconds: mneme_desktop::model::audio::seconds(utterance.end_frame, time_base)?,
+    })
+}
+
+fn play(state: &mut State, capture: mneme_core::SourcePin, sequence: u64) -> iced::Task<Message> {
+    let interval = shown(&state.dictating).and_then(|journal| {
+        if !same_note(state, journal) || retained_pin(journal) != Some(capture) {
+            return None;
+        }
+        let utterance = journal.finalized.get(usize::try_from(sequence).ok()?)?;
+        let time_base = mneme_core::TimeBase::new(1, u64::from(journal.sample_rate)).ok()?;
+        utterance_interval(capture, time_base, utterance)
+    });
+    match interval {
+        Some(interval) => super::media::play_interval(state, interval),
+        None => iced::Task::none(),
+    }
 }
 
 pub(in crate::shell::desktop) fn section(state: &State) -> iced::Element<'_, Message> {
@@ -860,7 +918,7 @@ pub(in crate::shell::desktop) fn section(state: &State) -> iced::Element<'_, Mes
                 .size(mneme_desktop::design::TEXT_XS),
         );
     }
-    if let Some(journal) = state.dictating.last.as_ref() {
+    if let Some(journal) = shown(&state.dictating) {
         content = content.push(iced::widget::text(format!(
             "{:?} · original: {}",
             journal.lifecycle,
@@ -873,25 +931,77 @@ pub(in crate::shell::desktop) fn section(state: &State) -> iced::Element<'_, Mes
                     .unwrap_or("unavailable")
             }
         )));
+        let original = retained_pin(journal)
+            .zip(mneme_core::TimeBase::new(1, u64::from(journal.sample_rate)).ok());
         for utterance in journal
             .finalized
             .iter()
             .filter(|u| !u.text.is_empty())
-            .take(64)
+            .take(MAX_SHOWN_UTTERANCES)
         {
-            let button = iced::widget::button(iced::widget::text(format!(
-                "Play {} · {}",
-                utterance.sequence + 1,
-                utterance.text
-            )));
-            content = content.push(if journal.original_available {
-                button.on_press(Message::Dictation(Event::Play(utterance.sequence)))
-            } else {
-                button
-            });
+            let interval =
+                original.and_then(|(pin, time_base)| utterance_interval(pin, time_base, utterance));
+            content = content.push(utterance_control(state, interval, utterance));
         }
     }
     content.into()
+}
+
+fn utterance_control<'a>(
+    state: &State,
+    interval: Option<mneme_desktop::model::audio::Interval>,
+    utterance: &'a mneme_desktop::model::dictation::Utterance,
+) -> iced::Element<'a, Message> {
+    let number = utterance.sequence.saturating_add(1);
+    let (label, press) = interval.map_or_else(
+        || (format!("Utterance {number} · audio unavailable"), None),
+        |interval| playback_button(state, interval, utterance.sequence),
+    );
+    let mut row = iced::widget::column![
+        iced::widget::button(iced::widget::text(label)).on_press_maybe(press),
+        iced::widget::text(utterance.text.as_str()).size(mneme_desktop::design::TEXT_XS),
+    ];
+    if let Some((failed, error)) = state.media.playback_error.as_ref()
+        && interval == Some(*failed)
+    {
+        row = row.push(
+            iced::widget::text(format!("Playback unavailable: {error}"))
+                .size(mneme_desktop::design::TEXT_XS),
+        );
+    }
+    row.into()
+}
+
+fn playback_button(
+    state: &State,
+    interval: mneme_desktop::model::audio::Interval,
+    sequence: u64,
+) -> (String, Option<Message>) {
+    let number = sequence.saturating_add(1);
+    if let mneme_desktop::model::audio::State::Playing {
+        interval: playing,
+        position_seconds,
+    } = state.media.playback
+        && interval == playing
+    {
+        (
+            format!("Stop {number} · playing at {position_seconds:.1} s"),
+            Some(Message::Media(super::media::Event::Stop)),
+        )
+    } else if super::media::is_loading(state, interval) {
+        (
+            format!("Stop {number} · loading audio"),
+            Some(Message::Media(super::media::Event::Stop)),
+        )
+    } else {
+        (
+            format!("Play {number}"),
+            Some(Message::Dictation(Event::Play {
+                capture: interval.capture,
+                sequence,
+            })),
+        )
+    }
 }
 
 fn section_steps(state: &State) -> iced::widget::Column<'_, Message> {
@@ -934,19 +1044,22 @@ fn section_steps(state: &State) -> iced::widget::Column<'_, Message> {
                 .on_press(Message::Dictation(Event::Start)),
         );
         content = content.push(
-            iced::widget::button("Find interrupted dictation")
+            iced::widget::button("Find dictation sessions")
                 .on_press(Message::Dictation(Event::FindSessions)),
         );
-        for recovered in &state.dictating.recovered {
-            content = content.push(
-                iced::widget::button(iced::widget::text(format!(
-                    "Recover finals / publication · {} · {:?}",
-                    recovered.session, recovered.journal.lifecycle
-                )))
-                .on_press(Message::Dictation(Event::Recover(
-                    recovered.session.clone(),
-                ))),
-            );
+        for session in &state.dictating.sessions {
+            content = content.push(iced::widget::column![
+                iced::widget::text(format!(
+                    "{} · {:?}",
+                    session.session, session.journal.lifecycle
+                ))
+                .size(mneme_desktop::design::TEXT_XS),
+                iced::widget::button("View utterances").on_press(Message::Dictation(
+                    Event::ViewSession(session.session.clone())
+                )),
+                iced::widget::button("Recover finals / publication")
+                    .on_press(Message::Dictation(Event::Recover(session.session.clone()))),
+            ]);
         }
     }
     content

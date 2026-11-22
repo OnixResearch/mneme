@@ -30,6 +30,12 @@ pub(super) fn section(state: &State) -> iced::Element<'_, Message> {
     if !state.media.message.is_empty() {
         content = content.push(muted(state.media.message.as_str()));
     }
+    if let Some((_, error)) = state.media.playback_error.as_ref() {
+        content = content.push(
+            iced::widget::text(format!("Playback unavailable: {error}"))
+                .size(mneme_desktop::design::TEXT_XS),
+        );
+    }
     if let Some(failure) = state.media.failure.as_ref() {
         content = content.push(
             iced::widget::text(failure.as_str())

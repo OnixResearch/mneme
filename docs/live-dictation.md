@@ -21,8 +21,10 @@ Manual editing, cursor/selection movement, note/draft switching, a dispatched
 workspace command, scope changes or a forget barrier stop automatic insertion.
 Stop discards the remaining partial. Cancel also removes temporary capture,
 but does not remove finalized words a person may already have corrected.
-Find interrupted dictation lists explicit recovery choices. Recovery never
-automatically reconnects a microphone or re-recognizes a recording.
+**Find dictation sessions** refreshes the list. **View utterances** opens a
+session's saved endpoint text without replaying edits or publishing recognition.
+Choose **Recover finals / publication** only to retry unfinished work. Recovery
+never automatically reconnects a microphone or re-recognizes a recording.
 If Cancel was recorded before an interrupted cleanup, recovery discards the
 leftover audio even when retention was selected. Confirming **Delete forever**
 also cancels capture for the open target. If the forget barrier commits but
@@ -35,7 +37,9 @@ uncertain interruption; the application has not touched the draft.
 Retained finals have conservative source intervals, not word timestamps: from
 the server's original segment start through actual audio sent when that final
 arrived. Silence stays on that clock. The retained original and its recognition
-publication are independently recoverable. **Play** seeks one retained interval.
+publication are independently recoverable. **Play** seeks one retained interval
+even without a recognizer. Its control becomes **Stop** and shows the position
+on the original's clock, then returns to **Play** when the interval ends.
 A long pause makes the server end its segment with an empty final. That only
 clears the provisional line; it is not an utterance, and the next utterance keeps
 the server's segment number. The endpoint can fire after the next word has begun
@@ -530,3 +534,28 @@ The settled Xvfb screenshot has SHA-256
 `27693d15dcf03580327210ad7b7930cc63da34eb3e4812512b69a39a16bdb024`.
 This verifies a reported virtual-device failure, not disconnection of a
 physical microphone or detection of every possible driver-level sample loss.
+
+## Offline playback from saved utterances
+
+The packaged Linux desktop ran in Xvfb with a private PulseAudio output and
+no recognizer or microphone stream. In the baseline (`a41`), **Play 2** played
+the right samples but gave no playing state; reaching it first required a
+recovery attempt. In the repaired build, **View utterances** opened the saved
+session without changing the working note, session status or workspace records.
+
+- **Play to completion (`a44`):** **Play 2** changed to **Stop 2 · playing at
+  10.1 s**, then returned to **Play 2**. The output matched four windows of the
+  retained 8.640–16.384 s interval (cosines 0.9960–0.9995, spread 22 frames
+  at 16 kHz), with silence where the preceding speech and following tone
+  would otherwise be heard.
+- **Stop early (`a45`):** clicking **Stop 2** about 1.8 s after Play restored
+  **Play 2**. The monitor captured speech before the click and exact silence
+  from 0.5 s after it, through the original interval's scheduled end.
+
+Both runs used the same saved copy and left the note, original, session status
+and workspace records unchanged. The monitor was the only audio source stream.
+These are playback checks, not new streaming or physical-microphone evidence.
+
+The private `streaming/mneme-dictation-transport.tar.gz` retains the source
+patch, package hashes, test logs, replay drivers, screenshots and monitor data.
+Archive SHA-256: `af9ba3d419eb2a9d2c9bcc72c881e29cf1a5440b440e253d37fb2d9bfc066ecc`.
