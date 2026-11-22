@@ -4172,10 +4172,41 @@ window opened the second `8.640–16.384 s` passage from search and played it
 without the preceding speech or the following tone. The monitor matched four
 original-clock witnesses; report SHA-256:
 `1288f2d5e746d28a6b48ed28e635171366e266c3aabf47e417b7d80ccac91100`.
-The replay advanced tasks 2.3 and 3.2 without completing them. Native Cancel,
-physical input interruption, and active-session forget cleanup remain open
-for [#55](https://github.com/OnixResearch/mneme/issues/55). The recognizer's
-latency decision did not change.
+The replay advanced tasks 2.3 and 3.2 without completing them. It did not
+exercise Cancel, physical input interruption, or active-session forget
+cleanup. The recognizer's latency decision did not change.
+
+## Dictation Cancel and Forget
+
+[Packaged Xvfb runs](live-dictation.md#native-cancel-and-active-session-forgetting)
+used the pinned sherpa-onnx recognizer and a private virtual microphone.
+Cancel preserved the exact acknowledged final without admitting audio or a
+transcript. Active Forget advanced eligibility, verified registered cleanup,
+and did not recreate the draft or session after the rest of the input arrived.
+The first Forget run exposed a separate stale-view race. The repaired desktop
+clears the forgotten controller and sidebar entry before loading the successor;
+the replay opened the unchanged control note and retained the deletion status.
+
+Desktop and CLI recovery now discard temporary audio behind a durable Cancel
+fence instead of publishing it. The deletion command distinguishes a complete
+cleanup from an effective forget with unfinished cleanup, reporting the
+operation ID and preserving a divergent working file. The metadata interleaving
+regression failed before the view fix and passed after it, alongside the original
+note-deletion regression and 14 tests from
+`cargo test --locked --offline -p mneme-desktop --lib dictat`.
+Scoped rustfmt and warnings-denied all-targets, all-features Clippy passed for
+desktop, CLI and evaluation. Strict Octet was clean; the full catalog replay
+accepted 4,733 baseline identities with none new or stale. The engine and
+dependency pins did not change.
+
+The repaired Nix package's scoped `ui/live-dictation` acceptance passed all
+seven cases, including scope refusal and stale-write fencing (report SHA-256
+`099be256284c23e94be8e7e6c821c64f961143364dc46d5f853c5aa82d299d0b`). This
+and the native cleanup receipt verify task 2.4, not full-product completion.
+Next: disconnect a physical microphone during listening and verify visible
+interruption with no late insertion. Native Cancel during opening, individual
+dictation playback controls, lost-sample refusal and the outstanding streaming
+qualification also remain open for [#55](https://github.com/OnixResearch/mneme/issues/55).
 
 ## Evidence and handoff
 

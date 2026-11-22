@@ -210,6 +210,20 @@ pub(in crate::shell::desktop) fn guard(state: &mut State) -> iced::Task<Message>
         .as_ref()
         .is_some_and(|active| Target::capture(state).as_ref() != Some(&active.target));
     if has_changed {
+        if matches!(
+            state.work.command.instruction.as_ref(),
+            Some(commands::CommandInstruction::Note(
+                commands::NoteInstruction::Delete
+            ))
+        ) {
+            // Do not race the forget barrier by admitting this active recording.
+            return stop(
+                state,
+                mneme_desktop::model::dictation::Lifecycle::Cancelled,
+                "dictation cancelled before forgetting the note",
+                true,
+            );
+        }
         stop(
             state,
             mneme_desktop::model::dictation::Lifecycle::TargetClosed,
@@ -404,9 +418,9 @@ fn started(state: &mut State, token: u64, result: Started, recovery: bool) -> ic
         || expected.as_ref().map(|(id, target)| (*id, target)) != Some((token, &active.target))
         || Target::capture(state).as_ref() != Some(&active.target)
     {
-        active.journal.fence(
-            mneme_desktop::model::dictation::Lifecycle::TargetClosed,
-            "dictation target changed while input opened",
+        fence_stale_open(
+            &mut active,
+            expected.is_some() && token != state.dictating.next && !recovery,
         );
         return finish_active(state, active, true);
     }
@@ -415,6 +429,20 @@ fn started(state: &mut State, token: u64, result: Started, recovery: bool) -> ic
     }
     let source = state.editor.text();
     listen(state, active, source)
+}
+
+fn fence_stale_open(active: &mut Active, is_cancelled: bool) {
+    if is_cancelled {
+        active.journal.fence(
+            mneme_desktop::model::dictation::Lifecycle::Cancelled,
+            "dictation was cancelled while input opened",
+        );
+    } else {
+        active.journal.fence(
+            mneme_desktop::model::dictation::Lifecycle::TargetClosed,
+            "dictation target changed while input opened",
+        );
+    }
 }
 
 /// Explicit replay only: receipts acknowledge delivery without replacing a
@@ -699,17 +727,17 @@ fn finish_active(state: &mut State, mut active: Active, cancelled: bool) -> iced
 /// non-retained audio visible.
 fn complete_session(
     mut active: Active,
-    cancelled: bool,
+    is_discard_requested: bool,
     saved: Result<(), String>,
 ) -> (
     Box<mneme_desktop::model::dictation::Journal>,
     Result<(), String>,
 ) {
-    let result = close_capture(&mut active, cancelled, saved);
-    let should_clean_up = cancelled
-        || active.journal.retention == mneme_desktop::model::dictation::Retention::NonRetained;
-    if should_clean_up
-        && result.is_err()
+    let result = close_capture(&mut active, is_discard_requested, saved);
+    if result.is_err()
+        && (is_discard_requested
+            || active.journal.lifecycle == mneme_desktop::model::dictation::Lifecycle::Cancelled
+            || active.journal.retention == mneme_desktop::model::dictation::Retention::NonRetained)
         && let Err(cleanup) = active.store.discard_audio()
     {
         return (
@@ -724,11 +752,10 @@ fn complete_session(
 }
 
 /// Stop the microphone, record what was actually captured, and run the
-/// publication. A capture that lost samples is preserved for inspection but is
-/// never published as a timed original.
+/// publication. Lost samples rule out a timed original even after recovery.
 fn close_capture(
     active: &mut Active,
-    cancelled: bool,
+    is_discard_requested: bool,
     saved: Result<(), String>,
 ) -> Result<(), String> {
     if let Some(recording) = active.recording.take() {
@@ -741,12 +768,17 @@ fn close_capture(
                 "capture lost samples or did not close; original time cannot be established"
                     .to_owned(),
             );
-            active.journal.fence(
-                mneme_desktop::model::dictation::Lifecycle::Interrupted,
-                "capture lost samples or input did not stop",
-            );
+            if active.journal.lifecycle != mneme_desktop::model::dictation::Lifecycle::Cancelled {
+                active.journal.fence(
+                    mneme_desktop::model::dictation::Lifecycle::Interrupted,
+                    "capture lost samples or input did not stop",
+                );
+            }
             active.store.save(&active.journal)?;
-            return Err("capture lost samples or input did not stop; temporary bytes are preserved for inspection, not published as a timed original".to_owned());
+            return Err(
+                "capture lost samples or input did not stop; no timed original was published"
+                    .to_owned(),
+            );
         }
         if recorded.is_cut_short
             && active.journal.lifecycle == mneme_desktop::model::dictation::Lifecycle::Complete
@@ -758,31 +790,15 @@ fn close_capture(
         }
     }
     saved?;
-    // Original admission is independent of optional publication tools.
-    if !cancelled
-        && active.journal.retention == mneme_desktop::model::dictation::Retention::Retained
-    {
-        mneme_desktop::model::dictation::publication::retain_original(
-            &mut active.store,
-            &mut active.journal,
-        )?;
-    }
-    let worker = if cancelled
-        || active.journal.retention == mneme_desktop::model::dictation::Retention::NonRetained
-    {
-        std::path::PathBuf::new()
-    } else {
-        mneme_desktop::model::dictation::publication::sibling_worker()?
-    };
     mneme_desktop::model::dictation::publication::finish(
         &mut active.store,
         &mut active.journal,
-        if cancelled {
+        if is_discard_requested {
             mneme_desktop::model::dictation::publication::Ending::Cancelled
         } else {
             mneme_desktop::model::dictation::publication::Ending::Stopped
         },
-        &worker,
+        mneme_desktop::model::dictation::publication::sibling_worker,
     )
 }
 

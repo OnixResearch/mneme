@@ -1180,10 +1180,12 @@ impl Vault {
         Ok(title)
     }
 
-    /// Delete a note for good: its source is forgotten, so its content, its
-    /// working file and what was derived from it leave the vault and the same
-    /// bytes cannot be imported again.
-    pub fn delete_note(&self, document: mneme_core::RecordId) -> Result<(), crate::model::UiError> {
+    /// Forget a note and return the managed cleanup outcome. A durable barrier
+    /// may withdraw the note even when a working copy cannot be purged.
+    pub fn delete_note(
+        &self,
+        document: mneme_core::RecordId,
+    ) -> Result<mneme_retention::Outcome, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
         let view = reads.document(document)?;
@@ -1199,7 +1201,7 @@ impl Vault {
         document: mneme_core::RecordId,
         source: mneme_doc::SourcePin,
         base: mneme_core::WorkspaceRevisionId,
-    ) -> Result<(), crate::model::UiError> {
+    ) -> Result<mneme_retention::Outcome, crate::model::UiError> {
         mneme_retention::Engine::new(workspace)
             .execute(mneme_retention::Request {
                 actor: self.actor.clone(),
@@ -1216,8 +1218,7 @@ impl Vault {
                     retain_withdrawn_evidence_metadata: true,
                 },
             })
-            .map_err(|error| crate::model::UiError::State(error.to_string()))?;
-        Ok(())
+            .map_err(|error| crate::model::UiError::State(error.to_string()))
     }
 
     /// Read one note's current path, title and source, refusing a foreign scope.

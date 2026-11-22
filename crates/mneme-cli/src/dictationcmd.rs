@@ -309,12 +309,11 @@ fn finish(
         .store
         .save(&session.live.journal)
         .map_err(cli)?;
-    let worker = std::env::current_exe().map_err(cli)?;
     let published = mneme_desktop::model::dictation::publication::finish(
         &mut session.live.store,
         &mut session.live.journal,
         mneme_desktop::model::dictation::publication::Ending::Stopped,
-        &worker,
+        current_worker,
     );
     crate::print_json(&serde_json::json!({"event":"stopped", "draft-only":true,
         "journal":session.live.journal, "publication-error":published.as_ref().err()}))?;
@@ -469,21 +468,19 @@ fn recover(
         );
     }
     store.save(&journal).map_err(cli)?;
-    let worker = std::env::current_exe().map_err(cli)?;
-    let is_cancelled = journal.lifecycle == mneme_desktop::model::dictation::Lifecycle::Cancelled;
     mneme_desktop::model::dictation::publication::finish(
         &mut store,
         &mut journal,
-        if is_cancelled {
-            mneme_desktop::model::dictation::publication::Ending::Cancelled
-        } else {
-            mneme_desktop::model::dictation::publication::Ending::Stopped
-        },
-        &worker,
+        mneme_desktop::model::dictation::publication::Ending::Stopped,
+        current_worker,
     )
     .map_err(cli)?;
     crate::print_json(&serde_json::to_value(&journal).map_err(cli)?)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+fn current_worker() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().map_err(|error| error.to_string())
 }
 
 fn publish_worker(

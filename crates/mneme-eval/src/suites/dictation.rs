@@ -265,12 +265,11 @@ fn retained() -> Result<(), String> {
         mneme_desktop::model::dictation::Lifecycle::Complete,
         "fixture endpoints finished",
     );
-    let worker = super::voicenotes::running_program()?;
     mneme_desktop::model::dictation::publication::finish(
         &mut session.store,
         &mut session.journal,
         mneme_desktop::model::dictation::publication::Ending::Stopped,
-        &worker,
+        super::voicenotes::running_program,
     )?;
     let pin = mneme_desktop::model::dictation::publication::capture_pin(&session.journal)?;
     if session.vault.audio_bytes(pin).map_err(err)? != wav || session.store.audio_path().exists() {
@@ -299,7 +298,7 @@ fn retained() -> Result<(), String> {
         &mut session.store,
         &mut session.journal,
         mneme_desktop::model::dictation::publication::Ending::Stopped,
-        &worker,
+        super::voicenotes::running_program,
     )?;
     if session
         .vault
@@ -329,7 +328,7 @@ fn non_retained() -> Result<(), String> {
         &mut session.store,
         &mut session.journal,
         mneme_desktop::model::dictation::publication::Ending::Stopped,
-        std::path::Path::new(""),
+        || Err("non-retained dictation must not need a worker".to_owned()),
     )?;
     if session.journal.original_available
         || session.journal.capture.is_some()

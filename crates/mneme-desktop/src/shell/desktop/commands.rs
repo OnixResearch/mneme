@@ -791,8 +791,8 @@ pub(super) enum CommandOutcome {
     FolderSynced(Box<mneme_desktop::notes::folder::Report>),
     /// This missing file was written from the retained revision.
     FileRestored(Box<mneme_desktop::notes::folder::MissingFile>),
-    /// The note was forgotten for good.
-    Deleted(mneme_core::RecordId),
+    /// The note was logically withdrawn; report whether its cleanup settled.
+    Deleted(mneme_core::RecordId, String),
     /// Another note's property changed; the message says how.
     PropertySet(String),
     /// One mention in another note was replaced by a committed wiki link.
@@ -1200,8 +1200,23 @@ fn delete_note_command(
     let document = open_document(document)?;
     vault
         .delete_note(document)
-        .map(|()| CommandOutcome::Deleted(document))
+        .map(|outcome| deletion_outcome(document, outcome))
         .map_err(|error| failure(error.to_string(), false))
+}
+
+fn deletion_outcome(
+    document: mneme_core::RecordId,
+    outcome: mneme_retention::Outcome,
+) -> CommandOutcome {
+    let message = if outcome.physical_cleanup_complete {
+        "note deleted: its content and file were forgotten".to_owned()
+    } else {
+        format!(
+            "note forgotten; managed cleanup is incomplete. Retention operation: {}",
+            outcome.operation_id
+        )
+    };
+    CommandOutcome::Deleted(document, message)
 }
 
 /// Set another note's property, as a board card move does, and say how.
@@ -1580,7 +1595,7 @@ fn forget_missing_command(
 ) -> Result<CommandOutcome, CommandFailure> {
     vault
         .forget_missing_file(file)
-        .map(|()| CommandOutcome::Deleted(file.document()))
+        .map(|outcome| deletion_outcome(file.document(), outcome))
         .map_err(|error| failure(error.to_string(), false))
 }
 
@@ -2490,19 +2505,29 @@ fn apply_draft_inventory_result(
 
 /// Leave a deleted note: drop it from the history and the tabs, reload the
 /// list and open another note when the deleted one was open.
-fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+fn apply_note_deletion(
+    state: &mut State,
+    document: mneme_core::RecordId,
+    message: String,
+) -> iced::Task<Message> {
     clear_missing_file(state, document);
     let next = navigation::after_note_deleted(state, document);
     let is_open = state
         .controller
         .as_ref()
         .is_some_and(|controller| controller.state().document == document);
-    let message = "note deleted: its content and file were forgotten".to_owned();
     invalidate_content_caches(state, "a note was forgotten");
+    state.notes.retain(|note| note.document != document);
     if !is_open {
         state.message = message;
         return reads::begin_read(state, reads::ReadKind::Notes, None);
     }
+    // The forgotten controller must not trigger a refresh that supersedes
+    // the successor's load while it is in flight.
+    state.controller = None;
+    state.recall_runner = None;
+    editing::load_source(state, "");
+    state.refresh_preview();
     match next {
         Some(next) => {
             // A note load cancels the reads in flight, so the list reload
@@ -2511,9 +2536,9 @@ fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> ice
                 state,
                 next,
                 NoteAnnouncement {
-                    message: Some(message),
+                    message: None,
                     settings: None,
-                    suffix: None,
+                    suffix: Some(message),
                     is_focus_requested: false,
                 },
             );
@@ -2521,10 +2546,6 @@ fn apply_note_deletion(state: &mut State, document: mneme_core::RecordId) -> ice
             iced::Task::batch([load, notes])
         }
         None => {
-            state.controller = None;
-            state.recall_runner = None;
-            editing::load_source(state, "");
-            state.refresh_preview();
             state.message = message;
             reads::begin_read(state, reads::ReadKind::Notes, None)
         }
@@ -2657,7 +2678,7 @@ fn apply_command_result(
         }
         Ok(CommandOutcome::FolderSynced(report)) => apply_folder_sync(state, *report),
         Ok(CommandOutcome::FileRestored(file)) => apply_file_restoration(state, &file),
-        Ok(CommandOutcome::Deleted(document)) => apply_note_deletion(state, document),
+        Ok(CommandOutcome::Deleted(doc, message)) => apply_note_deletion(state, doc, message),
         Ok(CommandOutcome::PropertySet(message)) | Ok(CommandOutcome::TaskToggled(message)) => {
             apply_other_note_change(state, message)
         }

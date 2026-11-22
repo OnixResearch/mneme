@@ -34,14 +34,16 @@ pub enum Ending {
 
 /// Called only after the capture thread is stopped. A cancellation discards
 /// temporary capture, while a normal/interrupted retained session keeps it.
+/// Resolve the publication worker only after a retained original is admitted.
 pub fn finish(
     store: &mut crate::model::dictation::files::Store,
     journal: &mut crate::model::dictation::Journal,
     ending: Ending,
-    worker: &std::path::Path,
+    worker: impl FnOnce() -> Result<std::path::PathBuf, String>,
 ) -> Result<(), String> {
     journal.provisional = None;
-    let is_cancelled = ending == Ending::Cancelled;
+    let is_cancelled =
+        ending == Ending::Cancelled || journal.lifecycle == super::Lifecycle::Cancelled;
     if is_cancelled || journal.retention == crate::model::dictation::Retention::NonRetained {
         store.discard_audio()?;
         journal.original_available = false;
@@ -56,8 +58,9 @@ pub fn finish(
         return store.save(journal);
     }
     retain_original(store, journal)?;
+    let worker = worker()?;
     store.freeze(journal)?;
-    let job = job(store, journal, worker)?;
+    let job = job(store, journal, &worker)?;
     let report = store
         .vault()
         .run_job(&job, &mneme_recall::inference::InvocationControl::new())
@@ -74,15 +77,14 @@ pub fn finish(
 
 /// Admit the exact finished WAV independently of optional publication tooling.
 /// Repeating an uncertain admission uses the same source and command identity.
-pub fn retain_original(
+fn retain_original(
     store: &mut crate::model::dictation::files::Store,
     journal: &mut crate::model::dictation::Journal,
 ) -> Result<(), String> {
-    if journal.retention != crate::model::dictation::Retention::Retained
-        || journal.accepts_output()
-        || journal.audio_has_gaps
-    {
-        return Err("only a stopped retained session can admit its original".to_owned());
+    if journal.accepts_output() || journal.audio_has_gaps {
+        return Err(
+            "only a stopped retained session with a known clock can admit its original".to_owned(),
+        );
     }
     store.check()?;
     if !journal.original_available {

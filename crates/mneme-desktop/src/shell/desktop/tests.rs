@@ -2989,12 +2989,26 @@ fn deleting_the_open_note_asks_first_then_opens_another() {
 fn a_background_deletion_reloads_the_list_after_opening_the_next_note() {
     let (_temp, mut state) = demo_state();
     let alpha = note_document(&state, "Alpha");
+    let beta = note_document(&state, "Beta");
     let _ = update(&mut state, Message::OpenNote(alpha));
     state.work.dispatch = LoadDispatch::Background;
     navigate(&mut state, navigation::Action::ArmDelete);
     navigate(&mut state, navigation::Action::ConfirmDelete);
     let dispatched = state.controller.clone();
     deliver_command_from(&mut state, Some(alpha), dispatched);
+    assert_ne!(opened(&state), Some(alpha), "forgotten note stayed open");
+    assert!(state.notes.iter().all(|note| note.document != alpha));
+    let successor = state.work.load_generation;
+    // Revalidation ticks even while the successor's background read is pending.
+    // Deliver its metadata first if the shell still issued a read for Alpha.
+    let before_poll = state.work.reads.generation(reads::ReadKind::Metadata);
+    let _poll = update(&mut state, Message::Revalidate);
+    let after_poll = state.work.reads.generation(reads::ReadKind::Metadata);
+    if before_poll != after_poll {
+        deliver_read(&mut state, reads::ReadKind::Metadata, after_poll, None);
+    }
+    deliver_note_load(&mut state, beta, successor);
+    assert_eq!(opened(&state), Some(beta), "{}", state.message);
     // The next note's load cancels the reads in flight; the list reload must
     // start after it, or the deleted note stays listed.
     assert!(

@@ -23,6 +23,11 @@ Stop discards the remaining partial. Cancel also removes temporary capture,
 but does not remove finalized words a person may already have corrected.
 Find interrupted dictation lists explicit recovery choices. Recovery never
 automatically reconnects a microphone or re-recognizes a recording.
+If Cancel was recorded before an interrupted cleanup, recovery discards the
+leftover audio even when retention was selected. Confirming **Delete forever**
+also cancels capture for the open target. If the forget barrier commits but
+managed cleanup is incomplete, the desktop includes the retention operation ID
+for `mneme memory retention-status VAULT OPERATION`.
 If the configured backend connects but the microphone refuses to open, the
 session records **Failed** with the input error and no original. That is not an
 uncertain interruption; the application has not touched the draft.
@@ -443,5 +448,54 @@ The private `streaming/mneme-dictation-later-passage.tar.gz` retains the
 recording, frozen rule, both scoring setups, packaged executable identities,
 commands, screenshots, and monitor captures. Archive SHA-256:
 `aa63ff2331a3b8b8ceaaffc85596aa2b087df87d91b58f6cb970e92fcf1ab42e`.
-These runs used virtual audio devices. They do not qualify physical device
-interruption, native Cancel, or the individual dictation **Play** buttons.
+These playback runs used virtual audio devices and Media search. They do not
+qualify the individual dictation **Play** buttons.
+
+## Native Cancel and active-session forgetting
+
+The packaged Linux desktop used Xvfb, a private ALSA/Pulse input, the pinned
+sherpa-onnx server and the same two-utterance LibriSpeech fixture. For each
+case, retention was enabled and final 0 had reached the durable draft. At
+the action, the desktop still owned the microphone stream and a nonempty
+temporary WAV. The fixture then finished feeding the remaining speech.
+
+- **Cancel dictation** (`a34`): the panel reported **Cancelled**, cleared the
+  provisional text and disabled playback. The microphone stream and temporary
+  WAV disappeared. Save left the exact first-final draft in the note; no
+  original or transcript was admitted.
+- **Delete forever** (`a36`): the forget barrier advanced eligibility from 1
+  to 2. The registered cleanup receipt was complete and verified removal of
+  the journal, temporary WAV and ownership lock. After the remaining speech,
+  no captured input, draft or session files reappeared. Lookup refused the
+  forgotten note; the other note's source and records were unchanged. Empty
+  inventory directories do not contain session payloads. The desktop opened
+  **Separate note**, showed the deletion result and removed the forgotten note
+  from the sidebar.
+
+The preceding Forget run (`a35`) passed storage cleanup but left an
+**Unavailable** editor and a stale sidebar entry: metadata revalidation of
+the forgotten controller superseded the successor's background load. The
+repair clears that controller before loading the successor. The shell
+regression failed with metadata delivery interleaved before the successor
+loaded and passed after the repair. The settled `a36` screenshot SHA-256 is
+`abaf1a0a969bd887a3743dcdaca46e0f31b22bf49173ef6088498da442effad1`.
+
+A separate regression used valid PCM left after a durable Cancel fence, as
+if the process had exited before cleanup. Before the repair, desktop recovery
+admitted that recording as a retained original. Recovery now removes the WAV
+without opening a microphone, resolving a publication worker or changing the
+finalized draft. Another regression checks that the desktop reports incomplete
+cleanup without deleting an externally edited working file.
+
+The private `streaming/mneme-dictation-cleanup.tar.gz` contains the raw runs
+and scoped checks, including two fixture assertion failures. One expected
+ordinary autosave not to advance the note; the other expected empty directories
+to disappear as well as payloads. Archive SHA-256:
+`7d5e3f0060e5fe7a43de49c07945111e322b005bf8296c40c40a746168cf83e9`.
+
+The separate `streaming/mneme-dictation-forget-refresh.tar.gz` retains the
+failed regression, repaired source binding, package hashes, scoped checks,
+screenshots and native cleanup receipt. Archive SHA-256:
+`da0a1e7a4733ae86b8d136eeeae796ec3675e9006b920545966db358b1c33fd4`.
+These runs exercised virtual input only, not physical microphone disconnection
+or Cancel while a native microphone open is pending.

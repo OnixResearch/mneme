@@ -5,6 +5,12 @@
 use super::*;
 
 fn session() -> (tempfile::TempDir, State) {
+    prepared_session(mneme_desktop::model::dictation::Retention::NonRetained)
+}
+
+fn prepared_session(
+    retention: mneme_desktop::model::dictation::Retention,
+) -> (tempfile::TempDir, State) {
     let temp = tempfile::tempdir().expect("vault directory");
     mneme_store::Workspace::create(
         temp.path(),
@@ -30,7 +36,7 @@ fn session() -> (tempfile::TempDir, State) {
     let (store, mut journal) = mneme_desktop::model::dictation::files::Store::create(
         &vault,
         state.controller.as_ref().expect("controller"),
-        mneme_desktop::model::dictation::Retention::NonRetained,
+        retention,
         String::new(),
     )
     .expect("journal");
@@ -305,4 +311,154 @@ fn cancelling_an_open_keeps_its_microphone_lease_until_acknowledged() {
     let _task = started(&mut state, 2, result, false);
     assert!(!is_active(&state));
     assert_eq!(state.dictating.message, "opening cancelled");
+}
+
+#[test]
+fn recovering_a_cancelled_retained_session_discards_the_recording() -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    accept(
+        &mut state,
+        mneme_desktop::model::dictation::streaming::Hypothesis {
+            sequence: 0,
+            text: "Preserve the finalized words.".to_owned(),
+            start_frame: 0,
+            end_frame: 1,
+            elapsed_ms: 1,
+            is_final: true,
+        },
+    );
+    let source = state.editor.text();
+    let mut active = state.dictating.active.take().expect("active input");
+    let document = active.target.document;
+    let path = active.store.audio_path();
+    let vault = active.store.vault().clone();
+    let pin = mneme_desktop::model::dictation::publication::capture_pin(&active.journal)?;
+    // One millisecond of valid 16 kHz mono PCM. An invalid WAV masks admission.
+    let mut wav =
+        b"RIFFD\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data \0\0\0"
+            .to_vec();
+    wav.extend_from_slice(&[0x11; 32]);
+    assert_eq!(mneme_desktop::model::audio::probe(&wav)?.duration_ms, 1);
+    std::fs::write(&path, wav).map_err(|error| error.to_string())?;
+    // Simulate process exit after the Cancel fence, before capture cleanup.
+    active.journal.fence(
+        mneme_desktop::model::dictation::Lifecycle::Cancelled,
+        "cancelled",
+    );
+    active.store.save(&active.journal)?;
+    let session = active.journal.session_id;
+    drop(active.store);
+    let (store, journal) =
+        mneme_desktop::model::dictation::files::Store::reopen(&vault, document, &session)?;
+    let reopened = Active {
+        store,
+        journal,
+        target: active.target,
+        runner: None,
+        recording: None,
+    };
+    let (journal, result) = complete_session(reopened, false, Ok(()));
+    assert!(
+        vault.audio_bytes(pin).is_err(),
+        "recovery admitted cancelled PCM"
+    );
+    result?;
+    assert!(!path.exists(), "cancelled PCM survived explicit recovery");
+    assert_eq!(
+        journal.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::Cancelled
+    );
+    assert!(!journal.original_available);
+    assert_eq!(
+        journal.original_unavailable_reason.as_deref(),
+        Some("dictation cancelled: temporary audio discarded")
+    );
+    assert_eq!(
+        vault
+            .open_note(document)
+            .map_err(|e| e.to_string())?
+            .draft_source(),
+        source
+    );
+    Ok(())
+}
+
+#[test]
+fn a_late_successful_open_keeps_the_cancelled_fence() -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let active = state.dictating.active.take().expect("opened capture");
+    let vault = active.store.vault().clone();
+    let document = active.target.document;
+    let token = state.dictating.next;
+    state.dictating.starting = Some((token, active.target.clone()));
+    let source = state.editor.text();
+    let _cancel = update(&mut state, Event::Cancel);
+    let delivery = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(active))));
+    let _finish = started(&mut state, token, delivery, false);
+    let sessions = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+    assert_eq!(
+        sessions[0].journal.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::Cancelled
+    );
+    assert_eq!(state.editor.text(), source);
+    Ok(())
+}
+
+#[test]
+fn forgetting_an_active_target_revokes_retention_before_the_barrier() -> Result<(), String> {
+    let (_temp, mut state) = prepared_session(mneme_desktop::model::dictation::Retention::Retained);
+    let vault = state.vault.clone().expect("vault");
+    let document = state.controller.as_ref().expect("target").state().document;
+    state.work.dispatch = LoadDispatch::Background;
+    let _arm = super::super::super::update(
+        &mut state,
+        Message::Navigation(navigation::Action::ArmDelete),
+    );
+    assert!(
+        is_active(&state),
+        "asking for confirmation must not stop recording"
+    );
+    let _forget = super::super::super::update(
+        &mut state,
+        Message::Navigation(navigation::Action::ConfirmDelete),
+    );
+    // The background forget task has not run. If finalization runs first,
+    // the durable fence must still prevent admission of an orphaned original.
+    let sessions = mneme_desktop::model::dictation::files::discover(&vault, document)?;
+    assert_eq!(
+        sessions[0].journal.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::Cancelled
+    );
+    assert!(!is_active(&state), "confirmed forget must stop listening");
+    Ok(())
+}
+
+#[test]
+fn forgetting_with_a_divergent_working_copy_reports_incomplete_cleanup() {
+    let (temp, mut state) = session();
+    let vault = state.vault.clone().expect("vault");
+    let note = state.controller.as_ref().expect("target").state();
+    let document = note.document;
+    let path = temp.path().join("working").join(&note.path);
+    let external = b"# A separate edit\n\nThese bytes were not admitted.\n";
+    std::fs::write(&path, external).expect("external edit");
+    let _arm = super::super::super::update(
+        &mut state,
+        Message::Navigation(navigation::Action::ArmDelete),
+    );
+    let _forget = super::super::super::update(
+        &mut state,
+        Message::Navigation(navigation::Action::ConfirmDelete),
+    );
+    assert!(
+        state.message.contains("managed cleanup is incomplete"),
+        "{}",
+        state.message
+    );
+    assert!(state.message.contains("Retention operation: retention-"));
+    assert!(
+        vault.open_note(document).is_err(),
+        "the barrier still applies"
+    );
+    assert_eq!(std::fs::read(&path).expect("working copy"), external);
 }

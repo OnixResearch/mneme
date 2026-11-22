@@ -62,6 +62,9 @@ checked before every poll and final write. Automatic autosave waits while
 dictation owns the target. The live panel does not put provisional text into
 the text widget, find results or undo history. Starting and cancelling a pending
 input keep one microphone lease until opening acknowledges cancellation.
+Confirming deletion of the live target fences capture as cancelled before
+desktop finalization and the background forget task can race. Finalization
+cannot admit that recording as an original.
 
 ## Durable recovery
 
@@ -81,6 +84,8 @@ against the exact previous draft. An existing receipt acknowledges an uncertain
 delivery without replacing the person's correction. A durable acknowledgment
 also prevents resurrection when a later edit removes a receipt. Stopped,
 cancelled or target-closed sessions never gain new automatic insertion.
+Recovering an already cancelled session discards any leftover temporary WAV;
+the initial preference to retain audio cannot override cancellation.
 
 ## Originals, jobs and time
 

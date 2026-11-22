@@ -380,7 +380,10 @@ impl super::Vault {
 
     /// Forget the reviewed note only while the file is still absent. An
     /// unsaved draft is not consent to erase the note or its derivatives.
-    pub fn forget_missing_file(&self, reviewed: &MissingFile) -> Result<(), crate::model::UiError> {
+    pub fn forget_missing_file(
+        &self,
+        reviewed: &MissingFile,
+    ) -> Result<mneme_retention::Outcome, crate::model::UiError> {
         let mut workspace = crate::model::open_workspace(&self.root, &self.cache)?;
         let reads = mneme_doc::Documents::new(&mut workspace).current_reads()?;
         let inventory = crate::model::DraftStore::new(&self.root).discover(reviewed.document);
