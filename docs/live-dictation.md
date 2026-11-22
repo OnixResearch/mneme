@@ -409,3 +409,39 @@ Archive SHA-256:
 This verifies the packaged Linux search/playback path on a virtual device,
 not native recovery controls, a physical microphone or playback of a later
 utterance after a pause.
+
+## Native recovery and seeking after a pause
+
+The packaged build containing `db10c04` recorded the exposed two-utterance
+LibriSpeech input through the virtual microphone and pinned sherpa-onnx
+server. After both finals were acknowledged, the fixture recorded a distinct
+tail tone and killed the listener. The desktop opened a copy of that vault
+under Xvfb, with no recognizer configured or listening. Opening Media did not
+change the journal or capture. The ordinary editor saved the recovered draft
+before the test clicked **Recover finals / publication**.
+
+Explicit recovery reported **Interrupted · original: retained**. It preserved
+the saved note, retained all 274,432 recorded frames byte-for-byte, removed the
+temporary WAV, and published both acknowledged finals without opening a
+microphone stream. The recovery list still showed the previously read
+**Listening** label in that window; reopening read **Interrupted**.
+The transcript's source intervals matched the journal: 0–8.960 s and
+8.640–16.384 s. These are retained endpoint intervals, not word boundaries.
+
+In a fresh desktop window, vault search opened the second machine-recognized
+passage and Alt+L played it. Media showed position on the original clock, then
+returned to **Play passage**. Four waveform blocks matched the retained
+interval with cosine similarity of at least 0.996 and alignment offsets
+within 22 frames of one another at 16 kHz. The checked pre-play, leading-pause
+and post-passage windows were silent; the earlier speech and trailing tone
+did not play. An independent `aplay` control matched the same interval. The
+scorer rejected controls that played from zero, skipped the leading pause, or
+included the tail. The first scoring setup refused a witness window containing
+endpoint silence; the audible witness windows were frozen before playback.
+
+The private `streaming/mneme-dictation-later-passage.tar.gz` retains the
+recording, frozen rule, both scoring setups, packaged executable identities,
+commands, screenshots, and monitor captures. Archive SHA-256:
+`aa63ff2331a3b8b8ceaaffc85596aa2b087df87d91b58f6cb970e92fcf1ab42e`.
+These runs used virtual audio devices. They do not qualify physical device
+interruption, native Cancel, or the individual dictation **Play** buttons.

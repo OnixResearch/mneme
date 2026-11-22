@@ -4163,10 +4163,19 @@ saved the recovered draft and played its located search result; all four
 waveform witnesses matched at the virtual sink. The replay report SHA-256 is
 `560d90078bcfcffa2d89389a8b9b142c6be3d2609252e00cf08ac3acde340358`.
 This and the preceding recovery and retained-audio fixture verify task 2.2.
-Next, seek to a later retained utterance after silence using the actual
-desktop, and exercise native recovery and physical input interruption. This
-does not close [#55](https://github.com/OnixResearch/mneme/issues/55) or
-qualify the recognizer's latency.
+
+The [two-utterance native replay](live-dictation.md#native-recovery-and-seeking-after-a-pause)
+then verified explicit desktop recovery while the recognizer was offline.
+The recovered original preserved every recorded PCM frame, and publication
+kept both durable finals and the saved note unchanged. A fresh desktop
+window opened the second `8.640–16.384 s` passage from search and played it
+without the preceding speech or the following tone. The monitor matched four
+original-clock witnesses; report SHA-256:
+`1288f2d5e746d28a6b48ed28e635171366e266c3aabf47e417b7d80ccac91100`.
+The replay advanced tasks 2.3 and 3.2 without completing them. Native Cancel,
+physical input interruption, and active-session forget cleanup remain open
+for [#55](https://github.com/OnixResearch/mneme/issues/55). The recognizer's
+latency decision did not change.
 
 ## Evidence and handoff
 
