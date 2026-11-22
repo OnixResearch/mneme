@@ -789,3 +789,10 @@ workspace and application boundary; it does not assume those cores are already
 compatible or copy their source. Network collaboration, CRDT editing, a
 lossless rich block editor and learned embeddings remain outside the current
 implementation.
+
+## License
+
+Except where otherwise noted, Mneme is dual-licensed under the MIT License or
+Apache License 2.0, at your option. See [LICENSE](LICENSE), [MIT](LICENSE-MIT),
+and [Apache-2.0](LICENSE-APACHE). Separate dependencies and third-party material
+keep their own license terms.
