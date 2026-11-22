@@ -81,6 +81,12 @@ pub(super) fn asset_path(
             asset.id
         ));
     }
+    // The lexical parent of a bare manifest filename is the current directory.
+    let root = if root.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        root
+    };
     let root = root.canonicalize().map_err(crate::capture::err)?;
     let path = root
         .join(&asset.path)
