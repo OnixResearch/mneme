@@ -1503,14 +1503,29 @@ application's CLI consumes the exact pinned engine archive reader and writer.
 | Verify before a fresh restore becomes visible | `portability::restore` verifies a staging workspace before no-clobber publication | `workspace/portable` damaged archive case; CLI `roundtrip_preserves_the_scope_and_refuses_to_replace_it` | passed |
 | Retention survives the move | Export reports omissions, restore installs decisions before replay | Engine `portable_restore_keeps_forgotten_identity_and_content_unreplayable` and `portable_restore_keeps_pre_prune_history_and_blocks_pruned_bytes` | passed |
 
+## Active capture changes
+
+The [capture integration checks](implementation-progress.md#capture-integration-checks)
+apply to candidate `205de78` on engine `c0d4105`, not to the shipped baseline.
+The active changes have separate evidence requirements:
+
+| Change | Observed evidence | Remaining qualification |
+| --- | --- | --- |
+| [Handwriting pages](../openspec/changes/add-handwriting-pages/tasks.md) | Production photo/PDF jobs; native exact-region correction, reprocess/reopen, failed-page and original-export controls | Scope switch during a pending render, independently labelled cropped regions and the held-out handwriting population |
+| [Native ink](../openspec/changes/add-native-ink/tasks.md) | Retained stroke editing, real selected-region recognition and exact stroke navigation; signed two-workspace transfer, forget/replay and static-export omissions | Android input and physical pen axes; missing/late results and correction history on the native surface |
+| [Live dictation](../openspec/changes/add-live-dictation/tasks.md) | Production incremental adapter; native edit fences, virtual-input interruption, restart and retained playback | Physical microphone disconnect and a streaming run meeting the frozen quality and latency thresholds |
+| [Android media](../openspec/changes/add-android-media/tasks.md) | Host capture, review and transport regressions; signed ARM64 debug APK and packaged NativeActivity/bridge classes at `205de78` | Installed runner, physical offline capture, permission/lifecycle, playback, correction and two-way folder exchange |
+| [Capture evaluation](../openspec/changes/evaluate-capture-workflows/tasks.md) | 26/26 deterministic lifecycle checks; pinned speech/page development jobs with 84 product checks and a `defer` decision | Fresh held-out populations and missing human/physical measurements; no default changed |
+
 ## Open items and limits
 
-All sixty-eight product capabilities in
+The eighty-two archived changes cover sixty-eight product capabilities and
+fourteen tooling changes. Their product capabilities in
 [`acceptance/required-capabilities.json`](../acceptance/required-capabilities.json)
-have a registered required suite set. All eighty-two changes are implemented and
-archived. The final gate result for this tree is
-recorded in [the progress log](implementation-progress.md). The open items below
-are limitations of the shipped implementation, not unfinished capabilities.
+have a registered required suite set. The five active capture changes are
+listed above. Source-bound gate results are in the
+[progress log](implementation-progress.md). The open items below describe
+limits of the archived baselines unless stated otherwise.
 
 | Change | Capability | Required suites | Status |
 | --- | --- | --- | --- |
@@ -1596,12 +1611,12 @@ Open rows in this file, with the reason each is not a pass:
 | comment-records | Exchange from the desktop | Records travel with `mneme exchange` on the command line; the desktop has no exchange controls |
 | admitted-work-assurance | External intake, trusted capture and acceptance | Kiln and Lattice own them (#1, #2); the projection and candidate gates are local observations |
 | reader-candidate-qualification | No live Qwen run | The owner did not authorize a live model run (#19); the report stays `INCONCLUSIVE` |
-| recognized-text-review | Media on the phone | The Android companion names a note's audio memos and images but has no Media tab: it cannot search, play or correct recognized text |
-| recognized-text-review | Recognizers | Speech is recognized by voice notes' whisper.cpp; no handwriting or page recognizer runs in the application yet (#52) |
+| recognized-text-review | Media on the phone | The archived companion names audio memos and images; playback and correction on the active Android media path still need device verification (#53) |
+| recognized-text-review | Recognizers | The archived baseline uses voice notes' whisper.cpp. The active PaddleOCR handwriting path has run locally, without a qualified handwriting default (#52) |
 | media-exchange | Damaged chunk files | A chunk damaged in the shared folder with its length intact is not rewritten by the next export; the import reports it until it is deleted |
 | media-exchange | Repeated checks | Each import reads and checks again the chunks of every original not yet published |
 | media-exchange | Memory | Publishing an original holds it in memory, up to 256 MiB, and one import publishes at most 512 MiB |
-| media-exchange | Phone and network | The Android companion neither exports nor imports, and there is no network transport or request for a single original |
+| media-exchange | Phone and network | The active Android path adds the signed folder transport but lacks a physical two-way exchange receipt. There is no network transport or request for a single original |
 | decision-workspace | Focus and screen readers | Buttons are not focusable in the pinned Iced release, so keyboard use goes through chords and the palette; no screen-reader support is claimed |
 | decision-workspace | Report pilot | The original historical manifest-reuse result was not recovered, so the pilot stays an inconclusive measurement |
 | decision-workspace | Retained representation | A citation to captured Markdown does not preserve the live page or its assets |

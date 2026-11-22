@@ -4294,6 +4294,60 @@ the earlier native manual-edit run, this verifies task 1.2. A physical
 microphone disconnect, streaming qualification and full integration remain
 open for [#55](https://github.com/OnixResearch/mneme/issues/55).
 
+## Capture integration checks
+
+Candidate `205de78b6cc41ebf3a49c1b2ea05af314d483f53` (tree
+`2650a8971d3fb1ec7ec1654312b9f24e0c02b3a8`) consumed mneme-core
+`c0d41054837a5b2eb6c8aa98f4037f79c6c27eba`. In the exact pinned shell,
+`npm run check`, scoped rustfmt and warnings-denied workspace Clippy passed.
+`cargo test --locked --workspace --all-targets --all-features` ran 884 tests
+with no failures or ignored tests. `cargo test --locked --workspace --doc
+--all-features` passed with no doctest examples. `just acceptance` passed
+513/513 cases: none skipped or unimplemented. Report SHA-256:
+`666db19ce1f937702b07d1b55ffd82085c3bffdb4d3113e8c2589bbeb83fc305`.
+
+`node scripts/verify-native-ui.mjs` verified draft persistence, autosave and
+Ctrl+S in the isolated Xvfb window. The application-bound engine flake checks
+resolved the already-valid outputs of the exact pin. The kernel verifier
+replayed 128 theorems over 47 functions, with identical translation and
+standard axioms only. The default Nix package, flake-check and installed smoke
+attempts all hit the configured remote builder's unsigned EXIF dependency
+refusal. That attempt did not establish an application package or sandbox pass.
+The unmodified attempt is retained locally under `capture-source-gates.zkiMzj`;
+the receipt manifest SHA-256 is
+`5068e578ff06c84d13726a0839d659effa51c2882490a87886300cbbc3ebe781`.
+
+The local-builder retry (`--option builders ''`) built the same default
+derivation, with no trust or source change. The installed smoke passed
+`workspace init`, `workspace status` and `mneme-desktop --help` with an empty
+`PATH` and a fresh home. Receipt manifests: `capture-linux-package.zIcAMA`
+`747a9027150a122eb1a77ca2c80da1650d8f77bed9a2b06726c4a38f3732ab11`, and
+`capture-installed-smoke.zS5odI`
+`22a9d1f2018550c740a9ba704e70a4c4f30aeae5a5acd11b5505a0ad0d845429`.
+The [Android debug APK](android-media.md#integrated-candidate-apk) also built;
+its packaged classes and signatures were inspected, not installed or run.
+The exact Linux package passed all 26
+[deterministic capture lifecycle checks](capture-evaluation.md#packaged-lifecycle-replay-on-the-integration-subject).
+
+The packaged [OCR controls](handwriting-pages.md#native-correction-reprocessing-and-forgetting)
+verify a distinct reprocess, durable retry lookup, correction navigation and
+visible failure without losing the original. The [ink controls](native-ink.md#signed-transfer-and-static-export)
+verify exact signed transfer, receiver forgetting and rejection of stale replay,
+and truthful HTML/PDF omissions. These separate witnesses do not establish a
+fresh held-out model result or a physical phone run.
+
+These results advance [#52](https://github.com/OnixResearch/mneme/issues/52),
+[#53](https://github.com/OnixResearch/mneme/issues/53),
+[#54](https://github.com/OnixResearch/mneme/issues/54),
+[#55](https://github.com/OnixResearch/mneme/issues/55), and
+[#56](https://github.com/OnixResearch/mneme/issues/56). The five changes and
+the [#49 tracker](https://github.com/OnixResearch/mneme/issues/49) remain open.
+The next device run is to install the verified APK on the authorized physical
+phone and use a throwaway vault for denial, offline intake, restart and
+bidirectional folder exchange. Separately, a physical microphone disconnect
+and a fresh, independently labelled held-out corpus are needed. The paced
+streaming result exceeded the frozen final-latency limit; no default changed.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

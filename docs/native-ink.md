@@ -266,3 +266,31 @@ contributing strokes on page 1 of the retained layer, not the rest of the
 drawing. The original remained editable. This is a positive result for
 source navigation and a negative result for literal transcription, not
 evidence of pressure, tilt, or natural handwriting accuracy.
+
+### Signed transfer and static export
+
+The Linux package built from `769d2c1` plus the last-tab fix in `205de78`
+exchanged that retained drawing, its selected raster and map, and machine
+output using the signed folder transport and a fresh, separately initialized
+receiver. Both stores used `project:ink-qualification`; the wrong-scope
+control exported no ink records and could not read the original. Only the
+note file and signed transport artifacts crossed between stores, not SQLite.
+The receiver imported six records; replay added none and did not change its
+workspace status. The original, raster and map matched the sender's bytes.
+Agent recall for the transferred machine reading returned the exact retained
+page, layer and nine stroke identities. This transfer used small sources;
+the separate media-exchange suite exercises the chunk lane.
+
+On a receiver copy, Forget removed the original, raster, map and text blobs.
+Current recall returned no candidates, explicit requests for the old head
+were refused, and re-importing the pre-forget bundle did not restore any record
+or advance the revision. This replay did not overlap a running ink worker.
+
+In a separate Xvfb fixture, **Export note as HTML** and **Export note as PDF**
+both printed **Editable ink not exported** with the exact original pin, not a
+broken-image claim. The ink original was still readable by that pin and
+matched the imported drawing. This fixture did not run recognition.
+
+The local `capture-native-closeout.TeJP0J` receipt retains the outputs and
+observed dispositions. SHA-256 of its `native.sha256` manifest:
+`7ebc4241c23252a68c495257bd0e10fda9896ad91a39ef5e80d5ff1f3bbe03f9`.

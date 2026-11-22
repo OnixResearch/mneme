@@ -427,6 +427,19 @@ engine in the lifecycle build. The tests also accepted the matching synthetic
 control at the exact configured runtime bounds. These are decision-contract
 tests, not additional held-out recognizer results.
 
+### Packaged lifecycle replay on the integration subject
+
+The Linux Nix package from `205de78`, engine `c0d4105`, ran
+`mneme eval capture lifecycle --fixtures <candidate>/fixtures/evaluation
+--source <candidate> --directory <new-private-run>` and passed all 26 checks.
+The run used a fresh home and network namespace with no external interfaces.
+It exercised production storage, jobs, capture search/correction/reprocessing,
+and signed folder exchange, including an original over 2 MiB. No model or
+physical device was exercised by this replay. The local
+`capture-packaged-lifecycle.QYZk5s` receipt records the executed arguments,
+report and package binding. Report SHA-256:
+`a61a564f87f40f70fefbee4c7697a3f620cc737a082328d93ca234193f1d8f30`.
+
 ## Parent integration and verification commands
 
 Integrate page/ink/speech source and the exact reviewed engine pin first; this

@@ -1,12 +1,12 @@
 # Tasks: add-android-media
 
-Source is implemented in the feature worktree. All tasks remain unchecked
-until the parent records their relevant verification; no device/model result
-or acceptance pass is claimed by this source handoff.
+Host-side verification is distinct from APK inspection and runtime evidence
+on an installed physical phone.
 
 ## 1. Native intake and owned admission
 
 - [ ] 1.1 Package the NativeActivity Java/JNI bridge without Gradle and verify the installed class/dex and pinned native runner.
+  Partial: the [integrated APK](../../../docs/android-media.md#integrated-candidate-apk) contains the signed ARM64 library and all four inspected bridge classes. The installed runner remains unverified.
 - [ ] 1.2 Record foreground PCM audio, with explicit microphone permission denial, input silencing/interruption, stop and lifecycle writer-close receipts.
 - [ ] 1.3 Intake PNG/JPEG/PDF/audio through the system picker and capture a page with the delegated camera; report missing activity, denial/cancellation and malformed/oversized input.
 - [ ] 1.4 Admit exact original bytes and capture metadata through shared owned audio/pages APIs before recognition; bind native PDF extent to the exact staged digest.
@@ -30,7 +30,9 @@ or acceptance pass is claimed by this source handoff.
 
 ## 4. Parent verification and closeout
 
-- [ ] 4.1 Run owned capture/mobile/exchange regression fixtures and existing companion/voice/recognized-text/media-exchange acceptance with the integrated engine/pages/ink source.
+- [x] 4.1 Run owned capture/mobile/exchange regression fixtures and existing companion/voice/recognized-text/media-exchange acceptance with the integrated engine/pages/ink source.
+  Receipt: [candidate `205de78`](../../../docs/implementation-progress.md#capture-integration-checks) passed `shell::mobile::capture`, `shell::mobile::media` and `notes::exchange` tests for terminal denial, writer-close, exact-asset admission, process restart, stale delivery and private scope/trust. `ui/companion`, `ui/voice-notes`, `ui/recognized-text` and `ui/media-exchange` all passed in strict acceptance. These checks did not execute Android's framework or JNI.
 - [ ] 4.2 Run pinned Android build and physical supported-phone permission, offline recording/picker/camera, restart, original playback/page navigation, correction and folder-transport scenarios.
+  Partial: the [integrated build](../../../docs/android-media.md#integrated-candidate-apk) passed at `205de78`; no physical phone was connected to install or run it.
 - [ ] 4.3 Record exact APK/source/toolchain/device/runtime/model identities, unavailable prerequisites and all attempted dispositions; run normal formatting/lint/OpenSpec/source-bound gates and update parent-owned plan/receipts.
 - [ ] 4.4 Archive only after relevant implementation verification and physical/transport evidence exist; otherwise retain this active change and the explicit outstanding prerequisites.

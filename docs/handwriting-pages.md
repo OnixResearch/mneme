@@ -282,3 +282,36 @@ production jobs. Both `cmp` checks passed. The PNG published 1/1 pages in
 150 wall seconds; the PDF published 2/2 in 258 seconds, each on attempt 1.
 These are synthetic execution controls, not natural handwriting quality or
 native UI interaction evidence.
+
+### Native correction, reprocessing and forgetting
+
+The Linux package built from `769d2c1` plus the last-tab fix in `205de78`
+used engine `c0d4105` and the pinned local PaddleOCR pipeline. The input was
+the public notebook photo from the development pilot, not fresh held-out
+material. The original exported byte-identically before recognition. The
+initial job and a click on **Reprocess as a new result** each published one
+page on the first attempt under different run IDs. The page report showed
+five of seven detected blocks read and outlined the two unread blocks on the
+original. A published page did not imply exhaustive recognition.
+
+In Xvfb, a manually corrected passage stayed selected after reprocessing and
+after reopening the workspace. Searching its replacement opened the same
+focused region on page 1. Clicking **Retry / continue unfinished pages** after
+restart reported the existing `-reprocess-1` job as complete. Neither job's
+progress bytes nor the workspace revision changed. Forgetting the original
+from another process advanced the erasure generation; the open window cleared
+the original, review and search results without a restart. This run did not
+switch scopes while rendering.
+
+In the separate `mneme-ocr-failed-page.4HaD1q` control, an executable that
+could not start a model server produced a durable failed page, without
+inference. The native panel displayed **Failed: 0 of 1 pages published**,
+the per-page error and no text. The image stayed visible and the exported
+original matched the admitted bytes. Screenshot SHA-256:
+`9e9ae77fac5ddbd15f6a6d4067ec13b41a15999a342a5c33f10733af1c6d1636`.
+
+The local receipt `capture-native-closeout.TeJP0J` retains the reprocess
+commands, model definition, job reports and Xvfb captures. Reprocess status
+SHA-256: `3876a4407d13c14b5fcb78b4a11cd3c88668b1543aa6ef978d50939d6a1730d1`.
+The restart harness reached its runtime limit after the controls were
+captured; this was not a successful harness exit.

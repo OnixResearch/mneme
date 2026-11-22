@@ -226,3 +226,24 @@ does not request `CAMERA` for this app. APK SHA-256:
 `adb devices -l` reported no connected device. The package was not installed;
 no permission, playback, capture, restart, or phone exchange result is claimed.
 No archive or physical/model acceptance is claimed until that evidence exists.
+
+### Integrated candidate APK
+
+`tools/build-mneme-android.sh` built `205de78` on engine `c0d4105` in the
+pinned shell using Rust/Cargo 1.99.1, JDK 21, NDK 29.0.14206865, and
+Android SDK/build-tools 35/35.0.0. The first transient build unit started
+outside the checkout and exited before compilation; the corrected unit
+named the checkout explicitly and built with no source changes.
+
+The `arm64-v8a` debug APK includes `libmneme_android.so` and `classes.dex`.
+`dexdump` found `MnemeActivity`, `CaptureProvider`, `InkInput` and
+`PcmPlayback`; `aapt2` confirmed `RECORD_AUDIO`. `apksigner` verified the v2
+and v3 signatures. APK SHA-256:
+`38b46ef2c4164bfda406b374f2581c4328340b24c9492cf07ee20ae47afb2fdc`.
+The APK, tool output, exact invocation and prior refusal binding are in the
+local `capture-android-closeout.W8nwkI` receipt. Manifest SHA-256:
+`19205b51538cbf046334e2f189ef65a79ebd0c4a27b6b0c113cb66dc79335d9b`.
+
+`adb devices -l` listed no device at the end of this build. The APK was not
+installed. Native runner launch, permissions, real input/output, pen axes and
+phone/desktop folder transport still require the physical verification above.
