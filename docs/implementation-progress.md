@@ -4049,6 +4049,11 @@ controls reject missing or over-limit measurements and mismatched lifecycle
 executable/engine bindings. Local red and green logs are in
 `mneme-capture-decision.308Zdm`; the digest of `green.log` is
 `d176c663c12a4f866fc477dc0c47e362ea2cdfa3749fcee57e611b1d54dcd41c`.
+The rebuilt CLI retained a fresh `defer` and refused `continue` from the
+unaltered packaged development report. Strict acceptance passed 513/513
+cases, hash `c2ab4e6fcf43148d99b5a910221d9c1b1b10868388d3ef737db10d4eb7b75138`.
+Strict Octet was clean; the renewed full baseline has 4,727 findings, none
+new or stale on replay.
 
 Remaining release and issue gates:
 
