@@ -4035,6 +4035,25 @@ cases; `mneme-capture-path.4bgaK1/path-acceptance.json` SHA-256 is
 These checks cover the relative corpus repair, not the active capture features'
 held-out or physical-device criteria.
 
+The [packaged capture pilot](capture-evaluation.md#public-development-pilot)
+completed with pinned Whisper and PaddleOCR-VL: ten attempts, eight complete
+and two partial, 84/84 product checks and 26/26 separate lifecycle checks.
+The report-bound result was `defer`; the pilot did not change a default or
+qualify a held-out corpus. The debug timeout was retained rather than replaced.
+
+Remaining release and issue gates:
+
+| Work | Required evidence or authority |
+| --- | --- |
+| [#52](https://github.com/OnixResearch/mneme/issues/52), [#56](https://github.com/OnixResearch/mneme/issues/56) | Fresh, independently annotated speech and page examples that fill the missing evaluation families, verified seek boundaries and the outstanding decision controls. |
+| [#53](https://github.com/OnixResearch/mneme/issues/53), [#54](https://github.com/OnixResearch/mneme/issues/54), [#55](https://github.com/OnixResearch/mneme/issues/55) | A physical phone for capture, permission, restart and signed transfer; physical pen and live microphone/editor evidence. The attached emulator cannot supply these. |
+| [#49](https://github.com/OnixResearch/mneme/issues/49) | Its child behaviors and physical phone-to-desktop exchange are not yet qualified. |
+| [#17](https://github.com/OnixResearch/mneme/issues/17) | Build the retained scratch prototype and its exact baseline, check canonical bytes/digests, then run the frozen A/B at a one-minute load below 4. Local source snapshot `readonly-source.ldCmzL` preserves the patch and its source identities; the patch applied in a check against the baseline, but no timing arm ran. |
+| [#59](https://github.com/OnixResearch/mneme/issues/59) | An approved release revision/tag and a macOS build/signing host with a Developer ID and notarization authority for a distributable bundle. No tag or release was created. |
+| [#1](https://github.com/OnixResearch/mneme/issues/1)–[#4](https://github.com/OnixResearch/mneme/issues/4) | Selected OpenSpec slice maps and an admitted Lattice/Kiln attempt. Kiln #44 is complete; Lattice #6/#7 and Kiln #45–#47 still own worker admission, durable dispatch, independent acceptance and publication. |
+| [#18](https://github.com/OnixResearch/mneme/issues/18) | Cairn #2 Rust item anchors and Octet #30 linkage intake; independent proof replay for #2 additionally needs the qualified Compiler Lab #217/Octet #31 cohort. |
+| [#19](https://github.com/OnixResearch/mneme/issues/19) | Explicit authorization for a live Qwen run on an admitted worker and fresh held-out material. No live call was made. |
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

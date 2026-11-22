@@ -368,6 +368,54 @@ the incomplete report SHA-256 is
 This deadline failure is not a PaddleOCR refusal: the page attempt had not
 settled. The earlier basename refusal also remains recorded separately.
 
+The separately frozen `whisper-paddle-public-packaged-v1` arm used the same
+corpus, thresholds and model settings with the optimized Nix package from the
+same app and engine revisions. It executed whisper.cpp 1.8.4 with `ggml-base.en`
+and Silero VAD, and the official PaddleOCR-VL 1.6 `doc_parser` pipeline
+with PaddleOCR 3.7.0, PaddleX 3.7.2, PaddlePaddle 3.2.1 and CPU llama.cpp
+0.9.0. The freeze binds the executed binary (`9cc6b48e…`), both configurations,
+runtime files, weights, preprocessing and scorer 3. No vocabulary hints were
+used. There were ten settled attempts and ten charged units: eight complete,
+two partial, zero refused, unavailable or failed. Admitted original digests
+matched for every attempt.
+
+| Original | WER | Other observed quality | Initial / reprocess job wall time |
+| --- | ---: | --- | ---: |
+| Read speech, 6.625 s | 0/18 (0%) | 400 ms clip-boundary error | 15.18 / 1.28 s |
+| Read speech, 16.715 s | 3/48 (6.25%) | 50% located-output precision; 1,435 ms clip-boundary error | 49.29 / 3.49 s |
+| Generated silence | Not defined | No hallucinated words | 0.21 / 0.05 s |
+| Generated noise | Not defined | No hallucinated words | 0.11 / 0.28 s |
+| Notebook photograph | 38/249 (15.26%) | CER 111/1,449 (7.66%); all six number occurrences; 1.72% order inversions | 172.76 / 69.69 s |
+
+Initial and reprocess raw output digests agreed for all five originals. Both
+page jobs published one page but the official pipeline reported 5/7 detected
+blocks, so both attempts are **partial**. The independent word-box matcher
+located 248/248 annotated regions; this does not make the two missing detected
+blocks complete. Neither audio sample met the frozen 250 ms seek threshold,
+which was scored against whole-clip bounds rather than independently timed
+utterances. The longer clip had two recognized spans and only one reference
+interval. These are not calibrated seek or segmentation measurements.
+
+All 84 observed product checks passed, including vault and agent search at
+retained audio/page locations, deduplicated evidence roots, stale-edit refusal and
+both selected corrections surviving reprocessing and reopen. The separate
+deterministic lifecycle run passed 26/26 checks with the same build. The
+packaged systemd unit ran for 14 min 51 s in the same CPU-only, loopback-only,
+8 GiB/no-swap profile; whole-unit peak memory was 3,898,507,264 bytes (3.63 GiB).
+Job times are loaded-host observations. Worker-only resource usage, human
+correction time and streaming stable-text latency were not measured.
+
+The decision is **defer**. The CLI refused `continue` and `change-default`
+and retained an attributed decision bound to the real report and passing
+lifecycle. This development population lacks the required fresh held-out
+speech/page label families; no defaults changed. Private replay inputs, raw
+attempts, launcher arguments and checksummed reports are retained under the
+local `~/.cache/mneme-bench/capture-production.ZtnASu` receipt directory.
+Packaged freeze SHA-256 `15c02736c9923c253530b22425c846b52afed0644aa31421745b28115c57176a`,
+run `694497309b01701da127994bbf40ef4bb8958998e36d1dd0ba4f482d170d0746`,
+lifecycle `dde3d929093b698dce5755257cec14edfe4eae88a725b64ac709e89e9f63e9c1`,
+decision `03daee95da3966f1d4f0093f2713c0b9970588b78ebf3aa80f6f34e19e0bdc31`.
+
 ## Parent integration and verification commands
 
 Integrate page/ink/speech source and the exact reviewed engine pin first; this
