@@ -63,9 +63,7 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::ExportLedger { root, out } => run_export_ledger(root, out),
         crate::WorkspaceCmd::Restore { root, ledger } => run_restore(root, ledger),
         crate::WorkspaceCmd::Backup { root, out, scope } => run_backup(root, out, scope),
-        crate::WorkspaceCmd::RestoreBackup { root, archive } => {
-            run_restore_backup(root, archive)
-        }
+        crate::WorkspaceCmd::RestoreBackup { root, archive } => run_restore_backup(root, archive),
     }
 }
 
@@ -185,7 +183,9 @@ fn run_restore_backup(
 }
 
 /// Counted omissions as stable JSON objects.
-fn omissions_json(omissions: &[mneme_store::portability::PortableOmission]) -> Vec<serde_json::Value> {
+fn omissions_json(
+    omissions: &[mneme_store::portability::PortableOmission],
+) -> Vec<serde_json::Value> {
     omissions
         .iter()
         .map(|omission| {
