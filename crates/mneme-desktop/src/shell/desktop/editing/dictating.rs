@@ -336,7 +336,8 @@ fn open_streaming(launch: Launch) -> Result<Active, String> {
         },
         launch.selection,
     )?;
-    let (recording, audio) = store.start_recording()?;
+    journal.backend_identity = Some(identity);
+    let (recording, audio) = store.start_recording(&mut journal)?;
     let (channels, rate) = recording.format();
     journal.channels = channels;
     journal.sample_rate = rate;
@@ -358,7 +359,6 @@ fn open_streaming(launch: Launch) -> Result<Active, String> {
             return Err(error);
         }
     };
-    journal.backend_identity = Some(identity);
     journal.lifecycle = mneme_desktop::model::dictation::Lifecycle::Listening;
     store.save(&journal)?;
     Ok(Active {

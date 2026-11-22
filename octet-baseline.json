@@ -7,10 +7,10 @@
     "rustc_version": "rustc 1.96.0-nightly (ac7f9ec7d 2026-03-20)",
     "toolchain": "nightly-2026-03-21-x86_64-unknown-linux-gnu",
     "profile_name": "workspace-metadata",
-    "profile_hash": "b3:6c8b185423c0ebbe0f15e79f1cdb45e8b0b36078b9f3e0fbf70a14744477101c",
+    "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:52b0f4b6b73eea9c5aa0df26334f2e8cd25922591cb01cef2a53bb7214e59ac8",
+  "baseline_hash": "b3:5fd8524fc2bcdf2ddac3219241dc80e9644833c3249dc305b6e7ce25a9637974",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -1547,6 +1547,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:065fc2a5b18ca314",
+      "semantic_id": "b3:065fc2a5b18ca314",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/dictation/files.rs",
+      "line": 184,
+      "column": 28,
+      "message": "function `start_with` has 0 assertion(s) in 31 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:066bcac8464c238c",
       "semantic_id": "b3:066bcac8464c238c",
       "identity_status": "computed",
@@ -2672,7 +2685,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/dictation/files.rs",
-      "line": 342,
+      "line": 377,
       "column": 99,
       "message": "function `latest` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -15639,19 +15652,6 @@
       "crate_name": "mneme_notes"
     },
     {
-      "stable_id": "b3:41c459098735561b",
-      "semantic_id": "b3:41c459098735561b",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-cli/src/dictationcmd.rs",
-      "line": 161,
-      "column": 39,
-      "message": "function `begin` has 0 assertion(s) in 52 lines (need 2+)",
-      "crate_name": "mneme"
-    },
-    {
       "stable_id": "b3:41d27dc6920393e3",
       "semantic_id": "b3:41d27dc6920393e3",
       "identity_status": "computed",
@@ -21717,7 +21717,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/dictation/files.rs",
-      "line": 272,
+      "line": 307,
       "column": 37,
       "message": "function `discover` has 0 assertion(s) in 32 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -31392,6 +31392,19 @@
       "line": 1146,
       "column": 83,
       "message": "function `job_label` has 0 assertion(s) in 32 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:7fa641b7941345e7",
+      "semantic_id": "b3:7fa641b7941345e7",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/desktop/editing/dictating.rs",
+      "line": 322,
+      "column": 61,
+      "message": "function `open_streaming` has 0 assertion(s) in 49 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -41568,7 +41581,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/dictation/files.rs",
-      "line": 291,
+      "line": 326,
       "column": 36,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -43888,19 +43901,6 @@
       "crate_name": "mneme_notes"
     },
     {
-      "stable_id": "b3:b5651e8f3464ec28",
-      "semantic_id": "b3:b5651e8f3464ec28",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/shell/desktop/editing/dictating.rs",
-      "line": 322,
-      "column": 61,
-      "message": "function `open_streaming` has 0 assertion(s) in 49 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:b56c79d2f61d615a",
       "semantic_id": "b3:b56c79d2f61d615a",
       "identity_status": "computed",
@@ -45147,19 +45147,6 @@
       "column": 64,
       "message": "function `warm_index` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_eval"
-    },
-    {
-      "stable_id": "b3:bb53df247b84f02f",
-      "semantic_id": "b3:bb53df247b84f02f",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/model/dictation/files.rs",
-      "line": 188,
-      "column": 94,
-      "message": "function `save` has 0 assertion(s) in 43 lines (need 2+)",
-      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:bb551cacaee9b18e",
@@ -48033,6 +48020,19 @@
       "column": 27,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_notes"
+    },
+    {
+      "stable_id": "b3:c76c73caeacc5ffc",
+      "semantic_id": "b3:c76c73caeacc5ffc",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-cli/src/dictationcmd.rs",
+      "line": 161,
+      "column": 39,
+      "message": "function `begin` has 0 assertion(s) in 52 lines (need 2+)",
+      "crate_name": "mneme"
     },
     {
       "stable_id": "b3:c76f5a802f5c1b48",
@@ -52228,7 +52228,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/dictation/files.rs",
-      "line": 190,
+      "line": 218,
       "column": 12,
       "message": "condition has 3 boolean operators",
       "crate_name": "mneme_desktop"
@@ -54013,6 +54013,19 @@
       "column": 61,
       "message": "function `caption` has 0 assertion(s) in 34 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:dfc7a908ca3f7fff",
+      "semantic_id": "b3:dfc7a908ca3f7fff",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/dictation/files.rs",
+      "line": 230,
+      "column": 94,
+      "message": "function `save` has 0 assertion(s) in 36 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:dfd0b17e69607ed4",

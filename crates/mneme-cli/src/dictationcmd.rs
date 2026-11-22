@@ -174,11 +174,11 @@ fn begin(
         String::new(),
     )
     .map_err(cli)?;
-    let (recording, audio) = store.start_recording().map_err(cli)?;
+    journal.backend_identity = Some(identity);
+    let (recording, audio) = store.start_recording(&mut journal).map_err(cli)?;
     let (channels, rate) = recording.format();
     journal.channels = channels;
     journal.sample_rate = rate;
-    journal.backend_identity = Some(identity);
     let runner = match mneme_desktop::model::dictation::streaming::Runner::start(
         connection, audio, channels, rate,
     ) {

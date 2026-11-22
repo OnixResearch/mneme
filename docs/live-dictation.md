@@ -23,6 +23,9 @@ Stop discards the remaining partial. Cancel also removes temporary capture,
 but does not remove finalized words a person may already have corrected.
 Find interrupted dictation lists explicit recovery choices. Recovery never
 automatically reconnects a microphone or re-recognizes a recording.
+If the configured backend connects but the microphone refuses to open, the
+session records **Failed** with the input error and no original. That is not an
+uncertain interruption; the application has not touched the draft.
 
 Retained finals have conservative source intervals, not word timestamps: from
 the server's original segment start through actual audio sent when that final
@@ -311,3 +314,64 @@ arguments, exit codes and all four raw reports. Archive SHA-256:
 The reducer reproduced the gate decisions and signed offsets without rerunning
 inference; its `summary.json` SHA-256 is
 `996244939bac80c86eed6055f5a3993d502c19a6b62b4dc8308a546b222c22d6`.
+
+## Microphone opening refusal
+
+The packaged Linux build at `98e7ab3` displayed a microphone-opening error,
+but `mneme dictation status` still showed the session as `starting`, without
+the error. A private Linux fixture reproduced that mismatch in `listen` and
+`status` against the pinned live backend and a deliberately absent ALSA/Pulse
+socket. The repaired CLI returned the same error and exit 2; `status` then
+reported `failed` with that error. The note was byte-identical and neither arm
+left a draft, a final or temporary PCM. The desktop and CLI both use the same
+journal transition. No physical microphone or permission change was involved.
+
+## Native virtual-input verification
+
+The packaged desktop at `98e7ab3` ran under Xvfb with an isolated ALSA/Pulse
+monitor as its default input. `paplay` fed the same frozen `reader-1320` WAV
+through the live recorder, not the paced-file CLI. The pinned sherpa process
+ran in a loopback-only namespace; the fixture used a private vault, 2 GiB of
+memory with no swap, and a three-core CPU quota. The desktop used a compatible
+ALSA plugin and a fixture-only `PULSE_LATENCY_MSEC=25` setting.
+
+| Attempt | Observed result |
+| --- | --- |
+| `a8` — type after the first final | The separate provisional line appeared while the draft bytes were unchanged. After final 0, typing detached input. The remaining speech played into the monitor, but only final 0 and the exact manual edit were present in the saved note. |
+| `a9` — stop after both finals | The editor saved both finals once, in order, after the unchanged note text. Stop reported `Complete` and left no provisional text. |
+
+Both sessions were non-retained. Their journals and screenshots report the
+original unavailable, and both temporary recordings were removed. The earlier
+attempts remain in the receipt: an incompatible ALSA plugin refused to open,
+a compatible plugin with the default Pulse buffering timed out during capture,
+one run did not get as far as starting the desktop, and a first edit driver
+missed its leading keystroke. The capture timeout left no final and ended with
+the visible `Interrupted` state. These are virtual-device results, not
+physical microphone latency, device-removal, retained seeking or restart proof.
+
+The private `streaming/mneme-native-input.tar.gz` contains the nine attempts,
+raw status/journal and draft artifacts, input and launcher digests, screenshots
+and the exact programs used. Archive SHA-256:
+`f274f457dad57057886890d20a335045256c205d5193205f189f9f63b6979369`.
+
+## Retained recovery after process death
+
+In attempt `a11`, the packaged CLI on `98e7ab3` took the same virtual input
+with retention enabled. The driver killed the listener with SIGKILL after it
+acknowledged the first final, then verified that the server was no longer
+listening and removed access to the fixture microphone before calling the
+explicit `dictation recover` command twice. Neither recovery reconnected input
+or rewrote the existing draft or the canonical note.
+
+Recovery reported `interrupted`, repaired the interrupted WAV header and
+retained all 147,456 complete recorded frames byte-for-byte. The two recoveries
+returned the same capture and publication; the second left the workspace
+revision unchanged. `mneme audio transcript` returned one passage at 0–9.216 s
+on the retained original, matching the durable final's frame interval. This is
+a recovered interval, not a measured acoustic boundary or playback test.
+
+The private `streaming/mneme-retained-recovery.tar.gz` includes the failed
+first attempt (`a10`, virtual ALSA stalled before the process-kill step), the
+successful attempt, before/after draft digests, WAV bytes, and the transcripts.
+Archive SHA-256:
+`fa7be9d6062bd9896c953eca7a7abf064c0d5ae4fc5823991aeb400b32c07777`.

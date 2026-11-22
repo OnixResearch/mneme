@@ -4118,6 +4118,36 @@ the segment-start limit at 16,148 ms. Both controls passed. This qualifies
 the pinned adapter's continuous delivery path (task 3.1), not its latency on
 the fresh pilot or desktop microphone/editor behavior. No default changed.
 
+## Dictation native input and startup failure
+
+The [native Xvfb fixture](live-dictation.md#native-virtual-input-verification)
+fed the already-scored LibriSpeech clip through a private virtual microphone.
+The packaged desktop showed provisional text separately without changing the
+draft, saved two ordered finals in the Stop run, and preserved the manual edit
+and only the first final in the detach run. Both non-retained sessions removed
+temporary PCM and reported the original unavailable.
+
+A separate `listen` / `status` probe reproduced a known microphone-open
+error left as `starting` with no diagnostic. The repaired CLI kept the same
+refusal and exited 2, and its status reported `failed` with the input error.
+Both arms kept the note unchanged and left neither a draft nor temporary
+audio. The desktop shares the same guarded startup path. The
+`refused_microphone_is_discoverable_as_failed_without_audio` regression
+also exercises cleanup of an incomplete capture. All ten dictation tests,
+scoped rustfmt and warnings-denied Clippy for desktop and CLI passed. Strict
+acceptance passed all 513 cases (report SHA-256
+`2be9a433c2507f8c47e2308f5521f60139f4d09cf3d8863220acf07b64c9bc49`). Strict
+Octet was clean; full Octet replay accepted all 4,734 baseline findings with
+none new or stale. The engine and dependency pins did not change.
+
+The [retained recovery run](live-dictation.md#retained-recovery-after-process-death)
+killed a real packaged listener after its first acknowledged final and stopped
+the recognizer before two explicit recoveries. The retained PCM matched the
+complete frames in the interrupted capture, the draft bytes were unchanged,
+and the second recovery kept the same passage and workspace revision. This and
+the passing uncertain-delivery fixture verify task 2.1. Physical microphone
+behavior and retained playback or search through the native editor remain open.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

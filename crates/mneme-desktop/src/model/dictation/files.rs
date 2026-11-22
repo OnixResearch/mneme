@@ -169,23 +169,51 @@ impl Store {
     }
 
     /// Hold the barrier guard until the recording file has actually opened.
+    /// A returned input error is a failed start, not an uncertain interruption.
     pub fn start_recording(
-        &self,
+        &mut self,
+        journal: &mut super::Journal,
     ) -> Result<(crate::model::audio::Recording, crate::model::audio::Stream), String> {
-        self.check()?;
-        let workspace = self.vault.open_workspace_handle().map_err(error)?;
-        let _guard = workspace
-            .eligibility_guard(self.generation)
-            .map_err(error)?;
-        if self.audio_path().try_exists().map_err(error)? {
-            return Err("this session already has capture bytes; recover them instead".to_owned());
-        }
-        crate::model::audio::Recording::start_streaming(self.audio_path())
+        self.start_with(journal, crate::model::audio::Recording::start_streaming)
     }
 
-    /// Persist a new immutable version before removing this owner's old one.
-    /// A lost response leaves at worst two discoverable valid versions.
-    pub fn save(&mut self, journal: &crate::model::dictation::Journal) -> Result<(), String> {
+    fn start_with<T>(
+        &mut self,
+        journal: &mut super::Journal,
+        open: impl FnOnce(std::path::PathBuf) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.check_journal(journal)?;
+        if journal.lifecycle != super::Lifecycle::Starting {
+            return Err("dictation is not awaiting a new microphone".to_owned());
+        }
+        self.check()?;
+        let workspace = self.vault.open_workspace_handle().map_err(error)?;
+        let guard = workspace
+            .eligibility_guard(self.generation)
+            .map_err(error)?;
+        let path = self.audio_path();
+        if path.try_exists().map_err(error)? {
+            return Err("this session already has capture bytes; recover them instead".to_owned());
+        }
+        let result = open(path);
+        drop(guard);
+        match result {
+            Ok(input) => Ok(input),
+            Err(reason) => {
+                journal.fence(super::Lifecycle::Failed, reason.as_str());
+                journal.original_unavailable_reason = Some("microphone did not open".to_owned());
+                self.save(journal).map_err(|error| {
+                    format!("{reason}; could not record the dictation failure: {error}")
+                })?;
+                self.discard_audio().map_err(|error| {
+                    format!("{reason}; incomplete capture cleanup failed: {error}")
+                })?;
+                Err(reason)
+            }
+        }
+    }
+
+    fn check_journal(&self, journal: &super::Journal) -> Result<(), String> {
         journal.validate()?;
         if journal.session_id != self.session
             || journal.generation != self.generation
@@ -194,6 +222,13 @@ impl Store {
         {
             return Err("dictation journal identity changed".to_owned());
         }
+        Ok(())
+    }
+
+    /// Persist a new immutable version before removing this owner's old one.
+    /// A lost response leaves at worst two discoverable valid versions.
+    pub fn save(&mut self, journal: &crate::model::dictation::Journal) -> Result<(), String> {
+        self.check_journal(journal)?;
         let workspace = self.vault.open_workspace_handle().map_err(error)?;
         let _guard = workspace
             .eligibility_guard(self.generation)
@@ -385,4 +420,50 @@ fn next_version(directory: &std::path::Path) -> Result<u64, String> {
     maximum
         .checked_add(1)
         .ok_or("dictation journal version exhausted".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn refused_microphone_is_discoverable_as_failed_without_audio() -> Result<(), String> {
+        let temp = tempfile::tempdir().map_err(super::error)?;
+        let _workspace = mneme_store::Workspace::create(
+            temp.path(),
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .map_err(super::error)?;
+        let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "input")
+            .map_err(super::error)?;
+        let vault = crate::notes::Vault::open(temp.path(), "open-refusal", scope);
+        let document = vault
+            .create_note("Input refusal", mneme_notes::Format::Markdown)
+            .map_err(super::error)?;
+        let controller = vault.open_note(document).map_err(super::error)?;
+        let (mut store, mut journal) = super::Store::create(
+            &vault,
+            &controller,
+            super::super::Retention::NonRetained,
+            String::new(),
+        )?;
+        let reason = "the input stopped before opening its capture";
+        let refused = store.start_with(&mut journal, |path| {
+            std::fs::write(path, b"incomplete header").map_err(super::error)?;
+            Err::<(), String>(reason.to_owned())
+        });
+        assert_eq!(refused, Err(reason.to_owned()));
+        let audio = store.audio_path();
+        drop(store);
+        let sessions = super::discover(&vault, document)?;
+        let [session] = sessions.as_slice() else {
+            return Err("expected one durable session".to_owned());
+        };
+        assert_eq!(session.journal.lifecycle, super::super::Lifecycle::Failed);
+        assert_eq!(session.journal.last_error.as_deref(), Some(reason));
+        assert!(!session.journal.original_available);
+        assert!(!audio.try_exists().map_err(super::error)?);
+        Ok(())
+    }
 }
