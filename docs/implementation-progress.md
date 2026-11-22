@@ -4000,6 +4000,13 @@ ran `capture generate`, `freeze` and `run` from the corpus directory and verifie
 that an admitted original retained its exact SHA-256. It passed under the pinned
 Rust toolchain; the test log SHA-256 is
 `38c19bbefa88e818649cba093ff8f7da68de3cfb42e9689d3b519ff3d2f8c975`.
+Against the renewed baseline at `83076a4`, warnings-denied Clippy passed for
+`mneme-cli` and `mneme-eval`, strict Octet was clean, and full Octet accepted
+all 4,725 findings with none new or stale. Strict acceptance passed 513/513
+cases; `mneme-capture-path.4bgaK1/path-acceptance.json` SHA-256 is
+`af41b096a4b40094c84cff6b058e749c4d62bc812f664acc15cf90e1f9222b6a`.
+These checks cover the relative corpus repair, not the active capture features'
+held-out or physical-device criteria.
 
 ## Evidence and handoff
 
