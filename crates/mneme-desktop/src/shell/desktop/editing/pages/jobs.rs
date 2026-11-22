@@ -396,10 +396,11 @@ fn off_thread<T: Send + 'static>(
             }
         });
     async move {
-        started.map_err(|error| format!("{name} could not start: {error}"))?;
-        receiver
-            .await
-            .map_err(|_| format!("{name} stopped before it finished"))
+        let worker = started.map_err(|error| format!("{name} could not start: {error}"))?;
+        // Await delivery before joining so the batched UI tasks never wait on the hash.
+        let result = receiver.await;
+        worker.join().map_err(|_| format!("{name} panicked"))?;
+        result.map_err(|_| format!("{name} stopped before it finished"))
     }
 }
 
@@ -611,7 +612,7 @@ mod tests {
     /// original page's display must not wait for a recognizer profile.
     #[test]
     fn polling_never_waits_for_the_blocking_work() {
-        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let (release, gate) = std::sync::mpsc::sync_channel::<()>(1);
         let mut waiting = std::pin::pin!(off_thread("mneme-test-blocking", move || {
             gate.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
         }));
