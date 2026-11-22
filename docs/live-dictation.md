@@ -248,3 +248,36 @@ executable, source/lock digests, arguments, frozen labels and all results.
 Report SHA-256: natural
 `df903c89ffbbbc2300e1bdf0cd6618a5ccd0a92a53b735a69bc252ed22472977`, silence
 `9b4ddab30ecbe64fdff511be97a045cda0988c6ff61ee894b8dceebc2ec7d6f2`.
+
+### Fresh read-speech pilot: frozen rule
+
+This is a two-reader pilot for issue #55, not a deployment decision or a claim
+about the model's training data. The four [LibriSpeech](https://www.openslr.org/12)
+`test-clean` clips (CC BY 4.0) are new to this Mneme evaluation. The paired
+reference text is upstream; [independent MFA phone timings](https://huggingface.co/datasets/anyspeech/librispeech_MFA_alignments/tree/a16beefe986cef99db71ec577c70a360a56f4053)
+give the last non-silence phone end in each exact source clip. These are forced
+alignment estimates, not calibrated human boundary annotations. Each stream
+uses two clips from one reader with 1.8 seconds of added silence after each.
+The corpus adds two-second silence and deterministic low-amplitude noise as
+separate synthetic controls. None of the audio or truth is checked in.
+
+| Stream | LibriSpeech utterance IDs in order | Exact term checks |
+| --- | --- | --- |
+| `reader-6930` | `6930-75918-0015`, `6930-75918-0020` | 2 names, 2 written numbers |
+| `reader-1320` | `1320-122617-0012`, `1320-122617-0021` | 1 name, 3 written numbers |
+
+Keep the same pinned sherpa-onnx CPU profile and binary from the paced
+diagnostic at `f8ca57cf`, executable SHA-256
+`2a37b07fc0f89a6ccde68cbd82e79fd1264cd54790ac6e24ebc9ff934a58e092`.
+Run each stream once, in table order, then silence and noise. A natural stream
+passes only if WER ≤ 0.15, the first provisional arrives before audio ends and
+within 2,500 ms, at least two finals arrive, every segment-start-to-final is
+≤ 15,000 ms and timing labels can be paired. The silence/noise controls require
+no nonempty finals. Retain refusals and failures; do not substitute samples or
+retune. Report signed timing offsets and exact name/number token misses
+separately; they do not replace the qualification rule. At least both natural
+streams and both controls need to pass for a positive result on this pilot
+alone. No smartphone, microphone or editor behavior is measured.
+
+The frozen input inventory SHA-256 is
+`f2677a686109e98a2f2200ab7a784e31a8ddcf312bc71a8ad390b8e6264e764d`.
