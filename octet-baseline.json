@@ -10,7 +10,7 @@
     "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:5fd8524fc2bcdf2ddac3219241dc80e9644833c3249dc305b6e7ce25a9637974",
+  "baseline_hash": "b3:0efe6e35600bbed817e646b159e1d481de42d4971fe5a02ae15830a4d9508975",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -7423,19 +7423,6 @@
       "crate_name": "mneme"
     },
     {
-      "stable_id": "b3:1ee0413609ae5309",
-      "semantic_id": "b3:1ee0413609ae5309",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 996,
-      "column": 33,
-      "message": "function `play` has 0 assertion(s) in 23 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:1ee47765b86311ab",
       "semantic_id": "b3:1ee47765b86311ab",
       "identity_status": "computed",
@@ -9237,7 +9224,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 1096,
+      "line": 1131,
       "column": 5,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -32396,6 +32383,19 @@
       "crate_name": "mneme_eval"
     },
     {
+      "stable_id": "b3:84c68aae23e2dba1",
+      "semantic_id": "b3:84c68aae23e2dba1",
+      "identity_status": "computed",
+      "lint": "unjustified_allow",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 1069,
+      "column": 5,
+      "message": "`#[allow(...)]` without justification comment",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:84e01151ca46e502",
       "semantic_id": "b3:84e01151ca46e502",
       "identity_status": "computed",
@@ -51682,7 +51682,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 1089,
+      "line": 1124,
       "column": 1,
       "message": "`#[allow(...)]` without justification comment",
       "crate_name": "mneme_desktop"

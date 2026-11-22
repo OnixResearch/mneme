@@ -995,6 +995,9 @@ mod imp {
             bytes: Vec<u8>,
         ) -> Result<(), String> {
             self.stop();
+            let start = duration(interval.start_seconds)?;
+            let end = duration(interval.end_seconds)?;
+            let source = passage(bytes, start, end)?;
             if self.device.is_none() {
                 let device = rodio::DeviceSinkBuilder::open_default_sink()
                     .map_err(|error| format!("no audio output is available: {error}"))?;
@@ -1003,18 +1006,8 @@ mod imp {
             let Some(device) = self.device.as_ref() else {
                 return Err("no audio output is available".to_owned());
             };
-            let decoder = rodio::Decoder::new(std::io::Cursor::new(bytes))
-                .map_err(|error| format!("the original cannot be decoded: {error}"))?;
-            let start = duration(interval.start_seconds)?;
-            // The source ends at the interval's end, so nothing after it
-            // plays while the next poll is pending.
-            let end = duration(interval.end_seconds)?.max(start);
             let player = rodio::Player::connect_new(device.mixer());
-            player.append(rodio::Source::take_duration(decoder, end));
-            player
-                .try_seek(start)
-                .map_err(|error| format!("the original cannot be sought: {error}"))?;
-            player.play();
+            player.append(source);
             self.current = Some((interval, player));
             Ok(())
         }
@@ -1029,7 +1022,7 @@ mod imp {
             let Some((interval, player)) = self.current.as_ref() else {
                 return super::State::Idle;
             };
-            let position_seconds = player.get_pos().as_secs_f64();
+            let position_seconds = interval.start_seconds.max(0.0) + player.get_pos().as_secs_f64();
             if player.empty() || position_seconds >= interval.end_seconds {
                 self.stop();
                 return super::State::Idle;
@@ -1041,11 +1034,53 @@ mod imp {
         }
     }
 
+    /// Position the decoder before enqueueing it: the mixer must never see the
+    /// prefix or be required to acknowledge a seek on the UI thread.
+    fn passage(
+        bytes: Vec<u8>,
+        start: std::time::Duration,
+        end: std::time::Duration,
+    ) -> Result<impl rodio::Source + Send, String> {
+        let byte_len = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
+        // For in-memory input the decoder cannot discover the length itself.
+        let mut decoder = rodio::Decoder::builder()
+            .with_data(std::io::Cursor::new(bytes))
+            .with_byte_len(byte_len)
+            .build()
+            .map_err(|error| format!("the original cannot be decoded: {error}"))?;
+        if !start.is_zero() {
+            rodio::Source::try_seek(&mut decoder, start)
+                .map_err(|error| format!("the original cannot be sought: {error}"))?;
+        }
+        Ok(rodio::Source::take_duration(
+            decoder,
+            end.saturating_sub(start),
+        ))
+    }
+
     /// `seconds` into the original as a duration, refusing a time no decoder
     /// can reach.
     fn duration(seconds: f64) -> Result<std::time::Duration, String> {
         std::time::Duration::try_from_secs_f64(seconds.max(0.0))
             .map_err(|error| format!("the interval is outside the original: {error}"))
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
+    mod tests {
+        #[test]
+        fn a_retained_slice_excludes_the_prefix_and_suffix() {
+            // 16 kHz places samples two and three inside 125–282 µs.
+            let samples = [0_i16, -8192, 8192, 16384, -16384, 0];
+            let mut wav = super::super::wav_header(1, 16_000, 12);
+            wav.extend(samples.into_iter().flat_map(i16::to_le_bytes));
+            let start = std::time::Duration::from_micros(125);
+            let end = std::time::Duration::from_micros(282);
+            let rendered: Vec<f32> = super::passage(wav, start, end)
+                .expect("seekable WAV")
+                .collect();
+            assert_eq!(rendered, [0.25, 0.5]);
+        }
     }
 }
 
