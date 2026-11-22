@@ -2,9 +2,9 @@
 
 Issue [#56](https://github.com/OnixResearch/mneme/issues/56), active change
 [`evaluate-capture-workflows`](../openspec/changes/evaluate-capture-workflows/proposal.md).
-Implementation is source-only until the integration owner records the commands
-below. No real-model, physical capture, held-out result or default decision is
-claimed by this document. No recorded negative outcome is overwritten.
+The [recorded qualification](#recorded-qualification) separates production
+lifecycle checks from inference and physical capture. The generated controls do
+not qualify a recognizer or authorize a default change.
 
 ## Native commands
 
@@ -32,6 +32,12 @@ Only `run --resume` recovers an incomplete run in its originally claimed output
 directory. A held-out freeze is single-use; changing an arm needs a new named
 profile/freeze. Copying a freeze must not be used to conceal a repeated exposed
 comparison. Its on-disk claim is local custody, not a global tamper-proof ledger.
+
+Before creating a run or claiming a freeze, `run` verifies the exact original
+bytes in both splits, including originals the selected arm will not process.
+Intake checks the bytes again before use. Changed input is a preflight refusal,
+not a model failure; an input that changes after preflight still cannot enter
+recognition under its old digest.
 
 `run` exits nonzero for deterministic controls, incomplete/unavailable evidence
 or unmet quality thresholds, **after retaining the report**. `lifecycle` exits
@@ -284,6 +290,35 @@ physical capture. The [handwriting receipt](handwriting-pages.md#recorded-qualif
 records the real PaddleOCR executions and the scoring limitations of the
 notebook experiment. The [paced dictation pilot](live-dictation.md#paced-file-pilot)
 missed its final-latency threshold. Neither result authorizes a default change.
+
+### Integrated deterministic replay
+
+On app `568b7df` with engine `c0d4105`, a fresh pinned-shell build of
+`mneme` (`44a93a8f8445aed2cdcfd9ad0e7e833bbc8706ca956b4662dbf8419789e5ee8f`)
+passed all 26 checks in `eval capture lifecycle`. The separate `generate`,
+`freeze` and `run` lane generated 20 controls, froze 10 development originals
+for initial and reprocess attempts, and retained every planned row:
+16 complete, zero partial, one refused, one unavailable and two failed. Its
+nonzero exit is expected for a deterministic control: it is not evidence of
+model quality. `decide` refused both `continue` and `change-default`, and
+retained a report-bound `defer` without changing settings.
+
+The original reports remain local: `mneme-capture-exact.O4sWfW`,
+`lifecycle/report.json` (`d7fa6fb1…`) and `decision.rdKI5N/run/report.json`
+(`08cb360e…`), with `decision.rdKI5N/defer.json` (`6fac94b2…`). Separate
+probes refused cross-split duplicate bytes, changed withheld truth, and a
+different executable before creating a run. The unpatched runner did start
+18 jobs under a development freeze after a held-out original changed; that
+run is retained separately as `original-drift.7s8Z81`.
+
+The patched `mneme` (`588b4c3d2b85b2930e44b5b76296c7f7791526600c6997dfe1871281bca7f9eb`)
+refused a changed held-out audio digest and a non-regular replacement before
+creating a run or consuming its freeze. Its lifecycle replay again passed all
+26 checks. See `preflight-cli.LKPAyC` under the same local run directory;
+`lifecycle/report.json` SHA-256 is
+`2160760ccd2b4b742216f790ba4342fc164ad5a4a75c51a3e51ac463c47c58fd`.
+Natural corpus and physical evidence remain open; these tests do not substitute
+for them.
 
 ## Parent integration and verification commands
 

@@ -24,7 +24,7 @@ mneme-api.workspace = true
 mneme-doc.workspace = true
 mneme-desktop.workspace = true
 mneme-notes.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -567,16 +567,28 @@ fn preflight(
     {
         return Err("selected asset population differs from preregistration".to_owned());
     }
-    for asset in &corpus.assets {
-        if frozen.asset_sha256.get(&asset.id) != Some(&asset.sha256) {
-            return Err("asset population differs from preregistration".to_owned());
-        }
-    }
+    verify_originals(options.corpus, &corpus, &frozen)?;
     Ok((
         frozen,
         corpus,
         crate::capture::corpus::file_digest(options.freeze)?,
     ))
+}
+
+fn verify_originals(
+    manifest: &std::path::Path,
+    corpus: &crate::capture::Corpus,
+    frozen: &crate::capture::Freeze,
+) -> Result<(), String> {
+    let root = manifest.parent().ok_or("corpus has no parent")?;
+    // The freeze binds both splits; a run never starts against a changed corpus.
+    for asset in &corpus.assets {
+        if frozen.asset_sha256.get(&asset.id) != Some(&asset.sha256) {
+            return Err("asset population differs from preregistration".to_owned());
+        }
+        crate::capture::corpus::verify_original(root, asset)?;
+    }
+    Ok(())
 }
 
 fn fresh_report(frozen: &crate::capture::Freeze, freeze_sha256: String) -> crate::capture::Report {
@@ -1281,6 +1293,58 @@ fn qualification(report: &crate::capture::Report) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn changed_bytes_in_either_split_refuse_before_creating_a_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let controls = directory.path().join("controls");
+        let manifest = crate::capture::write_controls(&controls).unwrap();
+        let corpus = controls.join("corpus.json");
+        let truth = controls.join("truth.private.json");
+        let profile = controls.join("profile.control.json");
+        let mut held_out: crate::capture::Profile = crate::capture::corpus::json(&profile).unwrap();
+        held_out.split = crate::capture::Split::HeldOut;
+        let profile = directory.path().join("held-out.json");
+        crate::capture::corpus::create_json(&profile, &held_out).unwrap();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let freeze = directory.path().join("frozen.json");
+        crate::capture::freeze(&corpus, &truth, &profile, &source, &freeze).unwrap();
+        let output = directory.path().join("run");
+        let claim = freeze.with_extension("run-claim.json");
+        let options = || super::RunOptions {
+            corpus: &corpus,
+            truth: &truth,
+            freeze: &freeze,
+            source: &source,
+            directory: &output,
+            resume: false,
+        };
+        super::preflight(&options()).unwrap();
+        for split in [
+            crate::capture::Split::Development,
+            crate::capture::Split::HeldOut,
+        ] {
+            let asset = manifest
+                .assets
+                .iter()
+                .find(|asset| asset.split == split)
+                .unwrap();
+            let path = controls.join(&asset.path);
+            let mut bytes = std::fs::read(&path).unwrap();
+            // Make a same-length change; matching path and size are not identity.
+            bytes[0] ^= 1;
+            std::fs::write(&path, &bytes).unwrap();
+            let result = super::run(options());
+            assert!(!output.exists(), "run output appeared before admission");
+            assert!(!claim.exists(), "run consumed the freeze before admission");
+            assert_eq!(
+                result.err(),
+                Some(format!("asset {} digest differs", asset.id))
+            );
+            bytes[0] ^= 1;
+            std::fs::write(&path, &bytes).unwrap();
+        }
+    }
+
     #[test]
     fn every_disposition_and_unknown_attempt_remains_in_denominators() {
         let mut report:crate::capture::Report=serde_json::from_value(serde_json::json!({"version":1,"freeze-sha256":"x","lane":"real-inference","arm":"a","split":"held-out","scorer":"x","engine-source":"x","hardware":null,"attempts":[],"dispositions":{},"denominator":0,"unit-attempt-denominator":0,"unknown-unit-attempts":0,"checks":[],"qualification":"inconclusive","completed":false})).unwrap();

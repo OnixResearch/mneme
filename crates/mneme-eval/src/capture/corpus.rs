@@ -2,18 +2,41 @@ pub(super) const JSON_LIMIT: u64 = 8 * 1024 * 1024;
 pub(super) const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
 const REPORT_LIMIT: u64 = 256 * 1024 * 1024;
 
-pub(super) fn bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+fn open_regular(path: &std::path::Path) -> Result<(std::fs::File, u64), String> {
+    // Do not wait for a writer if a corpus path names (or is replaced by) a FIFO.
+    let file = rustix::fs::open(
+        path,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map(std::fs::File::from)
+    .map_err(|error| format!("{}: {error}", path.display()))?;
     let metadata = file.metadata().map_err(crate::capture::err)?;
-    if !metadata.is_file() || metadata.len() > limit {
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    Ok((file, metadata.len()))
+}
+
+fn bounded_file(path: &std::path::Path, limit: u64) -> Result<std::fs::File, String> {
+    let (file, len) = open_regular(path)?;
+    if len > limit {
         return Err(format!(
-            "{} is not a regular file within {limit} bytes",
+            "{} exceeds its bound of {limit} bytes",
             path.display()
         ));
     }
+    Ok(file)
+}
+
+pub(super) fn bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
+    let file = bounded_file(path, limit)?;
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(file, limit + 1), &mut bytes)
-        .map_err(crate::capture::err)?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, limit.saturating_add(1)),
+        &mut bytes,
+    )
+    .map_err(crate::capture::err)?;
     if u64::try_from(bytes.len()).map_or(true, |length| length > limit) {
         return Err(format!("{} grew past its bound", path.display()));
     }
@@ -33,29 +56,19 @@ pub(super) fn report_json<T: serde::de::DeserializeOwned>(
 }
 
 pub(super) fn digest(bytes: &[u8]) -> String {
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(bytes))
 }
 
 pub(super) fn file_digest(path: &std::path::Path) -> Result<String, String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if !file.metadata().map_err(crate::capture::err)?.is_file() {
-        return Err(format!("{} is not a regular artifact", path.display()));
-    }
+    let (file, _) = open_regular(path)?;
+    let (digest, _) = digest_reader(file)?;
+    Ok(digest)
+}
+
+fn digest_reader(mut input: impl std::io::Read) -> Result<(String, u64), String> {
     let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-    let mut buffer = vec![0; 1024 * 1024];
-    loop {
-        let count = std::io::Read::read(&mut file, &mut buffer).map_err(crate::capture::err)?;
-        if count == 0 {
-            break;
-        }
-        sha2::Digest::update(&mut hasher, &buffer[..count]);
-    }
-    Ok(sha2::Digest::finalize(hasher)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    let count = std::io::copy(&mut input, &mut hasher).map_err(crate::capture::err)?;
+    Ok((format!("{:x}", sha2::Digest::finalize(hasher)), count))
 }
 
 pub(super) fn asset_path(
@@ -84,10 +97,30 @@ pub(super) fn original(
     asset: &crate::capture::Asset,
 ) -> Result<Vec<u8>, String> {
     let bytes = bytes(&asset_path(root, asset)?, ASSET_LIMIT)?;
-    if digest(&bytes) != asset.sha256 {
+    check_digest(asset, &digest(&bytes))?;
+    Ok(bytes)
+}
+
+/// Verify an original without materializing it in memory. Intake still hashes
+/// the actual bytes it reads in case the input changes after preflight.
+pub(super) fn verify_original(
+    root: &std::path::Path,
+    asset: &crate::capture::Asset,
+) -> Result<(), String> {
+    let path = asset_path(root, asset)?;
+    let file = bounded_file(&path, ASSET_LIMIT)?;
+    let (actual, count) = digest_reader(std::io::Read::take(file, ASSET_LIMIT.saturating_add(1)))?;
+    if count > ASSET_LIMIT {
+        return Err(format!("asset {} grew past its bound", asset.id));
+    }
+    check_digest(asset, &actual)
+}
+
+fn check_digest(asset: &crate::capture::Asset, actual: &str) -> Result<(), String> {
+    if actual != asset.sha256 {
         return Err(format!("asset {} digest differs", asset.id));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 pub(super) fn validate(corpus: &crate::capture::Corpus) -> Result<(), String> {

@@ -225,7 +225,7 @@ pub fn freeze(
         .assets
         .iter()
         .map(|asset| {
-            crate::capture::corpus::original(root, asset)?;
+            crate::capture::corpus::verify_original(root, asset)?;
             Ok((asset.id.clone(), asset.sha256.clone()))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
