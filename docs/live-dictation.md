@@ -187,7 +187,12 @@ not an unseen or representative test set.
 | Two seconds of synthetic noise | 2.054 s | 0 | None | 0 | Pass control |
 
 The predeclared natural limits were WER ≤ 0.15, first provisional ≤ 2.5 s,
-at least two finals and every final ≤ 15 s from its segment start. The raw
+at least two finals and every final ≤ 15 s from its segment start. The second
+input clip is itself 16.715 s long (container duration from `ffprobe`); the
+18.719 s observation includes the audio duration. It is not 18.719 s of
+post-speech waiting. The frozen test remains a failure. A separately frozen
+run should report both segment-start-to-final and end-of-speech-to-final
+latency, with independent speech-end annotations for the latter. The raw
 natural report contains 86 events and its 265,555,968-byte server peak is a
 process-lifetime RSS observation, not run-isolated memory or device latency.
 The first three input attempts were refused before inference because ffmpeg's

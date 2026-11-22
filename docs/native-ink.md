@@ -241,10 +241,28 @@ continuous whole-stroke erasing, selection/move, undo/redo, zoom/pan and
 post-zoom landing were exercised through actual pointer events; the canvas now
 stays mounted while a finalized gesture commits.
 
-Not executed, so still open: the real PaddleOCR-VL selected-region call and its
-page/layer/stroke search navigation (3.1–3.3), the platform-recognizer/ML Kit
-dependency check with a live export (3.4, 4.4), scope/forget and signed exchange
-through the CLI between two workspaces with a running worker (4.1, 4.2), and all
-Android/physical pen tasks (2.2, 2.3). The earlier limitation, a stroke
+This Xvfb run did not exercise real selected-region recognition (see the run
+below), platform recognizers and static export (3.4, 4.4), scope/forget and
+signed exchange with a running worker (4.1, 4.2), or Android/physical pen
+input (2.2, 2.3). The earlier limitation, a stroke
 starting in the frame where a status or message line count changed, is gone:
 those lines now sit below the canvas.
+
+### Selected-stroke recognition on the integrated candidate
+
+On app `568b7df` and engine `c0d4105`, `mneme ink raster`, `ink recognize`
+and `ink status` ran against a retained drawing with an explicit page 1,
+layer `layer-1` selection. The official PaddleOCR-VL path published one of
+one region on its first attempt in 154 wall seconds. The local receipt is
+`mneme-selected-ink.GIqogZ`; it retains the original, selected PNG and stroke
+map, worker definition `sha256:7f5a11aa5ef16ccacfcdbd7ab2526ebf944b630e50091eefabcb1d1042ba54d2`,
+and identical recognition/status reports (SHA-256
+`04a0d2b372759bf863e8351a18227f7573f266e47dee358b5cf4eb843529bb88`).
+
+The independent intended text was `Atlas-7`; the machine reading visible in
+search was `A +102`. Searching `102` in the native desktop under Xvfb and
+opening **Open exact ink revision / focused strokes** highlighted nine
+contributing strokes on page 1 of the retained layer, not the rest of the
+drawing. The original remained editable. This is a positive result for
+source navigation and a negative result for literal transcription, not
+evidence of pressure, tilt, or natural handwriting accuracy.

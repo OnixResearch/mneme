@@ -18,7 +18,7 @@ source-bound verification. Source implementation alone is not completion.
 ## 3. Recognition and shared review
 
 - [ ] 3.1 Integrate the pinned shared handwriting worker and engine partial/coverage/page metadata, including empty page-only output.
-- [ ] 3.2 Verify deterministic raster/map retention, selected-region real recognition and exact page/layer/stroke search navigation.
+- [x] 3.2 Verify deterministic raster/map retention, selected-region real recognition and exact page/layer/stroke search navigation. Receipt: the [integrated selected-stroke run](../../../docs/native-ink.md#selected-stroke-recognition-on-the-integrated-candidate) published one region, recorded the inaccurate literal reading, and opened its exact retained layer and nine contributing strokes from a native search result.
 - [ ] 3.3 Verify reading labels, stale alignment after move/erase, deliberate new recognition versions, old citations and human-correction precedence.
 - [ ] 3.4 Record platform recognizer evaluation and confirm no unreviewed ML Kit dependency or language-model download is introduced.
 

@@ -3971,6 +3971,16 @@ its final-latency gate. Neither the desktop/phone controls nor a new Nix build
 can substitute for natural held-out handwriting, interactive speech edits,
 physical pen input, or phone/desktop transfer.
 
+On the same engine pin, the patched capture evaluator refused a same-length
+change to a held-out original and a non-regular replacement before creating a
+run, then passed all 26 lifecycle checks. In an isolated Xvfb window, the
+integrated desktop build found the machine reading `A +102` in the synthetic
+ink note, opened the exact source revision from Media, and highlighted its
+nine contributing strokes on page 1. The local screenshot
+`mneme-ink-focus.aS7C3N/05-settled-strokes.png` has SHA-256
+`1f69100e722925553ba6fa93ccce05743d54f7d75fff18748a46efff5d90ba48`.
+This is exact-navigation evidence, not a physical stylus measurement.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
