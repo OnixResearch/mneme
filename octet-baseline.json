@@ -10,7 +10,7 @@
     "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:a7aa96e011c0cc36336915217b05bcb48416f59028ff7bbfa55f1461b049e8f0",
+  "baseline_hash": "b3:744fe543b89b21a42d25dbccc685a02945e252d502fdcecadfc9f79f40e3887e",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -6331,6 +6331,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:1a815bece9b05bdf",
+      "semantic_id": "b3:1a815bece9b05bdf",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/audio.rs",
+      "line": 669,
+      "column": 43,
+      "message": "function `start` has 0 assertion(s) in 23 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:1a83f21a3f709839",
       "semantic_id": "b3:1a83f21a3f709839",
       "identity_status": "computed",
@@ -9237,7 +9250,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 1153,
+      "line": 1226,
       "column": 5,
       "message": "2 `usize` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -10277,7 +10290,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 486,
+      "line": 488,
       "column": 88,
       "message": "function `recordings_directory` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -13085,7 +13098,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 974,
+      "line": 1016,
       "column": 13,
       "message": "`by_duration` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -14905,7 +14918,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 447,
+      "line": 449,
       "column": 55,
       "message": "function `stop` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -32299,7 +32312,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 1091,
+      "line": 1133,
       "column": 5,
       "message": "`#[allow(...)]` without justification comment",
       "crate_name": "mneme_desktop"
@@ -36264,7 +36277,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 510,
+      "line": 512,
       "column": 1,
       "message": "2 `u32` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -45975,7 +45988,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 510,
+      "line": 512,
       "column": 76,
       "message": "function `wav_header` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -46807,7 +46820,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 815,
+      "line": 857,
       "column": 29,
       "message": "unprotected unsigned subtraction may overflow",
       "crate_name": "mneme_desktop"
@@ -51188,7 +51201,7 @@
       "group": "tigerstyle::performance",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 676,
+      "line": 718,
       "column": 31,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_desktop"
@@ -51630,7 +51643,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 1146,
+      "line": 1219,
       "column": 1,
       "message": "`#[allow(...)]` without justification comment",
       "crate_name": "mneme_desktop"
@@ -52787,7 +52800,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 812,
+      "line": 854,
       "column": 37,
       "message": "function `read_chunk` has 0 assertion(s) in 24 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -53749,7 +53762,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 839,
+      "line": 881,
       "column": 5,
       "message": "2 `u64` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
@@ -54113,7 +54126,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 888,
+      "line": 930,
       "column": 32,
       "message": "function `capture` has 0 assertion(s) in 64 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -54399,7 +54412,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 695,
+      "line": 737,
       "column": 42,
       "message": "function `record` has 0 assertion(s) in 30 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -54750,7 +54763,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 534,
+      "line": 536,
       "column": 61,
       "message": "function `recovered_wav` has 0 assertion(s) in 20 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -58172,19 +58185,6 @@
       "line": 285,
       "column": 1,
       "message": "2 `u8` parameters are easy to swap by accident",
-      "crate_name": "mneme_desktop"
-    },
-    {
-      "stable_id": "b3:f1b13094b2cc264a",
-      "semantic_id": "b3:f1b13094b2cc264a",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/model/audio.rs",
-      "line": 638,
-      "column": 43,
-      "message": "function `start` has 0 assertion(s) in 29 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {

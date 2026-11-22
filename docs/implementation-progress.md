@@ -4248,9 +4248,30 @@ Clippy with warnings denied, strict Octet, and the full-catalog ratchet
 (4,733 accepted, none new or stale after baseline renewal) passed. The Linux
 Nix package passed all seven `ui/live-dictation` cases, report SHA-256
 `eaf9ee90e4db3c1225d9be8334be282ff09ba13fec4a6dcbd997263da05cc931`.
-The overall candidate is still active: physical-microphone and native
-Cancel-during-open checks, streaming qualification, and full integration
-remain open for [#55](https://github.com/OnixResearch/mneme/issues/55).
+These playback runs do not cover physical microphone interruption, Cancel
+during opening, or streaming qualification for
+[#55](https://github.com/OnixResearch/mneme/issues/55).
+
+## Dictation microphone startup and teardown
+
+The [packaged cancellation fixture](live-dictation.md#cancellation-during-microphone-opening)
+held the Linux recorder's ALSA/Pulse handshake across Cancel. The pre-fix
+desktop admitted a voice note while the cancelled dictation stream was still
+closing. Both capture modes now reserve the input before opening it and keep
+the reservation on the recorder thread until teardown. In the repaired run,
+the competing click reached no device, no late text entered a draft, and the
+cancelled WAV was removed. A voice-note retry opened only after release.
+
+`cargo test --locked --offline -p mneme-desktop --all-features --lib -- model::audio dictat --test-threads 4`
+passed 26 tests, including the detached-worker regression. Scoped rustfmt,
+desktop Clippy with warnings denied, strict Octet and the renewed ratchet
+(4,733 accepted, zero new or stale) passed. The Linux Nix package passed all
+seven scoped `ui/live-dictation` cases, report SHA-256
+`1ee9fc3183dd677213c8d40a0037957c353144926a215837fe13364ed1bab2be`.
+The package was built before the baseline and documentation refresh. The
+virtual-input run closes the pending-open part of task 1.3, not physical
+device interruption. Task 1.3 stays open for a physical disconnect run, and
+the candidate still needs full integration and streaming qualification.
 
 ## Evidence and handoff
 

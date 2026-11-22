@@ -15,6 +15,9 @@ input rate and device termination end incremental input visibly. A streaming
 recording stops at the first unwritten disk block, so even interrupted recovery
 cannot concatenate later samples across a hole. Recording Drop requests stop
 when a preparation/draft error or window close abandons its owner.
+Voice notes and dictation share one input reservation per process. The recorder
+reserves it before opening the device and releases it only after the native
+stream closes, even if the caller stops waiting for the worker.
 
 ## One incremental connection, not file transcription
 
@@ -61,7 +64,8 @@ undo, note/draft close or dispatched command. Current eligibility is also
 checked before every poll and final write. Automatic autosave waits while
 dictation owns the target. The live panel does not put provisional text into
 the text widget, find results or undo history. Starting and cancelling a pending
-input keep one microphone lease until opening acknowledges cancellation.
+input keep the editor fenced until opening acknowledges cancellation. That
+acknowledgement does not release the recorder's device reservation.
 Confirming deletion of the live target fences capture as cancelled before
 desktop finalization and the background forget task can race. Finalization
 cannot admit that recording as an original.

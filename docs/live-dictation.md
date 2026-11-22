@@ -21,6 +21,9 @@ Manual editing, cursor/selection movement, note/draft switching, a dispatched
 workspace command, scope changes or a forget barrier stop automatic insertion.
 Stop discards the remaining partial. Cancel also removes temporary capture,
 but does not remove finalized words a person may already have corrected.
+If Cancel happens while the microphone is opening, a late open cannot insert
+text. Another voice note or dictation in the same process must wait until the
+recorder releases the input.
 **Find dictation sessions** refreshes the list. **View utterances** opens a
 session's saved endpoint text without replaying edits or publishing recognition.
 Choose **Recover finals / publication** only to retry unfinished work. Recovery
@@ -501,8 +504,36 @@ The separate `streaming/mneme-dictation-forget-refresh.tar.gz` retains the
 failed regression, repaired source binding, package hashes, scoped checks,
 screenshots and native cleanup receipt. Archive SHA-256:
 `da0a1e7a4733ae86b8d136eeeae796ec3675e9006b920545966db358b1c33fd4`.
-These runs exercised virtual input only, not physical microphone disconnection
-or Cancel while a native microphone open is pending.
+These runs used virtual input, not a physical microphone. The
+[cancellation during opening](#cancellation-during-microphone-opening) case
+was tested separately.
+
+## Cancellation during microphone opening
+
+The packaged Linux desktop ran in Xvfb with the pinned sherpa-onnx server and
+a private ALSA/Pulse input. The fixture held ALSA's connected socket before
+forwarding its PulseAudio handshake. The journal showed **Starting**, with
+no WAV and no active capture stream. The fixture clicked **Cancel dictation**
+and then **Record voice note** before releasing the handshake.
+
+- Before the repair (`a49`), the pending open blocked the first voice-note
+  attempt. After release, the late open was fenced from the editor, but a
+  voice-note attempt while dictation was still draining opened a second
+  capture stream in the same desktop process.
+- In the repaired package (`a51`), the same clicks opened no competing
+  ALSA connection. The panel reported that the microphone was still in use.
+  The session remained **Cancelled**, with no finals or retained original.
+  The temporary WAV disappeared, and the working note, draft inventory and
+  workspace snapshot were unchanged. A retry after the device closed opened
+  a voice note, and the control became **Stop recording**.
+
+The private `streaming/mneme-dictation-opening.tar.gz` retains the failed and
+repaired runs, scripts, package and source bindings, journal and PulseAudio
+traces, and screenshots. Archive SHA-256:
+`de1f76fbcd0663f0661e340ec8d3319f7018e5f73b7c258a64f999640491a90a`.
+This exercises a real pending open in the production Linux recorder with a
+virtual input. It does not show physical microphone removal, cross-process
+exclusion or speech quality.
 
 ## Input interruption and timed-original refusal
 

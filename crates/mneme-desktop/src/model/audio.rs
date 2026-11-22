@@ -418,7 +418,8 @@ impl Recording {
         self.rate
     }
 
-    /// Record the default input into a new WAV file at `path`.
+    /// Record the default input into a new WAV file at `path`. Only one native
+    /// recording in this process can own the input at a time.
     pub fn start(path: std::path::PathBuf) -> Result<Recording, String> {
         imp::start_recording(path)
     }
@@ -426,6 +427,7 @@ impl Recording {
     /// Start a normal recoverable WAV recording and expose a bounded PCM
     /// stream for incremental recognition. A slow recognizer is reported as
     /// stream loss instead of growing an unbounded queue or altering the WAV.
+    /// This shares the same input reservation as [`Self::start`].
     pub fn start_streaming(path: std::path::PathBuf) -> Result<(Recording, Stream), String> {
         imp::start_streaming(path)
     }
@@ -606,19 +608,47 @@ mod imp {
     /// input's own configuration is kept when it supports none of them.
     const RECORDING_RATES: [u32; 3] = [16_000, 48_000, 44_100];
 
+    static DEFAULT_INPUT_BUSY: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+
+    /// The recorder thread owns this through native input teardown, even when
+    /// the caller stops waiting for it.
+    struct InputLease;
+
+    impl InputLease {
+        fn acquire() -> Result<Self, String> {
+            DEFAULT_INPUT_BUSY
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::Acquire,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .map(|_| Self)
+                .map_err(|_| "the microphone is still in use by another Mneme recording".to_owned())
+        }
+    }
+
+    impl Drop for InputLease {
+        fn drop(&mut self) {
+            DEFAULT_INPUT_BUSY.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     /// Open the default input, then write what it hears to `path` until
     /// asked to stop.
     pub(super) fn start_recording(path: std::path::PathBuf) -> Result<super::Recording, String> {
-        start(path, None)
+        start(InputLease::acquire()?, path, None)
     }
 
     /// Open the default input and expose the same samples to a bounded stream.
     pub(super) fn start_streaming(
         path: std::path::PathBuf,
     ) -> Result<(super::Recording, super::Stream), String> {
+        let input = InputLease::acquire()?;
         let (sender, chunks) = std::sync::mpsc::sync_channel(STREAM_QUEUE_CHUNKS);
         let lost_samples = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let recording = start(path, Some((sender, lost_samples.clone())))?;
+        let recording = start(input, path, Some((sender, lost_samples.clone())))?;
         Ok((
             recording,
             super::Stream {
@@ -630,6 +660,7 @@ mod imp {
 
     /// Shared recorder construction for ordinary and live-stream captures.
     fn start(
+        input: InputLease,
         path: std::path::PathBuf,
         stream: Option<(
             std::sync::mpsc::SyncSender<super::Chunk>,
@@ -642,16 +673,9 @@ mod imp {
         let (finished, done) = std::sync::mpsc::sync_channel::<Result<super::Recorded, String>>(1);
         let thread = {
             let (path, stop, samples) = (path.clone(), stop.clone(), samples.clone());
-            std::thread::Builder::new()
-                .name("mneme-recording".to_owned())
-                .spawn(move || {
-                    let result = record(&path, (&stop, &samples), &ready, stream);
-                    // Nobody waits once a stop gave up on an unanswering input.
-                    if finished.send(result).is_err() {
-                        eprintln!("a recording finished after it was given up");
-                    }
-                })
-                .map_err(|error| format!("the recording could not start: {error}"))?
+            spawn_recorder(input, finished, move || {
+                record(&path, (&stop, &samples), &ready, stream)
+            })?
         };
         let rate = opened
             .recv()
@@ -664,6 +688,24 @@ mod imp {
             done,
             thread: Some(thread),
         })
+    }
+
+    fn spawn_recorder(
+        input: InputLease,
+        finished: std::sync::mpsc::SyncSender<Result<super::Recorded, String>>,
+        run: impl FnOnce() -> Result<super::Recorded, String> + Send + 'static,
+    ) -> Result<std::thread::JoinHandle<()>, String> {
+        std::thread::Builder::new()
+            .name("mneme-recording".to_owned())
+            .spawn(move || {
+                let result = run();
+                drop(input);
+                // Nobody waits once a stop gave up on an unanswering input.
+                if finished.send(result).is_err() {
+                    eprintln!("a recording finished after it was given up");
+                }
+            })
+            .map_err(|error| format!("the recording could not start: {error}"))
     }
 
     /// An error and the errors it wraps: the audio stack's outermost message
@@ -1090,6 +1132,37 @@ mod imp {
     #[cfg(test)]
     #[allow(clippy::expect_used)]
     mod tests {
+        #[test]
+        fn a_detached_input_refuses_another_until_its_worker_releases_it() {
+            let input = super::InputLease::acquire().expect("first input is available");
+            let (finished, done) = std::sync::mpsc::sync_channel(1);
+            let (entered, running) = std::sync::mpsc::sync_channel(0);
+            let (release, resume) = std::sync::mpsc::sync_channel(0);
+            let thread = super::spawn_recorder(input, finished, move || {
+                entered.send(()).map_err(|error| error.to_string())?;
+                resume.recv().map_err(|error| error.to_string())?;
+                Err("fixture input closed".to_owned())
+            })
+            .expect("open first input");
+            running.recv().expect("first input started");
+            // A stop can give up on waiting without closing the actual input.
+            drop(done);
+            assert!(super::InputLease::acquire().is_err());
+
+            release.send(()).expect("release first input");
+            thread.join().expect("first input ended");
+            let input = super::InputLease::acquire().expect("input is available again");
+            let (finished, done) = std::sync::mpsc::sync_channel(1);
+            let thread =
+                super::spawn_recorder(input, finished, || Err("next input ran".to_owned()))
+                    .expect("start next recorder");
+            assert_eq!(
+                done.recv().expect("second input outcome"),
+                Err("next input ran".to_owned())
+            );
+            thread.join().expect("second input ended");
+        }
+
         #[test]
         fn a_retained_slice_excludes_the_prefix_and_suffix() {
             // 16 kHz places samples two and three inside 125–282 µs.
