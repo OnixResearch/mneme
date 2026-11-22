@@ -60,8 +60,10 @@ is flushed before delivery and the acknowledgment after delivery. It never
 commits the note outside the usual Save action.
 
 The post-message guard detaches before another tick after an edit, cursor move,
-undo, note/draft close or dispatched command. Current eligibility is also
-checked before every poll and final write. Automatic autosave waits while
+undo, note/draft close or dispatched command. Closing the last tab releases
+its controller and supersedes pending loads without discarding the durable
+draft. The guard then sees that no editable target is open. Current eligibility
+is checked before every poll and final write. Automatic autosave waits while
 dictation owns the target. The live panel does not put provisional text into
 the text widget, find results or undo history. Starting and cancelling a pending
 input keep the editor fenced until opening acknowledges cancellation. That

@@ -324,6 +324,33 @@ fn moving_the_caret_or_opening_another_note_detaches_the_original_target() {
 }
 
 #[test]
+fn closing_the_only_tab_fences_delivery_and_preserves_the_draft() {
+    let (_temp, mut state) = session();
+    let document = Target::capture(&state).expect("editable target").document;
+    accept(&mut state, hypothesis(0, "Keep this final.", true));
+    accept(&mut state, hypothesis(1, "Not committed", false));
+    let draft = state.editor.text();
+
+    let _close = crate::shell::desktop::update(
+        &mut state,
+        Message::Navigation(navigation::Action::CloseTab(document)),
+    );
+    assert!(state.navigation.tabs.open().is_empty());
+    assert!(state.controller.is_none());
+    assert!(state.editor.text().trim().is_empty());
+    assert!(state.dictating.active.is_none());
+    let last = state.dictating.last.as_ref().expect("closed session");
+    assert_eq!(
+        last.lifecycle,
+        mneme_desktop::model::dictation::Lifecycle::TargetClosed
+    );
+    assert!(last.provisional.is_none());
+
+    let _reopen = crate::shell::desktop::update(&mut state, Message::OpenNote(document));
+    assert_eq!(state.editor.text(), draft);
+}
+
+#[test]
 fn stop_and_cancel_clear_provisional_without_inserting_it() {
     for event in [Event::Stop, Event::Cancel] {
         let (_temp, mut state) = session();

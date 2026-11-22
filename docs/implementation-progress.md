@@ -4273,6 +4273,27 @@ virtual-input run closes the pending-open part of task 1.3, not physical
 device interruption. Task 1.3 stays open for a physical disconnect run, and
 the candidate still needs full integration and streaming qualification.
 
+## Dictation editor target changes
+
+The [packaged native runs](live-dictation.md#native-editor-target-changes)
+verified caret and selection changes, note switching, and closing the only
+tab while a second utterance was playing. The last-tab case previously removed
+the tab but kept its editor accepting finals. Closing it now supersedes pending
+loads and releases the controller without discarding the durable draft. The
+repaired app reopened with only the first final; the unchanged-target control
+still saved both finals in order after its original selection.
+
+`cargo test --locked --offline -p mneme-desktop --all-features --lib -- editing::dictating back_forward_and_tabs_follow_the_notes_opened --test-threads 4`
+passed 15 focused tests. Scoped format, warnings-denied desktop Clippy, strict
+Octet, and the full-catalog ratchet passed (4,733 accepted, zero new or stale;
+baseline locations refreshed). The Linux package passed all 15 scoped
+`ui/navigation` and `ui/live-dictation` cases, report SHA-256
+`b33cad0d63f0eca1c306dacb5df06d3df4eb9ee3806fc5303de67569fd37ca91`.
+The package predates the baseline and documentation refresh. Combined with
+the earlier native manual-edit run, this verifies task 1.2. A physical
+microphone disconnect, streaming qualification and full integration remain
+open for [#55](https://github.com/OnixResearch/mneme/issues/55).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

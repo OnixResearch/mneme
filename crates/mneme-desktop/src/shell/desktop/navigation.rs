@@ -2274,16 +2274,20 @@ fn step(state: &mut State, direction: Direction) -> iced::Task<Message> {
 }
 
 fn close_tab(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
+    let is_active = state.navigation.tabs.active() == Some(document);
     let tabs = std::mem::replace(
         &mut state.navigation.tabs,
         mneme_notes::listing::history::Tabs::empty(),
     );
     let (tabs, next) = tabs.close(document);
     state.navigation.tabs = tabs;
-    match next {
-        Some(next) => open_note(state, next),
-        None => iced::Task::none(),
+    if let Some(next) = next {
+        return open_note(state, next);
     }
+    if is_active {
+        super::close_note(state);
+    }
+    iced::Task::none()
 }
 
 /// Record a loaded note in the trail and the tabs, and move to the heading a

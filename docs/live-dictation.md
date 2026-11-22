@@ -19,6 +19,8 @@ ordinary note Save action.
 
 Manual editing, cursor/selection movement, note/draft switching, a dispatched
 workspace command, scope changes or a forget barrier stop automatic insertion.
+Closing the last note tab also stops insertion. Reopen the note to recover
+its unsaved draft, including finals already delivered.
 Stop discards the remaining partial. Cancel also removes temporary capture,
 but does not remove finalized words a person may already have corrected.
 If Cancel happens while the microphone is opening, a late open cannot insert
@@ -365,6 +367,32 @@ The private `streaming/mneme-native-input.tar.gz` contains the nine attempts,
 raw status/journal and draft artifacts, input and launcher digests, screenshots
 and the exact programs used. Archive SHA-256:
 `f274f457dad57057886890d20a335045256c205d5193205f189f9f63b6979369`.
+
+### Native editor target changes
+
+The packaged Linux desktop received the same two-utterance WAV through a
+private ALSA/Pulse microphone in Xvfb. The driver acted after the first final
+was durably acknowledged, while the second utterance was playing and the
+desktop still owned the input. The fixture finished feeding the recording
+after each action.
+
+| Native action | Observed result |
+| --- | --- |
+| Move the caret (`a54`) or extend the selection (`a55`) | Dictation detached. Save preserved the source and the first final byte for byte, with no second final. |
+| Open another note (`a56`) | The new note and workspace records were unchanged. Reopening the original recovered its first-final draft. |
+| Close the only tab, before the fix (`a53`) | The tab disappeared but the editor stayed open. The second final was acknowledged and written to the draft. |
+| Close the only tab, after the fix (`a59`) | The window showed **No note is open**. The input closed and the temporary WAV disappeared. Reopening showed **TargetClosed** and the exact unsaved draft with only the first final. No workspace records changed before Save. |
+| Keep the editor target unchanged (`a60`) | Both finals were saved once and in order, after the initially selected text and before the unchanged suffix. |
+
+The private `streaming/mneme-dictation-editor-fences.tar.gz` retains package
+hashes, source patches, scripts, speech identity, journals, drafts and
+screenshots. It includes the failed pre-fix close, an initial comparison that
+incorrectly trimmed the terminal newline, and two concurrent fixture starts
+that interfered on the same X display. The successful repaired runs were
+serial. Archive SHA-256:
+`a802b3cf07c9628c8c737af8aad9bd4d356398f59ba885869127b96e1aaacd2c`.
+These are native editor-input checks with virtual audio, not physical
+microphone or speech-quality qualification.
 
 ## Retained recovery after process death
 

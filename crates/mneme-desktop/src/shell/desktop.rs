@@ -3462,6 +3462,28 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
     }
 }
 
+/// Leave the workspace open but release the last note's editor. The ordinary
+/// persisted draft remains recoverable; closing a tab is not a discard.
+fn close_note(state: &mut State) {
+    cancel_load(state);
+    reads::cancel_all(state);
+    reads::clear_history(state);
+    state.controller = None;
+    state.recall_runner = None;
+    state.recovery = None;
+    state.draft_inventory = None;
+    state.draft_inventory_message.clear();
+    state.pending_search_line = None;
+    state.focus_target = None;
+    state.focus_status.clear();
+    state.links = None;
+    state.navigation.is_delete_armed = false;
+    editing::load_source(state, "");
+    clear_attachment_preview(state);
+    reset_note_panels(state);
+    state.refresh_preview();
+}
+
 fn open_note(state: &mut State, document: mneme_core::RecordId) -> iced::Task<Message> {
     state.pending_search_line = None;
     if state
