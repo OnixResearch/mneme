@@ -4487,6 +4487,32 @@ checks passed; the all-lint profile accepted 4,745 identities with zero new
 or stale. Handwriting remains active for independently labelled crop and
 held-out quality evidence; Android still needs a device run.
 
+## Keep PDF containers out of recall
+
+Engine `9e412dab5` excludes retained PDF bytes from
+recall content extraction by media type. Path metadata and the selected
+recognized revision remain searchable. The regression failed on the prior
+engine at the raw-excerpt assertion and passed with the fix. The
+[packaged replay](handwriting-pages.md#pdf-originals-stay-out-of-recall-excerpts)
+reused the same request and revision, kept the exact selected citation,
+and exported a byte-identical original.
+
+At application `991dd613c`, both Cargo workspaces and Nix resolved
+the same engine commit. The x86_64 Linux package and both flake checks
+passed: 888 app and 844 engine Rust tests, plus strict and full-catalog
+Octet (4,745 app / 1,947 engine accepted identities; zero new or stale).
+The first app flake invocation hit its outer deadline after the Rust tests
+and full-catalog run; the successful invocation reused those built checks
+and finished strict Octet with zero findings.
+The separately executed proof gate checked 128 theorems over 47 kernel
+functions with identical translation and standard axioms only. Packaged
+strict acceptance passed 513/513 (report SHA-256
+`717e9cacfb4e8200c8a3e131d07aaa65a89444700b397bd6fca21a439b143b16`).
+
+This verifies the candidate engine pin and CLI behavior. Keep the capture
+changes active: held-out recognition quality, physical Android and
+microphone qualification remain outstanding.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
