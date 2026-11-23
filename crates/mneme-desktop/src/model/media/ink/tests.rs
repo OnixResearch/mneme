@@ -230,6 +230,42 @@ fn raster_mapping_checks_painted_paths_not_nearest_stroke_or_box() {
 }
 
 #[test]
+fn another_actor_reuses_the_same_raster_and_map_without_a_commit() {
+    let (_directory, author) = vault();
+    let capture = author
+        .import_ink(&drawing(), "Shared raster")
+        .expect("import")
+        .capture;
+    let selection = raster::Selection {
+        page: 0,
+        layer: "layer-1".to_owned(),
+        region: raster::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        },
+    };
+    let (image, artifacts) = author
+        .ink_raster(capture, &selection)
+        .expect("author raster");
+    let workspace = author.open_workspace_handle().expect("workspace");
+    let before = workspace.current_revision().expect("revision before reuse");
+    let reader =
+        crate::notes::Vault::open(workspace.root(), "second-editor", author.scope().clone());
+    let (reused, pins) = reader
+        .ink_raster(capture, &selection)
+        .expect("reuse across actors");
+    assert_eq!(pins.image, artifacts.image);
+    assert_eq!(pins.mapping, artifacts.mapping);
+    assert_eq!(reused.bytes, image.bytes);
+    assert_eq!(
+        workspace.current_revision().expect("revision after reuse"),
+        before
+    );
+}
+
+#[test]
 fn embed_update_leaves_citations_code_and_other_embeds_unchanged() {
     let old = "mneme-ink:11111111111111111111111111111111/22222222222222222222222222222222";
     let new = "mneme-ink:11111111111111111111111111111111/33333333333333333333333333333333";

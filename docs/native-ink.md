@@ -267,6 +267,15 @@ drawing. The original remained editable. This is a positive result for
 source navigation and a negative result for literal transcription, not
 evidence of pressure, tilt, or natural handwriting accuracy.
 
+### Reuse of CLI and desktop raster derivatives
+
+Opening the same retained ink revision and selection from the CLI and the
+desktop uses the same raster and stroke-map pins. Mneme reuses matching,
+readable derivatives without committing a second copy under the new actor.
+It refuses an unavailable or mismatched derivative instead of substituting
+another rendition. A different scope or a current Forget barrier still
+prevents reuse.
+
 ### Signed transfer and static export
 
 The Linux package built from `769d2c1` plus the last-tab fix in `205de78`

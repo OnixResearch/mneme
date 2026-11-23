@@ -4414,6 +4414,25 @@ the new pin was installed. The separate [ML Kit packaging review](native-ink.md#
 did not add or run a recognizer. Native empty-result and correction history,
 physical Android input, and held-out model qualification remain open.
 
+## Ink raster reuse across actors
+
+On `e275d7e`, the first actor's `mneme ink raster` succeeded, but repeating
+the exact request under a different actor failed record validation. The
+derivative pins were deterministic; only the idempotency key lookup was
+actor-scoped. The repaired path reuses exact eligible derivatives and only
+stages missing records. It checks scope, bytes and ancestry against the
+retained selection, then fences the observed eligibility generation.
+
+Six focused ink model tests, scoped format and warnings-denied desktop
+Clippy passed. The compiled CLI replay got byte-identical PNG output and the
+same raster and map pins without another commit, and refused both wrong-scope
+and post-Forget reuse. Red and green replay manifests:
+`bb96bac37061bbe506292d9193a909a42cdb1e01799c32c5feba67c0414e59c2` and
+`d33ba3da42101a4cfadc85f3f9cdf34648f1330e33d4b93fb38c6146fc608cfe`.
+Strict acceptance passed 513/513 (report SHA-256
+`82ba1b1377060c6dbccd176f118b9ad61cfd5de66066cb4fec8d8282bd2111ff`);
+both Octet profiles passed (4,735 accepted, zero new or stale).
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

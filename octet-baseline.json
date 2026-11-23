@@ -10,7 +10,7 @@
     "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:744fe543b89b21a42d25dbccc685a02945e252d502fdcecadfc9f79f40e3887e",
+  "baseline_hash": "b3:5e464e1ab28c629967908c760bb7d33f16ca248f9144a9f54cda38ce8e542256",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -4433,19 +4433,6 @@
       "crate_name": "mneme_desktop"
     },
     {
-      "stable_id": "b3:122d930d1d95e517",
-      "semantic_id": "b3:122d930d1d95e517",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 96,
-      "column": 7,
-      "message": "function `raster_sources` has 0 assertion(s) in 49 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:1236a9378126cc54",
       "semantic_id": "b3:1236a9378126cc54",
       "identity_status": "computed",
@@ -4534,6 +4521,19 @@
       "line": 159,
       "column": 9,
       "message": "same-crate enum `shell::ink::Mode` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:1261be70c0f13fab",
+      "semantic_id": "b3:1261be70c0f13fab",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
+      "line": 38,
+      "column": 94,
+      "message": "function `ink_raster` has 0 assertion(s) in 56 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
@@ -10797,7 +10797,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 188,
+      "line": 261,
       "column": 60,
       "message": "function `job` has 0 assertion(s) in 64 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -13598,19 +13598,6 @@
       "crate_name": "mneme_notes"
     },
     {
-      "stable_id": "b3:397ebc6db0252c02",
-      "semantic_id": "b3:397ebc6db0252c02",
-      "identity_status": "computed",
-      "lint": "assertion_density",
-      "group": "tigerstyle::safety",
-      "severity": "warning",
-      "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 38,
-      "column": 94,
-      "message": "function `ink_raster` has 0 assertion(s) in 43 lines (need 2+)",
-      "crate_name": "mneme_desktop"
-    },
-    {
       "stable_id": "b3:3983561a28ce9cc4",
       "semantic_id": "b3:3983561a28ce9cc4",
       "identity_status": "computed",
@@ -15545,6 +15532,19 @@
       "line": 55,
       "column": 10,
       "message": "same-crate enum `preview::transclusion::Embedded` is matched exhaustively without a fallback; adding a variant will force this site to change",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:413507726f5c889e",
+      "semantic_id": "b3:413507726f5c889e",
+      "identity_status": "computed",
+      "lint": "compound_condition",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
+      "line": 198,
+      "column": 8,
+      "message": "condition has 5 boolean operators",
       "crate_name": "mneme_desktop"
     },
     {
@@ -23563,7 +23563,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 281,
+      "line": 354,
       "column": 40,
       "message": "function `map_answer` has 0 assertion(s) in 54 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -40151,7 +40151,7 @@
       "group": "tigerstyle::naming",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 162,
+      "line": 235,
       "column": 9,
       "message": "`capacity` looks like a raw numeric quantity but has no unit suffix",
       "crate_name": "mneme_desktop"
@@ -45734,6 +45734,19 @@
       "crate_name": "mneme_desktop"
     },
     {
+      "stable_id": "b3:be3241fb7b83481d",
+      "semantic_id": "b3:be3241fb7b83481d",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
+      "line": 112,
+      "column": 7,
+      "message": "function `raster_sources` has 0 assertion(s) in 66 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
       "stable_id": "b3:be364d709fcfc0d5",
       "semantic_id": "b3:be364d709fcfc0d5",
       "identity_status": "computed",
@@ -46612,7 +46625,7 @@
       "group": "tigerstyle::safety",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 158,
+      "line": 231,
       "column": 48,
       "message": "function `selection_key` has 0 assertion(s) in 21 lines (need 2+)",
       "crate_name": "mneme_desktop"
@@ -49762,6 +49775,19 @@
       "column": 69,
       "message": "function `resolution_case` has 0 assertion(s) in 27 lines (need 2+)",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:ce3355a9cf174b0e",
+      "semantic_id": "b3:ce3355a9cf174b0e",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
+      "line": 189,
+      "column": 42,
+      "message": "function `has_derivative` has 0 assertion(s) in 30 lines (need 2+)",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:ce41a9b4dbde75b9",
@@ -55244,7 +55270,7 @@
       "group": "tigerstyle::structure",
       "severity": "warning",
       "file": "crates/mneme-desktop/src/model/media/ink/recognition.rs",
-      "line": 258,
+      "line": 331,
       "column": 1,
       "message": "2 `&str` parameters are easy to swap by accident",
       "crate_name": "mneme_desktop"
