@@ -823,20 +823,29 @@ impl Panel {
         let review = self.review.as_ref()?;
         let mut texts = iced::widget::column![iced::widget::text("Exact-revision recognition history · corrections are made in the shared Media review · machine text is not an accepted claim")].spacing(4);
         for text in review.selected.iter().chain(&review.alternatives) {
-            texts = texts.push(iced::widget::text(format!(
-                "{} · coverage {}/{} · {}",
-                if text.is_corrected {
-                    "Human correction"
-                } else {
-                    "Machine reading"
-                },
-                text.coverage.0,
-                text.coverage.1,
-                text.model
-            )));
-            texts = texts.push(iced::widget::text(
-                text.content.as_deref().unwrap_or_else(|reason| reason),
-            ));
+            let status = if text.is_corrected {
+                "Human correction"
+            } else {
+                "Machine reading"
+            };
+            texts = texts.push(if text.page.is_some() {
+                iced::widget::text(status)
+            } else {
+                iced::widget::text(format!(
+                    "{status} · coverage {}/{}",
+                    text.coverage.0, text.coverage.1
+                ))
+            });
+            texts = texts.push(iced::widget::text(match text.content.as_deref() {
+                Ok("") if !text.is_corrected => crate::model::media::NO_READABLE_INK,
+                Ok(content) => content,
+                Err(reason) => reason.as_str(),
+            }));
+            if let Some(page) = &text.page {
+                for line in crate::model::media::ink_page_report(page) {
+                    texts = texts.push(iced::widget::text(line));
+                }
+            }
             for segment in &text.segments {
                 if let Some(block) = &segment.block {
                     texts = texts.push(iced::widget::text(format!(
@@ -848,6 +857,7 @@ impl Panel {
                     )));
                 }
             }
+            texts = texts.push(iced::widget::text(&text.model));
         }
         if review.selected.is_empty() && review.alternatives.is_empty() {
             texts = texts.push(iced::widget::text("No recognized text for this exact original revision. Other revisions were not substituted."));

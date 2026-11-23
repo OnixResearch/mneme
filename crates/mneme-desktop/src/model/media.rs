@@ -653,6 +653,22 @@ fn shown(
 /// read. Detection is not exhaustive coverage, and no detection is not a
 /// blank page.
 pub fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
+    report_lines(page, "input", "outlined on the original")
+}
+
+pub(crate) const NO_READABLE_INK: &str =
+    "No readable text in this selection; this is not evidence that the ink page is blank.";
+
+/// An ink report measures the selection's derivative, not the whole original.
+pub(crate) fn ink_page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
+    report_lines(
+        page,
+        "selected-stroke raster",
+        "region mapped to the original page",
+    )
+}
+
+fn report_lines(page: &mneme_core::RecognitionPage, input: &str, placement: &str) -> Vec<String> {
     let (source_width, source_height) = page.source_dimensions();
     let (processed_width, processed_height) = page.processed_dimensions();
     let coverage = page.reported_coverage().map_or_else(
@@ -667,7 +683,7 @@ pub fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
     );
     let mut lines = Vec::with_capacity(page.missing().len().saturating_add(2));
     lines.push(format!(
-        "Page {} report: input {source_width}×{source_height} px, read as {processed_width}×{processed_height} px after a {}° counter-clockwise turn, mapped back to the original",
+        "Page {} report: {input} {source_width}×{source_height} px, read as {processed_width}×{processed_height} px after a {}° counter-clockwise turn, mapped back to the original",
         page.index().saturating_add(1),
         page.orientation_ccw_degrees()
     ));
@@ -681,7 +697,7 @@ pub fn page_report(page: &mneme_core::RecognitionPage) -> Vec<String> {
             |order| format!("order {order}"),
         );
         lines.push(format!(
-            "Unread {} block {} ({order}); outlined on the original",
+            "Unread {} block {} ({order}); {placement}",
             region.label(),
             region.identity()
         ));

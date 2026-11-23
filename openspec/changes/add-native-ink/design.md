@@ -74,18 +74,20 @@ Paddle pipeline, not a second recognizer. Inverse-oriented normalized raster
 regions intersect actual painted paths; an unplaceable block refuses publication
 instead of receiving a nearest-stroke citation. Reading classifications,
 provider scores, alternatives and detected-block coverage remain attributed.
-Page telemetry describes the derived raster pixels, explicitly named in run
-preprocessing; it does not become the original ink coordinate frame.
+Page-report frame dimensions and orientation describe the derived raster, named
+with the map in run preprocessing. Detected and unread rectangles use the
+same crop transform as stroke placement, then normalize to the original page
+frame. They describe layout, not text or stroke citations. A text-empty
+report is durable even when there were no detections and block coverage is
+unknown.
 
-The current engine's capture selection granularity is one page, not an
-arbitrary stroke set. Ink region results are therefore labelled partial even
-when every detected raster block was read. Provider coverage is not claimed as
-an exhaustive original-page count. Different selected regions retain distinct
-jobs/run versions; earlier page results remain history. Corrections retain
-engine precedence at that page granularity. Deliberate reprocessing uses the
-same bounded `BASE-reprocess-N` convention as page UI; retry/status find the
-newest retained request after restart. Unselected pages report unsupported,
-not successful empty recognition.
+The engine's region selector is bound to the original page, layer and set of
+selected stroke IDs. Different selections retain distinct jobs and run
+versions. Corrections retain engine precedence for the same region. Even when
+every detected raster block was read, this is not exhaustive original-page
+coverage. Deliberate reprocessing uses the bounded `BASE-reprocess-N`
+convention as page UI; retry/status find the newest retained request after
+restart. Unselected pages are not queued.
 
 Moving or erasing publishes another original pin; no old text or location is
 transferred to it. Current note embeds refer to the new pin. Old text,

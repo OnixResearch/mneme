@@ -60,21 +60,7 @@ impl Mapping {
     /// A normalized result rectangle on the raster, mapped only to the exact
     /// selected retained IDs whose painted paths overlap it. Never nearest-ID.
     pub fn locate(&self, rect: Rect) -> Result<Vec<String>, String> {
-        let location = mneme_core::MediaLocation::PageRegion {
-            page: self.selection.page,
-            frame: mneme_core::CoordinateFrame::Normalized,
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        };
-        location.validate().map_err(str::to_owned)?;
-        let original = mneme_notes::ink::Bounds {
-            x: self.crop.x + rect.x * self.crop.width,
-            y: self.crop.y + rect.y * self.crop.height,
-            width: rect.width * self.crop.width,
-            height: rect.height * self.crop.height,
-        };
+        let original = self.original_bounds(rect)?;
         Ok(self
             .strokes
             .iter()
@@ -92,6 +78,43 @@ impl Mapping {
             })
             .map(|stroke| stroke.id.clone())
             .collect())
+    }
+
+    /// Layout telemetry has a page rectangle, not a text-to-stroke citation.
+    /// Move it out of crop coordinates without changing its detection meaning.
+    pub(super) fn on_page(&self, rect: Rect) -> Result<Rect, String> {
+        let bounds = self.original_bounds(rect)?;
+        let (width, height) = (self.page_width, self.page_height);
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return Err("ink map has no valid original page frame".to_owned());
+        }
+        let x = bounds.x / width;
+        let y = bounds.y / height;
+        // The crop was clipped to the page. Clamp roundoff at the far edge.
+        Ok(Rect {
+            x,
+            y,
+            width: (bounds.width / width).min(1.0 - x),
+            height: (bounds.height / height).min(1.0 - y),
+        })
+    }
+
+    fn original_bounds(&self, rect: Rect) -> Result<mneme_notes::ink::Bounds, String> {
+        let location = mneme_core::MediaLocation::PageRegion {
+            page: self.selection.page,
+            frame: mneme_core::CoordinateFrame::Normalized,
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        };
+        location.validate().map_err(str::to_owned)?;
+        Ok(mneme_notes::ink::Bounds {
+            x: self.crop.x + rect.x * self.crop.width,
+            y: self.crop.y + rect.y * self.crop.height,
+            width: rect.width * self.crop.width,
+            height: rect.height * self.crop.height,
+        })
     }
 }
 

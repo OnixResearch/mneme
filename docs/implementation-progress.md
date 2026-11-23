@@ -4453,6 +4453,25 @@ verified that the shared Media card followed the new pin and that an explicit
 reprocess did not displace a human correction. Empty page-only reports and
 Android input qualification remain open.
 
+## Ink recognition keeps reports with no readable text
+
+The ink worker previously discarded the shared page report before durable
+publication. It now retains derived raster frames and orientation, rebases
+layout rectangles to the original ink page, and leaves text spans linked
+only to strokes they intersect. The adapter identity advances to `ink
+worker/2`. The [native no-text controls](native-ink.md#empty-and-partial-ink-reports)
+published two reports without text or fabricated citations and verified
+another gesture could still save an editable revision.
+
+The second-page rebasing regression failed at the missing report before the
+fix and passed after it. Scoped format, warnings-denied desktop Clippy,
+41 matching desktop tests (`cargo test --locked --offline -p mneme-desktop
+--all-features --lib ink -- --test-threads 4`) and the separate shared parser
+regression passed. Strict acceptance passed 513/513 (report SHA-256
+`56eecbefd96b7dc47e3f529ca405ce5c8fc21e3013b2218ea86eb37db8c3ecc3`);
+both Octet profiles passed (4,743 accepted, zero new or stale). Native ink
+archival still requires Android runtime and supported-device evidence.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

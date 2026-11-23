@@ -230,6 +230,75 @@ fn raster_mapping_checks_painted_paths_not_nearest_stroke_or_box() {
 }
 
 #[test]
+fn page_only_output_retains_raster_frames_and_rebases_unread_regions() {
+    let mut document = drawing();
+    let mut second = document.pages[0].clone();
+    second.id = "page-2".to_owned();
+    second.frame.width = 200.0;
+    second.frame.height = 400.0;
+    second.layers[0].id = "layer-2".to_owned();
+    second.layers[0].strokes[0] = stroke("stroke-b", (10.0, 10.0), (110.0, 90.0));
+    document.pages.push(second);
+    let selection = raster::Selection {
+        page: 1,
+        layer: "layer-2".to_owned(),
+        region: raster::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 200.0,
+        },
+    };
+    let image = raster::render(&document, &selection).expect("cropped second page");
+    let detection = serde_json::json!({
+        "identity":"page-0/detection-4", "label":"formula", "order":null,
+        "region":{"kind":"region","frame":"normalized","x":0.25,"y":0.5,"width":0.5,"height":0.25}
+    });
+    let empty = serde_json::json!({"status":"complete", "text":"", "segments":[], "page":{
+        "index":0, "source-width":image.width, "source-height":image.height,
+        "processed-width":image.height, "processed-height":image.width,
+        "orientation-ccw-degrees":90,"nonlinear-unwarping":false,
+        "coverage-basis":"detected-blocks-not-exhaustive-page","missing":[],"detections":[]
+    }});
+    let mapped = recognition::map_answer(empty.clone(), &image.mapping).expect("empty report");
+    assert_eq!(
+        mapped["page"]["index"], 1,
+        "retain the no-detection report on the selected page"
+    );
+    assert!(
+        mapped.get("coverage").is_none(),
+        "no detection is not full coverage"
+    );
+    let mut unread = empty;
+    unread["status"] = "partial".into();
+    unread["coverage"] = serde_json::json!({"completed":0,"total":1});
+    unread["page"]["missing"] = serde_json::json!([detection]);
+    unread["page"]["detections"] = unread["page"]["missing"].clone();
+    let mapped = recognition::map_answer(unread, &image.mapping).expect("unread report");
+    assert_eq!(mapped["status"], "partial");
+    assert_eq!(mapped["segments"], serde_json::json!([]));
+    let report: mneme_core::RecognitionPageReport =
+        serde_json::from_value(mapped["page"].clone()).expect("engine report schema");
+    let coverage = mneme_core::RecognitionCoverage::new(0, 1).expect("partial coverage");
+    let page = report.bind(Some(coverage)).expect("valid report");
+    assert_eq!(page.source_dimensions(), (image.width, image.height));
+    assert_eq!(page.processed_dimensions(), (image.height, image.width));
+    assert_eq!(page.missing()[0].identity(), "page-1/detection-4");
+    assert_eq!(page.detections(), page.missing());
+    assert_eq!(
+        page.missing()[0].location(1),
+        mneme_core::MediaLocation::PageRegion {
+            page: 1,
+            frame: mneme_core::CoordinateFrame::Normalized,
+            x: 0.1675,
+            y: 0.125,
+            width: 0.265,
+            height: 0.05375,
+        }
+    );
+}
+
+#[test]
 fn another_actor_reuses_the_same_raster_and_map_without_a_commit() {
     let (_directory, author) = vault();
     let capture = author

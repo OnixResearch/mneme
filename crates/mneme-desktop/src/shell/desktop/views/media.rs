@@ -368,6 +368,12 @@ fn text_block<'a>(
     text: &'a mneme_desktop::model::media::Text,
 ) -> iced::Element<'a, Message> {
     let mut block = iced::widget::column![labels(text)].spacing(mneme_desktop::design::SPACE_XS);
+    let is_ink = medium.kind == mneme_notes::linking::media::Medium::Ink;
+    if is_ink && let Some(page) = &text.page {
+        for line in mneme_desktop::model::media::ink_page_report(page) {
+            block = block.push(iced::widget::text(line).size(mneme_desktop::design::TEXT_XS));
+        }
+    }
     block = block.push(muted(&text.provenance));
     for telemetry in &text.telemetry {
         block = block.push(muted(telemetry));
@@ -375,9 +381,11 @@ fn text_block<'a>(
     match &text.content {
         Err(reason) => return block.push(muted(reason.as_str())).into(),
         Ok(content) if content.is_empty() => {
-            block = block.push(muted(
-                "No readable text in this result; this is not evidence that the page is blank.",
-            ));
+            block = block.push(muted(if is_ink {
+                mneme_desktop::model::media::NO_READABLE_INK
+            } else {
+                "No readable text in this result; this is not evidence that the page is blank."
+            }));
         }
         Ok(content) if text.segments.is_empty() => {
             block = block.push(
@@ -467,7 +475,12 @@ fn labels(text: &mneme_desktop::model::media::Text) -> iced::Element<'_, Message
     }
     let (completed, total) = text.coverage;
     if completed < total {
-        parts.push(format!("partial: {completed} of {total} units recognized"));
+        let basis = if text.page.is_some() {
+            "detected blocks read"
+        } else {
+            "units recognized"
+        };
+        parts.push(format!("partial: {completed} of {total} {basis}"));
     }
     iced::widget::text(parts.join(" · "))
         .size(mneme_desktop::design::TEXT_XS)

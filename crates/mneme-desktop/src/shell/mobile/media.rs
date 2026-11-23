@@ -1032,27 +1032,42 @@ impl super::State {
         medium: &'a crate::model::media::Medium,
         text: &'a crate::model::media::Text,
     ) -> iced::widget::Column<'a, super::Message> {
-        content = content.push(iced::widget::text(format!(
-            "{} · coverage {}/{}{} · {}",
-            if text.is_corrected {
-                "Human correction"
-            } else {
-                "Machine recognition"
-            },
-            text.coverage.0,
-            text.coverage.1,
-            if text.is_alignment_invalidated {
-                " · unaligned"
-            } else {
-                ""
-            },
-            text.model
-        )));
+        let ink_report = text
+            .page
+            .as_ref()
+            .filter(|_| medium.kind == mneme_notes::linking::media::Medium::Ink);
+        let status = if text.is_corrected {
+            "Human correction"
+        } else {
+            "Machine recognition"
+        };
+        let alignment = if text.is_alignment_invalidated {
+            " · unaligned"
+        } else {
+            ""
+        };
+        let heading = if ink_report.is_some() {
+            format!("{status}{alignment} · {}", text.model)
+        } else {
+            format!(
+                "{status} · coverage {}/{}{alignment} · {}",
+                text.coverage.0, text.coverage.1, text.model
+            )
+        };
+        content = content.push(iced::widget::text(heading));
+        if let Some(page) = ink_report {
+            for line in crate::model::media::ink_page_report(page) {
+                content = content.push(iced::widget::text(line));
+            }
+        }
         content = content.push(iced::widget::text(&text.provenance));
         for telemetry in &text.telemetry {
             content = content.push(iced::widget::text(telemetry));
         }
         match &text.content {
+            Ok(value) if value.is_empty() && ink_report.is_some() && !text.is_corrected => {
+                content = content.push(iced::widget::text(crate::model::media::NO_READABLE_INK));
+            }
             Ok(value) if text.segments.is_empty() => {
                 content = content.push(iced::widget::text(value));
             }

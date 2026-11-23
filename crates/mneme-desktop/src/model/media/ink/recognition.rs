@@ -293,8 +293,8 @@ pub fn job(
         "--raster-digest".into(),
         artifacts.image_digest.to_hex().into(),
     ];
-    recognizer.adapter.push_str("; mneme ink worker/1; same official handwriting pipeline; image regions mapped to exact selected stroke IDs");
-    recognizer.preprocessing.push_str(&format!("; {RASTER_RULES}; page telemetry describes this derived raster, not original ink units; raster={}/{}; mapping={}/{}", artifacts.image.source().to_hex(), artifacts.image.revision().to_hex(), artifacts.mapping.source().to_hex(), artifacts.mapping.revision().to_hex()));
+    recognizer.adapter.push_str("; mneme ink worker/2; same official handwriting pipeline; readable regions mapped to exact selected stroke IDs, layout reports mapped to the original page");
+    recognizer.preprocessing.push_str(&format!("; {RASTER_RULES}; report dimensions describe the derived raster, not original ink units; raster={}/{}; mapping={}/{}", artifacts.image.source().to_hex(), artifacts.image.revision().to_hex(), artifacts.mapping.source().to_hex(), artifacts.mapping.revision().to_hex()));
     recognizer
         .configuration
         .push_str(&format!("; ink-selection={selection_json}"));
@@ -362,51 +362,88 @@ pub fn map_answer(
         .get_mut("segments")
         .and_then(serde_json::Value::as_array_mut)
         .ok_or("handwriting answer has no segments")?;
-    let mut mapped = Vec::with_capacity(segments.len());
-    for mut segment in segments.drain(..) {
+    for segment in segments {
         let location = segment
-            .get("location")
+            .get_mut("location")
             .ok_or("handwriting segment has no location")?;
-        if location.get("kind").and_then(serde_json::Value::as_str) != Some("region")
-            || location.get("frame").and_then(serde_json::Value::as_str) != Some("normalized")
-        {
-            return Err(
-                "handwriting must return inverse-oriented normalized raster regions".to_owned(),
-            );
-        }
-        let number = |field: &str| {
-            location
-                .get(field)
-                .and_then(serde_json::Value::as_f64)
-                .ok_or_else(|| format!("region has no finite {field}"))
-        };
-        let ids = mapping.locate(super::raster::Rect {
-            x: number("x")?,
-            y: number("y")?,
-            width: number("width")?,
-            height: number("height")?,
-        })?;
+        let ids = mapping.locate(raster_rect(location)?)?;
         if ids.is_empty() {
             return Err("a recognized block does not intersect any retained selected stroke; no fabricated stroke citation was published".to_owned());
         }
-        segment["location"] =
+        *location =
             serde_json::json!({"kind":"strokes", "layer":mapping.selection.layer, "strokes":ids});
-        if let Some(identity) = segment
-            .get_mut("block")
-            .and_then(|block| block.get_mut("identity"))
-            && let Some(text) = identity.as_str()
-            && let Some(suffix) = text.strip_prefix("page-0/")
-        {
-            *identity = format!("page-{}/{suffix}", mapping.selection.page).into();
+        if let Some(block) = segment.get_mut("block") {
+            rebase_identity(block, mapping.selection.page);
         }
-        mapped.push(segment);
     }
-    *segments = mapped;
-    // The run covers only the selected region, so the worker's own status
-    // and detected-block coverage stand. Its page report describes the
-    // derived raster, whose regions are normalized to the crop rather than
-    // the ink page; the raster and its stroke map are retained as their own
-    // sources, so the report is not published as ink-page provenance.
-    object.remove("page");
+    if let Some(report) = object.get_mut("page").filter(|report| !report.is_null()) {
+        map_report(report, mapping)?;
+    }
     Ok(answer)
+}
+
+fn raster_rect(location: &serde_json::Value) -> Result<super::raster::Rect, String> {
+    if location.get("kind").and_then(serde_json::Value::as_str) != Some("region")
+        || location.get("frame").and_then(serde_json::Value::as_str) != Some("normalized")
+    {
+        return Err(
+            "handwriting must return inverse-oriented normalized raster regions".to_owned(),
+        );
+    }
+    let number = |field: &str| {
+        location
+            .get(field)
+            .and_then(serde_json::Value::as_f64)
+            .ok_or_else(|| format!("region has no finite {field}"))
+    };
+    Ok(super::raster::Rect {
+        x: number("x")?,
+        y: number("y")?,
+        width: number("width")?,
+        height: number("height")?,
+    })
+}
+
+fn rebase_identity(block: &mut serde_json::Value, page: u32) {
+    if page != 0
+        && let Some(identity) = block.get_mut("identity")
+        && let Some(text) = identity.as_str()
+        && let Some(suffix) = text.strip_prefix("page-0/")
+    {
+        *identity = format!("page-{page}/{suffix}").into();
+    }
+}
+
+/// Keep pixel frames/orientation as raster telemetry, but bind all layout
+/// regions and block identities to the retained original page of this unit.
+fn map_report(
+    report: &mut serde_json::Value,
+    mapping: &super::raster::Mapping,
+) -> Result<(), String> {
+    let number = |field: &str| report.get(field).and_then(serde_json::Value::as_u64);
+    if number("index") != Some(0)
+        || number("source-width") != Some(u64::from(mapping.width))
+        || number("source-height") != Some(u64::from(mapping.height))
+    {
+        return Err("handwriting report does not describe the selected ink raster".to_owned());
+    }
+    report["index"] = mapping.selection.page.into();
+    for role in ["detections", "missing"] {
+        let regions = report
+            .get_mut(role)
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| format!("handwriting report has no {role} regions"))?;
+        for region in regions {
+            let location = region
+                .get_mut("region")
+                .ok_or("report region has no geometry")?;
+            let rect = mapping.on_page(raster_rect(location)?)?;
+            location["x"] = rect.x.into();
+            location["y"] = rect.y.into();
+            location["width"] = rect.width.into();
+            location["height"] = rect.height.into();
+            rebase_identity(region, mapping.selection.page);
+        }
+    }
+    Ok(())
 }

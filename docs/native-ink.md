@@ -100,19 +100,20 @@ raw-VLM prompt path exists here.
 Normalized inverse-oriented raster regions map to actual painted strokes.
 Unplaceable blocks refuse publication rather than get nearest-ID citations.
 Literal/Structure/Interpretation block classes, reading order, optional provider
-scores, alternatives and detected-block coverage remain attributed. Page
-telemetry describes derivative pixels, explicitly named in preprocessing with
-the retained raster/map pins; it is not the original ink page's unit frame.
-An empty result never removes ink or proves a page blank.
+scores, alternatives and detected-block coverage remain attributed. Reported
+pixel dimensions and orientation describe the selected-stroke raster. The
+run names the raster and map pins, and its detected and unread rectangles
+are normalized to the original page, not to the crop. These rectangles are
+layout observations, not text-to-stroke citations. A report without readable
+text remains in the exact revision's history; it never removes ink or proves
+a page blank.
 
 **Reprocess selection** creates another durable request. Recognize and Status
 find the newest `BASE-reprocess-N` request after restart, bounded to 128, using
-the same convention as page UI. The engine currently selects text at page
-granularity; separate region requests retain separate versions, but correction
-precedence remains page-wide. Ink output is partial with respect to that page
-selector; provider block counts are not an exhaustive original-page count.
-Other unselected pages report unsupported. Do not claim simultaneous exhaustive
-disjoint-region search or whole-page completeness from this interface.
+the same convention as page UI. The engine distinguishes regions by original
+page, layer, and selected stroke IDs. Human corrections retain precedence for
+the same region. Even if every detected block was read, the result covers only
+the selected region; it says nothing exhaustive about the original page.
 
 The Android package has no configured local Paddle runtime. It retains/edit ink
 offline and exchanges originals and desktop text/maps. ML Kit Digital Ink was
@@ -304,6 +305,30 @@ and `ink-review-refresh-native.8lKPBI/review-receipt.sha256`) have SHA-256
 `585bc170943937a7f6c51c6a65a39e650abd146f1646ee7dd46745672af0bb6e`.
 These are desktop lifecycle and classification checks, not new recognition
 accuracy, Wayland pen, or Android input evidence.
+
+### Empty and partial ink reports
+
+Two controlled Paddle-shaped replies passed through the production `mneme ink
+recognize` and `ink worker` route, the shared page parser, and the pinned
+engine. The first page returned no detections; the second returned one
+detected but unread formula. Each job published one report on its first
+attempt, with empty text and no text segments. Neither result changed the
+original's bytes. These were synthetic model responses, not accuracy trials.
+
+After restarting the reader in an isolated Xvfb desktop, **Text of this
+revision** showed unknown block coverage for the first page, `0 of 1 detected
+blocks read` for the second, and an explicit warning that no readable text
+does not show the page is blank. The displayed pixel dimensions were labelled
+as the selected-stroke raster; the unread region was attributed to page 2.
+An X11 pointer gesture then saved a new ink revision with one added stroke,
+no inherited text, and all prior strokes and page 2 unchanged. The original
+pin still exported byte-identically and kept both reports.
+
+The local `ink-page-report-native.aVpDFb/native.sha256` receipt manifest
+has SHA-256 `5fd7f0da6042a94558a65f2207718fe0353eea9005576fb418b33e163184d5a4`.
+The `page_only_output_retains_raster_frames_and_rebases_unread_regions`
+regression independently checks an asymmetric crop and a quarter turn on
+the second page. These checks do not exercise Android input.
 
 ### Signed transfer and static export
 
