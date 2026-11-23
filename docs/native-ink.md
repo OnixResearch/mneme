@@ -319,3 +319,32 @@ worker reply, job disposition and physical blob inventories. Receipt manifest
 SHA-256: `67e516dd149122d40b28f54e6b2623c2edfbda9c707f3e4138594162d3fcf04b`.
 The preserved first attempt (`capture-ink-inflight.WnffjG`) stopped before
 inference because the harness looked for a nested workspace directory.
+
+### Pending recovery journal cleanup
+
+In `capture-ink-journal.R10TIq`, the packaged CLI at `205de78` saved a move,
+then refused a different move against the old pin and left one real recovery
+draft. A second, independent drawing had its own pending draft. Forget on
+the first source advanced the generation and reported `physicalCleanupComplete`,
+but its 8,359-byte journal remained byte-identical. The engine looked only
+for drafts owned by withdrawn document IDs; the ink journal belongs to the
+source ID and the enclosing note survived.
+
+The engine regression `removing_source_bytes_purges_only_its_pending_sessions`
+failed at the missing-file assertion before the fix. The corrected planner
+includes affected source IDs in the existing registered-artifact inventory.
+The regression passed for both Forget and source pruning, including the
+unrelated-draft control, in the passing 58-test retention run. This does not
+retroactively clean operations already recorded as complete by the old build.
+
+An isolated Linux package rebuilt `205de78` with the exact local engine
+commit `4b857ea4c3` and replayed the same fixture. Forget reported the pending
+journal as purged and independently verified to be absent. A fresh recovery
+request was refused without advancing the workspace, and the unrelated
+journal and its original remained byte-identical. The application repository's
+normal pin was not changed by the disposable build. Engine `5b26ead64b`
+adds only pinned formatting and a regenerated lint baseline to the fix.
+
+The local `capture-ink-journal-fixed.ONtXc1` receipt records the package's
+Git input, commands, exact file checks and outputs. Manifest SHA-256:
+`ea0ec69c82a9e0bbc466ca6bb488708eceee7ab41ba5c0afc2bd9ad45437d8a4`.

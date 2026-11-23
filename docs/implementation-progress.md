@@ -4366,6 +4366,19 @@ workspace. The fixture did not stage a recovery draft. [#54](https://github.com/
 still needs that case, native correction/edit history and physical Android
 input evidence. No product code or model defaults changed.
 
+## Pending ink recovery cleanup
+
+The [live journal fixture](native-ink.md#pending-recovery-journal-cleanup)
+found a real pending draft after the old build reported physical cleanup
+complete. The engine repair inventories registered files under the affected
+source IDs as well as document IDs. The new regression failed before the fix
+and passed for forgetting and pruning afterwards. No working vault was used.
+The disposable packaged replay against `4b857ea4c3` physically erased the
+target journal, refused recovery without a commit, and left the unrelated
+journal and original byte-identical. The application still consumes
+`c0d4105`; the fix requires publishing the verified engine revision and
+advancing the application's exact pin.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
