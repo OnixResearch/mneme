@@ -339,3 +339,23 @@ removes the old staging directory, and the late completion neither
 reopens it nor consumes or replaces the new scope's own preview.
 The native completion and raster are synthetic inputs to the mobile Rust
 shell; this does not qualify Android `PdfRenderer`, JNI, or a device.
+
+### Nondefault PDF CropBox and original navigation
+
+A synthetic PDF placed *Quartz ledger entry 6407* outside its CropBox and
+*Cobalt survey log 8216* inside it. The independent glyph boxes and checks
+were frozen before recognition. The MediaBox was 600 × 800 points; the
+CropBox was `[78 218 528 562]`. The production CLI at `0a6ea0a` rendered a
+3072 × 4096 MediaBox preview, and the exported original matched the input
+byte for byte. A separate CropBox render omitted the outside phrase.
+
+The official PaddleOCR-VL 1.6 CPU pipeline published page 0 on attempt 1
+under definition `sha256:ae45f221a261e3753c014071f2ec6f87b78b6d3bf1973947e6768cc9528b9f25`.
+The located agent recall result named the exact retained PDF pin and digest.
+Its rectangle and the desktop outline each covered 100% of the independently
+labelled Cobalt line in MediaBox coordinates and 0% in the competing CropBox
+coordinates. In Xvfb the recognized search hit opened page 1 and the
+outline's four edges were within two pixels of the stored region projected
+onto the preview. Receipt `pdf-crop-geometry.C2Wa3Z`, screenshot SHA-256
+`ec3bf2ba6ff87e69cd0738beea008b560d285cf0a5ba7b0d44969338da8c8dfe`.
+One printed PDF tests coordinate mapping, not held-out handwriting quality.
