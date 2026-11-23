@@ -31,6 +31,7 @@ mod modelconfig;
 mod pagescmd;
 mod prologcmd;
 mod readercmd;
+mod relationscmd;
 mod researchcmd;
 mod workspacecmd;
 
@@ -295,6 +296,16 @@ pub(crate) enum MemoryCmd {
         local: Vec<String>,
         #[command(flatten)]
         limits: ProveLimits,
+    },
+    /// Automatically discover proposed relations across committed documents
+    /// (canonical links, unlinked entity mentions, and lexical neighborhoods),
+    /// with optional Datalog closure.
+    DiscoverRelations {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: relationscmd::DiscoverOptions,
+        #[command(flatten)]
+        limits: DatalogLimits,
     },
 }
 

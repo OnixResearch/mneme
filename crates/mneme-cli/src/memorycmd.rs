@@ -60,6 +60,11 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             local_variables: local,
             limits,
         }),
+        crate::MemoryCmd::DiscoverRelations {
+            root,
+            options,
+            limits,
+        } => crate::relationscmd::run(root, options, &limits),
     }
 }
 
