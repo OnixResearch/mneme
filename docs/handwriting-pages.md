@@ -359,3 +359,18 @@ outline's four edges were within two pixels of the stored region projected
 onto the preview. Receipt `pdf-crop-geometry.C2Wa3Z`, screenshot SHA-256
 `ec3bf2ba6ff87e69cd0738beea008b560d285cf0a5ba7b0d44969338da8c8dfe`.
 One printed PDF tests coordinate mapping, not held-out handwriting quality.
+
+### PDF originals stay out of recall excerpts
+
+PDF serialization is not source prose, even if it decodes as UTF-8. Recall
+can match PDF path metadata and the selected recognized text; it does not
+return the PDF file format as a text passage. Open or export the retained
+original to inspect its exact bytes.
+
+The packaged CLI at `991dd613c` replayed the CropBox query against
+the same workspace revision. The raw `source.content` result disappeared;
+the selected text, its revision, and its original PDF citation and region
+were unchanged. `pages original` exported bytes identical to the input
+(SHA-256 `30e8709a5dcccbe409d8e77c47d3fd784e038ba0b6928f50aa11351a787c5cf8`). This replay did not rerun or score OCR.
+Receipt: `pdf-recall-app.tRLLzM`; response SHA-256
+`ff31cdbfd95d8c3545b1e02a9a8b85b28e9ef3873585114be8a453c86cb405f1`.
