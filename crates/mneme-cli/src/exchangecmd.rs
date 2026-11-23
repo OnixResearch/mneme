@@ -1,4 +1,7 @@
-//! CLI arguments for the shared signed folder transport.
+//! CLI arguments for the shared signed folder and Aspen Unix-socket transports.
+
+mod aspen;
+
 use super::*;
 
 #[derive(Subcommand)]
@@ -43,6 +46,40 @@ pub(crate) enum Command {
         #[arg(long = "scope", required = true)]
         scopes: Vec<String>,
     },
+    /// Export signed bundles and asset chunks and push them over an Aspen node Unix socket.
+    AspenPush {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        socket: std::path::PathBuf,
+        #[arg(long)]
+        device: String,
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
+        #[arg(long = "authority-ref")]
+        authority_refs: Vec<String>,
+    },
+    /// Pull peer signed bundles and asset chunks from an Aspen node Unix socket and import them.
+    AspenPull {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        socket: std::path::PathBuf,
+        #[arg(long)]
+        device: String,
+        #[arg(long, default_value = "local-operator")]
+        actor: String,
+        #[arg(long = "authority-ref")]
+        authority_refs: Vec<String>,
+    },
+    /// Run a bounded local Aspen exchange Unix-socket relay backed by a directory store.
+    AspenServe {
+        #[arg(long)]
+        socket: std::path::PathBuf,
+        #[arg(long)]
+        store: std::path::PathBuf,
+        /// Stop after serving this many requests (omitted = run until interrupted).
+        #[arg(long)]
+        max_requests: Option<usize>,
+    },
 }
 
 pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::CliError> {
@@ -76,6 +113,45 @@ pub(crate) fn run(command: Command) -> Result<std::process::ExitCode, crate::Cli
             public_key,
             scopes,
         } => mneme_desktop::notes::exchange::trust(&config, &issuer, &public_key, parse(&scopes)?),
+        Command::AspenPush {
+            root,
+            socket,
+            device,
+            scopes,
+            authority_refs,
+        } => {
+            let parsed_scopes = parse(&scopes)?;
+            let out = aspen::push(
+                &config,
+                &root,
+                &socket,
+                &device,
+                &parsed_scopes,
+                &authority_refs,
+            )?;
+            crate::print_json(&out)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Command::AspenPull {
+            root,
+            socket,
+            device,
+            actor,
+            authority_refs,
+        } => {
+            let out = aspen::pull(&config, &root, &socket, &device, &actor, &authority_refs)?;
+            crate::print_json(&out)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        Command::AspenServe {
+            socket,
+            store,
+            max_requests,
+        } => {
+            let out = aspen::serve(&socket, &store, max_requests)?;
+            crate::print_json(&out)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
     }
     .map_err(error)?;
     crate::print_json(&report)?;
