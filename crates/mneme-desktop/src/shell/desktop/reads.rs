@@ -1326,6 +1326,17 @@ pub(super) fn begin_media(state: &mut State) -> iced::Task<Message> {
     begin_read(state, ReadKind::Media, Some(document))
 }
 
+/// A saved embed supersedes the old review immediately, including pending
+/// reads. Only the visible tab needs another query now.
+pub(super) fn refresh_changed_media(state: &mut State) -> iced::Task<Message> {
+    state.media.review = None;
+    if state.context_tab == ContextTab::Media && state.controller.is_some() {
+        return begin_media(state);
+    }
+    state.work.reads.next(ReadKind::Media);
+    iced::Task::none()
+}
+
 /// Install a note's comments when they belong to the note still open.
 fn apply_comments(
     state: &mut State,

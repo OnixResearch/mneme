@@ -4433,6 +4433,26 @@ Strict acceptance passed 513/513 (report SHA-256
 `82ba1b1377060c6dbccd176f118b9ad61cfd5de66066cb4fec8d8282bd2111ff`);
 both Octet profiles passed (4,735 accepted, zero new or stale).
 
+## Native ink review follows saved embeds
+
+While the canvas showed the new revision, Media could still display the
+previous embed and its text. A durable note-embed update now clears that
+review, supersedes in-flight Media reads, and reloads the visible tab without
+unmounting the canvas. Wayland pen batches use the same save outcome;
+historical navigation remains exact and does not change the embed.
+
+`moving_a_stroke_replaces_the_media_embed_and_rejects_late_review` failed
+before the repair and passed after it. Scoped format, warnings-denied desktop
+Clippy, 40 matching desktop tests (`cargo test --locked --offline -p
+mneme-desktop --all-features --lib ink -- --test-threads 4`), and strict
+acceptance passed (513/513; report SHA-256
+`6fe10f915ff29580003dce4b2faec43480212022d522f3a99a8697933c26e859`).
+Both Octet profiles passed (4,738 accepted, zero new or stale). The
+[native replay](native-ink.md#native-correction-reprocessing-and-ink-edits)
+verified that the shared Media card followed the new pin and that an explicit
+reprocess did not displace a human correction. Empty page-only reports and
+Android input qualification remain open.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

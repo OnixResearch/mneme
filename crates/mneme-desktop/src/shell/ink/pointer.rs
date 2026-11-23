@@ -37,13 +37,13 @@ impl Panel {
         vault: &crate::notes::Vault,
         phase: PointerPhase,
         pointer: PointerSample,
-    ) {
+    ) -> Effect {
         if phase == PointerPhase::Cancel {
             self.cancel_native(&pointer);
-            return;
+            return Effect::None;
         }
         let Some(point) = self.viewport.to_page(pointer.point) else {
-            return;
+            return Effect::None;
         };
         let page = &self.session.editor.document().pages[self.page];
         let contact = Contact {
@@ -59,9 +59,9 @@ impl Panel {
         };
         if phase == PointerPhase::Down {
             self.begin_gesture(&pointer, contact);
-            return;
+            return Effect::None;
         }
-        self.extend_gesture(vault, phase, pointer, contact);
+        self.extend_gesture(vault, phase, pointer, contact)
     }
 
     /// A cancel ends only the gesture the same pointer owns.
@@ -115,13 +115,13 @@ impl Panel {
         phase: PointerPhase,
         pointer: PointerSample,
         contact: Contact,
-    ) {
+    ) -> Effect {
         let Some(gesture) = self
             .native
             .as_mut()
             .filter(|gesture| gesture.pointer == pointer.pointer && gesture.input == pointer.input)
         else {
-            return;
+            return Effect::None;
         };
         if gesture.mode == Mode::Navigate {
             self.viewport.origin = mneme_notes::ink::Point {
@@ -139,18 +139,16 @@ impl Panel {
             }
         }
         if phase != PointerPhase::Up {
-            return;
+            return Effect::None;
         }
         let Some(gesture) = self.native.take() else {
-            return;
+            return Effect::None;
         };
         if gesture.overflow {
             self.message = "Gesture exceeds 4096 samples; it was refused, not silently truncated. Earlier finalized strokes are retained.".to_owned();
-            return;
+            return Effect::None;
         }
-        if let Some(event) = Self::finished_gesture(gesture) {
-            self.update(vault, event);
-        }
+        Self::finished_gesture(gesture).map_or(Effect::None, |event| self.update(vault, event))
     }
 
     /// The event a finished gesture publishes. Navigation has already moved the

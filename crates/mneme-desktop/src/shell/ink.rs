@@ -90,6 +90,8 @@ pub enum Effect {
     Close,
     Recognize(crate::model::media::ink::raster::Selection),
     OpenNote(crate::model::media::ink::Note),
+    /// The owning note now links the saved drawing.
+    NoteUpdated,
 }
 
 #[derive(Debug)]
@@ -483,13 +485,11 @@ impl Panel {
     ) -> Result<Effect, crate::model::UiError> {
         let saved = self.session.link_latest(vault)?;
         self.cancel_pointer();
-        self.review = None;
         self.read_only = false;
         self.page = 0;
         self.layer = 0;
         self.selected.clear();
-        self.message = saved.message;
-        Ok(Effect::None)
+        Ok(self.record_saved(saved))
     }
 
     fn open_revision(
@@ -528,8 +528,7 @@ impl Panel {
         self.layer = 0;
         self.selected.clear();
         self.read_only = false;
-        self.message = saved.message;
-        Ok(Effect::None)
+        Ok(self.record_saved(saved))
     }
 
     fn recover_copy(
@@ -559,7 +558,11 @@ impl Panel {
     fn record_saved(&mut self, saved: crate::model::media::ink::Saved) -> Effect {
         self.message = saved.message;
         self.review = None;
-        Effect::None
+        if saved.note_updated {
+            Effect::NoteUpdated
+        } else {
+            Effect::None
+        }
     }
 
     /// The ids an edit addresses: this session's open page and layer.

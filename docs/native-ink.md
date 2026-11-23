@@ -276,6 +276,35 @@ It refuses an unavailable or mismatched derivative instead of substituting
 another rendition. A different scope or a current Forget barrier still
 prevents reuse.
 
+### Native correction, reprocessing, and ink edits
+
+An isolated Xvfb run used the actual desktop, CLI, and durable recognition
+jobs with a replay of the selected-stroke worker reply, not another model
+invocation. In **Media**, the literal reading `A +102` was corrected to
+`Atlas Seven`. **Reprocess selection** published a separate `-reprocess-1`
+job, and the human correction stayed selected on the original. Moving one
+stroke and erasing another produced two new pins with no inherited text.
+**History** reopened the original read-only, and CLI exports of that pin
+before and after both edits were byte-identical. The strict acceptance case
+`corrections-survive-reprocessing-and-ink-history` also found the corrected
+wording at the original page, layer, and stroke pin.
+
+A second run used distinguishable literal, formula, and diagram segments.
+Media showed **Literal transcription**, **Recovered structure**, and
+**Semantic interpretation (not verified)** with separate provider telemetry.
+After a pointer move of `stroke-0`, the mounted canvas kept its selection,
+Media changed immediately to **loading media**, then showed the new exact pin
+and **No recognized text yet**. Retained stroke IDs and samples matched; only
+the one offset changed. A shell regression also delivered a late Media read
+of the old embed and verified that it could not replace the new review.
+
+Local receipt manifests (`capture-ink-native-reuse.9pms4i/history-receipt.sha256`
+and `ink-review-refresh-native.8lKPBI/review-receipt.sha256`) have SHA-256
+`9bbbc8c30b6c32b071998887c5ecf72361b7b8f38f10769554aa5f58984d4d93` and
+`585bc170943937a7f6c51c6a65a39e650abd146f1646ee7dd46745672af0bb6e`.
+These are desktop lifecycle and classification checks, not new recognition
+accuracy, Wayland pen, or Android input evidence.
+
 ### Signed transfer and static export
 
 The Linux package built from `769d2c1` plus the last-tab fix in `205de78`

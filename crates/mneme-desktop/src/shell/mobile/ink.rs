@@ -63,7 +63,8 @@ impl State {
                 // Originals and their pending status travel by signed exchange.
                 panel.message = "No local handwriting runtime is configured on this phone. Ink is saved and editable offline; recognize the exact retained pin on the configured desktop, then exchange its text and stroke mappings.".to_owned();
             }
-            super::super::ink::Effect::None => {}
+            // The phone rereads the owning note when leaving the drawing.
+            super::super::ink::Effect::NoteUpdated | super::super::ink::Effect::None => {}
         }
     }
 

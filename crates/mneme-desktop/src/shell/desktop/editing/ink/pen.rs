@@ -104,7 +104,10 @@ fn started(reader: Result<Option<Reports>, String>) -> iced::Task<crate::shell::
     }
 }
 
-pub(super) fn update(state: &mut crate::shell::desktop::State, event: Event) {
+pub(super) fn update(
+    state: &mut crate::shell::desktop::State,
+    event: Event,
+) -> iced::Task<crate::shell::desktop::Message> {
     match event {
         Event::Started(Ok(true)) => state.ink.pen = Status::Reading,
         Event::Started(Ok(false)) => state.ink.pen = Status::Unavailable,
@@ -115,29 +118,37 @@ pub(super) fn update(state: &mut crate::shell::desktop::State, event: Event) {
             );
         }
         Event::Reports(reports) => {
+            let mut is_note_updated = false;
             for report in reports {
-                draw(state, report);
+                is_note_updated |= draw(state, report);
+            }
+            if is_note_updated {
+                return crate::shell::desktop::reads::refresh_changed_media(state);
             }
         }
     }
+    iced::Task::none()
 }
 
 /// Apply one contact to the mounted drawing surface, as the Android shell's
 /// native packets are applied.
-fn draw(state: &mut crate::shell::desktop::State, report: mneme_tablet::Report) {
+fn draw(state: &mut crate::shell::desktop::State, report: mneme_tablet::Report) -> bool {
     if state.ink.busy {
-        return;
+        return false;
     }
     let zoom = state.zoom.factor();
     let (Some(vault), Some(panel)) = (state.vault.as_ref(), state.ink.panel.as_mut()) else {
-        return;
+        return false;
     };
     let Some((_, canvas)) = panel.pointer_surface() else {
-        return;
+        return false;
     };
-    if let Some((phase, sample)) = contact(report, zoom, canvas) {
-        panel.pointer(vault, phase, sample);
-    }
+    contact(report, zoom, canvas).is_some_and(|(phase, sample)| {
+        matches!(
+            panel.pointer(vault, phase, sample),
+            mneme_desktop::shell::ink::Effect::NoteUpdated
+        )
+    })
 }
 
 /// The pointer sample a contact becomes on the canvas, or nothing when a new

@@ -86,10 +86,7 @@ pub(in crate::shell::desktop) fn update(
             update_loaded(state, result)
         }
         Event::Surface(event) => surface(state, event),
-        Event::Pen(event) => {
-            pen::update(state, event);
-            iced::Task::none()
-        }
+        Event::Pen(event) => pen::update(state, event),
         Event::Cancel => {
             cancel(state);
             iced::Task::none()
@@ -300,10 +297,17 @@ fn edit(
     };
     let effect = panel.update(&vault, event);
     state.ink.mount(panel);
-    if let mneme_desktop::shell::ink::Effect::OpenNote(note) = effect {
-        return super::super::open_note(state, note.document);
+    match effect {
+        mneme_desktop::shell::ink::Effect::OpenNote(note) => {
+            super::super::open_note(state, note.document)
+        }
+        mneme_desktop::shell::ink::Effect::NoteUpdated => {
+            super::super::reads::refresh_changed_media(state)
+        }
+        mneme_desktop::shell::ink::Effect::Close
+        | mneme_desktop::shell::ink::Effect::Recognize(_)
+        | mneme_desktop::shell::ink::Effect::None => iced::Task::none(),
     }
-    iced::Task::none()
 }
 
 fn cancel(state: &mut super::super::State) {
