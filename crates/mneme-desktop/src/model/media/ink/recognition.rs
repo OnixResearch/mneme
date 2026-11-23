@@ -36,17 +36,20 @@ impl crate::notes::Vault {
         capture: mneme_core::SourcePin,
         selection: &crate::model::media::ink::raster::Selection,
     ) -> Result<(crate::model::media::ink::raster::Image, Artifacts), crate::model::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        let generation = workspace.eligibility_generation()?;
         let drawing = self.ink_document(capture)?;
         let raster =
             super::raster::render(&drawing, selection).map_err(crate::model::UiError::State)?;
         let mapping = serde_json::to_vec(&raster.mapping)?;
         let image_digest = mneme_core::ContentDigest::of_source_bytes(&raster.bytes);
+        let map_digest = mneme_core::ContentDigest::of_source_bytes(&mapping);
         let seed = format!(
             "ink-raster:{}:{}:{}:{}",
             capture.source().to_hex(),
             capture.revision().to_hex(),
             image_digest.to_hex(),
-            mneme_core::ContentDigest::of_source_bytes(&mapping).to_hex()
+            map_digest.to_hex()
         );
         let image = mneme_core::SourcePin::new(
             crate::model::derived_record_id(&seed)?,
@@ -57,18 +60,28 @@ impl crate::notes::Vault {
             crate::model::derived_record_id(&map_seed)?,
             crate::model::derived_revision_id(&map_seed)?,
         );
-        let (records, blobs) = self.raster_sources(capture, &raster, &mapping, [image, map])?;
-        let mut workspace = self.open_workspace_handle()?;
-        mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator).commit(
-            mneme_memory::Batch {
-                actor: self.actor().to_owned(),
-                scope: self.scope().clone(),
-                idempotency_key: seed,
-                records,
-                source_blobs: blobs,
-                publications: Vec::new(),
-            },
+        let mut engine = mneme_memory::Engine::new(&mut workspace, mneme_memory::Access::Operator);
+        let view = engine.view_at(Some(generation))?;
+        let (records, blobs) = self.raster_sources(
+            &view,
+            &raster,
+            &mapping,
+            (capture, [(image, image_digest), (map, map_digest)]),
         )?;
+        if !records.is_empty() {
+            engine.commit_at_base(
+                mneme_memory::Batch {
+                    actor: self.actor().to_owned(),
+                    scope: self.scope().clone(),
+                    idempotency_key: seed,
+                    records,
+                    source_blobs: blobs,
+                    publications: Vec::new(),
+                },
+                view.revision(),
+            )?;
+        }
+        let _guard = workspace.eligibility_guard(generation)?;
         Ok((
             raster,
             Artifacts {
@@ -79,14 +92,17 @@ impl crate::notes::Vault {
         ))
     }
 
-    /// Source drafts for a raster image of the ink and its stroke map, the
-    /// image derived from the capture and the map from the image.
+    /// Stage only missing derivatives: idempotency keys are actor-scoped, but
+    /// the raster and map identify the same bytes for the CLI and desktop.
     fn raster_sources(
         &self,
-        capture: mneme_core::SourcePin,
+        view: &mneme_memory::View,
         raster: &super::raster::Image,
         mapping: &[u8],
-        [image, map]: [mneme_core::SourcePin; 2],
+        (capture, [(image, image_digest), (map, map_digest)]): (
+            mneme_core::SourcePin,
+            [(mneme_core::SourcePin, mneme_core::ContentDigest); 2],
+        ),
     ) -> Result<
         (
             Vec<mneme_store::RecordDraft>,
@@ -94,30 +110,42 @@ impl crate::notes::Vault {
         ),
         crate::model::UiError,
     > {
-        let mut records = Vec::with_capacity(2);
-        let mut blobs = Vec::with_capacity(2);
-        for (pin, bytes, media_type, parent, extent, frame) in [
-            (
-                image,
-                raster.bytes.as_slice(),
-                "image/png",
-                capture,
-                Some(mneme_core::MediaExtent::Pages { page_count: 1 }),
-                Some(mneme_core::CoordinateFrame::Pixels {
-                    width: raster.width,
-                    height: raster.height,
-                }),
-            ),
-            (
-                map,
-                mapping,
-                "application/vnd.mneme.ink-raster-map+json",
-                image,
-                None,
-                None,
-            ),
-        ] {
-            let (record, blob) = mneme_memory::build_source_with_provenance(
+        let mut drafts = [None, None];
+        for (slot, (pin, digest, bytes, media_type, parent, extent, frame)) in
+            drafts.iter_mut().zip([
+                (
+                    image,
+                    image_digest,
+                    raster.bytes.as_slice(),
+                    "image/png",
+                    capture,
+                    Some(mneme_core::MediaExtent::Pages { page_count: 1 }),
+                    Some(mneme_core::CoordinateFrame::Pixels {
+                        width: raster.width,
+                        height: raster.height,
+                    }),
+                ),
+                (
+                    map,
+                    map_digest,
+                    mapping,
+                    "application/vnd.mneme.ink-raster-map+json",
+                    image,
+                    None,
+                    None,
+                ),
+            ])
+        {
+            if has_derivative(
+                view,
+                self.scope(),
+                (pin, parent),
+                (digest, media_type),
+                (extent, frame),
+            )? {
+                continue;
+            }
+            *slot = Some(mneme_memory::build_source_with_provenance(
                 pin.source(),
                 pin.revision(),
                 self.scope(),
@@ -136,11 +164,56 @@ impl crate::notes::Vault {
                     ink_inventory: None,
                     correction: None,
                 },
-            )?;
+            )?);
+        }
+        let count = drafts.iter().filter(|draft| draft.is_some()).count();
+        let mut records = Vec::with_capacity(count);
+        let mut blobs = Vec::with_capacity(count);
+        for (record, blob) in drafts.into_iter().flatten() {
             records.push(record);
             blobs.push(blob);
         }
         Ok((records, blobs))
+    }
+}
+
+fn has_derivative(
+    view: &mneme_memory::View,
+    scope: &mneme_core::ScopeId,
+    (pin, parent): (mneme_core::SourcePin, mneme_core::SourcePin),
+    (digest, media_type): (mneme_core::ContentDigest, &str),
+    (extent, frame): (
+        Option<mneme_core::MediaExtent>,
+        Option<mneme_core::CoordinateFrame>,
+    ),
+) -> Result<bool, crate::model::UiError> {
+    let source = match view.source_at(pin.source(), pin.revision()) {
+        Ok(source) => source,
+        Err(mneme_memory::EvidenceError::Missing { .. }) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if source.record.scope != *scope {
+        return Err(crate::model::UiError::Denied);
+    }
+    if source.derived_from != Some(parent)
+        || source.digest() != Some(digest)
+        || source.media_type.as_ref().map(mneme_core::Symbol::as_str) != Some(media_type)
+        || source.media_extent != extent
+        || source.media_frame != frame
+        || view.suppression_for(&source.record).is_some()
+    {
+        return Err(crate::model::UiError::State(
+            "the retained ink derivative does not match the requested raster or map".to_owned(),
+        ));
+    }
+    match view.source_status_for(&source)? {
+        mneme_memory::SourceStatus::Retained(_) => Ok(true),
+        mneme_memory::SourceStatus::Pruned
+        | mneme_memory::SourceStatus::Erased
+        | mneme_memory::SourceStatus::Inaccessible(_)
+        | mneme_memory::SourceStatus::Corrupt(_) => Err(crate::model::UiError::State(
+            "the matching ink derivative is no longer readable".to_owned(),
+        )),
     }
 }
 
