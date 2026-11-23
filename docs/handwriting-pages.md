@@ -315,3 +315,27 @@ commands, model definition, job reports and Xvfb captures. Reprocess status
 SHA-256: `3876a4407d13c14b5fcb78b4a11cd3c88668b1543aa6ef978d50939d6a1730d1`.
 The restart harness reached its runtime limit after the controls were
 captured; this was not a successful harness exit.
+
+### Pending PDF renders and scope
+
+The Linux desktop at `0a6ea0a` opened a two-page synthetic PDF on Xvfb
+with Poppler 26.10.0. A bounded test wrapper ran the real page-two render
+but withheld its completed output until a second process committed Forget.
+The window advanced to erasure generation 2 and marked the original
+unavailable. Releasing the renderer did not paint the old page. A second
+window on the same vault, launched with another `--scope`, still showed
+its own green page. The old original could not be exported from either
+scope, and the other window's original still exported byte-identically.
+The red raster control contained `#D61C29`; neither window contained that
+color after release. Receipt: `pdf-fence-native.StgISF`, harness exit 0;
+the post-release first-window screenshot SHA-256 is
+`90efb0a1082daf293364312ce9d04496d2b24946d1c58ea66a7087cb73f626f7`.
+The desktop takes its scope at launch; this is not a live desktop switch.
+
+The mobile shell supports changing scope in place. The host test
+`a_pending_pdf_raster_stays_out_of_the_new_scope` sends the production
+scope and reopen messages while a PDF completion is pending. Leaving
+removes the old staging directory, and the late completion neither
+reopens it nor consumes or replaces the new scope's own preview.
+The native completion and raster are synthetic inputs to the mobile Rust
+shell; this does not qualify Android `PdfRenderer`, JNI, or a device.

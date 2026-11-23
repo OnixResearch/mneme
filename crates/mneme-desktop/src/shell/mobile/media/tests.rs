@@ -277,6 +277,113 @@ fn a_late_page_result_and_failed_note_open_cannot_reuse_the_previous_note() {
     assert!(fixture.state.media.focus.is_none());
 }
 
+struct PendingPage {
+    id: String,
+    output: std::path::PathBuf,
+}
+
+fn request_pdf(state: &mut State, title: &str, key: &str) -> PendingPage {
+    let vault = state.vault.as_ref().expect("vault");
+    let source = format!("# {title}\n\nSynthetic page.\n");
+    let note = vault
+        .create_note_from_source(title, mneme_notes::Format::Markdown, &source)
+        .expect("PDF seed note");
+    let pdf = crate::preview::export::pdf(&vault.index().expect("scoped index"), note)
+        .expect("synthetic PDF");
+    let imported = vault
+        .import_pages_owned(&crate::model::media::pages::Owned {
+            bytes: &pdf.bytes,
+            title,
+            name: "synthetic.pdf",
+            native_page_count: Some(1),
+            key,
+            is_captured: false,
+        })
+        .expect("owned PDF");
+    state.update(Message::OpenNote(imported.document));
+    let effect = state.update(Message::Media(media::Event::Open(Some(imported.capture))));
+    let requests = if let Effect::NativeMedia(requests) = effect {
+        Some(requests)
+    } else {
+        None
+    }
+    .expect("native PDF request");
+    let request = requests
+        .iter()
+        .filter_map(|request| serde_json::from_str::<serde_json::Value>(request).ok())
+        .find(|request| request["op"] == "page")
+        .expect("page render request");
+    assert_eq!(request["page"], 0);
+    PendingPage {
+        id: request["id"].as_str().expect("render ID").to_owned(),
+        output: std::path::PathBuf::from(request["output"].as_str().expect("raster path")),
+    }
+}
+
+fn rendered_page(pending: &PendingPage, label: &str, rgba: [u8; 4]) -> String {
+    image::save_buffer_with_format(
+        &pending.output,
+        &rgba,
+        1,
+        1,
+        image::ColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .expect("stage the platform's raster");
+    serde_json::json!([{"id":pending.id,"state":"page","page":0,"width":1,"height":1,"detail":label}])
+        .to_string()
+}
+
+#[test]
+fn a_pending_pdf_raster_stays_out_of_the_new_scope() {
+    let mut fixture = fixture();
+    let state = &mut fixture.state;
+    let previous = request_pdf(state, "Previous", "11111111111111111111111111111111");
+    let delayed = rendered_page(&previous, "Previous scope page", [240, 40, 20, 255]);
+    assert!(
+        state.media.image.is_none(),
+        "completion has not been delivered"
+    );
+
+    state.update(Message::Scope("user:other".to_owned()));
+    let obsolete = previous.output.parent().expect("staging directory");
+    assert!(
+        !obsolete.exists(),
+        "leaving removes the old raster directory"
+    );
+    state.update(Message::RetryAccess);
+    let current = request_pdf(state, "Current", "22222222222222222222222222222222");
+    let completed = rendered_page(&current, "Current scope page", [20, 80, 160, 255]);
+    state.update(Message::NativeEvents(delayed.clone()));
+    assert!(
+        state.media.image.is_none(),
+        "old callback must not paint page zero"
+    );
+    assert!(
+        current.output.exists(),
+        "old callback must not consume the new raster"
+    );
+    assert!(!obsolete.exists(), "old callback must not reopen its cache");
+
+    state.update(Message::NativeEvents(completed));
+    let (installed, _) = state
+        .media
+        .image
+        .clone()
+        .expect("current preview installed");
+    assert_eq!(state.media.image_label, "Current scope page");
+    assert!(
+        !current.output.exists(),
+        "installation releases the staged raster"
+    );
+    state.update(Message::NativeEvents(delayed));
+    assert_eq!(
+        state.media.image.as_ref().map(|(handle, _)| handle),
+        Some(&installed),
+        "duplicate old callback also cannot replace the installed preview"
+    );
+}
+
 #[test]
 fn changing_scope_clears_originals_and_a_previous_exchanges_report() {
     let mut fixture = fixture();

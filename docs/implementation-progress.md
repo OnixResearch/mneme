@@ -4472,6 +4472,21 @@ regression passed. Strict acceptance passed 513/513 (report SHA-256
 both Octet profiles passed (4,743 accepted, zero new or stale). Native ink
 archival still requires Android runtime and supported-device evidence.
 
+## Pending PDF renders and scope
+
+The [Xvfb replay](handwriting-pages.md#pending-pdf-renders-and-scope) held
+Poppler's actual second-page output while Forget committed, then released
+it without repopulating the Media pane. A second window in another scope
+retained only its own preview. The new mobile regression admits two exact
+synthetic PDFs through separate scopes and checks the old platform result
+both before and after the new scope's own result; it does not exercise JNI.
+
+All seven `shell::mobile::media::tests` ran and passed in the pinned dev
+shell. Scoped rustfmt, warnings-denied desktop Clippy and both Nix Octet
+checks passed; the all-lint profile accepted 4,745 identities with zero new
+or stale. Handwriting remains active for independently labelled crop and
+held-out quality evidence; Android still needs a device run.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

@@ -10,7 +10,7 @@
     "profile_hash": "b3:a34623d4b003b3e3c706953de19baedaa817ff913e2c168a01edcdfcda214450",
     "config_hash": "b3:d163b7772848b87e0ef676c3bc5022e72fd0a6cb6325092804817b4944e8104e"
   },
-  "baseline_hash": "b3:8b5e5681b69e7dc91e70e679a903586edce3bf976608edbce497f9c58c8debed",
+  "baseline_hash": "b3:1b35dcd60e189f2c57718588ab90d04b6987b4239aa488305ae52b42e2ccf578",
   "findings": [
     {
       "stable_id": "b3:002e8b94dd07a1bb",
@@ -26739,6 +26739,19 @@
       "column": 61,
       "message": "String allocation constructor runs inside a loop",
       "crate_name": "mneme_eval"
+    },
+    {
+      "stable_id": "b3:6d59339c3347b321",
+      "semantic_id": "b3:6d59339c3347b321",
+      "identity_status": "computed",
+      "lint": "ambiguous_params",
+      "group": "tigerstyle::structure",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/mobile/media/tests.rs",
+      "line": 285,
+      "column": 1,
+      "message": "2 `&str` parameters are easy to swap by accident",
+      "crate_name": "mneme_desktop"
     },
     {
       "stable_id": "b3:6d61c1ff73cd0c3f",
@@ -61565,6 +61578,19 @@
       "line": 27,
       "column": 53,
       "message": "function `original` has 0 assertion(s) in 22 lines (need 2+)",
+      "crate_name": "mneme_desktop"
+    },
+    {
+      "stable_id": "b3:ffb4b63cfe676052",
+      "semantic_id": "b3:ffb4b63cfe676052",
+      "identity_status": "computed",
+      "lint": "assertion_density",
+      "group": "tigerstyle::safety",
+      "severity": "warning",
+      "file": "crates/mneme-desktop/src/shell/mobile/media/tests.rs",
+      "line": 285,
+      "column": 74,
+      "message": "function `request_pdf` has 1 assertion(s) in 37 lines (need 2+)",
       "crate_name": "mneme_desktop"
     },
     {
