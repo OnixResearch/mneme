@@ -4379,6 +4379,14 @@ journal and original byte-identical. The application still consumes
 `c0d4105`; the fix requires publishing the verified engine revision and
 advancing the application's exact pin.
 
+Engine `5b26ead64b8235ccf60e1588e06ae962607971b6` passed all four local
+`x86_64-linux` flake checks: formatting, warnings-denied Clippy and Rust
+tests (843 passed), strict Octet and the all-catalog baseline (1,946 accepted,
+zero new or stale). The earlier format refusal and the final passing logs
+are retained under `capture-ink-journal-engine.U9g6PF`. Final gate receipt
+manifest SHA-256:
+`51e1ccf8fb94ffbcd76f1e4486b5243df239dda8d39f1be8048922e58a036e23`.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,
