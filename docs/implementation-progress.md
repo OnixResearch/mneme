@@ -4375,9 +4375,8 @@ source IDs as well as document IDs. The new regression failed before the fix
 and passed for forgetting and pruning afterwards. No working vault was used.
 The disposable packaged replay against `4b857ea4c3` physically erased the
 target journal, refused recovery without a commit, and left the unrelated
-journal and original byte-identical. The application still consumes
-`c0d4105`; the fix requires publishing the verified engine revision and
-advancing the application's exact pin.
+journal and original byte-identical. The disposable package did not advance
+the application's normal pin.
 
 Engine `5b26ead64b8235ccf60e1588e06ae962607971b6` passed all four local
 `x86_64-linux` flake checks: formatting, warnings-denied Clippy and Rust
@@ -4386,6 +4385,34 @@ zero new or stale). The earlier format refusal and the final passing logs
 are retained under `capture-ink-journal-engine.U9g6PF`. Final gate receipt
 manifest SHA-256:
 `51e1ccf8fb94ffbcd76f1e4486b5243df239dda8d39f1be8048922e58a036e23`.
+
+## Published source-owned draft cleanup pin
+
+The published engine `5b26ead64b8235ccf60e1588e06ae962607971b6` is now
+the exact dependency of capture candidate `e275d7e`. `cargo metadata --locked`
+resolved the same Git identity for the desktop and Android workspaces. The
+Nix input resolved that revision and its lock hash; the app's regenerated
+4,733-finding Octet baseline was byte-identical. The consumer's exact-engine
+checks and proof verifier passed (128 theorems over 47 functions, identical
+translation and standard axioms only). Core gate manifest SHA-256:
+`31029f524ea737c2374ebb2e1f48c345beb237f88eea6f0b1615e213acf49496`.
+
+The committed pin candidate passed `nix flake check --no-write-lock-file`
+with the local builder (`--option builders '' --max-jobs 1 --cores 4`):
+all nine `x86_64-linux` check attributes passed, including Clippy with
+warnings denied, 884 Rust tests, doctests, strict Octet and the all-catalog
+ratchet (4,733 accepted, zero new or stale). Flake receipt manifest SHA-256:
+`2ae91a6aa3ee2040e5deb1f685b16f706b225e84fda9596d64dddb920c66fff8`.
+
+The normal pinned Linux package passed [pending-journal cleanup](native-ink.md#pending-recovery-journal-cleanup),
+an isolated installed smoke with empty `PATH`, and strict acceptance (513/513;
+none skipped or unimplemented). Acceptance report SHA-256:
+`96611909bd52b52b0a9ba405a562edbc89a1260c1a9a77c9267110ec8ce55ac8`.
+The repair applies to new cleanup operations. It does not revisit older
+operations already marked complete. The Android lock was checked; no APK with
+the new pin was installed. The separate [ML Kit packaging review](native-ink.md#android-stroke-recognizer-evaluation)
+did not add or run a recognizer. Native empty-result and correction history,
+physical Android input, and held-out model qualification remain open.
 
 ## Evidence and handoff
 

@@ -345,6 +345,38 @@ journal and its original remained byte-identical. The application repository's
 normal pin was not changed by the disposable build. Engine `5b26ead64b`
 adds only pinned formatting and a regenerated lint baseline to the fix.
 
-The local `capture-ink-journal-fixed.ONtXc1` receipt records the package's
+The local `capture-ink-journal-fixed.ONtXc1` receipt records the disposable package's
 Git input, commands, exact file checks and outputs. Manifest SHA-256:
 `ea0ec69c82a9e0bbc466ca6bb488708eceee7ab41ba5c0afc2bd9ad45437d8a4`.
+
+Mneme `e275d7e` pins the published engine `5b26ead64b` in both Cargo
+workspaces and the Nix input. The ordinary Linux package at that pin passed
+the same two-drawing replay without a source override: wrong-scope recovery
+was refused; Forget verified physical journal removal; a fresh recovery was
+refused without a commit; and the control journal and original matched their
+saved bytes. The `capture-pin-journal.sLcc0A` manifest SHA-256 is
+`90a185ba4b0f8e6bf3110845365e2934ef15e7a5032bc509cc1b1aeac6cd2788`.
+
+### Android stroke recognizer evaluation
+
+[ML Kit Digital Ink (Android)](https://developers.google.com/ml-kit/vision/digital-ink-recognition/android)
+accepts ordered `(x, y, time)` points from retained strokes and is compatible
+with the app's API 24 minimum. Its documented output is a ranked list of
+whole-input candidates, not word-to-stroke alignment. A future adapter could
+cite the exact submitted stroke set as one segment, but could not infer
+per-word locations or exhaustive page coverage from those candidates.
+
+The documented `com.google.mlkit:digital-ink-recognition:19.0.0` integration
+adds Google Maven dependencies and a per-language model download (about
+20 MB per language). Mneme's Gradle-free build currently compiles only the
+application's Java bridge against `android.jar` and dexes its bridge JAR. ML
+Kit would need an explicit Java/JNI boundary and reviewed transitive classes,
+resources, manifest inputs, and model consent and lifecycle. Do not add it to
+this build: keep offline drawing and signed transfer independent of local
+recognition. This is an API/packaging decision, not an on-device model result.
+
+Inspection of the exact [integrated Android APK](android-media.md#integrated-candidate-apk)
+at `205de78` found the `InkInput` bridge and no ML Kit classes or model entries;
+`aapt2 dump permissions` showed no `INTERNET` permission. No ML Kit runtime
+was loaded and no language data was downloaded. Local inspection manifest
+SHA-256: `de900fd97bc5d5f3e888f39e4e6910464ad79f3fc0ff22b23ae2ef30672bed86`.
