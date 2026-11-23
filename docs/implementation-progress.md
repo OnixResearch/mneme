@@ -4356,6 +4356,16 @@ bidirectional folder exchange. Separately, a physical microphone disconnect
 and a fresh, independently labelled held-out corpus are needed. The paced
 streaming result exceeded the frozen final-latency limit; no default changed.
 
+## Forgetting ink during recognition
+
+On the unchanged package from `205de78`, the [live forget probe](native-ink.md#forget-during-selected-stroke-recognition)
+committed a barrier while PaddleOCR-VL was processing a synthetic selected
+region. The worker then delivered a nonempty reply. The unit was suppressed,
+all three ink payload blobs were gone, and the late reply did not change the
+workspace. The fixture did not stage a recovery draft. [#54](https://github.com/OnixResearch/mneme/issues/54)
+still needs that case, native correction/edit history and physical Android
+input evidence. No product code or model defaults changed.
+
 ## Evidence and handoff
 
 Append the implemented capability, relevant files, commands and actual results,

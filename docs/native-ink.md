@@ -294,3 +294,28 @@ matched the imported drawing. This fixture did not run recognition.
 The local `capture-native-closeout.TeJP0J` receipt retains the outputs and
 observed dispositions. SHA-256 of its `native.sha256` manifest:
 `7ebc4241c23252a68c495257bd0e10fda9896ad91a39ef5e80d5ff1f3bbe03f9`.
+
+### Forget during selected-stroke recognition
+
+The Linux package at `205de78` (engine `c0d4105`) ran `mneme ink recognize`
+on a synthetic drawing in `project:ink-qualification`. A wrong-scope read
+was refused before recognition. A fixture wrapper recorded the real pinned
+PaddleOCR-VL launch and gated delivery of the worker's unmodified stdout.
+`mneme memory retain … forget --source …` completed while that invocation
+was running. It advanced the eligibility generation from 1 to 2 and purged
+the exact original JSON, selected PNG and stroke-map blobs.
+
+The actual worker returned one nonempty segment after the barrier. The job
+reported zero publications and marked its unit `suppressed` with “the capture
+is not visible to the job.” Workspace status was byte-identical immediately
+after Forget, after the worker returned, and after fresh CLI opens. Exact ink
+export, raster read and durable job lookup all refused. This checks late
+publication, not recognition accuracy or erasure of a pending recovery draft;
+the fixture had no such draft.
+
+The loopback-only unit ran with an 8 GiB memory cap and no swap. The local
+`capture-ink-inflight.qt3ACx` receipt contains the exact commands, successful
+worker reply, job disposition and physical blob inventories. Receipt manifest
+SHA-256: `67e516dd149122d40b28f54e6b2623c2edfbda9c707f3e4138594162d3fcf04b`.
+The preserved first attempt (`capture-ink-inflight.WnffjG`) stopped before
+inference because the harness looked for a nested workspace directory.
