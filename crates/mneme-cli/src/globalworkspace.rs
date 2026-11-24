@@ -1,0 +1,326 @@
+//! Bounded Global-Workspace retrieval and provisional-consolidation interface
+//! (`OnixResearch/mneme#83`, honoring `#71` and `#17`).
+//!
+//! Strictly framed as a durable external memory and truth-maintenance interface
+//! for fast recurrent/agent loops, with zero consciousness or sentience claims.
+
+pub mod consolidation;
+pub mod query;
+
+use sha2::Digest as _;
+
+pub use consolidation::{
+    ConsolidationReviewReceipt, ProposeConsolidationRequest, ProvisionalConsolidationInput,
+    ProvisionalConsolidationReceipt, ReviewAction, ReviewConsolidationRequest,
+    propose_consolidation, review_consolidation,
+};
+pub use query::{
+    BoundedWorkspaceBundle, ConflictFlag, DisputedPolicy, EpistemicSummary, RecentRetractionFlag,
+    ValidTimeInfo, WorkspaceBudget, WorkspaceBundle, WorkspaceClaimItem, WorkspaceQueryRequest,
+    workspace_query,
+};
+
+/// Schema identifier for bounded Global-Workspace read bundles.
+pub const GLOBAL_WORKSPACE_BUNDLE_SCHEMA: &str = "mneme.global-workspace-bundle.v1";
+
+/// Schema identifier for provisional consolidation submission receipts.
+pub const PROVISIONAL_PROPOSAL_RECEIPT_SCHEMA: &str = "mneme.provisional-consolidation-receipt.v1";
+
+/// Schema identifier for the retained canonical provenance source blob.
+pub const PROVISIONAL_SOURCE_SCHEMA: &str = "mneme.provisional-consolidation-source.v1";
+
+/// Schema identifier for consolidation review (`validate` / `promote` / `reject`) receipts.
+pub const CONSOLIDATION_REVIEW_RECEIPT_SCHEMA: &str = "mneme.consolidation-review-receipt.v1";
+
+/// Explicit engineering non-claims marker emitted in every workspace bundle.
+pub const NON_CLAIMS_STATEMENT: &str =
+    "durable_external_memory_and_truth_maintenance_only_no_sentience_claims";
+
+/// Default assertion predicate for provisional consolidation claims.
+pub const DEFAULT_PREDICATE: &str = "workspace-claim";
+
+/// Maximum accepted byte length for one provisional claim text.
+pub const MAX_CLAIM_TEXT_BYTES: u64 = 65_536;
+
+/// Source attribution reference attached to returned workspace claims and validation receipts.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SourceRef {
+    pub evidence_id: String,
+    pub source_id: String,
+    pub source_revision: String,
+    pub availability: String,
+    pub content_digest: Option<String>,
+}
+
+/// Errors produced by the Global-Workspace read and provisional-consolidation write ports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceError {
+    InvalidInput(String),
+    BudgetTooSmall { min_bytes: u64, max_bytes: u64 },
+    NotFound(String),
+    PolicyRefused(String),
+    Store(String),
+    Memory(String),
+    Recall(String),
+    Serialization(String),
+}
+
+impl std::fmt::Display for WorkspaceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkspaceError::InvalidInput(message) => write!(formatter, "invalid input: {message}"),
+            WorkspaceError::BudgetTooSmall {
+                min_bytes,
+                max_bytes,
+            } => write!(
+                formatter,
+                "max_bytes ({max_bytes}) is smaller than the minimal workspace bundle ({min_bytes} bytes)"
+            ),
+            WorkspaceError::NotFound(message) => write!(formatter, "not found: {message}"),
+            WorkspaceError::PolicyRefused(message) => {
+                write!(formatter, "policy refused: {message}")
+            }
+            WorkspaceError::Store(message) => write!(formatter, "store error: {message}"),
+            WorkspaceError::Memory(message) => write!(formatter, "memory error: {message}"),
+            WorkspaceError::Recall(message) => write!(formatter, "recall error: {message}"),
+            WorkspaceError::Serialization(message) => {
+                write!(formatter, "serialization error: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceError {}
+
+/// Parse one `<class>:<local>` scope identifier.
+pub fn parse_scope_id(text: &str) -> Result<mneme_core::ScopeId, WorkspaceError> {
+    let (class, local) = text.split_once(':').ok_or_else(|| {
+        WorkspaceError::InvalidInput(format!("scope {text:?} must use <class>:<local> syntax"))
+    })?;
+    let class = mneme_core::ScopeClass::parse(class)
+        .ok_or_else(|| WorkspaceError::InvalidInput(format!("unknown scope class {class:?}")))?;
+    mneme_core::ScopeId::new(class, local)
+        .map_err(|message| WorkspaceError::InvalidInput(message.to_owned()))
+}
+
+/// Deterministically derive a 16-byte `RecordId` from a domain-separated key.
+pub(crate) fn deterministic_record_id(tag: &str) -> mneme_core::RecordId {
+    let digest = sha2::Sha256::digest(tag.as_bytes());
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    mneme_core::RecordId::from_bytes(bytes)
+}
+
+/// Deterministically derive a 16-byte `RevisionId` from a domain-separated key.
+pub(crate) fn deterministic_revision_id(tag: &str) -> mneme_core::RevisionId {
+    let digest = sha2::Sha256::digest(tag.as_bytes());
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    mneme_core::RevisionId::from_bytes(bytes)
+}
+
+/// Render an assertion's value into concise human-readable text.
+pub(crate) fn render_claim_value(value: &mneme_core::Value) -> String {
+    if let Some(text) = value.as_string() {
+        return text.to_owned();
+    }
+    if let Some(symbol) = value.as_symbol() {
+        return symbol.as_str().to_owned();
+    }
+    serde_json::to_string(&mneme_core::encode_value(value)).unwrap_or_default()
+}
+
+/// Collect active, non-withdrawn source attribution references for one assertion.
+///
+/// Evidence whose backing source OR any transitive `ancestry` record is
+/// withdrawn, suppressed, erased, or (for an ancestor assertion) not currently
+/// `Accepted` with eligible support is treated as ineligible.
+pub(crate) fn collect_eligible_source_refs(
+    view: &mneme_memory::View,
+    assertion: &mneme_memory::AssertionView,
+) -> (Vec<SourceRef>, Vec<mneme_core::RecordId>) {
+    let mut refs = Vec::new();
+    let mut withdrawn_sources = Vec::new();
+    for evidence_id in &assertion.evidence {
+        let Ok(evidence) = view.evidence(*evidence_id) else {
+            continue;
+        };
+        if evidence.relation != mneme_memory::SupportRelation::Supports {
+            continue;
+        }
+        if view.is_withdrawn(*evidence_id) || view.suppression_for(&evidence.record).is_some() {
+            withdrawn_sources.push(evidence.source);
+            continue;
+        }
+        let Ok(source) = view.evidence_source(&evidence) else {
+            withdrawn_sources.push(evidence.source);
+            continue;
+        };
+        if view.suppression_for(&source.record).is_some()
+            || view.is_withdrawn(source.record.record_id)
+            || source.availability == mneme_memory::SourceAvailability::Erased
+            || view
+                .source_roots(mneme_core::SourcePin::new(
+                    source.record.record_id,
+                    source.record.revision_id,
+                ))
+                .is_err()
+        {
+            withdrawn_sources.push(source.record.record_id);
+            continue;
+        }
+        let ancestry_check = check_ancestry_eligible(view, &evidence.ancestry);
+        if !ancestry_check.eligible {
+            withdrawn_sources.extend(ancestry_check.withdrawn_sources);
+            continue;
+        }
+        refs.push(SourceRef {
+            evidence_id: evidence.record.record_id.to_hex(),
+            source_id: source.record.record_id.to_hex(),
+            source_revision: source.record.revision_id.to_hex(),
+            availability: source.availability.name().to_owned(),
+            content_digest: source.digest().map(|digest| digest.to_hex()),
+        });
+    }
+    refs.sort_by(|left, right| {
+        left.source_id
+            .cmp(&right.source_id)
+            .then_with(|| left.evidence_id.cmp(&right.evidence_id))
+    });
+    withdrawn_sources.sort();
+    withdrawn_sources.dedup();
+    (refs, withdrawn_sources)
+}
+
+/// Result of transitively checking an evidence record's declared `ancestry`.
+pub(crate) struct AncestryEligibility {
+    pub(crate) eligible: bool,
+    pub(crate) withdrawn_sources: Vec<mneme_core::RecordId>,
+}
+
+/// Transitively verify that every record in `ancestors` is currently eligible:
+/// non-withdrawn, non-suppressed, non-erased, and (for ancestor assertions)
+/// `Lifecycle::Accepted` with a valid acceptance decision and eligible basis.
+pub(crate) fn check_ancestry_eligible(
+    view: &mneme_memory::View,
+    ancestors: &std::collections::BTreeSet<mneme_core::RecordId>,
+) -> AncestryEligibility {
+    const MAX_WALK_NODES: usize = 4096;
+    let mut stack: Vec<mneme_core::RecordId> = ancestors.iter().copied().collect();
+    let mut visited: std::collections::BTreeSet<mneme_core::RecordId> =
+        std::collections::BTreeSet::new();
+    let mut withdrawn_sources = Vec::new();
+    let mut eligible = true;
+
+    while let Some(record_id) = stack.pop() {
+        if !visited.insert(record_id) {
+            continue;
+        }
+        if visited.len() > MAX_WALK_NODES {
+            eligible = false;
+            break;
+        }
+        let Some(envelope) = view
+            .snapshot()
+            .records
+            .iter()
+            .find(|record| record.record_id == record_id)
+        else {
+            eligible = false;
+            continue;
+        };
+        if view.is_withdrawn(record_id) || view.suppression_for(envelope).is_some() {
+            eligible = false;
+            if envelope.kind == mneme_core::RecordKind::SourceRevision {
+                withdrawn_sources.push(record_id);
+            }
+            continue;
+        }
+        match envelope.kind {
+            mneme_core::RecordKind::SourceRevision => {
+                let Ok(source) = mneme_memory::SourceView::parse(envelope.clone()) else {
+                    eligible = false;
+                    continue;
+                };
+                if source.availability == mneme_memory::SourceAvailability::Erased
+                    || view
+                        .source_roots(mneme_core::SourcePin::new(
+                            source.record.record_id,
+                            source.record.revision_id,
+                        ))
+                        .is_err()
+                {
+                    eligible = false;
+                    withdrawn_sources.push(record_id);
+                }
+            }
+            mneme_core::RecordKind::Assertion => {
+                let Ok(ancestor) = mneme_memory::AssertionView::parse(envelope.clone()) else {
+                    eligible = false;
+                    continue;
+                };
+                let decision_ok = view.accepted_decision(&ancestor).unwrap_or(false);
+                if ancestor.lifecycle != mneme_core::Lifecycle::Accepted
+                    || ancestor.superseded_by.is_some()
+                    || !decision_ok
+                {
+                    eligible = false;
+                    continue;
+                }
+                if !ancestor.evidence.is_empty() {
+                    let mut has_supporting_evidence = false;
+                    for ev_id in &ancestor.evidence {
+                        let Ok(ev) = view.evidence(*ev_id) else {
+                            continue;
+                        };
+                        if ev.relation != mneme_memory::SupportRelation::Supports {
+                            continue;
+                        }
+                        if view.is_withdrawn(*ev_id) || view.suppression_for(&ev.record).is_some() {
+                            withdrawn_sources.push(ev.source);
+                            continue;
+                        }
+                        has_supporting_evidence = true;
+                        stack.push(*ev_id);
+                    }
+                    if !has_supporting_evidence {
+                        eligible = false;
+                    }
+                }
+            }
+            mneme_core::RecordKind::Evidence => {
+                let Ok(ev) = mneme_memory::EvidenceView::parse(envelope.clone()) else {
+                    eligible = false;
+                    continue;
+                };
+                stack.push(ev.source);
+                for parent in ev.ancestry {
+                    stack.push(parent);
+                }
+            }
+            mneme_core::RecordKind::Episode => {
+                let Ok(ep) = mneme_memory::EpisodeView::parse(envelope.clone()) else {
+                    eligible = false;
+                    continue;
+                };
+                if let Some(src) = ep.source {
+                    stack.push(src);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    withdrawn_sources.sort();
+    withdrawn_sources.dedup();
+    AncestryEligibility {
+        eligible,
+        withdrawn_sources,
+    }
+}
+
+/// Convert `usize` into `u64` without silent fallback.
+pub(crate) fn usize_to_u64(value: usize) -> Result<u64, WorkspaceError> {
+    u64::try_from(value)
+        .map_err(|_| WorkspaceError::InvalidInput("length exceeds u64 range".to_owned()))
+}

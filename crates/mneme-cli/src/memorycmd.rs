@@ -65,6 +65,15 @@ pub(crate) fn run(command: crate::MemoryCmd) -> Result<std::process::ExitCode, c
             options,
             limits,
         } => crate::relationscmd::run(root, options, &limits),
+        crate::MemoryCmd::WorkspaceQuery { root, options } => {
+            crate::gwcmd::run_workspace_query(root, options)
+        }
+        crate::MemoryCmd::ProposeConsolidation { root, options } => {
+            crate::gwcmd::run_propose_consolidation(root, options)
+        }
+        crate::MemoryCmd::ReviewConsolidation { root, options } => {
+            crate::gwcmd::run_review_consolidation(root, options)
+        }
     }
 }
 

@@ -22,6 +22,7 @@ mod dictationcmd;
 mod directioncmd;
 mod documentcmd;
 mod exchangecmd;
+mod gwcmd;
 mod imagecmd;
 mod implementationcmd;
 mod inetcmd;
@@ -306,6 +307,24 @@ pub(crate) enum MemoryCmd {
         options: relationscmd::DiscoverOptions,
         #[command(flatten)]
         limits: DatalogLimits,
+    },
+    /// Bounded Global-Workspace epistemic query over active, non-retracted beliefs.
+    WorkspaceQuery {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: gwcmd::WorkspaceQueryOptions,
+    },
+    /// Submit a fast-loop discovery strictly as a provisional consolidation proposal (#71, #83).
+    ProposeConsolidation {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: gwcmd::ProposeConsolidationOptions,
+    },
+    /// Validate, explicitly promote, or reject a provisional consolidation proposal (#71, #83).
+    ReviewConsolidation {
+        root: std::path::PathBuf,
+        #[command(flatten)]
+        options: gwcmd::ReviewConsolidationOptions,
     },
 }
 
