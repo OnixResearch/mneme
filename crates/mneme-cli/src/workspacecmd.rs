@@ -64,6 +64,7 @@ pub(crate) fn run(command: crate::WorkspaceCmd) -> Result<std::process::ExitCode
         crate::WorkspaceCmd::Restore { root, ledger } => run_restore(root, ledger),
         crate::WorkspaceCmd::Backup { root, out, scope } => run_backup(root, out, scope),
         crate::WorkspaceCmd::RestoreBackup { root, archive } => run_restore_backup(root, archive),
+        crate::WorkspaceCmd::Verify { root, quick } => run_verify(root, quick),
     }
 }
 
@@ -180,6 +181,61 @@ fn run_restore_backup(
         "publications": report.publications.iter().map(publication_json).collect::<Vec<_>>(),
         "omissions": omissions_json(&report.omissions),
     }))
+}
+
+fn run_verify(
+    root: std::path::PathBuf,
+    is_quick: bool,
+) -> Result<std::process::ExitCode, crate::CliError> {
+    let mode = if is_quick {
+        mneme_store::VerifyMode::Quick
+    } else {
+        mneme_store::VerifyMode::Full
+    };
+    let report = mneme_store::verify_workspace(&root, mode).map_err(store_error)?;
+    let issues: Vec<serde_json::Value> = report
+        .issues
+        .iter()
+        .map(|issue| {
+            serde_json::json!({
+                "kind": issue.kind.symbol(),
+                "digest": issue.digest,
+                "path": issue.path,
+                "records": issue.records,
+                "revision": issue.revision,
+                "sequence": issue.sequence,
+                "detail": issue.detail,
+            })
+        })
+        .collect();
+    let orphans: Vec<serde_json::Value> = report
+        .orphans
+        .iter()
+        .map(|orphan| {
+            serde_json::json!({
+                "reason": orphan.reason.symbol(),
+                "digest": orphan.digest,
+                "path": orphan.path,
+            })
+        })
+        .collect();
+    crate::print_json(&serde_json::json!({
+        "healthy": report.is_healthy(),
+        "mode": report.mode.symbol(),
+        "headRevision": report.head_revision,
+        "blobsChecked": report.blobs_checked,
+        "bytesVerified": report.bytes_verified,
+        "bytesSized": report.bytes_sized,
+        "recordsChecked": report.records_checked,
+        "revisionsVerified": report.revisions_verified,
+        "issues": issues,
+        "orphans": orphans,
+    }))?;
+    if report.is_healthy() {
+        Ok(std::process::ExitCode::SUCCESS)
+    } else {
+        Ok(std::process::ExitCode::FAILURE)
+    }
 }
 
 /// Counted omissions as stable JSON objects.
