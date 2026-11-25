@@ -250,7 +250,7 @@ fn run_extract(command: crate::DocumentCmd) -> Result<std::process::ExitCode, cr
     }))
 }
 
-fn import_policy() -> mneme_doc::DocumentPolicy {
+pub(crate) fn import_policy() -> mneme_doc::DocumentPolicy {
     mneme_doc::DocumentPolicy {
         allowed_roots: vec![String::new()],
         max_depth: 8,
@@ -261,7 +261,7 @@ fn import_policy() -> mneme_doc::DocumentPolicy {
     }
 }
 
-fn render_config() -> mneme_doc::RenderConfig {
+pub(crate) fn render_config() -> mneme_doc::RenderConfig {
     mneme_doc::RenderConfig {
         version: mneme_doc::RENDER_CONFIG_VERSION.to_owned(),
         include_entity_metadata: true,

@@ -998,6 +998,13 @@
       "phase": 20,
       "dependencies": ["add-memory-evaluation", "evaluate-hidden-answer-models", "add-recognized-text-review", "add-voice-notes", "add-media-exchange", "add-handwriting-pages", "add-native-ink", "add-live-dictation"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-identifier-ingest",
+      "capability": "identifier-ingest",
+      "phase": 21,
+      "dependencies": ["add-canonical-workspace", "add-asciidoc-documents", "add-evidence-memory"],
+      "status": "in_progress"
     }
   ]
 }
