@@ -1466,3 +1466,119 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
 }
+
+/// Seed a workspace from the oracle-verdict fixture and run the standing rule
+/// bundle for one derived relation, returning its rows as sorted label tuples.
+fn oracle_verdict_rows(relation: &str) -> Vec<Vec<String>> {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8 root");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let mut command: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            repository().join("fixtures/oracle-verdicts/workspace-command.json"),
+        )
+        .expect("fixture command"),
+    )
+    .expect("fixture JSON");
+    command["baseRevision"] = initialized["revision"].clone();
+    let command_path = temp.path().join("command.json");
+    std::fs::write(&command_path, command.to_string()).expect("command file");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        command_path.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    let rules = repository().join("examples/oracle-verdict-rules.json");
+    let output = run(&[
+        "memory",
+        "query",
+        root_text,
+        "--scope",
+        "project:oracle-lab",
+        "--rules",
+        rules.to_str().expect("rules path"),
+        "--relation",
+        relation,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("query JSON");
+    assert_eq!(result["status"], "complete", "{result}");
+    assert_eq!(result["exhaustive"], true, "{result}");
+    assert_eq!(result["truncated"], false, "{result}");
+    assert_eq!(result["ruleBundle"]["id"], "mneme.oracle-verdicts");
+    let mut rows: Vec<Vec<String>> = result["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| {
+            row["values"]
+                .as_array()
+                .expect("values")
+                .iter()
+                .map(|value| {
+                    value["v"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value["fields"][0]["v"].as_str().expect("id").to_owned())
+                })
+                .collect()
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+fn fixture_id(number: u128) -> String {
+    format!("{number:032x}")
+}
+
+#[test]
+fn oracle_verdict_bundle_derives_falsified_under_exactly() {
+    let rows = oracle_verdict_rows("falsified_under");
+    assert_eq!(
+        rows,
+        vec![
+            vec![fixture_id(1), fixture_id(30)],
+            vec![fixture_id(5), fixture_id(31)],
+        ]
+    );
+}
+
+#[test]
+fn oracle_verdict_bundle_lists_open_hypotheses_only_without_a_decisive_verdict() {
+    // H2 is verified and H1/H5 are falsified; the inconclusive H3 and the
+    // untested H4 remain open.
+    let rows = oracle_verdict_rows("open_hypothesis");
+    assert_eq!(
+        rows,
+        vec![
+            vec![
+                fixture_id(3),
+                "Cache eviction is neutral for retrieval".to_owned()
+            ],
+            vec![
+                fixture_id(4),
+                "Draft model transfers across tokenizers".to_owned()
+            ],
+        ]
+    );
+}
+
+#[test]
+fn oracle_verdict_bundle_surfaces_unblocked_retests_except_those_already_run() {
+    // B1 is mitigated by X1 and X2, but H1 was already retested with X2; B2 is
+    // mitigated by X3 and H5 has not been retested.
+    let rows = oracle_verdict_rows("unblocked_retest_candidate");
+    assert_eq!(
+        rows,
+        vec![
+            vec![fixture_id(1), fixture_id(10), fixture_id(20)],
+            vec![fixture_id(5), fixture_id(11), fixture_id(22)],
+        ]
+    );
+}
