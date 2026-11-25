@@ -121,11 +121,10 @@ fn source_blobs(
     files
         .iter()
         .map(|file| {
-            Ok(mneme_store::SourceBlobDraft {
-                file: None,
-                bytes: crate::suites::load_fixture_bytes(root, file)?,
-                media_type: mneme_core::Symbol::from("text/asciidoc"),
-            })
+            Ok(mneme_store::SourceBlobDraft::inline(
+                crate::suites::load_fixture_bytes(root, file)?,
+                mneme_core::Symbol::from("text/asciidoc"),
+            ))
         })
         .collect()
 }
@@ -869,11 +868,10 @@ fn assert_changed_fingerprint_conflicts(
 ) -> Result<(), String> {
     let other = request_fingerprint("retry-key", records, blobs, &[]);
     let mut changed = blobs.to_vec();
-    changed.push(mneme_store::SourceBlobDraft {
-        file: None,
-        bytes: b"different".to_vec(),
-        media_type: mneme_core::Symbol::from("text/asciidoc"),
-    });
+    changed.push(mneme_store::SourceBlobDraft::inline(
+        b"different".to_vec(),
+        mneme_core::Symbol::from("text/asciidoc"),
+    ));
     let conflict = request_fingerprint("retry-key", records, &changed, &[]);
     if conflict == other {
         return Err("two different requests produced the same fingerprint".to_owned());
@@ -912,11 +910,10 @@ fn changed_payload_conflicts(
     let before = workspace.status().map_err(store_text)?;
     let changed = request_fingerprint("conflict-key", &drafts, &blobs, &[]);
     let mut different = blobs.clone();
-    different.push(mneme_store::SourceBlobDraft {
-        file: None,
-        bytes: b"changed content".to_vec(),
-        media_type: mneme_core::Symbol::from("text/asciidoc"),
-    });
+    different.push(mneme_store::SourceBlobDraft::inline(
+        b"changed content".to_vec(),
+        mneme_core::Symbol::from("text/asciidoc"),
+    ));
     let different = {
         let candidate = request_fingerprint("conflict-key", &drafts, &different, &[]);
         if candidate == fingerprint {

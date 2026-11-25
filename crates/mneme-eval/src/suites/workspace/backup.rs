@@ -38,11 +38,10 @@ fn export(
             .iter()
             .map(super::draft)
             .collect(),
-        vec![mneme_store::SourceBlobDraft {
-            file: None,
-            bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
-            media_type: mneme_core::Symbol::from("text/asciidoc"),
-        }],
+        vec![mneme_store::SourceBlobDraft::inline(
+            mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
+            mneme_core::Symbol::from("text/asciidoc"),
+        )],
         Vec::new(),
     );
     let base = workspace.current_revision().map_err(super::store_text)?;

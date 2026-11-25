@@ -882,11 +882,10 @@ fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
         base,
         key: "cross-scope".to_owned(),
         records: pinned_fixture_batch(),
-        sources: vec![mneme_store::SourceBlobDraft {
-            file: None,
-            bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
-            media_type: "text/asciidoc".into(),
-        }],
+        sources: vec![mneme_store::SourceBlobDraft::inline(
+            mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
+            "text/asciidoc".into(),
+        )],
     };
     check_denied(&service, &write, &status, "record")?;
     for (name, command) in read_commands(other.clone()) {
@@ -962,11 +961,10 @@ fn idempotency(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
     let service = harness.service()?;
     let base = harness.revision()?;
     let command_scope = scope()?;
-    let sources = vec![mneme_store::SourceBlobDraft {
-        file: None,
-        bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
-        media_type: "text/asciidoc".into(),
-    }];
+    let sources = vec![mneme_store::SourceBlobDraft::inline(
+        mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
+        "text/asciidoc".into(),
+    )];
     let command = |records: Vec<mneme_core::RecordEnvelope>| mneme_api::ApiCommand::Record {
         request_id: "retry-key".to_owned(),
         scope: command_scope.clone(),

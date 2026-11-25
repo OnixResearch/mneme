@@ -384,11 +384,10 @@ fn parse_command(text: &str) -> Result<mneme_store::CommitCommand, crate::CliErr
 fn blob_draft(blob: BlobDocument) -> Result<mneme_store::SourceBlobDraft, crate::CliError> {
     let media_type = mneme_core::Symbol::from(blob.media_type);
     match (blob.bytes, blob.file_path) {
-        (Some(bytes), None) => Ok(mneme_store::SourceBlobDraft {
-            bytes: decode_base64(&bytes, "source blob")?,
+        (Some(bytes), None) => Ok(mneme_store::SourceBlobDraft::inline(
+            decode_base64(&bytes, "source blob")?,
             media_type,
-            file: None,
-        }),
+        )),
         (None, Some(path)) => {
             mneme_store::SourceBlobDraft::from_file(std::path::Path::new(&path), media_type)
                 .map_err(store_error)
