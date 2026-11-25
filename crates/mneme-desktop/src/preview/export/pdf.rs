@@ -166,7 +166,9 @@ fn append_block(
             &format!("[[{target}]]"),
             LineStyle::new(Font::Regular, 11, 0),
         ),
-        crate::preview::Block::View { .. } => append_view(lines, &mut omitted.views),
+        crate::preview::Block::View { .. } | crate::preview::Block::Query { .. } => {
+            append_view(lines, &mut omitted.views)
+        }
         crate::preview::Block::Table { header, rows, .. } => {
             append_table(lines, header.as_deref(), rows)
         }

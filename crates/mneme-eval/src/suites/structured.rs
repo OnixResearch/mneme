@@ -339,6 +339,7 @@ fn fence_case(case: &crate::cases::Case) -> Result<(), String> {
                 | mneme_desktop::preview::Block::Image { .. }
                 | mneme_desktop::preview::Block::Rule
                 | mneme_desktop::preview::Block::Embed { .. }
+                | mneme_desktop::preview::Block::Query { .. }
                 | mneme_desktop::preview::Block::Table { .. } => "other".to_owned(),
             })
             .collect();

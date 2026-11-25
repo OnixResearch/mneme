@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 mneme-consolidation.workspace = true
 mneme-core.workspace = true
+mneme-datalog.workspace = true
 mneme-doc.workspace = true
 mneme-memory.workspace = true
 mneme-notes.workspace = true

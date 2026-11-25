@@ -23,6 +23,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-19-add-inet-result-admission"
+    },
+    {
+      "id": "add-inline-datalog-queries",
+      "capability": "inline-datalog-queries",
+      "dependencies": [
+        "add-datalog-views",
+        "add-asciidoc-documents"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-inline-datalog-queries"
     }
   ]
 }

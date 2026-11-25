@@ -222,6 +222,9 @@ fn render_block(
         crate::preview::Block::View { .. } => html.push_str(
             "<p class=\"view-omitted\">Vault view not expanded in this static export.</p>",
         ),
+        crate::preview::Block::Query { .. } => html.push_str(
+            "<p class=\"view-omitted\">Datalog query not expanded in this static export.</p>",
+        ),
         crate::preview::Block::Table { header, rows, .. } => {
             render_table(header.as_deref(), rows, context, html);
         }

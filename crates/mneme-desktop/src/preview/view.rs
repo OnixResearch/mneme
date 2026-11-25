@@ -34,6 +34,7 @@ pub enum ShellBlock<'a> {
     },
     Embed(&'a str),
     View(&'a str),
+    Query(&'a str),
 }
 
 fn bold_font() -> iced::Font {
@@ -1128,6 +1129,7 @@ pub fn block<'a, M: Messages>(
         }
         crate::preview::Block::Embed { target } => return Err(ShellBlock::Embed(target)),
         crate::preview::Block::View { definition } => return Err(ShellBlock::View(definition)),
+        crate::preview::Block::Query { key, .. } => return Err(ShellBlock::Query(key)),
     })
 }
 

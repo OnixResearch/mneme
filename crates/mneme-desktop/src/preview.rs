@@ -110,6 +110,12 @@ pub enum Block {
     View {
         definition: String,
     },
+    /// An AsciiDoc `[mneme-query, ...]` Datalog query block (standing or inline).
+    Query {
+        key: String,
+        spec: Result<mneme_doc::datalog::QuerySpec, String>,
+        body: Option<String>,
+    },
     /// A `|===` table: an optional header row and body rows of inline cells.
     Table {
         header: Option<Vec<Vec<Span>>>,
@@ -149,7 +155,8 @@ impl Block {
             | Block::Image { .. }
             | Block::Rule
             | Block::Embed { .. }
-            | Block::View { .. } => false,
+            | Block::View { .. }
+            | Block::Query { .. } => false,
         }
     }
 }
@@ -246,6 +253,10 @@ enum Pending {
     Math(String),
     Admonition(AdmonitionKind),
     TableHeader,
+    Query {
+        raw: String,
+        spec: Result<mneme_doc::datalog::QuerySpec, String>,
+    },
 }
 
 /// Parse the documented subset into blocks. Unsupported lines are skipped.
@@ -617,7 +628,8 @@ fn visit_spans(block: &mut Block, visit: &mut impl FnMut(&mut Span)) {
         | Block::Image { .. }
         | Block::Rule
         | Block::Embed { .. }
-        | Block::View { .. } => {}
+        | Block::View { .. }
+        | Block::Query { .. } => {}
     }
 }
 
@@ -696,6 +708,11 @@ struct Parser {
     paragraph: Vec<String>,
     list: Option<(ListKind, Vec<ListItem>)>,
     code: Option<(Option<String>, Vec<String>)>,
+    query_body: Option<(
+        String,
+        Result<mneme_doc::datalog::QuerySpec, String>,
+        Vec<String>,
+    )>,
     math: Option<(String, Vec<String>)>,
     quote: Option<Vec<String>>,
     table: Option<TableRows>,
@@ -713,6 +730,7 @@ impl Parser {
             paragraph: Vec::new(),
             list: None,
             code: None,
+            query_body: None,
             math: None,
             quote: None,
             table: None,
@@ -728,11 +746,17 @@ impl Parser {
         *steps = steps.saturating_add(line.len());
         if self.parse_math_line(line, trimmed, steps)
             || self.parse_table_line(trimmed, steps)
+            || self.parse_query_body_line(line, trimmed, steps)
             || self.parse_code_line(line, trimmed, steps)
             || self.parse_quote_line(line, trimmed, steps)
             || self.parse_comment_line(trimmed)
-            || self.parse_directive_line(trimmed, steps)
         {
+            return;
+        }
+        if !is_delimiter(trimmed, '-', steps) && !trimmed.starts_with("//") {
+            self.flush_pending_query();
+        }
+        if self.parse_directive_line(trimmed, steps) {
             return;
         }
         // An inline `[[id]]` anchor names the block; only its text shows.
@@ -796,6 +820,39 @@ impl Parser {
         true
     }
 
+    fn flush_pending_query(&mut self) {
+        if matches!(self.pending, Pending::Query { .. })
+            && let Pending::Query { raw, spec } =
+                std::mem::replace(&mut self.pending, Pending::None)
+        {
+            self.blocks.push(Block::Query {
+                key: raw,
+                spec,
+                body: None,
+            });
+        }
+    }
+
+    fn parse_query_body_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
+        if self.query_body.is_none() {
+            return false;
+        }
+        if is_delimiter(trimmed, '-', steps) {
+            if let Some((raw, spec, lines)) = self.query_body.take() {
+                let body_text = lines.join("\n");
+                let key = format!("{raw}\n----\n{body_text}\n----");
+                self.blocks.push(Block::Query {
+                    key,
+                    spec,
+                    body: Some(body_text),
+                });
+            }
+        } else if let Some((_, _, lines)) = self.query_body.as_mut() {
+            lines.push(line.to_owned());
+        }
+        true
+    }
+
     fn parse_code_line(&mut self, line: &str, trimmed: &str, steps: &mut usize) -> bool {
         if self.code.is_none() {
             return false;
@@ -852,13 +909,22 @@ impl Parser {
         if is_delimiter(trimmed, '-', steps) || is_delimiter(trimmed, '.', steps) {
             flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
+            if is_delimiter(trimmed, '-', steps) && matches!(self.pending, Pending::Query { .. }) {
+                if let Pending::Query { raw, spec } =
+                    std::mem::replace(&mut self.pending, Pending::None)
+                {
+                    self.query_body = Some((raw, spec, Vec::new()));
+                }
+                return true;
+            }
             let language = match std::mem::replace(&mut self.pending, Pending::None) {
                 Pending::Source(language) => language,
                 Pending::None
                 | Pending::Quote
                 | Pending::Math(_)
                 | Pending::Admonition(_)
-                | Pending::TableHeader => None,
+                | Pending::TableHeader
+                | Pending::Query { .. } => None,
             };
             self.code = Some((language, Vec::new()));
             return true;
@@ -884,6 +950,15 @@ impl Parser {
             flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
             flush_list(&mut self.list, &mut self.blocks);
             self.blocks.push(Block::Rule);
+            return true;
+        }
+        if let Some(parsed) = mneme_doc::datalog::parse_attribute_line(trimmed) {
+            flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
+            flush_list(&mut self.list, &mut self.blocks);
+            self.pending = Pending::Query {
+                raw: trimmed.to_owned(),
+                spec: parsed,
+            };
             return true;
         }
         if let Some(attribute) = parse_attribute_line(trimmed) {
@@ -989,6 +1064,16 @@ impl Parser {
     fn finish(mut self, steps: &mut usize) -> (Vec<Block>, Vec<FootnoteDefinition>) {
         flush_paragraph(&mut self.paragraph, &mut self.blocks, steps);
         flush_list(&mut self.list, &mut self.blocks);
+        if let Some((raw, spec, lines)) = self.query_body.take() {
+            let body_text = lines.join("\n");
+            let key = format!("{raw}\n----\n{body_text}");
+            self.blocks.push(Block::Query {
+                key,
+                spec,
+                body: Some(body_text),
+            });
+        }
+        self.flush_pending_query();
         if let Some((language, lines)) = self.code {
             self.blocks.push(code_block(language, lines, steps));
         }
@@ -2142,5 +2227,32 @@ Visible
             Block::Paragraph(spans)
                 if matches!(&spans[0], Span::Text(text) if text == "first line second line")
         ));
+    }
+
+    #[test]
+    fn asciidoc_mneme_query_blocks_parse_standing_inline_and_invalid() {
+        let source = "= MOC\n\n[mneme-query, relation=proposed_links, limit=25]\n\n[mneme-query, relation=shared, layout=list]\n----\nshared(A, B) :- relation(:links_repo, A, T), relation(:links_repo, B, T), A != B.\n----\n\n[mneme-query, bogus=1]\n\nAfter.\n";
+        let blocks = parse(source);
+        assert!(matches!(
+            &blocks[1],
+            Block::Query { spec: Ok(spec), body: None, .. }
+                if spec.relation.as_deref() == Some("proposed_links") && spec.limit == 25
+        ));
+        assert!(matches!(
+            &blocks[2],
+            Block::Query { spec: Ok(spec), body: Some(body), .. }
+                if spec.relation.as_deref() == Some("shared")
+                    && spec.layout == mneme_doc::datalog::QueryLayout::List
+                    && body.contains("shared(A, B)")
+        ));
+        assert!(matches!(
+            &blocks[3],
+            Block::Query {
+                spec: Err(_),
+                body: None,
+                ..
+            }
+        ));
+        assert!(matches!(&blocks[4], Block::Paragraph(_)));
     }
 }

@@ -48,6 +48,7 @@ pub(super) fn kind(block: &mneme_desktop::preview::Block) -> &'static str {
         mneme_desktop::preview::Block::Rule => "Rule",
         mneme_desktop::preview::Block::Embed { .. } => "Embed",
         mneme_desktop::preview::Block::View { .. } => "View",
+        mneme_desktop::preview::Block::Query { .. } => "Query",
         mneme_desktop::preview::Block::Table { .. } => "Table",
     }
 }

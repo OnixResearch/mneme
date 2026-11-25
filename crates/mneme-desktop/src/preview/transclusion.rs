@@ -35,6 +35,7 @@ pub fn of_blocks(
         .filter_map(|block| match block {
             super::Block::Embed { target } => Some(target),
             super::Block::View { .. }
+            | super::Block::Query { .. }
             | super::Block::Heading { .. }
             | super::Block::Paragraph(_)
             | super::Block::List { .. }
@@ -243,7 +244,8 @@ pub fn labelled(
             | super::Block::Image { .. }
             | super::Block::Rule
             | super::Block::Embed { .. }
-            | super::Block::View { .. }) => other,
+            | super::Block::View { .. }
+            | super::Block::Query { .. }) => other,
         })
         .collect()
 }
@@ -291,6 +293,7 @@ fn heading_of(block: &super::Block) -> Option<(u8, &str)> {
         | super::Block::Rule
         | super::Block::Embed { .. }
         | super::Block::View { .. }
+        | super::Block::Query { .. }
         | super::Block::Table { .. } => None,
     }
 }

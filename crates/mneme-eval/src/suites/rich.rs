@@ -198,7 +198,8 @@ fn has_numbered_reference(blocks: &[mneme_desktop::preview::Block]) -> bool {
         | mneme_desktop::preview::Block::Image { .. }
         | mneme_desktop::preview::Block::Rule
         | mneme_desktop::preview::Block::Embed { .. }
-        | mneme_desktop::preview::Block::View { .. } => false,
+        | mneme_desktop::preview::Block::View { .. }
+        | mneme_desktop::preview::Block::Query { .. } => false,
     })
 }
 
@@ -319,6 +320,7 @@ fn malformed_math(blocks: &[mneme_desktop::preview::Block]) -> Result<(), String
         | mneme_desktop::preview::Block::Rule
         | mneme_desktop::preview::Block::Embed { .. }
         | mneme_desktop::preview::Block::View { .. }
+        | mneme_desktop::preview::Block::Query { .. }
         | mneme_desktop::preview::Block::Table { .. } => false,
     });
     if has_reason {
@@ -383,7 +385,8 @@ fn inline_formulas(blocks: &[mneme_desktop::preview::Block]) -> usize {
             | mneme_desktop::preview::Block::Image { .. }
             | mneme_desktop::preview::Block::Rule
             | mneme_desktop::preview::Block::Embed { .. }
-            | mneme_desktop::preview::Block::View { .. } => 0,
+            | mneme_desktop::preview::Block::View { .. }
+            | mneme_desktop::preview::Block::Query { .. } => 0,
         })
         .sum()
 }

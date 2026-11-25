@@ -3557,6 +3557,7 @@ fn card_block<'a>(
         | mneme_desktop::preview::Block::Quote(_)
         | mneme_desktop::preview::Block::Admonition { .. }
         | mneme_desktop::preview::Block::Rule
+        | mneme_desktop::preview::Block::Query { .. }
         | mneme_desktop::preview::Block::Table { .. } => block_element(state, block),
     }
 }
@@ -4097,6 +4098,124 @@ pub(super) fn block_element<'a>(
         Err(mneme_desktop::preview::view::ShellBlock::View(definition)) => {
             view_block(state, definition)
         }
+        Err(mneme_desktop::preview::view::ShellBlock::Query(key)) => {
+            datalog_query_block(state, key)
+        }
+    }
+}
+
+/// A bounded, read-only inline Datalog query block (`[mneme-query, ...]`).
+fn datalog_query_block<'a>(state: &'a State, key: &'a str) -> iced::Element<'a, Message> {
+    let content: iced::Element<'a, Message> = match state.datalog_queries.get(key) {
+        Some(outcome) => {
+            let mut column = iced::widget::column![
+                iced::widget::text(format!(
+                    "Datalog: {} ({})",
+                    outcome.relation,
+                    outcome.status.name()
+                ))
+                .size(mneme_desktop::design::TEXT_SM)
+                .font(bold_font())
+                .style(mneme_desktop::design::muted_text),
+            ]
+            .spacing(mneme_desktop::design::SPACE_XS);
+            if let Some(diag) = &outcome.diagnostic {
+                column = column.push(
+                    iced::widget::text(format!("{}: {}", diag.code, diag.message))
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .style(mneme_desktop::design::danger_text),
+                );
+            }
+            if outcome.rows.is_empty() {
+                column = column.push(
+                    iced::widget::text("No matching rows.")
+                        .size(mneme_desktop::design::TEXT_SM)
+                        .style(mneme_desktop::design::muted_text),
+                );
+            } else {
+                match outcome.layout {
+                    mneme_doc::datalog::QueryLayout::Table => {
+                        if !outcome.columns.is_empty() {
+                            let mut header =
+                                iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+                            for col in &outcome.columns {
+                                header = header.push(
+                                    iced::widget::container(
+                                        iced::widget::text(col.as_str())
+                                            .size(mneme_desktop::design::TEXT_SM)
+                                            .font(bold_font()),
+                                    )
+                                    .width(iced::Length::FillPortion(1)),
+                                );
+                            }
+                            column = column.push(header);
+                        }
+                        for row in &outcome.rows {
+                            let mut line =
+                                iced::widget::row![].spacing(mneme_desktop::design::SPACE_SM);
+                            for cell in row {
+                                line = line.push(
+                                    iced::widget::container(datalog_cell_element(state, cell))
+                                        .width(iced::Length::FillPortion(1)),
+                                );
+                            }
+                            column = column.push(line);
+                        }
+                    }
+                    mneme_doc::datalog::QueryLayout::List => {
+                        for row in &outcome.rows {
+                            let mut line =
+                                iced::widget::row![].spacing(mneme_desktop::design::SPACE_XS);
+                            for (idx, cell) in row.iter().enumerate() {
+                                if idx > 0 {
+                                    line = line.push(
+                                        iced::widget::text("|")
+                                            .size(mneme_desktop::design::TEXT_SM)
+                                            .style(mneme_desktop::design::muted_text),
+                                    );
+                                }
+                                line = line.push(datalog_cell_element(state, cell));
+                            }
+                            column = column.push(line);
+                        }
+                    }
+                }
+            }
+            column.into()
+        }
+        None => iced::widget::text("The Datalog query runs once the workspace is loaded.")
+            .size(mneme_desktop::design::TEXT_SM)
+            .style(mneme_desktop::design::muted_text)
+            .into(),
+    };
+    iced::widget::container(content)
+        .padding(mneme_desktop::design::SPACE_SM)
+        .width(iced::Length::Fill)
+        .style(mneme_desktop::design::raised_surface)
+        .into()
+}
+
+fn datalog_cell_element<'a>(
+    state: &'a State,
+    cell: &'a mneme_doc::datalog::QueryCell,
+) -> iced::Element<'a, Message> {
+    let target_doc = cell.document_id.filter(|id| {
+        state
+            .index
+            .as_ref()
+            .is_some_and(|index| index.note(*id).is_some())
+    });
+    if let Some(doc_id) = target_doc {
+        iced::widget::button(
+            iced::widget::text(cell.display.as_str()).size(mneme_desktop::design::TEXT_SM),
+        )
+        .style(mneme_desktop::design::ghost_button)
+        .on_press(Message::OpenNote(doc_id))
+        .into()
+    } else {
+        iced::widget::text(cell.display.as_str())
+            .size(mneme_desktop::design::TEXT_SM)
+            .into()
     }
 }
 
