@@ -1,0 +1,2108 @@
+//! Interactive graph and cluster explorer model backed by the SQLite metadata
+//! projection (`entities`, `relations`, `documents`) and targeted single-record
+//! lookups.
+//!
+//! Every view is bounded and read-only over one committed revision and erasure
+//! generation. Viewing a `proposed` edge never promotes it; acceptance or
+//! rejection commits a new relation revision only on explicit user action.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// Default node cap for bounded graph/cluster views.
+pub const CLUSTER_DEFAULT_NODES: u32 = 40;
+/// Hard node cap for bounded graph/cluster views.
+pub const CLUSTER_MAX_NODES: u32 = 200;
+/// Default edge cap for bounded graph/cluster views.
+pub const CLUSTER_DEFAULT_EDGES: u32 = 80;
+/// Hard edge cap for bounded graph/cluster views.
+pub const CLUSTER_MAX_EDGES: u32 = 400;
+/// Default neighborhood traversal depth.
+pub const CLUSTER_DEFAULT_DEPTH: u32 = 2;
+/// Hard neighborhood traversal depth cap.
+pub const CLUSTER_MAX_DEPTH: u32 = 6;
+
+/// Maximum SQLite metadata pages scanned when searching or seeding a large vault.
+const MAX_ENTITY_SCAN_PAGES: u32 = 10;
+/// Maximum SQLite relation rows fetched per overview page.
+const OVERVIEW_RELATION_PAGE: u32 = 1_000;
+/// Maximum relation blobs inspected when filtering for proposed edges.
+const MAX_PROPOSAL_INSPECTIONS: usize = 600;
+/// Maximum verbatim quote bytes extracted from a retained source span.
+const MAX_QUOTE_BYTES: usize = 1_024;
+/// Steps of the deterministic seeded force + cluster layout.
+const LAYOUT_STEPS: usize = 96;
+/// Gentle pull towards each cluster sector's centroid.
+const CLUSTER_COHESION: f32 = 0.28;
+/// Gentle center gravity so disconnected components stay in frame.
+const CENTER_GRAVITY: f32 = 0.22;
+/// Relative spring stiffness for proposed cross-links vs accepted edges.
+const PROPOSED_EDGE_WEIGHT: f32 = 0.55;
+/// Golden angle in radians for deterministic spiral seeding.
+const GOLDEN_ANGLE_RAD: f32 = 2.399_963;
+
+/// Exploration mode for the interactive graph & cluster pane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClusterMode {
+    /// Ego neighborhood within `depth` hops of a center entity.
+    Neighborhood,
+    /// Connected-component / topic-cluster overview of the active scope.
+    #[default]
+    Clusters,
+    /// Focus on `proposed` relations awaiting human review.
+    Proposals,
+}
+
+/// How nodes are grouped and colored into clusters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClusterGrouping {
+    /// Connected components (e.g. topic cliques and `lexically_similar` communities).
+    #[default]
+    Component,
+    /// Entity `entity-type` (`paper`, `author`, `repo`, `bookmark`, `hypothesis`, etc.).
+    EntityType,
+    /// Dominant incident relation kind (or `isolated`).
+    RelationKind,
+}
+
+/// Which epistemic statuses are admitted into the graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EpistemicFilter {
+    /// Show both `accepted` and `proposed` edges; hide `rejected` edges.
+    #[default]
+    AllActive,
+    /// Show only `proposed` edges and their incident entities.
+    ProposedOnly,
+    /// Show only `accepted` / deterministic edges and their incident entities.
+    AcceptedOnly,
+    /// Include `rejected` edges alongside `accepted` and `proposed`.
+    IncludeRejected,
+}
+
+/// Epistemic status of one canonical relation edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeEpistemicStatus {
+    /// Accepted or deterministic relation (rendered as a solid line).
+    Accepted,
+    /// Proposed / mined / derived candidate relation (rendered as a dashed line).
+    Proposed,
+    /// Explicitly rejected relation (hidden by default; rendered dotted when shown).
+    Rejected,
+}
+
+impl EdgeEpistemicStatus {
+    /// Canonical lowercase label for UI badges and filters.
+    pub const fn label(self) -> &'static str {
+        match self {
+            EdgeEpistemicStatus::Accepted => "accepted",
+            EdgeEpistemicStatus::Proposed => "proposed",
+            EdgeEpistemicStatus::Rejected => "rejected",
+        }
+    }
+}
+
+/// User decision committed on a `proposed` relation edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EdgeDecisionKind {
+    Accept,
+    Reject,
+}
+
+/// Parameters for one bounded cluster/neighborhood graph query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClusterQuery {
+    pub mode: ClusterMode,
+    pub center: Option<mneme_core::RecordId>,
+    pub depth: u32,
+    pub max_nodes: u32,
+    pub max_edges: u32,
+    pub filter_text: String,
+    pub relation_type: Option<String>,
+    pub cluster_filter: Option<String>,
+    pub grouping: ClusterGrouping,
+    pub epistemic: EpistemicFilter,
+}
+
+impl Default for ClusterQuery {
+    fn default() -> Self {
+        Self {
+            mode: ClusterMode::Clusters,
+            center: None,
+            depth: CLUSTER_DEFAULT_DEPTH,
+            max_nodes: CLUSTER_DEFAULT_NODES,
+            max_edges: CLUSTER_DEFAULT_EDGES,
+            filter_text: String::new(),
+            relation_type: None,
+            cluster_filter: None,
+            grouping: ClusterGrouping::Component,
+            epistemic: EpistemicFilter::AllActive,
+        }
+    }
+}
+
+/// One laid-out entity node in the bounded cluster graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterNode {
+    pub projection: super::ProjectionId,
+    pub canonical: mneme_core::RecordId,
+    pub revision: mneme_core::RevisionId,
+    pub entity_type: String,
+    pub label: String,
+    pub external_id: Option<String>,
+    pub cluster: String,
+    pub depth: u32,
+    pub degree: u32,
+    pub proposed_degree: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One canonical relation edge in the bounded cluster graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClusterEdge {
+    pub projection: super::ProjectionId,
+    pub canonical: mneme_core::RecordId,
+    pub revision: mneme_core::RevisionId,
+    pub from: mneme_core::RecordId,
+    pub to: mneme_core::RecordId,
+    pub from_index: u32,
+    pub to_index: u32,
+    pub relation_type: String,
+    pub status: EdgeEpistemicStatus,
+    pub summary: String,
+}
+
+/// Summary of one cluster group rendered in the graph legend and filter chips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClusterGroupSummary {
+    pub name: String,
+    pub node_count: u32,
+    pub proposed_edges: u32,
+    pub accepted_edges: u32,
+}
+
+/// Coverage bounds and truncation indicators for one cluster graph query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClusterCoverage {
+    pub node_limit_reached: bool,
+    pub edge_limit_reached: bool,
+    pub depth_limit_reached: bool,
+    pub candidate_entities_seen: u32,
+    pub candidate_relations_seen: u32,
+    pub omitted_non_entity_relations: u32,
+    pub rejected_relations_hidden: u32,
+}
+
+/// One bounded, deterministically laid-out cluster/neighborhood graph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterGraph {
+    pub metadata: super::ViewMetadata,
+    pub mode: ClusterMode,
+    pub center: Option<mneme_core::RecordId>,
+    pub nodes: Vec<ClusterNode>,
+    pub edges: Vec<ClusterEdge>,
+    pub clusters: Vec<ClusterGroupSummary>,
+    pub available_relation_types: Vec<String>,
+    pub max_nodes: u32,
+    pub max_edges: u32,
+    pub max_depth: u32,
+    pub coverage: ClusterCoverage,
+}
+
+impl ClusterGraph {
+    /// Human-readable coverage line including epistemic & non-absence disclaimer.
+    pub fn coverage_label(&self) -> String {
+        let mut reasons = Vec::with_capacity(4);
+        if self.coverage.node_limit_reached {
+            reasons.push("node cap reached");
+        }
+        if self.coverage.edge_limit_reached {
+            reasons.push("edge cap reached");
+        }
+        if self.coverage.depth_limit_reached {
+            reasons.push("depth cap reached");
+        }
+        if reasons.is_empty() {
+            reasons.push("within declared caps");
+        }
+        let proposed_count = self
+            .edges
+            .iter()
+            .filter(|edge| edge.status == EdgeEpistemicStatus::Proposed)
+            .fold(0_u32, |count, _| count.saturating_add(1));
+        format!(
+            "{} nodes · {} edges ({} proposed) · {} clusters · caps {}/{} · {} · omitted nodes/edges are not evidence of absence",
+            self.nodes.len(),
+            self.edges.len(),
+            proposed_count,
+            self.clusters.len(),
+            self.max_nodes,
+            self.max_edges,
+            reasons.join(", ")
+        )
+    }
+}
+
+/// A document reference navigable via `mneme-desktop` document open/preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentLink {
+    pub record_id: mneme_core::RecordId,
+    pub title: String,
+    pub path: Option<String>,
+    pub source_revision_id: Option<mneme_core::RecordId>,
+}
+
+/// Detailed read-only provenance inspector for one selected node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterNodeInspector {
+    pub metadata: super::ViewMetadata,
+    pub node: ClusterNode,
+    pub properties: Vec<super::PropertyControl>,
+    pub documents: Vec<DocumentLink>,
+    pub incident_edges: Vec<ClusterEdge>,
+}
+
+/// Detailed read-only provenance inspector for one selected edge.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClusterEdgeInspector {
+    pub metadata: super::ViewMetadata,
+    pub edge: ClusterEdge,
+    pub from_label: String,
+    pub to_label: String,
+    pub recorded: mneme_core::RecordedTime,
+    pub scope: mneme_core::ScopeId,
+    pub source_revision: Option<mneme_core::RecordId>,
+    pub source_document: Option<DocumentLink>,
+    pub span: Option<(u64, u64)>,
+    pub quote: Option<String>,
+    pub cosine: Option<String>,
+    pub shared_terms: Vec<String>,
+    pub datalog_supports: Vec<String>,
+    pub blocker_id: Option<String>,
+    pub decision_rationale: Option<String>,
+    pub decided_by: Option<String>,
+    pub properties: Vec<super::PropertyControl>,
+    pub availability_note: String,
+}
+
+/// Request to commit an explicit Accept or Reject decision on a `proposed` edge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeDecisionRequest {
+    pub edge: mneme_core::RecordId,
+    pub expected_revision: mneme_core::RevisionId,
+    pub base: super::ViewMetadata,
+    pub decision: EdgeDecisionKind,
+    pub rationale: String,
+    pub blocker_id: Option<String>,
+}
+
+/// Outcome of committing an edge review decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EdgeDecisionOutcome {
+    pub revision: mneme_core::WorkspaceRevisionId,
+    pub generation: u64,
+    pub status_message: String,
+}
+
+impl super::ViewReader {
+    /// Open a read-only workspace handle sharing the verified-record cache,
+    /// without mutating retention-participant registration on every read.
+    fn read_only_workspace(&self) -> Result<mneme_store::Workspace, super::UiError> {
+        Ok(mneme_store::Workspace::open_with_cache(
+            &self.root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+            self.cache.clone(),
+        )?)
+    }
+
+    /// Build one bounded graph/cluster view using SQLite metadata projection
+    /// indexes without scanning unrelated record blobs.
+    pub fn cluster_graph(&self, query: &ClusterQuery) -> Result<ClusterGraph, super::UiError> {
+        let workspace = self.read_only_workspace()?;
+        build_cluster_graph(&workspace, &self.scope, query)
+    }
+
+    /// Inspect one node's properties, bound documents, and incident edges.
+    pub fn inspect_cluster_node(
+        &self,
+        graph: &ClusterGraph,
+        node_id: mneme_core::RecordId,
+    ) -> Result<ClusterNodeInspector, super::UiError> {
+        let workspace = self.read_only_workspace()?;
+        inspect_node_in(&workspace, &self.scope, graph, node_id)
+    }
+
+    /// Inspect one edge's provenance (`source-revision`, verbatim quote,
+    /// cosine/shared terms, Datalog `supports`) without promoting proposals.
+    pub fn inspect_cluster_edge(
+        &self,
+        graph: &ClusterGraph,
+        edge_id: mneme_core::RecordId,
+    ) -> Result<ClusterEdgeInspector, super::UiError> {
+        let workspace = self.read_only_workspace()?;
+        inspect_edge_in(&workspace, &self.scope, graph, edge_id)
+    }
+}
+
+impl crate::notes::Vault {
+    /// Build one bounded graph/cluster view over this vault's scope.
+    pub fn cluster_graph(&self, query: &ClusterQuery) -> Result<ClusterGraph, super::UiError> {
+        self.view_reader().cluster_graph(query)
+    }
+
+    /// Inspect one node in the cluster graph.
+    pub fn inspect_cluster_node(
+        &self,
+        graph: &ClusterGraph,
+        node_id: mneme_core::RecordId,
+    ) -> Result<ClusterNodeInspector, super::UiError> {
+        self.view_reader().inspect_cluster_node(graph, node_id)
+    }
+
+    /// Inspect one edge in the cluster graph.
+    pub fn inspect_cluster_edge(
+        &self,
+        graph: &ClusterGraph,
+        edge_id: mneme_core::RecordId,
+    ) -> Result<ClusterEdgeInspector, super::UiError> {
+        self.view_reader().inspect_cluster_edge(graph, edge_id)
+    }
+
+    /// Commit an explicit Accept or Reject decision on a `proposed` relation edge.
+    pub fn decide_cluster_edge(
+        &self,
+        request: &EdgeDecisionRequest,
+    ) -> Result<EdgeDecisionOutcome, super::UiError> {
+        let mut workspace = self.open_workspace_handle()?;
+        decide_edge_in(&mut workspace, self.scope(), self.actor(), request)
+    }
+}
+
+/// Parsed filter tokens from `ClusterQuery::filter_text`.
+#[derive(Default)]
+struct ParsedFilter {
+    words: Vec<String>,
+    entity_type: Option<String>,
+    relation_type: Option<String>,
+    cluster: Option<String>,
+    status: Option<EdgeEpistemicStatus>,
+}
+
+impl ParsedFilter {
+    fn parse(query: &ClusterQuery) -> Self {
+        let mut parsed = ParsedFilter {
+            relation_type: query.relation_type.as_ref().map(|s| s.to_lowercase()),
+            cluster: query.cluster_filter.as_ref().map(|s| s.to_lowercase()),
+            ..ParsedFilter::default()
+        };
+        for raw in query.filter_text.split_whitespace() {
+            let token = raw.to_lowercase();
+            if let Some(val) = token.strip_prefix("type:") {
+                if !val.is_empty() {
+                    parsed.entity_type = Some(val.to_owned());
+                }
+            } else if let Some(val) = token.strip_prefix("rel:") {
+                if !val.is_empty() {
+                    parsed.relation_type = Some(val.to_owned());
+                }
+            } else if let Some(val) = token.strip_prefix("cluster:") {
+                if !val.is_empty() {
+                    parsed.cluster = Some(val.to_owned());
+                }
+            } else if let Some(val) = token.strip_prefix("status:") {
+                parsed.status = match val {
+                    "proposed" => Some(EdgeEpistemicStatus::Proposed),
+                    "accepted" => Some(EdgeEpistemicStatus::Accepted),
+                    "rejected" => Some(EdgeEpistemicStatus::Rejected),
+                    _ => parsed.status,
+                };
+            } else {
+                parsed.words.push(token);
+            }
+        }
+        parsed
+    }
+
+    fn matches_entity(&self, entity: &mneme_store::EntityMetadata) -> bool {
+        if let Some(wanted_type) = &self.entity_type
+            && !entity.entity_type.to_lowercase().contains(wanted_type)
+        {
+            return false;
+        }
+        if self.words.is_empty() {
+            return true;
+        }
+        let haystack = format!(
+            "{} {} {} {}",
+            entity.label,
+            entity.entity_type,
+            entity.external_id.as_deref().unwrap_or(""),
+            entity.record_id
+        )
+        .to_lowercase();
+        self.words.iter().all(|word| haystack.contains(word))
+    }
+
+    fn matches_relation_type(&self, relation_type: &str) -> bool {
+        match &self.relation_type {
+            Some(wanted) => relation_type.to_lowercase() == *wanted,
+            None => true,
+        }
+    }
+
+    fn admits_status(&self, status: EdgeEpistemicStatus, epistemic: EpistemicFilter) -> bool {
+        if let Some(wanted) = self.status
+            && status != wanted
+        {
+            return false;
+        }
+        match epistemic {
+            EpistemicFilter::AllActive => status != EdgeEpistemicStatus::Rejected,
+            EpistemicFilter::ProposedOnly => status == EdgeEpistemicStatus::Proposed,
+            EpistemicFilter::AcceptedOnly => status == EdgeEpistemicStatus::Accepted,
+            EpistemicFilter::IncludeRejected => true,
+        }
+    }
+}
+
+/// Candidate relation plus its decoded epistemic status and short summary.
+struct CandidateEdge {
+    meta: mneme_store::RelationMetadata,
+    from: mneme_core::RecordId,
+    to: mneme_core::RecordId,
+    status: EdgeEpistemicStatus,
+    summary: String,
+}
+
+fn clamp_bounds(query: &ClusterQuery) -> Result<(u32, u32, u32), super::UiError> {
+    if query.max_nodes == 0 {
+        return Err(super::UiError::State(
+            "graph node cap must be positive".to_owned(),
+        ));
+    }
+    if query.max_edges == 0 {
+        return Err(super::UiError::State(
+            "graph edge cap must be positive".to_owned(),
+        ));
+    }
+    Ok((
+        query.max_nodes.min(CLUSTER_MAX_NODES),
+        query.max_edges.min(CLUSTER_MAX_EDGES),
+        query.depth.clamp(1, CLUSTER_MAX_DEPTH),
+    ))
+}
+
+fn is_forgotten(
+    suppressions: &[mneme_store::RetentionSuppression],
+    record_id: mneme_core::RecordId,
+) -> bool {
+    suppressions.iter().any(|suppression| {
+        suppression.mode == mneme_store::SuppressionMode::Forgotten
+            && suppression.target == record_id
+    })
+}
+
+/// Determine epistemic status of a `Relation` from its envelope `properties`
+/// and `relation-type`. Never silently promotes `proposed` relations.
+pub(crate) fn classify_relation_status(
+    relation_type: &str,
+    payload: &mneme_core::Payload,
+) -> EdgeEpistemicStatus {
+    let status_val = payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .and_then(|dict| {
+            dict.get(&mneme_core::Value::symbol("status"))
+                .or_else(|| dict.get(&mneme_core::Value::string("status")))
+        })
+        .and_then(|val| {
+            val.as_symbol()
+                .map(|sym| sym.as_str().to_owned())
+                .or_else(|| val.as_string().map(str::to_owned))
+        });
+
+    match status_val.as_deref() {
+        Some("proposed") => EdgeEpistemicStatus::Proposed,
+        Some("rejected") | Some("retracted") => EdgeEpistemicStatus::Rejected,
+        Some("accepted") => EdgeEpistemicStatus::Accepted,
+        _ => {
+            if matches!(
+                relation_type,
+                "lexically_similar"
+                    | "analogical_bridge"
+                    | "retest_candidate"
+                    | "unblocked_retest_candidate"
+            ) {
+                EdgeEpistemicStatus::Proposed
+            } else {
+                EdgeEpistemicStatus::Accepted
+            }
+        }
+    }
+}
+
+fn relation_edge_summary(payload: &mneme_core::Payload, status: EdgeEpistemicStatus) -> String {
+    let props = payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary);
+    if let Some(cosine) = props.and_then(|dict| dict_text(dict, "cosine")) {
+        return format!("{} · cos {}", status.label(), cosine);
+    }
+    if let Some(blocker) = props.and_then(|dict| dict_text(dict, "blocker-id")) {
+        return format!("{} · blocker {}", status.label(), blocker);
+    }
+    if let Some(rule_id) = props.and_then(|dict| dict_text(dict, "rule-id")) {
+        return format!("{} · {}", status.label(), rule_id);
+    }
+    status.label().to_owned()
+}
+
+fn dict_text(
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+    key: &str,
+) -> Option<String> {
+    let val = dict
+        .get(&mneme_core::Value::symbol(key))
+        .or_else(|| dict.get(&mneme_core::Value::string(key)))?;
+    if let Some(s) = val.as_string() {
+        return Some(s.to_owned());
+    }
+    if let Some(sym) = val.as_symbol() {
+        return Some(sym.as_str().to_owned());
+    }
+    if let Some(int) = val.as_integer() {
+        return Some(int.to_string());
+    }
+    None
+}
+
+fn parse_record_id_value(value: &mneme_core::Value) -> Option<mneme_core::RecordId> {
+    if let Some(id) = super::reference_target(value) {
+        return Some(id);
+    }
+    value
+        .as_string()
+        .and_then(|hex| mneme_core::RecordId::from_hex(hex).ok())
+}
+
+fn dict_record_id(
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+    key: &str,
+) -> Option<mneme_core::RecordId> {
+    let val = dict
+        .get(&mneme_core::Value::symbol(key))
+        .or_else(|| dict.get(&mneme_core::Value::string(key)))?;
+    parse_record_id_value(val)
+}
+
+fn dict_u64(
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+    key: &str,
+) -> Option<u64> {
+    let val = dict
+        .get(&mneme_core::Value::symbol(key))
+        .or_else(|| dict.get(&mneme_core::Value::string(key)))?;
+    if let Some(int) = val.as_integer() {
+        return int.to_string().parse::<u64>().ok();
+    }
+    val.as_string().and_then(|s| s.parse::<u64>().ok())
+}
+
+/// Bounded entity lookup using SQLite projection (`entities` table).
+fn find_matching_entities(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    suppressions: &[mneme_store::RetentionSuppression],
+    filter: &ParsedFilter,
+    cap: usize,
+) -> Result<(Vec<mneme_store::EntityMetadata>, u32), super::UiError> {
+    let mut matches = Vec::with_capacity(cap.min(256));
+    let mut after = None;
+    let mut seen = 0_u32;
+    for _ in 0..MAX_ENTITY_SCAN_PAGES {
+        let page = workspace.query_entities(&mneme_store::EntityQuery {
+            scope: Some(scope.clone()),
+            entity_type: None,
+            external_id: None,
+            after,
+            limit: Some(OVERVIEW_RELATION_PAGE),
+        })?;
+        for entity in page.items {
+            seen = seen.saturating_add(1);
+            if is_forgotten(suppressions, entity.record_id) {
+                continue;
+            }
+            if filter.matches_entity(&entity) {
+                matches.push(entity);
+                if matches.len() >= cap {
+                    return Ok((matches, seen));
+                }
+            }
+        }
+        if !page.has_more {
+            break;
+        }
+        after = page.next_after;
+    }
+    Ok((matches, seen))
+}
+
+/// Load a single entity's `EntityMetadata` safely via `current_record`.
+fn load_entity_metadata(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    suppressions: &[mneme_store::RetentionSuppression],
+    record_id: mneme_core::RecordId,
+) -> Result<Option<mneme_store::EntityMetadata>, super::UiError> {
+    if is_forgotten(suppressions, record_id) {
+        return Ok(None);
+    }
+    let Some(envelope) = (match workspace.current_record(record_id) {
+        Ok(found) => found,
+        Err(mneme_store::Failure::RetentionSuppressed { .. }) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }) else {
+        return Ok(None);
+    };
+    if envelope.scope != *scope || envelope.kind != mneme_core::RecordKind::Entity {
+        return Ok(None);
+    }
+    let entity_type = envelope
+        .payload
+        .get("entity-type")
+        .and_then(mneme_core::Value::as_symbol)
+        .map(|sym| sym.as_str().to_owned())
+        .unwrap_or_else(|| "entity".to_owned());
+    let label = envelope
+        .payload
+        .get("label")
+        .and_then(mneme_core::Value::as_string)
+        .unwrap_or("<unlabelled>")
+        .to_owned();
+    let external_id = envelope
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .and_then(|dict| dict_text(dict, "external-id"));
+    Ok(Some(mneme_store::EntityMetadata {
+        record_id: envelope.record_id,
+        revision_id: envelope.revision_id,
+        scope: envelope.scope,
+        entity_type,
+        label,
+        external_id,
+    }))
+}
+
+fn load_relation_candidate(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    suppressions: &[mneme_store::RetentionSuppression],
+    meta: mneme_store::RelationMetadata,
+) -> Result<Option<CandidateEdge>, super::UiError> {
+    let (Some(from), Some(to)) = (meta.from_id, meta.to_id) else {
+        return Ok(None);
+    };
+    if is_forgotten(suppressions, meta.record_id)
+        || is_forgotten(suppressions, from)
+        || is_forgotten(suppressions, to)
+    {
+        return Ok(None);
+    }
+    let Some(envelope) = (match workspace.current_record(meta.record_id) {
+        Ok(found) => found,
+        Err(mneme_store::Failure::RetentionSuppressed { .. }) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }) else {
+        return Ok(None);
+    };
+    if envelope.scope != *scope || envelope.kind != mneme_core::RecordKind::Relation {
+        return Ok(None);
+    }
+    let status = classify_relation_status(&meta.relation_type, &envelope.payload);
+    let summary = relation_edge_summary(&envelope.payload, status);
+    Ok(Some(CandidateEdge {
+        meta,
+        from,
+        to,
+        status,
+        summary,
+    }))
+}
+
+fn query_incident_relations(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    node: mneme_core::RecordId,
+    relation_type: Option<&str>,
+    per_dir_limit: u32,
+) -> Result<Vec<mneme_store::RelationMetadata>, super::UiError> {
+    let mut rows = BTreeMap::new();
+    let out_page = workspace.query_relations(&mneme_store::RelationQuery {
+        scope: Some(scope.clone()),
+        relation_type: relation_type.map(str::to_owned),
+        from_id: Some(node),
+        to_id: None,
+        after: None,
+        limit: Some(per_dir_limit),
+    })?;
+    for rel in out_page.items {
+        rows.insert(rel.record_id, rel);
+    }
+    let in_page = workspace.query_relations(&mneme_store::RelationQuery {
+        scope: Some(scope.clone()),
+        relation_type: relation_type.map(str::to_owned),
+        from_id: None,
+        to_id: Some(node),
+        after: None,
+        limit: Some(per_dir_limit),
+    })?;
+    for rel in in_page.items {
+        rows.insert(rel.record_id, rel);
+    }
+    Ok(rows.into_values().collect())
+}
+
+struct WalkSelection {
+    nodes: BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    depths: BTreeMap<mneme_core::RecordId, u32>,
+    edges: Vec<CandidateEdge>,
+    available_types: BTreeSet<String>,
+    center: Option<mneme_core::RecordId>,
+    coverage: ClusterCoverage,
+}
+
+fn build_cluster_graph(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    query: &ClusterQuery,
+) -> Result<ClusterGraph, super::UiError> {
+    let (max_nodes, max_edges, max_depth) = clamp_bounds(query)?;
+    let metadata = super::ViewMetadata::capture(workspace, scope)?;
+    let suppressions = workspace.active_suppressions()?;
+    let filter = ParsedFilter::parse(query);
+
+    let mut selection = match query.mode {
+        ClusterMode::Neighborhood => select_neighborhood(
+            workspace,
+            scope,
+            &suppressions,
+            query,
+            &filter,
+            (max_nodes, max_edges, max_depth),
+        )?,
+        ClusterMode::Clusters | ClusterMode::Proposals => select_clusters_or_proposals(
+            workspace,
+            scope,
+            &suppressions,
+            query,
+            &filter,
+            (max_nodes, max_edges),
+        )?,
+    };
+
+    // Assign clusters according to grouping, optionally filter to one cluster,
+    // and finalize node indices, degrees, summaries, and deterministic layout.
+    let cluster_map = assign_clusters(&selection.nodes, &selection.edges, query.grouping);
+    if let Some(wanted_cluster) = &filter.cluster {
+        selection.nodes.retain(|id, _| {
+            cluster_map
+                .get(id)
+                .is_some_and(|name| name.to_lowercase().contains(wanted_cluster))
+        });
+        selection.edges.retain(|edge| {
+            selection.nodes.contains_key(&edge.from) && selection.nodes.contains_key(&edge.to)
+        });
+    }
+
+    finalize_cluster_graph(
+        metadata,
+        query,
+        (max_nodes, max_edges, max_depth),
+        selection,
+        &cluster_map,
+    )
+}
+
+fn select_neighborhood(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    suppressions: &[mneme_store::RetentionSuppression],
+    query: &ClusterQuery,
+    filter: &ParsedFilter,
+    bounds: (u32, u32, u32),
+) -> Result<WalkSelection, super::UiError> {
+    let (max_nodes, max_edges, max_depth) = bounds;
+    let max_nodes_usize = usize::try_from(max_nodes)
+        .map_err(|_| super::UiError::State("node cap exceeds addressable range".to_owned()))?;
+    let max_edges_usize = usize::try_from(max_edges)
+        .map_err(|_| super::UiError::State("edge cap exceeds addressable range".to_owned()))?;
+
+    let mut candidate_entities_seen = 0_u32;
+    let seed = match query.center {
+        Some(center_id) => load_entity_metadata(workspace, scope, suppressions, center_id)?,
+        None => {
+            let (found, seen) = find_matching_entities(workspace, scope, suppressions, filter, 1)?;
+            candidate_entities_seen = seen;
+            found.into_iter().next()
+        }
+    };
+
+    let Some(seed_entity) = seed else {
+        return Ok(WalkSelection {
+            nodes: BTreeMap::new(),
+            depths: BTreeMap::new(),
+            edges: Vec::new(),
+            available_types: BTreeSet::new(),
+            center: None,
+            coverage: ClusterCoverage {
+                node_limit_reached: false,
+                edge_limit_reached: false,
+                depth_limit_reached: false,
+                candidate_entities_seen,
+                candidate_relations_seen: 0,
+                omitted_non_entity_relations: 0,
+                rejected_relations_hidden: 0,
+            },
+        });
+    };
+
+    let center_id = seed_entity.record_id;
+    let mut nodes = BTreeMap::from([(center_id, seed_entity)]);
+    let mut depths = BTreeMap::from([(center_id, 0_u32)]);
+    let mut edges_by_id: BTreeMap<mneme_core::RecordId, CandidateEdge> = BTreeMap::new();
+    let mut seen_relations = BTreeSet::new();
+    let mut available_types = BTreeSet::new();
+    let mut queue = VecDeque::from([(center_id, 0_u32)]);
+    let mut coverage = ClusterCoverage {
+        node_limit_reached: false,
+        edge_limit_reached: false,
+        depth_limit_reached: false,
+        candidate_entities_seen: candidate_entities_seen.max(1),
+        candidate_relations_seen: 0,
+        omitted_non_entity_relations: 0,
+        rejected_relations_hidden: 0,
+    };
+
+    while let Some((node_id, depth)) = queue.pop_front() {
+        if edges_by_id.len() >= max_edges_usize {
+            coverage.edge_limit_reached = true;
+            break;
+        }
+        let incident = query_incident_relations(
+            workspace,
+            scope,
+            node_id,
+            query.relation_type.as_deref(),
+            max_edges.saturating_mul(2).min(OVERVIEW_RELATION_PAGE),
+        )?;
+        for rel_meta in incident {
+            available_types.insert(rel_meta.relation_type.clone());
+            if !seen_relations.insert(rel_meta.record_id) {
+                continue;
+            }
+            coverage.candidate_relations_seen = coverage.candidate_relations_seen.saturating_add(1);
+            if !filter.matches_relation_type(&rel_meta.relation_type) {
+                continue;
+            }
+            let (Some(from_id), Some(to_id)) = (rel_meta.from_id, rel_meta.to_id) else {
+                coverage.omitted_non_entity_relations =
+                    coverage.omitted_non_entity_relations.saturating_add(1);
+                continue;
+            };
+            if is_forgotten(suppressions, rel_meta.record_id)
+                || is_forgotten(suppressions, from_id)
+                || is_forgotten(suppressions, to_id)
+            {
+                continue;
+            }
+            let other = if from_id == node_id { to_id } else { from_id };
+            if !nodes.contains_key(&other) {
+                if depth >= max_depth {
+                    coverage.depth_limit_reached = true;
+                    continue;
+                }
+                if nodes.len() >= max_nodes_usize {
+                    coverage.node_limit_reached = true;
+                    continue;
+                }
+            }
+            if edges_by_id.len() >= max_edges_usize {
+                coverage.edge_limit_reached = true;
+                break;
+            }
+            let Some(cand) = load_relation_candidate(workspace, scope, suppressions, rel_meta)?
+            else {
+                coverage.omitted_non_entity_relations =
+                    coverage.omitted_non_entity_relations.saturating_add(1);
+                continue;
+            };
+            if cand.status == EdgeEpistemicStatus::Rejected
+                && query.epistemic != EpistemicFilter::IncludeRejected
+                && filter.status != Some(EdgeEpistemicStatus::Rejected)
+            {
+                coverage.rejected_relations_hidden =
+                    coverage.rejected_relations_hidden.saturating_add(1);
+            }
+            if !filter.admits_status(cand.status, query.epistemic) {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(other) {
+                let Some(other_meta) = load_entity_metadata(workspace, scope, suppressions, other)?
+                else {
+                    coverage.omitted_non_entity_relations =
+                        coverage.omitted_non_entity_relations.saturating_add(1);
+                    continue;
+                };
+                coverage.candidate_entities_seen =
+                    coverage.candidate_entities_seen.saturating_add(1);
+                if !filter.matches_entity(&other_meta)
+                    && !filter.words.is_empty()
+                    && filter.entity_type.is_some()
+                {
+                    continue;
+                }
+                entry.insert(other_meta);
+                depths.insert(other, depth.saturating_add(1));
+                queue.push_back((other, depth.saturating_add(1)));
+            }
+            if nodes.contains_key(&cand.from) && nodes.contains_key(&cand.to) {
+                edges_by_id.insert(cand.meta.record_id, cand);
+            }
+        }
+    }
+
+    Ok(WalkSelection {
+        nodes,
+        depths,
+        edges: edges_by_id.into_values().collect(),
+        available_types,
+        center: Some(center_id),
+        coverage,
+    })
+}
+
+fn select_clusters_or_proposals(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    suppressions: &[mneme_store::RetentionSuppression],
+    query: &ClusterQuery,
+    filter: &ParsedFilter,
+    bounds: (u32, u32),
+) -> Result<WalkSelection, super::UiError> {
+    let (max_nodes, max_edges) = bounds;
+    let max_nodes_usize = usize::try_from(max_nodes)
+        .map_err(|_| super::UiError::State("node cap exceeds addressable range".to_owned()))?;
+    let max_edges_usize = usize::try_from(max_edges)
+        .map_err(|_| super::UiError::State("edge cap exceeds addressable range".to_owned()))?;
+
+    let mut available_types = BTreeSet::new();
+    let mut raw_relations = Vec::new();
+    let mut matched_entity_ids: Option<BTreeSet<mneme_core::RecordId>> = None;
+    let mut candidate_entities_seen = 0_u32;
+
+    let has_entity_filter = !filter.words.is_empty() || filter.entity_type.is_some();
+
+    if has_entity_filter {
+        let (matched, seen) =
+            find_matching_entities(workspace, scope, suppressions, filter, max_nodes_usize)?;
+        candidate_entities_seen = seen;
+        let id_set: BTreeSet<mneme_core::RecordId> =
+            matched.iter().map(|entity| entity.record_id).collect();
+        let mut dedup = BTreeMap::new();
+        for entity_id in &id_set {
+            for rel in query_incident_relations(
+                workspace,
+                scope,
+                *entity_id,
+                query.relation_type.as_deref(),
+                max_edges.min(OVERVIEW_RELATION_PAGE),
+            )? {
+                available_types.insert(rel.relation_type.clone());
+                dedup.insert(rel.record_id, rel);
+            }
+        }
+        raw_relations.extend(dedup.into_values());
+        matched_entity_ids = Some(id_set);
+    } else {
+        let page = workspace.query_relations(&mneme_store::RelationQuery {
+            scope: Some(scope.clone()),
+            relation_type: query.relation_type.clone(),
+            from_id: None,
+            to_id: None,
+            after: None,
+            limit: Some(OVERVIEW_RELATION_PAGE),
+        })?;
+        for rel in page.items {
+            available_types.insert(rel.relation_type.clone());
+            raw_relations.push(rel);
+        }
+    }
+
+    let mut omitted_non_entity_relations = 0_u32;
+    let mut rejected_relations_hidden = 0_u32;
+    let mut candidate_relations_seen = 0_u32;
+
+    // First rank candidate endpoint entities by incident relation degree in SQLite metadata
+    // so we stay bounded before loading individual relation blobs.
+    let mut degree_map: BTreeMap<mneme_core::RecordId, u32> = BTreeMap::new();
+    let mut valid_meta = Vec::with_capacity(raw_relations.len());
+    for rel in raw_relations {
+        candidate_relations_seen = candidate_relations_seen.saturating_add(1);
+        if !filter.matches_relation_type(&rel.relation_type) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (rel.from_id, rel.to_id) else {
+            omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
+            continue;
+        };
+        if is_forgotten(suppressions, rel.record_id)
+            || is_forgotten(suppressions, from)
+            || is_forgotten(suppressions, to)
+        {
+            continue;
+        }
+        *degree_map.entry(from).or_insert(0) = degree_map
+            .get(&from)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(1);
+        *degree_map.entry(to).or_insert(0) =
+            degree_map.get(&to).copied().unwrap_or(0).saturating_add(1);
+        valid_meta.push(rel);
+    }
+
+    // Prioritize proposal-heavy relation types when in Proposals mode so
+    // `lexically_similar` / `analogical_bridge` / `retest_candidate` surface first.
+    if query.mode == ClusterMode::Proposals {
+        valid_meta.sort_by(|left, right| {
+            proposal_priority(&right.relation_type)
+                .cmp(&proposal_priority(&left.relation_type))
+                .then_with(|| left.record_id.to_hex().cmp(&right.record_id.to_hex()))
+        });
+    } else {
+        valid_meta.sort_by(|left, right| {
+            let left_deg = degree_map
+                .get(&left.from_id.unwrap_or(left.record_id))
+                .copied()
+                .unwrap_or(0)
+                + degree_map
+                    .get(&left.to_id.unwrap_or(left.record_id))
+                    .copied()
+                    .unwrap_or(0);
+            let right_deg = degree_map
+                .get(&right.from_id.unwrap_or(right.record_id))
+                .copied()
+                .unwrap_or(0)
+                + degree_map
+                    .get(&right.to_id.unwrap_or(right.record_id))
+                    .copied()
+                    .unwrap_or(0);
+            right_deg
+                .cmp(&left_deg)
+                .then_with(|| left.record_id.to_hex().cmp(&right.record_id.to_hex()))
+        });
+    }
+
+    let wanted_epistemic = if query.mode == ClusterMode::Proposals {
+        EpistemicFilter::ProposedOnly
+    } else {
+        query.epistemic
+    };
+
+    let mut nodes: BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata> = BTreeMap::new();
+    let mut edges: Vec<CandidateEdge> = Vec::new();
+    let mut node_limit_reached = false;
+    let mut edge_limit_reached = false;
+    let mut inspected = 0_usize;
+
+    for rel in valid_meta {
+        if edges.len() >= max_edges_usize {
+            edge_limit_reached = true;
+            break;
+        }
+        if inspected >= MAX_PROPOSAL_INSPECTIONS {
+            edge_limit_reached = true;
+            break;
+        }
+        inspected = inspected.saturating_add(1);
+
+        let Some(cand) = load_relation_candidate(workspace, scope, suppressions, rel)? else {
+            omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
+            continue;
+        };
+        if cand.status == EdgeEpistemicStatus::Rejected
+            && wanted_epistemic != EpistemicFilter::IncludeRejected
+            && filter.status != Some(EdgeEpistemicStatus::Rejected)
+        {
+            rejected_relations_hidden = rejected_relations_hidden.saturating_add(1);
+        }
+        if !filter.admits_status(cand.status, wanted_epistemic) {
+            continue;
+        }
+
+        let need_from = usize::from(!nodes.contains_key(&cand.from));
+        let need_to = usize::from(cand.to != cand.from && !nodes.contains_key(&cand.to));
+        if nodes
+            .len()
+            .saturating_add(need_from)
+            .saturating_add(need_to)
+            > max_nodes_usize
+        {
+            node_limit_reached = true;
+            if !(nodes.contains_key(&cand.from) && nodes.contains_key(&cand.to)) {
+                continue;
+            }
+        }
+
+        if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(cand.from) {
+            let Some(meta) = load_entity_metadata(workspace, scope, suppressions, cand.from)?
+            else {
+                omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
+                continue;
+            };
+            entry.insert(meta);
+        }
+        if let std::collections::btree_map::Entry::Vacant(entry) = nodes.entry(cand.to) {
+            let Some(meta) = load_entity_metadata(workspace, scope, suppressions, cand.to)? else {
+                omitted_non_entity_relations = omitted_non_entity_relations.saturating_add(1);
+                continue;
+            };
+            entry.insert(meta);
+        }
+        edges.push(cand);
+    }
+
+    // If a search filter matched isolated entities with no admitted edges,
+    // still surface those entities up to `max_nodes` so search stays useful.
+    if let Some(matched) = matched_entity_ids {
+        for entity_id in matched {
+            if nodes.len() >= max_nodes_usize {
+                node_limit_reached = true;
+                break;
+            }
+            if !nodes.contains_key(&entity_id)
+                && let Some(meta) = load_entity_metadata(workspace, scope, suppressions, entity_id)?
+            {
+                nodes.insert(entity_id, meta);
+            }
+        }
+    } else if nodes.is_empty() && query.mode == ClusterMode::Clusters {
+        // Vault has entities but no edges yet: show bounded first page of entities.
+        let (found, seen) =
+            find_matching_entities(workspace, scope, suppressions, filter, max_nodes_usize)?;
+        candidate_entities_seen = seen;
+        if seen > max_nodes {
+            node_limit_reached = true;
+        }
+        for meta in found {
+            nodes.insert(meta.record_id, meta);
+        }
+    }
+
+    let depths = nodes.keys().map(|id| (*id, 0_u32)).collect();
+    if candidate_entities_seen == 0 {
+        candidate_entities_seen = nodes.keys().fold(0_u32, |count, _| count.saturating_add(1));
+    }
+
+    Ok(WalkSelection {
+        nodes,
+        depths,
+        edges,
+        available_types,
+        center: query.center,
+        coverage: ClusterCoverage {
+            node_limit_reached,
+            edge_limit_reached,
+            depth_limit_reached: false,
+            candidate_entities_seen,
+            candidate_relations_seen,
+            omitted_non_entity_relations,
+            rejected_relations_hidden,
+        },
+    })
+}
+
+fn proposal_priority(relation_type: &str) -> u8 {
+    match relation_type {
+        "analogical_bridge" | "retest_candidate" | "unblocked_retest_candidate" => 3,
+        "lexically_similar" => 2,
+        _ => 1,
+    }
+}
+
+/// Union-find connected component assignment with deterministic cluster names.
+fn assign_clusters(
+    nodes: &BTreeMap<mneme_core::RecordId, mneme_store::EntityMetadata>,
+    edges: &[CandidateEdge],
+    grouping: ClusterGrouping,
+) -> BTreeMap<mneme_core::RecordId, String> {
+    match grouping {
+        ClusterGrouping::EntityType => nodes
+            .iter()
+            .map(|(id, meta)| (*id, meta.entity_type.clone()))
+            .collect(),
+        ClusterGrouping::RelationKind => {
+            let mut counts: BTreeMap<mneme_core::RecordId, BTreeMap<&str, u32>> = BTreeMap::new();
+            for edge in edges {
+                *counts
+                    .entry(edge.from)
+                    .or_default()
+                    .entry(edge.meta.relation_type.as_str())
+                    .or_insert(0) += 1;
+                *counts
+                    .entry(edge.to)
+                    .or_default()
+                    .entry(edge.meta.relation_type.as_str())
+                    .or_insert(0) += 1;
+            }
+            nodes
+                .keys()
+                .map(|id| {
+                    let dominant = counts
+                        .get(id)
+                        .and_then(|map| {
+                            map.iter()
+                                .max_by(|(k1, v1), (k2, v2)| v1.cmp(v2).then_with(|| k2.cmp(k1)))
+                                .map(|(kind, _)| (*kind).to_owned())
+                        })
+                        .unwrap_or_else(|| "isolated".to_owned());
+                    (*id, dominant)
+                })
+                .collect()
+        }
+        ClusterGrouping::Component => {
+            let ids: Vec<mneme_core::RecordId> = nodes.keys().copied().collect();
+            let index_of: BTreeMap<mneme_core::RecordId, usize> =
+                ids.iter().enumerate().map(|(idx, id)| (*id, idx)).collect();
+            let mut parent: Vec<usize> = (0..ids.len()).collect();
+            let mut degrees: Vec<u32> = vec![0; ids.len()];
+
+            for edge in edges {
+                if let (Some(&a), Some(&b)) = (index_of.get(&edge.from), index_of.get(&edge.to)) {
+                    degrees[a] = degrees[a].saturating_add(1);
+                    degrees[b] = degrees[b].saturating_add(1);
+                    union(&mut parent, a, b);
+                }
+            }
+
+            let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+            for idx in 0..ids.len() {
+                let root = find(&mut parent, idx);
+                groups.entry(root).or_default().push(idx);
+            }
+
+            let mut ordered_groups: Vec<Vec<usize>> = groups.into_values().collect();
+            ordered_groups.sort_by(|a, b| {
+                b.len()
+                    .cmp(&a.len())
+                    .then_with(|| ids[a[0]].to_hex().cmp(&ids[b[0]].to_hex()))
+            });
+
+            let mut out = BTreeMap::new();
+            for (cluster_idx, members) in ordered_groups.into_iter().enumerate() {
+                let anchor_idx = members
+                    .iter()
+                    .copied()
+                    .max_by(|&a, &b| {
+                        degrees[a]
+                            .cmp(&degrees[b])
+                            .then_with(|| ids[b].to_hex().cmp(&ids[a].to_hex()))
+                    })
+                    .unwrap_or(members[0]);
+                let anchor_label = nodes
+                    .get(&ids[anchor_idx])
+                    .map_or("cluster", |m| m.label.as_str());
+                let short_anchor: String = anchor_label.chars().take(18).collect();
+                let name = format!("C{}: {}", cluster_idx.saturating_add(1), short_anchor);
+                for member in members {
+                    out.insert(ids[member], name.clone());
+                }
+            }
+            out
+        }
+    }
+}
+
+fn find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        let p = parent[x];
+        parent[x] = parent[p];
+        x = p;
+    }
+    x
+}
+
+fn union(parent: &mut [usize], a: usize, b: usize) {
+    let ra = find(parent, a);
+    let rb = find(parent, b);
+    if ra != rb {
+        if ra < rb {
+            parent[rb] = ra;
+        } else {
+            parent[ra] = rb;
+        }
+    }
+}
+
+fn finalize_cluster_graph(
+    metadata: super::ViewMetadata,
+    query: &ClusterQuery,
+    bounds: (u32, u32, u32),
+    selection: WalkSelection,
+    cluster_map: &BTreeMap<mneme_core::RecordId, String>,
+) -> Result<ClusterGraph, super::UiError> {
+    let (max_nodes, max_edges, max_depth) = bounds;
+
+    let mut degree = BTreeMap::new();
+    let mut proposed_degree = BTreeMap::new();
+    for edge in &selection.edges {
+        *degree.entry(edge.from).or_insert(0_u32) += 1;
+        *degree.entry(edge.to).or_insert(0_u32) += 1;
+        if edge.status == EdgeEpistemicStatus::Proposed {
+            *proposed_degree.entry(edge.from).or_insert(0_u32) += 1;
+            *proposed_degree.entry(edge.to).or_insert(0_u32) += 1;
+        }
+    }
+
+    // Order nodes deterministically: center first (if any), then highest degree, then RecordId hex.
+    let mut ordered_ids: Vec<mneme_core::RecordId> = selection.nodes.keys().copied().collect();
+    ordered_ids.sort_by(|a, b| {
+        let a_center = selection.center == Some(*a);
+        let b_center = selection.center == Some(*b);
+        b_center
+            .cmp(&a_center)
+            .then_with(|| {
+                degree
+                    .get(b)
+                    .copied()
+                    .unwrap_or(0)
+                    .cmp(&degree.get(a).copied().unwrap_or(0))
+            })
+            .then_with(|| a.to_hex().cmp(&b.to_hex()))
+    });
+
+    let index_of: BTreeMap<mneme_core::RecordId, u32> = ordered_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| Ok((*id, u32::try_from(idx)?)))
+        .collect::<Result<BTreeMap<_, _>, std::num::TryFromIntError>>()
+        .map_err(|_| super::UiError::State("node index overflow".to_owned()))?;
+
+    let mut edges = Vec::with_capacity(selection.edges.len());
+    for cand in selection.edges {
+        let (Some(&from_index), Some(&to_index)) =
+            (index_of.get(&cand.from), index_of.get(&cand.to))
+        else {
+            continue;
+        };
+        edges.push(ClusterEdge {
+            projection: super::ProjectionId(format!("edge.{}", cand.meta.record_id)),
+            canonical: cand.meta.record_id,
+            revision: cand.meta.revision_id,
+            from: cand.from,
+            to: cand.to,
+            from_index,
+            to_index,
+            relation_type: cand.meta.relation_type,
+            status: cand.status,
+            summary: cand.summary,
+        });
+    }
+    edges.sort_by_key(|edge| edge.canonical.to_hex());
+
+    let node_clusters: Vec<String> = ordered_ids
+        .iter()
+        .map(|id| {
+            cluster_map
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| "unclustered".to_owned())
+        })
+        .collect();
+
+    let positions = layout_cluster_graph(ordered_ids.len(), &node_clusters, &edges);
+
+    let mut nodes = Vec::with_capacity(ordered_ids.len());
+    for ((id, cluster), (x, y)) in ordered_ids.iter().zip(node_clusters.iter()).zip(positions) {
+        let meta = &selection.nodes[id];
+        nodes.push(ClusterNode {
+            projection: super::ProjectionId(format!("node.{id}")),
+            canonical: *id,
+            revision: meta.revision_id,
+            entity_type: meta.entity_type.clone(),
+            label: meta.label.clone(),
+            external_id: meta.external_id.clone(),
+            cluster: cluster.clone(),
+            depth: selection.depths.get(id).copied().unwrap_or(0),
+            degree: degree.get(id).copied().unwrap_or(0),
+            proposed_degree: proposed_degree.get(id).copied().unwrap_or(0),
+            x,
+            y,
+        });
+    }
+
+    let clusters = summarize_clusters(&nodes, &edges);
+
+    Ok(ClusterGraph {
+        metadata,
+        mode: query.mode,
+        center: selection.center,
+        nodes,
+        edges,
+        clusters,
+        available_relation_types: selection.available_types.into_iter().collect(),
+        max_nodes,
+        max_edges,
+        max_depth,
+        coverage: selection.coverage,
+    })
+}
+
+fn summarize_clusters(nodes: &[ClusterNode], edges: &[ClusterEdge]) -> Vec<ClusterGroupSummary> {
+    let mut node_counts: BTreeMap<&str, u32> = BTreeMap::new();
+    for node in nodes {
+        *node_counts.entry(node.cluster.as_str()).or_insert(0) += 1;
+    }
+    let mut proposed_counts: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut accepted_counts: BTreeMap<&str, u32> = BTreeMap::new();
+    for edge in edges {
+        let from_idx = usize::try_from(edge.from_index);
+        if let Ok(idx) = from_idx
+            && let Some(node) = nodes.get(idx)
+        {
+            match edge.status {
+                EdgeEpistemicStatus::Proposed => {
+                    *proposed_counts.entry(node.cluster.as_str()).or_insert(0) += 1;
+                }
+                EdgeEpistemicStatus::Accepted => {
+                    *accepted_counts.entry(node.cluster.as_str()).or_insert(0) += 1;
+                }
+                EdgeEpistemicStatus::Rejected => {}
+            }
+        }
+    }
+    let mut summaries: Vec<ClusterGroupSummary> = node_counts
+        .into_iter()
+        .map(|(name, node_count)| ClusterGroupSummary {
+            name: name.to_owned(),
+            node_count,
+            proposed_edges: proposed_counts.get(name).copied().unwrap_or(0),
+            accepted_edges: accepted_counts.get(name).copied().unwrap_or(0),
+        })
+        .collect();
+    summaries.sort_by(|a, b| {
+        b.node_count
+            .cmp(&a.node_count)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    summaries
+}
+
+/// Deterministic seeded force + cluster layout returning normalized `(x, y)` in `[0, 1]^2`.
+fn layout_cluster_graph(
+    count: usize,
+    clusters: &[String],
+    edges: &[ClusterEdge],
+) -> Vec<(f32, f32)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![(0.5, 0.5)];
+    }
+
+    let mut cluster_names: Vec<&str> = clusters.iter().map(String::as_str).collect();
+    cluster_names.sort_unstable();
+    cluster_names.dedup();
+    let cluster_count = cluster_names.len().max(1);
+    let cluster_index: BTreeMap<&str, usize> = cluster_names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| (*name, idx))
+        .collect();
+
+    let mut cluster_anchors = Vec::with_capacity(cluster_count);
+    for idx in 0..cluster_count {
+        if cluster_count == 1 {
+            cluster_anchors.push((0.0_f32, 0.0_f32));
+        } else {
+            let angle = std::f32::consts::TAU * (idx as f32) / (cluster_count as f32);
+            let ring_radius = 1.15_f32;
+            cluster_anchors.push((ring_radius * angle.cos(), ring_radius * angle.sin()));
+        }
+    }
+
+    let count_f = count as f32;
+    let mut points: Vec<(f32, f32)> = (0..count)
+        .map(|pos| {
+            let step = pos as f32;
+            let radius = 0.55 * ((step + 0.5) / count_f).sqrt();
+            let angle = step * GOLDEN_ANGLE_RAD;
+            let c_idx = clusters
+                .get(pos)
+                .and_then(|c| cluster_index.get(c.as_str()).copied())
+                .unwrap_or(0);
+            let anchor = cluster_anchors[c_idx];
+            (
+                anchor.0 + radius * angle.cos(),
+                anchor.1 + radius * angle.sin(),
+            )
+        })
+        .collect();
+
+    let spacing = (2.0 / count_f.sqrt()).max(0.25);
+    for step in 0..LAYOUT_STEPS {
+        let heat = 0.12 * (1.0 - step as f32 / LAYOUT_STEPS as f32);
+        let mut pushes = vec![(0.0_f32, 0.0_f32); count];
+
+        for first in 0..count {
+            for second in (first + 1)..count {
+                let a = points[first];
+                let b = points[second];
+                let dx = a.0 - b.0;
+                let dy = a.1 - b.1;
+                let dist = (dx * dx + dy * dy).sqrt().max(0.02);
+                let force = (spacing * spacing) / dist;
+                let fx = dx / dist * force;
+                let fy = dy / dist * force;
+                pushes[first].0 += fx;
+                pushes[first].1 += fy;
+                pushes[second].0 -= fx;
+                pushes[second].1 -= fy;
+            }
+        }
+
+        for edge in edges {
+            let (Ok(from), Ok(to)) = (
+                usize::try_from(edge.from_index),
+                usize::try_from(edge.to_index),
+            ) else {
+                continue;
+            };
+            if from >= count || to >= count || from == to {
+                continue;
+            }
+            let a = points[from];
+            let b = points[to];
+            let dx = a.0 - b.0;
+            let dy = a.1 - b.1;
+            let dist = (dx * dx + dy * dy).sqrt().max(0.02);
+            let weight = match edge.status {
+                EdgeEpistemicStatus::Accepted => 1.0,
+                EdgeEpistemicStatus::Proposed => PROPOSED_EDGE_WEIGHT,
+                EdgeEpistemicStatus::Rejected => 0.25,
+            };
+            let force = weight * (dist * dist) / spacing;
+            let fx = dx / dist * force;
+            let fy = dy / dist * force;
+            pushes[from].0 -= fx;
+            pushes[from].1 -= fy;
+            pushes[to].0 += fx;
+            pushes[to].1 += fy;
+        }
+
+        for idx in 0..count {
+            let point = points[idx];
+            let push = pushes[idx];
+            let c_idx = clusters
+                .get(idx)
+                .and_then(|c| cluster_index.get(c.as_str()).copied())
+                .unwrap_or(0);
+            let anchor = cluster_anchors[c_idx];
+            let px = push.0 - point.0 * CENTER_GRAVITY + (anchor.0 - point.0) * CLUSTER_COHESION;
+            let py = push.1 - point.1 * CENTER_GRAVITY + (anchor.1 - point.1) * CLUSTER_COHESION;
+            let len = (px * px + py * py).sqrt();
+            if len > f32::EPSILON {
+                let moved = len.min(heat);
+                points[idx] = (point.0 + px / len * moved, point.1 + py / len * moved);
+            }
+        }
+    }
+
+    normalize_unit_square(points)
+}
+
+fn normalize_unit_square(points: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    let (min_x, max_x, min_y, max_y) = points.iter().fold(
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+        |(min_x, max_x, min_y, max_y), (x, y)| {
+            (min_x.min(*x), max_x.max(*x), min_y.min(*y), max_y.max(*y))
+        },
+    );
+    let span = (max_x - min_x).max(max_y - min_y);
+    if span.is_nan() || span <= f32::EPSILON {
+        return points.iter().map(|_| (0.5, 0.5)).collect();
+    }
+    let offset_x = (span - (max_x - min_x)) / 2.0;
+    let offset_y = (span - (max_y - min_y)) / 2.0;
+    let margin = 0.06_f32;
+    let scale = 1.0 - 2.0 * margin;
+    points
+        .into_iter()
+        .map(|(x, y)| {
+            (
+                margin + ((x - min_x + offset_x) / span) * scale,
+                margin + ((y - min_y + offset_y) / span) * scale,
+            )
+        })
+        .collect()
+}
+
+fn inspect_node_in(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    graph: &ClusterGraph,
+    node_id: mneme_core::RecordId,
+) -> Result<ClusterNodeInspector, super::UiError> {
+    let metadata = super::ViewMetadata::capture(workspace, scope)?;
+    let node = graph
+        .nodes
+        .iter()
+        .find(|n| n.canonical == node_id)
+        .cloned()
+        .ok_or(mneme_doc::DocumentError::Missing(node_id))?;
+
+    let envelope = workspace
+        .current_record(node_id)?
+        .ok_or(mneme_doc::DocumentError::Missing(node_id))?;
+    if envelope.scope != *scope {
+        return Err(super::UiError::Denied);
+    }
+    let properties = super::entity_property_controls(&envelope);
+
+    let incident_edges: Vec<ClusterEdge> = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.from == node_id || edge.to == node_id)
+        .cloned()
+        .collect();
+
+    // Resolve bound / referenced documents from incident relations without scanning
+    // all blobs in the workspace.
+    let mut doc_ids = BTreeSet::new();
+    for edge in &incident_edges {
+        if let Ok(Some(rel_env)) = workspace.current_record(edge.canonical)
+            && rel_env.scope == *scope
+            && let Some(dict) = rel_env
+                .payload
+                .get("properties")
+                .and_then(mneme_core::Value::as_dictionary)
+            && let Some(doc_id) = dict_record_id(dict, "source-document")
+        {
+            doc_ids.insert(doc_id);
+        }
+    }
+
+    let mut documents = Vec::with_capacity(doc_ids.len());
+    for doc_id in doc_ids {
+        if let Some(link) = load_document_link(workspace, scope, doc_id)? {
+            documents.push(link);
+        }
+    }
+
+    Ok(ClusterNodeInspector {
+        metadata,
+        node,
+        properties,
+        documents,
+        incident_edges,
+    })
+}
+
+fn load_document_link(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    doc_id: mneme_core::RecordId,
+) -> Result<Option<DocumentLink>, super::UiError> {
+    let Some(doc_env) = (match workspace.current_record(doc_id) {
+        Ok(found) => found,
+        Err(mneme_store::Failure::RetentionSuppressed { .. }) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }) else {
+        return Ok(None);
+    };
+    if doc_env.scope != *scope || doc_env.kind != mneme_core::RecordKind::Document {
+        return Ok(None);
+    }
+    let title = doc_env
+        .payload
+        .get("title")
+        .and_then(mneme_core::Value::as_string)
+        .unwrap_or("<untitled document>")
+        .to_owned();
+    let path = doc_env
+        .payload
+        .get("path")
+        .and_then(mneme_core::Value::as_string)
+        .map(str::to_owned);
+    let source_revision_id = doc_env
+        .payload
+        .get("source-revision")
+        .and_then(super::reference_target);
+    Ok(Some(DocumentLink {
+        record_id: doc_env.record_id,
+        title,
+        path,
+        source_revision_id,
+    }))
+}
+
+fn inspect_edge_in(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    graph: &ClusterGraph,
+    edge_id: mneme_core::RecordId,
+) -> Result<ClusterEdgeInspector, super::UiError> {
+    let metadata = super::ViewMetadata::capture(workspace, scope)?;
+    let edge = graph
+        .edges
+        .iter()
+        .find(|e| e.canonical == edge_id)
+        .cloned()
+        .ok_or(mneme_doc::DocumentError::Missing(edge_id))?;
+
+    let envelope = workspace
+        .current_record(edge_id)?
+        .ok_or(mneme_doc::DocumentError::Missing(edge_id))?;
+    if envelope.scope != *scope || envelope.kind != mneme_core::RecordKind::Relation {
+        return Err(super::UiError::Denied);
+    }
+
+    let from_label = graph
+        .nodes
+        .iter()
+        .find(|n| n.canonical == edge.from)
+        .map_or_else(|| edge.from.to_string(), |n| n.label.clone());
+    let to_label = graph
+        .nodes
+        .iter()
+        .find(|n| n.canonical == edge.to)
+        .map_or_else(|| edge.to.to_string(), |n| n.label.clone());
+
+    let props_dict = envelope
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary);
+    let properties = super::entity_property_controls(&envelope);
+
+    let source_doc_id = props_dict.and_then(|d| dict_record_id(d, "source-document"));
+    let source_document = match source_doc_id {
+        Some(doc_id) => load_document_link(workspace, scope, doc_id)?,
+        None => None,
+    };
+
+    let source_revision = props_dict
+        .and_then(|d| dict_record_id(d, "source-revision"))
+        .or_else(|| {
+            source_document
+                .as_ref()
+                .and_then(|doc| doc.source_revision_id)
+        });
+
+    let span = props_dict.and_then(|d| {
+        let start = dict_u64(d, "span-start")?;
+        let end = dict_u64(d, "span-end")?;
+        (start <= end).then_some((start, end))
+    });
+
+    let direct_quote =
+        props_dict.and_then(|d| dict_text(d, "quote").or_else(|| dict_text(d, "excerpt")));
+    let (quote, availability_note) = match (direct_quote, source_revision, span) {
+        (Some(quote), _, _) => (Some(quote), "recorded verbatim excerpt".to_owned()),
+        (None, Some(src_rev), Some((start, end))) => {
+            read_retained_span_excerpt(workspace, scope, src_rev, start, end)?
+        }
+        (None, Some(_), None) => (
+            None,
+            "source revision recorded; no byte span on relation".to_owned(),
+        ),
+        (None, None, _) => (
+            None,
+            "no source revision or span recorded on this relation".to_owned(),
+        ),
+    };
+
+    let cosine = props_dict.and_then(|d| dict_text(d, "cosine"));
+    let shared_terms = props_dict.map(extract_shared_terms).unwrap_or_default();
+    let datalog_supports = props_dict.map(extract_datalog_supports).unwrap_or_default();
+    let blocker_id = props_dict.and_then(|d| dict_text(d, "blocker-id"));
+    let decision_rationale = props_dict.and_then(|d| dict_text(d, "decision-rationale"));
+    let decided_by = props_dict.and_then(|d| dict_text(d, "decided-by"));
+
+    Ok(ClusterEdgeInspector {
+        metadata,
+        edge,
+        from_label,
+        to_label,
+        recorded: envelope.recorded,
+        scope: envelope.scope,
+        source_revision,
+        source_document,
+        span,
+        quote,
+        cosine,
+        shared_terms,
+        datalog_supports,
+        blocker_id,
+        decision_rationale,
+        decided_by,
+        properties,
+        availability_note,
+    })
+}
+
+fn extract_shared_terms(
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+) -> Vec<String> {
+    let Some(val) = dict
+        .get(&mneme_core::Value::symbol("shared-terms"))
+        .or_else(|| dict.get(&mneme_core::Value::string("shared-terms")))
+    else {
+        return Vec::new();
+    };
+    if let Some(seq) = val.as_sequence() {
+        return seq
+            .iter()
+            .filter_map(|item| item.as_string().map(str::to_owned))
+            .collect();
+    }
+    if let Some(text) = val.as_string() {
+        return text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
+    Vec::new()
+}
+
+fn extract_datalog_supports(
+    dict: &std::collections::BTreeMap<mneme_core::Value, mneme_core::Value>,
+) -> Vec<String> {
+    let mut supports = Vec::new();
+    if let Some(rule_id) = dict_text(dict, "rule-id").or_else(|| dict_text(dict, "rule")) {
+        supports.push(format!("rule: {rule_id}"));
+    }
+    if let Some(val) = dict
+        .get(&mneme_core::Value::symbol("supports"))
+        .or_else(|| dict.get(&mneme_core::Value::string("supports")))
+    {
+        if let Some(seq) = val.as_sequence() {
+            for item in seq {
+                if let Some(s) = item.as_string() {
+                    supports.push(s.to_owned());
+                } else {
+                    supports.push(mneme_core::text::render(item));
+                }
+            }
+        } else if let Some(s) = val.as_string() {
+            for part in s.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+                supports.push(part.to_owned());
+            }
+        } else {
+            supports.push(mneme_core::text::render(val));
+        }
+    }
+    supports
+}
+
+fn read_retained_span_excerpt(
+    workspace: &mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    source_rev_id: mneme_core::RecordId,
+    start: u64,
+    end: u64,
+) -> Result<(Option<String>, String), super::UiError> {
+    let source_env = match workspace.current_record(source_rev_id) {
+        Ok(Some(env)) => env,
+        Ok(None) => return Ok((None, "source revision record is missing".to_owned())),
+        Err(mneme_store::Failure::RetentionSuppressed { .. }) => {
+            return Ok((
+                None,
+                "source revision was forgotten by retention".to_owned(),
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if source_env.scope != *scope || source_env.kind != mneme_core::RecordKind::SourceRevision {
+        return Err(super::UiError::Denied);
+    }
+    let source = mneme_memory::SourceView::parse(source_env)?;
+    let digest = match &source.content {
+        mneme_core::SourceContent::Retained(retained)
+            if source.availability == mneme_memory::SourceAvailability::Retained =>
+        {
+            retained.digest()
+        }
+        _ => {
+            return Ok((
+                None,
+                format!("source availability: {:?}", source.availability),
+            ));
+        }
+    };
+    let bytes = mneme_store::payload::read(workspace.root(), digest)?;
+    let start_idx = usize::try_from(start)
+        .map_err(|_| super::UiError::State("span start exceeds addressable range".to_owned()))?;
+    let end_idx = usize::try_from(end)
+        .map_err(|_| super::UiError::State("span end exceeds addressable range".to_owned()))?
+        .min(bytes.len());
+    if start_idx >= end_idx || start_idx >= bytes.len() {
+        return Ok((None, "recorded byte span is out of bounds".to_owned()));
+    }
+    let slice_end = end_idx.min(start_idx.saturating_add(MAX_QUOTE_BYTES));
+    let slice = &bytes[start_idx..slice_end];
+    let text = String::from_utf8_lossy(slice).into_owned();
+    let note = if slice_end < end_idx {
+        "verbatim excerpt from retained source (truncated to 1024 bytes)".to_owned()
+    } else {
+        "verbatim excerpt from retained source".to_owned()
+    };
+    Ok((Some(text), note))
+}
+
+fn decide_edge_in(
+    workspace: &mut mneme_store::Workspace,
+    scope: &mneme_core::ScopeId,
+    actor: &str,
+    request: &EdgeDecisionRequest,
+) -> Result<EdgeDecisionOutcome, super::UiError> {
+    let current_meta = super::ViewMetadata::capture(workspace, scope)?;
+    if current_meta.revision != request.base.revision
+        || current_meta.generation != request.base.generation
+    {
+        return Err(super::UiError::Conflict(
+            "graph revision or erasure generation changed; refresh before deciding".to_owned(),
+        ));
+    }
+
+    let current = workspace
+        .current_record(request.edge)?
+        .ok_or(mneme_doc::DocumentError::Missing(request.edge))?;
+    if current.scope != *scope || current.kind != mneme_core::RecordKind::Relation {
+        return Err(super::UiError::Denied);
+    }
+    if current.revision_id != request.expected_revision {
+        return Err(super::UiError::Conflict(
+            "relation revision changed; inspect the latest edge before deciding".to_owned(),
+        ));
+    }
+    let relation_type = current
+        .payload
+        .get("relation-type")
+        .and_then(mneme_core::Value::as_symbol)
+        .map(|sym| sym.as_str().to_owned())
+        .unwrap_or_default();
+    if classify_relation_status(&relation_type, &current.payload) != EdgeEpistemicStatus::Proposed {
+        return Err(super::UiError::Conflict(
+            "relation edge is no longer proposed".to_owned(),
+        ));
+    }
+
+    let action_name = match request.decision {
+        EdgeDecisionKind::Accept => "accept",
+        EdgeDecisionKind::Reject => "reject",
+    };
+    let status_symbol = match request.decision {
+        EdgeDecisionKind::Accept => "accepted",
+        EdgeDecisionKind::Reject => "rejected",
+    };
+
+    let mut props = current
+        .payload
+        .get("properties")
+        .and_then(mneme_core::Value::as_dictionary)
+        .cloned()
+        .unwrap_or_default();
+    props.remove(&mneme_core::Value::string("status"));
+    props.insert(
+        mneme_core::Value::symbol("status"),
+        mneme_core::Value::symbol(status_symbol),
+    );
+    props.insert(
+        mneme_core::Value::symbol("decided-by"),
+        mneme_core::Value::string(actor.to_owned()),
+    );
+    if !request.rationale.trim().is_empty() {
+        props.insert(
+            mneme_core::Value::symbol("decision-rationale"),
+            mneme_core::Value::string(request.rationale.trim().to_owned()),
+        );
+    }
+    if request.decision == EdgeDecisionKind::Reject
+        && let Some(blocker) = request
+            .blocker_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        props.insert(
+            mneme_core::Value::symbol("blocker-id"),
+            mneme_core::Value::string(blocker.to_owned()),
+        );
+    }
+
+    let mut next_payload = current.payload.clone();
+    next_payload.insert(
+        mneme_core::Symbol::from("properties"),
+        mneme_core::Value::dictionary(props),
+    );
+
+    let seed = format!(
+        "edge-decision:{action_name}:{}:{}:{actor}",
+        request.edge, request.base.revision
+    );
+    let next_revision = super::derived_revision_id(&seed)?;
+    let draft = mneme_store::RecordDraft {
+        schema_version: current.schema_version,
+        kind: mneme_core::RecordKind::Relation,
+        record_id: current.record_id,
+        revision_id: next_revision,
+        predecessor: Some(current.revision_id),
+        scope: scope.clone(),
+        payload: next_payload,
+    };
+
+    let outcome = workspace.commit(mneme_store::CommitCommand {
+        base: request.base.revision,
+        actor: actor.to_owned(),
+        scope: scope.clone(),
+        idempotency_key: format!(
+            "ui-edge-{action_name}-{}-{}",
+            request.edge, request.base.revision
+        ),
+        records: vec![draft],
+        source_blobs: Vec::new(),
+        publications: Vec::new(),
+        import_candidates: Vec::new(),
+        retention: None,
+    })?;
+
+    let status_message = match request.decision {
+        EdgeDecisionKind::Accept => format!("Accepted relation {relation_type} ({})", request.edge),
+        EdgeDecisionKind::Reject => match request
+            .blocker_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(blocker) => {
+                format!(
+                    "Rejected relation {relation_type} ({}) with blocker {blocker}",
+                    request.edge
+                )
+            }
+            None => format!("Rejected relation {relation_type} ({})", request.edge),
+        },
+    };
+
+    Ok(EdgeDecisionOutcome {
+        revision: outcome.revision,
+        generation: outcome.eligibility_generation,
+        status_message,
+    })
+}

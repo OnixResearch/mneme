@@ -1052,20 +1052,29 @@ fn graph_heading(state: &State) -> iced::Element<'static, Message> {
                 choice,
             )))
     };
-    let summary = match state.link_graph.as_ref() {
-        Some(graph) if graph.is_truncated() => format!(
-            "{} notes · {} links · the {} most linked of {}",
-            graph.nodes.len(),
-            graph.edges.len(),
-            graph.nodes.len(),
-            graph.total
-        ),
-        Some(graph) => format!("{} notes · {} links", graph.nodes.len(), graph.edges.len()),
-        None => "Indexing the notes …".to_owned(),
+    let summary = if scope == Some(navigation::GraphScope::Cluster) {
+        cluster::summary_text(state)
+    } else {
+        match state.link_graph.as_ref() {
+            Some(graph) if graph.is_truncated() => format!(
+                "{} notes · {} links · the {} most linked of {}",
+                graph.nodes.len(),
+                graph.edges.len(),
+                graph.nodes.len(),
+                graph.total
+            ),
+            Some(graph) => format!("{} notes · {} links", graph.nodes.len(), graph.edges.len()),
+            None => "Indexing the notes …".to_owned(),
+        }
+    };
+    let title = if scope == Some(navigation::GraphScope::Cluster) {
+        "Graph & Clusters"
+    } else {
+        "Graph"
     };
     let heading = iced::widget::row![
         iced::widget::column![
-            iced::widget::text("Graph")
+            iced::widget::text(title)
                 .size(mneme_desktop::design::TEXT_XL)
                 .font(bold_font()),
             iced::widget::text(summary)
@@ -1074,6 +1083,7 @@ fn graph_heading(state: &State) -> iced::Element<'static, Message> {
         ]
         .spacing(2)
         .width(iced::Length::Fill),
+        scope_button("Clusters & Entities", navigation::GraphScope::Cluster),
         scope_button("This note", navigation::GraphScope::Around),
         scope_button("Whole vault", navigation::GraphScope::Whole),
         iced::widget::button("Back to notes")
@@ -1180,10 +1190,21 @@ fn graph_legend(state: &State) -> Option<iced::Element<'_, Message>> {
     Some(legend.wrap().into())
 }
 
-/// The link graph: the open note's neighbourhood or the most linked notes,
-/// drawn on a canvas where a click opens a note.
-fn graph_pane(state: &State) -> iced::Element<'_, Message> {
+/// The link graph or SQLite-backed cluster & entity explorer, drawn on a
+/// canvas where clicks open notes or inspect entity/edge provenance.
+pub(in crate::shell::desktop) fn graph_pane(state: &State) -> iced::Element<'_, Message> {
     let heading = graph_heading(state);
+    if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
+        return iced::widget::container(
+            iced::widget::column![heading, cluster::view(state)]
+                .spacing(mneme_desktop::design::SPACE_MD)
+                .padding(mneme_desktop::design::SPACE_LG),
+        )
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill)
+        .style(mneme_desktop::design::card)
+        .into();
+    }
     let controls = graph_controls(state);
     let open = state
         .controller

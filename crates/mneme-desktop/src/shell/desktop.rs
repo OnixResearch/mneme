@@ -4,6 +4,7 @@
 //! state remain in the Mneme workspace coordinator.
 #![forbid(unsafe_code)]
 
+mod cluster;
 mod commands;
 mod direction;
 mod editing;
@@ -764,6 +765,8 @@ struct State {
     local_date_ticks: u8,
     /// The link graph the graph pane shows.
     link_graph: Option<mneme_notes::listing::graph::Drawing>,
+    /// Interactive SQLite-backed graph & cluster explorer panel.
+    cluster: cluster::Panel,
     message: String,
 }
 
@@ -1212,6 +1215,7 @@ enum Message {
     Navigation(navigation::Action),
     Structured(navigation::Structured),
     Syncing(navigation::Syncing),
+    Cluster(cluster::Action),
     Zoom(ZoomChange),
     /// The window's logical size at the current zoom changed.
     WindowResized(iced::Size),
@@ -2850,6 +2854,9 @@ fn update_message(state: &mut State, message: Message) -> iced::Task<Message> {
     if let Message::Research(event) = message {
         return research::update(state, event);
     }
+    if let Message::Cluster(action) = message {
+        return cluster::update(state, action);
+    }
     if let Some(task) = research::intercept(state, &message) {
         return task;
     }
@@ -3296,10 +3303,16 @@ fn update_navigation(state: &mut State, message: Message) -> iced::Task<Message>
             iced::Task::none()
         }
         Message::GraphNextNode => {
+            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
+                return cluster::update(state, cluster::Action::StepSelection(true));
+            }
             select_graph_node(state, true);
             iced::Task::none()
         }
         Message::GraphPrevNode => {
+            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
+                return cluster::update(state, cluster::Action::StepSelection(false));
+            }
             select_graph_node(state, false);
             iced::Task::none()
         }
@@ -3353,7 +3366,15 @@ fn update_middle(state: &mut State, message: Message) -> iced::Task<Message> {
             iced::Task::none()
         }
         Message::Save => handle_save(state),
-        Message::Refresh => handle_refresh(state),
+        Message::Refresh => {
+            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
+                return iced::Task::batch([
+                    handle_refresh(state),
+                    cluster::update(state, cluster::Action::Reload),
+                ]);
+            }
+            handle_refresh(state)
+        }
         Message::Revalidate => handle_revalidate(state),
         Message::HistorySelect(sequence) => handle_history_select(state, sequence),
         Message::HistoryOlder => handle_history_older(state),
@@ -3456,8 +3477,22 @@ fn update_tail(state: &mut State, message: Message) -> iced::Task<Message> {
             state.proposal_rationale = rationale;
             iced::Task::none()
         }
-        Message::AcceptProposal => decide_proposal(state, true),
-        Message::RejectProposal => decide_proposal(state, false),
+        Message::AcceptProposal => {
+            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
+                && state.cluster.edge_inspector.is_some()
+            {
+                return cluster::update(state, cluster::Action::AcceptEdge);
+            }
+            decide_proposal(state, true)
+        }
+        Message::RejectProposal => {
+            if state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
+                && state.cluster.edge_inspector.is_some()
+            {
+                return cluster::update(state, cluster::Action::RejectEdge);
+            }
+            decide_proposal(state, false)
+        }
         _ => iced::Task::none(),
     }
 }
@@ -3677,6 +3712,9 @@ fn available_focus_targets(state: &State) -> Vec<FocusTarget> {
         }
         ContextTab::Assistant => targets.push(FocusTarget::AssistantQuery),
     }
+    if state.navigation.link_graph == Some(navigation::GraphScope::Cluster) {
+        targets.push(FocusTarget::GraphFilter);
+    }
     targets
 }
 
@@ -3787,6 +3825,11 @@ fn handle_escape(state: &mut State) -> Option<iced::Task<Message>> {
     if state.claim_inspector.is_none() && state.navigation.is_inbox_open {
         state.navigation.is_inbox_open = false;
         return Some(iced::Task::none());
+    }
+    if state.navigation.link_graph == Some(navigation::GraphScope::Cluster)
+        && state.cluster.selection.is_some()
+    {
+        return Some(cluster::update(state, cluster::Action::ClearSelection));
     }
     if state.navigation.link_graph.take().is_some() {
         return Some(iced::Task::none());

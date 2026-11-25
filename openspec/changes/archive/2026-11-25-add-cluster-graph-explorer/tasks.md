@@ -1,0 +1,4 @@
+# Tasks: add-cluster-graph-explorer
+
+- [x] 1.1 Implement `mneme_desktop::model::cluster` backed by SQLite metadata projection queries (`query_entities`, `query_relations`, `current_record`), bounded neighborhood/cluster/proposal modes, deterministic clustering, deterministic seeded force+cluster layout, provenance inspection, and explicit `decide_cluster_edge` with optional `BlockerId`. Verification: `cargo test --locked -p mneme-desktop --test cluster --all-features` passes.
+- [x] 1.2 Implement `mneme_desktop::notes::cluster::Canvas` and `shell::desktop::cluster` with solid vs. dashed epistemic edge rendering, node/edge hit-testing, side provenance inspector, jump-to-document, and shell toggles (`Graph` -> `Clusters & Entities`, `Alt+9`, command palette). Verification: `cargo test --locked -p mneme-desktop --bin mneme-desktop --all-features` and `cargo-octet check -p mneme-desktop` pass.
