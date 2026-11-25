@@ -1466,3 +1466,90 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
 }
+
+#[test]
+fn record_show_and_validate_support_derived_and_prior_acquisitions() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let entity = mneme_core::fixtures::entity();
+    let upstream_record = mneme_core::fixtures::source_revision();
+    let upstream =
+        mneme_core::SourcePin::new(upstream_record.record_id, upstream_record.revision_id);
+    let derivation =
+        mneme_core::DerivedAcquisition::new(upstream, "pdftotext", "24.02.0").expect("derivation");
+    let mut derived = mneme_core::fixtures::source_revision();
+    derived.record_id = mneme_core::RecordId::from_bytes([0xd2; 16]);
+    derived.revision_id = mneme_core::RevisionId::from_bytes([0xe2; 16]);
+    derived.schema_version = mneme_core::DERIVED_ACQUISITION_SCHEMA_VERSION;
+    let mut payload = derived.payload.as_map().clone();
+    payload.insert(
+        mneme_core::Symbol::from("acquisition"),
+        derivation.to_value(),
+    );
+    payload.insert(
+        mneme_core::Symbol::from("derived-from"),
+        upstream.to_value(),
+    );
+    derived.payload = mneme_core::Payload::new(payload);
+    let batch = mneme_core::Value::sequence(vec![
+        entity.to_value(),
+        upstream_record.to_value(),
+        derived.to_value(),
+    ]);
+    let derived_path = temp.path().join("derived-source.json");
+    std::fs::write(
+        &derived_path,
+        serde_json::to_vec(&mneme_core::encode_document(&batch)).expect("encode derived"),
+    )
+    .expect("write derived");
+
+    let validated = run(&[
+        "record",
+        "validate",
+        derived_path.to_str().expect("utf8 path"),
+    ]);
+    assert!(validated.status.success(), "{}", stderr(&validated));
+    assert!(stdout(&validated).contains("valid source-revision"));
+    assert!(stdout(&validated).contains("schema=6"));
+    assert!(stdout(&validated).contains("acquisition=derived("));
+    assert!(stdout(&validated).contains("backend=pdftotext"));
+
+    let shown = run(&["record", "show", derived_path.to_str().expect("utf8 path")]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    let shown_json: serde_json::Value =
+        serde_json::from_str(&stdout(&shown)).expect("record show JSON");
+    let rec = &shown_json["records"][2];
+    assert_eq!(rec["kind"], "source-revision");
+    assert_eq!(rec["schemaVersion"], 6);
+    assert_eq!(rec["acquisition"], "derived");
+    assert_eq!(rec["reproducible"], true);
+    assert_eq!(rec["derivation"]["backend"], "pdftotext");
+    assert_eq!(rec["derivation"]["backendVersion"], "24.02.0");
+
+    let mut v5_derived = derived.clone();
+    v5_derived.schema_version = 5;
+    let v5_path = temp.path().join("v5-derived.json");
+    std::fs::write(
+        &v5_path,
+        serde_json::to_vec(&mneme_core::encode_document(&v5_derived.to_value()))
+            .expect("encode v5"),
+    )
+    .expect("write v5");
+    let refused = run(&["record", "validate", v5_path.to_str().expect("utf8 path")]);
+    assert_eq!(refused.status.code(), Some(2));
+
+    let mut v2_authored = mneme_core::fixtures::source_revision();
+    v2_authored.schema_version = 2;
+    let v2_path = temp.path().join("v2-authored.json");
+    std::fs::write(
+        &v2_path,
+        serde_json::to_vec(&mneme_core::encode_document(&v2_authored.to_value()))
+            .expect("encode v2"),
+    )
+    .expect("write v2");
+    let v2_shown = run(&["record", "show", v2_path.to_str().expect("utf8 path")]);
+    assert!(v2_shown.status.success(), "{}", stderr(&v2_shown));
+    let v2_json: serde_json::Value =
+        serde_json::from_str(&stdout(&v2_shown)).expect("v2 show JSON");
+    assert_eq!(v2_json["records"][0]["schemaVersion"], 2);
+    assert_eq!(v2_json["records"][0]["reproducible"], false);
+}

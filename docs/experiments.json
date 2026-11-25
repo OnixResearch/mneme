@@ -23,6 +23,15 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-19-add-inet-result-admission"
+    },
+    {
+      "id": "add-derived-acquisition",
+      "capability": "derived-acquisition",
+      "dependencies": [
+        "add-evidence-memory"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-derived-acquisition"
     }
   ]
 }

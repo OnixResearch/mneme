@@ -570,6 +570,11 @@ enum RecordCommand {
         /// Tagged document containing one envelope or a sequence of envelopes.
         file: String,
     },
+    /// Show validated record metadata, including acquisition and derivation on source revisions.
+    Show {
+        /// Tagged document containing one envelope or a sequence of envelopes.
+        file: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -977,6 +982,27 @@ fn record(command: RecordCommand) -> Result<std::process::ExitCode, CliError> {
             print_json(&document)?;
             Ok(std::process::ExitCode::SUCCESS)
         }
+        RecordCommand::Show { file } => {
+            let text = read_input(Some(&file))?;
+            let document = mneme_core::decode_document(&text).map_err(diagnostic_error)?;
+            let values = match singles_or_batch(document).map_err(CliError::Message)? {
+                Batch::Single(single) => vec![single],
+                Batch::Many(many) => many,
+            };
+            let mut records = Vec::with_capacity(values.len());
+            for value in values {
+                let envelope = mneme_core::validate_record_value(
+                    &value,
+                    &mneme_core::SchemaRegistry::production(),
+                    None,
+                )
+                .map_err(CliError::Diagnostics)?;
+                records.push(show_json(&envelope)?);
+            }
+            let document = serde_json::json!({ "records": records });
+            print_json(&document)?;
+            Ok(std::process::ExitCode::SUCCESS)
+        }
     }
 }
 
@@ -1165,15 +1191,84 @@ fn describe(envelope: &mneme_core::RecordEnvelope) -> String {
         .assertion_lifecycle()
         .map(|lifecycle| format!(" lifecycle={}", lifecycle.symbol()))
         .unwrap_or_default();
+    let acquisition = if envelope.kind == mneme_core::RecordKind::SourceRevision {
+        mneme_memory::SourceView::parse(envelope.clone())
+            .ok()
+            .map(|source| match &source.derivation {
+                Some(derivation) => format!(
+                    " acquisition=derived(source={}@{}, backend={}, backend-version={})",
+                    derivation.source().source(),
+                    derivation.source().revision(),
+                    derivation.backend().as_str(),
+                    derivation.backend_version()
+                ),
+                None => format!(" acquisition={}", source.acquisition.symbol()),
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     format!(
-        "valid {} {}@{} schema={} scope={}{}",
+        "valid {} {}@{} schema={} scope={}{}{}",
         envelope.kind.symbol(),
         envelope.record_id,
         envelope.revision_id,
         envelope.schema_version,
         envelope.scope,
-        lifecycle
+        lifecycle,
+        acquisition
     )
+}
+
+fn show_json(envelope: &mneme_core::RecordEnvelope) -> Result<serde_json::Value, CliError> {
+    let mut entry = serde_json::json!({
+        "recordId": envelope.record_id.to_hex(),
+        "revisionId": envelope.revision_id.to_hex(),
+        "kind": envelope.kind.symbol(),
+        "schemaVersion": envelope.schema_version,
+        "scope": envelope.scope.to_string(),
+        "lifecycle": envelope.assertion_lifecycle().map(|lifecycle| lifecycle.symbol()),
+    });
+    if envelope.kind == mneme_core::RecordKind::SourceRevision {
+        let source = mneme_memory::SourceView::parse(envelope.clone())
+            .map_err(|error| CliError::Message(error.to_string()))?;
+        let derivation = source.derivation.as_ref().map(|d| {
+            serde_json::json!({
+                "source": format!("{}@{}", d.source().source(), d.source().revision()),
+                "backend": d.backend().as_str(),
+                "backendVersion": d.backend_version(),
+            })
+        });
+        let obj = entry.as_object_mut().ok_or_else(|| {
+            CliError::Message("internal error: record summary is not a JSON object".to_owned())
+        })?;
+        obj.insert(
+            "acquisition".to_owned(),
+            serde_json::Value::String(source.acquisition.symbol().to_owned()),
+        );
+        obj.insert(
+            "reproducible".to_owned(),
+            serde_json::Value::Bool(source.acquisition.is_reproducible()),
+        );
+        obj.insert(
+            "derivation".to_owned(),
+            derivation.unwrap_or(serde_json::Value::Null),
+        );
+        obj.insert(
+            "derivedFrom".to_owned(),
+            source
+                .derived_from
+                .map(|pin| {
+                    serde_json::Value::String(format!("{}@{}", pin.source(), pin.revision()))
+                })
+                .unwrap_or(serde_json::Value::Null),
+        );
+        obj.insert(
+            "availability".to_owned(),
+            serde_json::Value::String(source.availability.name().to_owned()),
+        );
+    }
+    Ok(entry)
 }
 
 fn digest_json(envelope: &mneme_core::RecordEnvelope) -> serde_json::Value {

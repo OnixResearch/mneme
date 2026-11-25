@@ -156,6 +156,7 @@ impl crate::notes::Vault {
                     path_hint: None,
                 },
                 mneme_memory::SourceProvenance {
+                    derivation: None,
                     acquisition: mneme_core::Acquisition::Authored,
                     derived_from: Some(parent),
                     media_extent: extent,
