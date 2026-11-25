@@ -150,7 +150,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -875,7 +875,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1859,7 +1859,7 @@ dependencies = [
 [[package]]
 name = "mneme-api"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -1907,7 +1907,7 @@ dependencies = [
 [[package]]
 name = "mneme-consolidation"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -1922,7 +1922,7 @@ dependencies = [
 [[package]]
 name = "mneme-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-kernel",
  "num-bigint",
@@ -1935,7 +1935,7 @@ dependencies = [
 [[package]]
 name = "mneme-datalog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -1979,7 +1979,7 @@ dependencies = [
 [[package]]
 name = "mneme-doc"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "image",
  "mneme-core",
@@ -2022,12 +2022,12 @@ dependencies = [
 [[package]]
 name = "mneme-kernel"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 
 [[package]]
 name = "mneme-memory"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "ed25519-dalek",
  "mneme-core",
@@ -2048,7 +2048,7 @@ dependencies = [
 [[package]]
 name = "mneme-prolog"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -2062,7 +2062,7 @@ dependencies = [
 [[package]]
 name = "mneme-recall"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-core",
  "mneme-datalog",
@@ -2079,7 +2079,7 @@ dependencies = [
 [[package]]
 name = "mneme-retention"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "mneme-core",
  "mneme-kernel",
@@ -2091,7 +2091,7 @@ dependencies = [
 [[package]]
 name = "mneme-store"
 version = "0.1.0"
-source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=ee81001d378d9e958abc95fad50ff8dc3c35da7f#ee81001d378d9e958abc95fad50ff8dc3c35da7f"
+source = "git+ssh://git@github.com/OnixResearch/mneme-core.git?rev=97cf3634b546d7deae398f402188f9d5a98cb244#97cf3634b546d7deae398f402188f9d5a98cb244"
 dependencies = [
  "getrandom 0.4.3",
  "mneme-core",
@@ -3081,7 +3081,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3618,10 +3618,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4346,7 +4346,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
