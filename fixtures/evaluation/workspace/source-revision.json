@@ -20,10 +20,10 @@
           "t": "record", "label": { "t": "symbol", "v": "source-content" }, "fields": [
             { "t": "symbol", "v": "retained" },
             { "t": "record", "label": { "t": "symbol", "v": "digest" }, "fields": [
-              { "t": "symbol", "v": "sha256" },
+              { "t": "symbol", "v": "blake3" },
               { "t": "symbol", "v": "raw-bytes-v1" },
               { "t": "symbol", "v": "source-bytes" },
-              { "t": "bytes", "v": "DRmTC8QXRzTZOOllDvL4KzMc3p6vkXahl7mTWlrCoo8=" }
+              { "t": "bytes", "v": "sNGDUaDou7RaxuPwjpPDyj79Awkp9SZOHA4Y+/g/pZA=" }
             ] },
             { "t": "int", "v": "122" },
             { "t": "symbol", "v": "text/asciidoc" }

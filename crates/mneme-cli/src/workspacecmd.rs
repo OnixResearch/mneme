@@ -449,7 +449,7 @@ fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, crate::CliE
         bytes[index] = (nibble(chunk[0])? << 4) | nibble(chunk[1])?;
     }
     mneme_core::ContentDigest::from_parts(
-        mneme_core::HashAlgorithm::Sha256,
+        mneme_core::HashAlgorithm::default(),
         mneme_core::EncodingProfile::RawBytesV1,
         mneme_core::ValueBoundary::SourceBytes,
         bytes,

@@ -186,7 +186,8 @@ fn validate_history_event(event: &HistoryEvent) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("event {} has invalid base64: {error}", event.id))?;
     let digest = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(&bytes, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     );
     if digest != event.source_digest {
         return Err(format!(
@@ -350,7 +351,11 @@ mod tests {
             source_bytes_base64: mneme_core::base64::encode(bytes),
             source_digest: format!(
                 "sha256:{}",
-                mneme_core::ContentDigest::of_source_bytes(bytes).to_hex()
+                mneme_core::ContentDigest::of_source_bytes_with(
+                    bytes,
+                    mneme_core::HashAlgorithm::Sha256,
+                )
+                .to_hex()
             ),
             media_type: "text/plain".to_owned(),
         }

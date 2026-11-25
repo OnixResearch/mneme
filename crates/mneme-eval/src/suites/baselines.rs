@@ -86,7 +86,8 @@ fn manifest_digest(root: &std::path::Path) -> Result<String, String> {
         std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     Ok(format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(&bytes, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     ))
 }
 

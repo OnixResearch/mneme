@@ -77,7 +77,11 @@ fn ranks_the_full_shared_corpus_in_query_order_and_scores_graded_qrels() {
         let bytes = std::fs::read(&input.path).unwrap();
         assert_eq!(
             input.sha256,
-            mneme_core::ContentDigest::of_source_bytes(&bytes).to_hex()
+            mneme_core::ContentDigest::of_source_bytes_with(
+                &bytes,
+                mneme_core::HashAlgorithm::Sha256,
+            )
+            .to_hex()
         );
     }
     let expected_ids = ["d-distractor", "d-high", "d-low"]

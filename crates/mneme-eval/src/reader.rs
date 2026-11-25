@@ -90,7 +90,11 @@ pub fn descriptor(context_budget_bytes: usize) -> crate::runmanifest::ReaderDesc
         source_revision: REVISION.to_owned(),
         instructions_digest: format!(
             "sha256:{}",
-            mneme_core::ContentDigest::of_source_bytes(INSTRUCTIONS.as_bytes()).to_hex()
+            mneme_core::ContentDigest::of_source_bytes_with(
+                INSTRUCTIONS.as_bytes(),
+                mneme_core::HashAlgorithm::Sha256,
+            )
+            .to_hex()
         ),
         model_configuration_digest: None,
         context_budget_bytes,

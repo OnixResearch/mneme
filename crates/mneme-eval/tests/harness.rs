@@ -1083,7 +1083,11 @@ fn reports_record_the_exact_bytes_they_read() {
     let manifest_bytes = std::fs::read(root.join("manifest.json")).expect("manifest bytes");
     let expected = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(&manifest_bytes).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(
+            &manifest_bytes,
+            mneme_core::HashAlgorithm::Sha256,
+        )
+        .to_hex()
     );
     assert_eq!(report.fixture_manifest_digest, expected);
     assert!(
@@ -1255,7 +1259,8 @@ fn synthetic_history() -> mneme_eval::SyntheticHistory {
     let source = b"The Cedar project uses SQLite.\n";
     let digest = format!(
         "sha256:{}",
-        mneme_core::ContentDigest::of_source_bytes(source).to_hex()
+        mneme_core::ContentDigest::of_source_bytes_with(source, mneme_core::HashAlgorithm::Sha256)
+            .to_hex()
     );
     let history: mneme_eval::SyntheticHistory = serde_json::from_value(serde_json::json!({
         "format": "mneme.synthetic-history",
