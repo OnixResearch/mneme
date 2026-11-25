@@ -1,0 +1,5 @@
+# Tasks: add-metadata-projection
+
+- [x] 1.1 Add `entities`, `relations`, and `documents` SQLite projection tables, lookup indexes, and in-place open-time migration in `mneme-store`. Verification: `cargo test --locked -p mneme-store --all-targets --all-features` (`opening_pre_projection_workspace_migrates_and_populates_tables` and `external_id_and_projection_lookups_use_sqlite_indexes` pass).
+- [x] 1.2 Maintain projection tables transactionally on commits, replacements, retention forget/restore, and deterministic `recover()` rebuild, and expose bounded `query_entities`, `query_relations`, `query_documents`, and `current_record` APIs. Verification: `mneme-store` integration test suite `tests/metadata.rs` passes (4/4) and `just octet` passes with 0 findings.
+- [x] 1.3 Add `mneme document list`, `mneme entity find`, and `mneme record show` CLI subcommands and bump the `mneme-core` pin across Cargo and Nix. Verification: `cargo test --locked -p mneme-cli --test metadata_projection --all-features` passes and `verify-core-dependency.mjs` `pinnedCoreRevision` passes.

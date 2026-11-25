@@ -11,7 +11,49 @@ pub(crate) fn run(command: crate::DocumentCmd) -> Result<std::process::ExitCode,
         command @ crate::DocumentCmd::Preview { .. } => run_preview(command),
         command @ crate::DocumentCmd::Anchors { .. } => run_anchors(command),
         command @ crate::DocumentCmd::Extract { .. } => run_extract(command),
+        command @ crate::DocumentCmd::List { .. } => run_list(command),
     }
+}
+
+fn run_list(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
+    let crate::DocumentCmd::List {
+        root,
+        scope,
+        after,
+        limit,
+    } = command
+    else {
+        return Err(crate::CliError::Message(
+            "invalid document command dispatch".to_owned(),
+        ));
+    };
+    let workspace = open(&root)?;
+    let query = mneme_store::DocumentQuery {
+        scope: scope.as_deref().map(parse_scope).transpose()?,
+        path: None,
+        after: after.as_deref().map(parse_record).transpose()?,
+        limit,
+    };
+    let page = workspace.query_documents(&query).map_err(store_error)?;
+    let documents = page
+        .items
+        .iter()
+        .map(|doc| {
+            serde_json::json!({
+                "recordId": doc.record_id.to_hex(),
+                "revisionId": doc.revision_id.to_hex(),
+                "scope": doc.scope.to_string(),
+                "path": doc.path,
+                "title": doc.title,
+                "sourceRevisionId": doc.source_revision_id.map(|id| id.to_hex()),
+            })
+        })
+        .collect::<Vec<_>>();
+    print(&serde_json::json!({
+        "documents": documents,
+        "hasMore": page.has_more,
+        "nextAfter": page.next_after.map(|id| id.to_hex()),
+    }))
 }
 
 fn run_import(command: crate::DocumentCmd) -> Result<std::process::ExitCode, crate::CliError> {
@@ -279,8 +321,7 @@ fn parse_scope(text: &str) -> Result<mneme_core::ScopeId, crate::CliError> {
 }
 
 fn parse_record(text: &str) -> Result<mneme_core::RecordId, crate::CliError> {
-    mneme_core::RecordId::from_hex(text)
-        .map_err(|message| crate::CliError::Message(message.to_owned()))
+    crate::parse_record_id(text)
 }
 
 fn store_error(error: mneme_store::Failure) -> crate::CliError {
