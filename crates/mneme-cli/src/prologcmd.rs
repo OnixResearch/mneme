@@ -14,6 +14,8 @@ pub(crate) struct ProveCommand {
     pub(super) rules: std::path::PathBuf,
     pub(super) mode: mneme_prolog::QueryMode,
     pub(super) local_variables: Vec<String>,
+    pub(super) at: Option<String>,
+    pub(super) attach: Vec<String>,
     pub(super) limits: crate::ProveLimits,
 }
 
@@ -25,8 +27,18 @@ pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate
         rules,
         mode,
         local_variables,
+        at,
+        attach,
         limits,
     } = command;
+    let attachments = crate::datalogcmd::parse_attachments(&attach)?;
+    let primary_revision = match at.as_deref() {
+        Some(text) => Some(
+            mneme_core::WorkspaceRevisionId::from_hex(text)
+                .map_err(|message| crate::CliError::Message(message.to_owned()))?,
+        ),
+        None => None,
+    };
     let engine = configured_engine()?;
     let program = read_program(&rules)?;
     let goal = parse_goal(&goal)?;
@@ -72,12 +84,22 @@ pub(crate) fn run(command: ProveCommand) -> Result<std::process::ExitCode, crate
     let service = mneme_api::ApiService::new(session)
         .with_prolog(engine, metadata)
         .map_err(|error| crate::CliError::Message(error.to_string()))?;
-    let command = mneme_api::ApiCommand::ReasonQuery {
-        request_id: "memory-prove".to_owned(),
-        scope,
-        query: Box::new(query),
+    let response = if primary_revision.is_none() && attachments.is_empty() {
+        let command = mneme_api::ApiCommand::ReasonQuery {
+            request_id: "memory-prove".to_owned(),
+            scope,
+            query: Box::new(query),
+        };
+        service.execute(&command)
+    } else {
+        service.execute_federated_reason(&mneme_api::FederatedReasonRequest {
+            request_id: "memory-prove".to_owned(),
+            scope,
+            primary_revision,
+            attachments,
+            query,
+        })
     };
-    let response = service.execute(&command);
     crate::print_json(&mneme_core::encode_document(&response.value))?;
     if response_status(&response.value)
         .is_none_or(|status| !matches!(status, "ok" | "partial" | "timeout" | "cancelled"))

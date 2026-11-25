@@ -295,6 +295,13 @@ pub(crate) enum MemoryCmd {
         /// Repeat the option as needed.
         #[arg(long = "local", value_name = "VARIABLE")]
         local: Vec<String>,
+        /// Primary workspace revision to pin; defaults to the current head.
+        #[arg(long)]
+        at: Option<String>,
+        /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT>[@<REVISION>]`.
+        /// Repeat the option to attach multiple vaults.
+        #[arg(long = "attach", value_name = "ALIAS=ROOT[@REV]")]
+        attach: Vec<String>,
         #[command(flatten)]
         limits: ProveLimits,
     },
@@ -379,6 +386,10 @@ pub(crate) struct QueryOptions {
     /// Workspace revision to pin; defaults to the current head.
     #[arg(long)]
     pub(crate) at: Option<String>,
+    /// Attach a read-only vault as `<ALIAS>=<VAULT_ROOT>[@<REVISION>]`.
+    /// Repeat the option to attach multiple vaults.
+    #[arg(long = "attach", value_name = "ALIAS=ROOT[@REV]")]
+    pub(crate) attach: Vec<String>,
     /// Row limit for this query.
     #[arg(long, default_value_t = 100)]
     pub(crate) limit: usize,

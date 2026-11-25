@@ -1466,3 +1466,469 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
 }
+
+#[test]
+fn memory_query_federates_attached_vaults_with_pinned_revision_and_negation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().expect("temp");
+    let insights = temp.path().join("onix-insights-mneme");
+    let bookmarks = temp.path().join("x-bookmarks-mneme");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+
+    let commit_entity =
+        |root: &std::path::Path, key: &str, id_byte: u8, kind: &str, label: &str| {
+            let mut ws = if root.join("ledger.sqlite3").exists() {
+                mneme_store::Workspace::open(
+                    root,
+                    mneme_store::WorkspaceConfig::new(
+                        Box::new(mneme_store::SystemClock),
+                        Box::new(mneme_store::NoFaults),
+                    ),
+                )
+                .expect("open")
+            } else {
+                mneme_store::Workspace::create(
+                    root,
+                    mneme_store::WorkspaceConfig::new(
+                        Box::new(mneme_store::SystemClock),
+                        Box::new(mneme_store::NoFaults),
+                    ),
+                )
+                .expect("create")
+            };
+            let base = ws.current_revision().expect("base");
+            let payload = mneme_core::Payload::new([
+                (
+                    mneme_core::Symbol::from("entity-type"),
+                    mneme_core::Value::symbol(kind),
+                ),
+                (
+                    mneme_core::Symbol::from("label"),
+                    mneme_core::Value::string(label),
+                ),
+                (
+                    mneme_core::Symbol::from("properties"),
+                    mneme_core::Value::dictionary([]),
+                ),
+            ]);
+            ws.commit(mneme_store::CommitCommand {
+                base,
+                actor: "cli-test".to_owned(),
+                scope: scope.clone(),
+                idempotency_key: key.to_owned(),
+                records: vec![mneme_store::RecordDraft {
+                    schema_version: 1,
+                    kind: mneme_core::RecordKind::Entity,
+                    record_id: mneme_core::RecordId::from_bytes([id_byte; 16]),
+                    revision_id: mneme_core::RevisionId::from_bytes([id_byte.wrapping_add(1); 16]),
+                    predecessor: None,
+                    scope: scope.clone(),
+                    payload,
+                }],
+                source_blobs: Vec::new(),
+                publications: Vec::new(),
+                import_candidates: Vec::new(),
+                retention: None,
+            })
+            .expect("commit entity");
+            ws.current_revision().expect("rev")
+        };
+
+    let _ = commit_entity(&insights, "p1", 0x11, "principle", "stratified-negation");
+    let _ = commit_entity(&insights, "p2", 0x12, "principle", "bounded-search");
+    let insights_rev = commit_entity(&insights, "sup", 0x13, "suppressed", "bounded-search");
+    let bookmarks_rev1 = commit_entity(&bookmarks, "b1", 0x21, "paper", "stratified-negation");
+    let bookmarks_rev2 = commit_entity(&bookmarks, "b2", 0x22, "paper", "bounded-search");
+
+    let variable = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("variable")),
+            ("name", mneme_core::Value::string(name)),
+        ])
+    };
+    let constant = |value: mneme_core::Value| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("constant")),
+            ("value", value),
+        ])
+    };
+    let atom = |predicate: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("predicate", mneme_core::Value::string(predicate)),
+            ("terms", mneme_core::Value::sequence(terms)),
+        ])
+    };
+    let literal = |kind: &str, atom_val: mneme_core::Value| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol(kind)),
+            ("atom", atom_val),
+        ])
+    };
+    let bundle = value_dictionary(vec![
+        ("id", mneme_core::Value::string("cli-federated")),
+        ("version", mneme_core::Value::string("1")),
+        ("schema-version", mneme_core::Value::integer(3)),
+        (
+            "base-predicates",
+            value_dictionary(vec![("vault_entity", mneme_core::Value::integer(4))]),
+        ),
+        (
+            "complete-predicates",
+            mneme_core::Value::sequence(vec![mneme_core::Value::string("vault_entity")]),
+        ),
+        (
+            "rules",
+            mneme_core::Value::sequence(vec![value_dictionary(vec![
+                ("id", mneme_core::Value::string("active-bridge")),
+                (
+                    "head",
+                    atom(
+                        "bridge",
+                        vec![variable("Paper"), variable("Principle"), variable("Label")],
+                    ),
+                ),
+                (
+                    "body",
+                    mneme_core::Value::sequence(vec![
+                        literal(
+                            "positive",
+                            atom(
+                                "vault_entity",
+                                vec![
+                                    constant(mneme_core::Value::string("bookmarks")),
+                                    variable("Paper"),
+                                    constant(mneme_core::Value::symbol("paper")),
+                                    variable("Label"),
+                                ],
+                            ),
+                        ),
+                        literal(
+                            "positive",
+                            atom(
+                                "vault_entity",
+                                vec![
+                                    constant(mneme_core::Value::string("primary")),
+                                    variable("Principle"),
+                                    constant(mneme_core::Value::symbol("principle")),
+                                    variable("Label"),
+                                ],
+                            ),
+                        ),
+                        literal(
+                            "negative",
+                            atom(
+                                "vault_entity",
+                                vec![
+                                    constant(mneme_core::Value::string("primary")),
+                                    constant(
+                                        mneme_core::RecordId::from_bytes([0x13; 16]).to_value(),
+                                    ),
+                                    constant(mneme_core::Value::symbol("suppressed")),
+                                    variable("Label"),
+                                ],
+                            ),
+                        ),
+                    ]),
+                ),
+            ])]),
+        ),
+    ]);
+    let rules = temp.path().join("federated-rules.json");
+    std::fs::write(
+        &rules,
+        serde_json::to_string_pretty(&mneme_core::encode_document(&bundle)).expect("rule JSON"),
+    )
+    .expect("write rules");
+
+    let attach_head = format!("bookmarks={}", bookmarks.display());
+    let output = run(&[
+        "memory",
+        "query",
+        insights.to_str().expect("insights path"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules path"),
+        "--relation",
+        "bridge",
+        "--attach",
+        &attach_head,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let result: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("query JSON");
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["exhaustive"], true);
+    let vaults = result["vaults"].as_array().expect("vaults");
+    assert_eq!(vaults.len(), 2);
+    assert_eq!(vaults[0]["alias"], "primary");
+    assert_eq!(vaults[0]["servedRevision"], insights_rev.to_hex());
+    assert_eq!(vaults[1]["alias"], "bookmarks");
+    assert_eq!(vaults[1]["servedRevision"], bookmarks_rev2.to_hex());
+    let rows = result["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{result}");
+    assert_eq!(rows[0]["values"][2]["v"], "stratified-negation");
+    assert_eq!(
+        rows[0]["supports"][0]["vaults"],
+        serde_json::json!(["bookmarks", "primary"])
+    );
+
+    // Pinned revision determinism: @bookmarks_rev1 serves rev1.
+    let attach_pinned = format!(
+        "bookmarks={}@{}",
+        bookmarks.display(),
+        bookmarks_rev1.to_hex()
+    );
+    let pinned = run(&[
+        "memory",
+        "query",
+        insights.to_str().expect("insights path"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules path"),
+        "--relation",
+        "bridge",
+        "--attach",
+        &attach_pinned,
+    ]);
+    assert!(pinned.status.success(), "{}", stderr(&pinned));
+    let pinned_json: serde_json::Value =
+        serde_json::from_str(&stdout(&pinned)).expect("pinned JSON");
+    assert_eq!(
+        pinned_json["vaults"][1]["servedRevision"],
+        bookmarks_rev1.to_hex()
+    );
+    assert_eq!(pinned_json["rows"].as_array().expect("rows").len(), 1);
+
+    // Neither vault was mutated.
+    assert_eq!(
+        workspace_revision(insights.to_str().expect("utf8")),
+        insights_rev.to_hex()
+    );
+    assert_eq!(
+        workspace_revision(bookmarks.to_str().expect("utf8")),
+        bookmarks_rev2.to_hex()
+    );
+
+    // Unreadable attached vault is refused.
+    let ledger = bookmarks.join("ledger.sqlite3");
+    let orig = std::fs::metadata(&ledger).expect("meta").permissions();
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o000)).expect("chmod 0000");
+    let denied = run(&[
+        "memory",
+        "query",
+        insights.to_str().expect("insights path"),
+        "--scope",
+        "project:cedar",
+        "--rules",
+        rules.to_str().expect("rules path"),
+        "--relation",
+        "bridge",
+        "--attach",
+        &attach_head,
+    ]);
+    std::fs::set_permissions(&ledger, orig).expect("restore");
+    assert!(!denied.status.success());
+}
+
+#[test]
+fn memory_prove_federates_attached_vaults_through_real_engine() {
+    let engine = real_engine();
+    let temp = tempfile::tempdir().expect("temp");
+    let insights = temp.path().join("insights");
+    let bookmarks = temp.path().join("bookmarks");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+
+    let seed_entity = |root: &std::path::Path, key: &str, id_byte: u8, kind: &str, label: &str| {
+        let mut ws = mneme_store::Workspace::create(
+            root,
+            mneme_store::WorkspaceConfig::new(
+                Box::new(mneme_store::SystemClock),
+                Box::new(mneme_store::NoFaults),
+            ),
+        )
+        .expect("create");
+        let base = ws.current_revision().expect("base");
+        let payload = mneme_core::Payload::new([
+            (
+                mneme_core::Symbol::from("entity-type"),
+                mneme_core::Value::symbol(kind),
+            ),
+            (
+                mneme_core::Symbol::from("label"),
+                mneme_core::Value::string(label),
+            ),
+            (
+                mneme_core::Symbol::from("properties"),
+                mneme_core::Value::dictionary([]),
+            ),
+        ]);
+        ws.commit(mneme_store::CommitCommand {
+            base,
+            actor: "cli-test".to_owned(),
+            scope: scope.clone(),
+            idempotency_key: key.to_owned(),
+            records: vec![mneme_store::RecordDraft {
+                schema_version: 1,
+                kind: mneme_core::RecordKind::Entity,
+                record_id: mneme_core::RecordId::from_bytes([id_byte; 16]),
+                revision_id: mneme_core::RevisionId::from_bytes([id_byte.wrapping_add(1); 16]),
+                predecessor: None,
+                scope: scope.clone(),
+                payload,
+            }],
+            source_blobs: Vec::new(),
+            publications: Vec::new(),
+            import_candidates: Vec::new(),
+            retention: None,
+        })
+        .expect("commit");
+        ws.current_revision().expect("rev")
+    };
+
+    let insights_rev = seed_entity(&insights, "i1", 0x31, "principle", "cross-vault-topic");
+    let bookmarks_rev = seed_entity(&bookmarks, "b1", 0x41, "paper", "cross-vault-topic");
+
+    let prolog_var = |name: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("variable")),
+            ("name", mneme_core::Value::string(name)),
+        ])
+    };
+    let prolog_str = |value: &str| {
+        value_dictionary(vec![
+            ("kind", mneme_core::Value::symbol("string")),
+            ("value", mneme_core::Value::string(value)),
+        ])
+    };
+    let prolog_atom = |predicate: &str, terms: Vec<mneme_core::Value>| {
+        value_dictionary(vec![
+            ("predicate", mneme_core::Value::string(predicate)),
+            ("terms", mneme_core::Value::sequence(terms)),
+        ])
+    };
+    let program = value_dictionary(vec![(
+        "rules",
+        mneme_core::Value::sequence(vec![value_dictionary(vec![
+            ("id", mneme_core::Value::string("r1")),
+            ("version", mneme_core::Value::string("1")),
+            (
+                "head",
+                prolog_atom(
+                    "bridge",
+                    vec![
+                        prolog_var("Paper"),
+                        prolog_var("Principle"),
+                        prolog_var("Label"),
+                    ],
+                ),
+            ),
+            (
+                "body",
+                mneme_core::Value::sequence(vec![
+                    value_dictionary(vec![
+                        ("kind", mneme_core::Value::symbol("positive")),
+                        (
+                            "atom",
+                            prolog_atom(
+                                "vault_entity",
+                                vec![
+                                    prolog_str("bookmarks"),
+                                    prolog_var("Paper"),
+                                    prolog_str("paper"),
+                                    prolog_var("Label"),
+                                ],
+                            ),
+                        ),
+                    ]),
+                    value_dictionary(vec![
+                        ("kind", mneme_core::Value::symbol("positive")),
+                        (
+                            "atom",
+                            prolog_atom(
+                                "vault_entity",
+                                vec![
+                                    prolog_str("primary"),
+                                    prolog_var("Principle"),
+                                    prolog_str("principle"),
+                                    prolog_var("Label"),
+                                ],
+                            ),
+                        ),
+                    ]),
+                ]),
+            ),
+        ])]),
+    )]);
+    let program_path = write_program(
+        temp.path(),
+        "federated-program.json",
+        &mneme_core::encode_document(&program),
+    );
+    let attach = format!("bookmarks={}", bookmarks.display());
+    let output = run_with_engine(
+        &[
+            "memory",
+            "prove",
+            insights.to_str().expect("insights"),
+            "--scope",
+            "project:cedar",
+            "--goal",
+            "bridge(Paper, Principle, Label)",
+            "--mode",
+            "enumerate",
+            "--rules",
+            program_path.to_str().expect("program"),
+            "--attach",
+            &attach,
+        ],
+        &engine,
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let document = cli_value(&output);
+    let data = cli_field(&document, "data");
+    assert_eq!(cli_symbol(cli_field(data, "status")), "complete");
+    let vaults = cli_field(data, "vaults").as_sequence().expect("vaults");
+    assert_eq!(vaults.len(), 2);
+    assert_eq!(cli_field(&vaults[0], "alias").as_string(), Some("primary"));
+    assert_eq!(
+        cli_record_fields(
+            cli_field(&vaults[0], "served-revision"),
+            "workspace-revision"
+        )[0]
+        .as_string(),
+        Some(insights_rev.to_hex().as_str())
+    );
+    assert_eq!(
+        cli_field(&vaults[1], "alias").as_string(),
+        Some("bookmarks")
+    );
+    assert_eq!(
+        cli_record_fields(
+            cli_field(&vaults[1], "served-revision"),
+            "workspace-revision"
+        )[0]
+        .as_string(),
+        Some(bookmarks_rev.to_hex().as_str())
+    );
+    let result = cli_record_fields(cli_field(data, "result"), "prolog-enumerate-result");
+    let solutions = result[0].as_sequence().expect("solutions");
+    assert_eq!(solutions.len(), 1);
+    assert_eq!(
+        cli_binding_string(&solutions[0], "Paper"),
+        mneme_core::RecordId::from_bytes([0x41; 16])
+            .to_hex()
+            .as_str()
+    );
+    assert_eq!(
+        cli_binding_string(&solutions[0], "Principle"),
+        mneme_core::RecordId::from_bytes([0x31; 16])
+            .to_hex()
+            .as_str()
+    );
+    assert_eq!(
+        cli_binding_string(&solutions[0], "Label"),
+        "cross-vault-topic"
+    );
+}
