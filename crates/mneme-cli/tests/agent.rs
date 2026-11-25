@@ -2347,6 +2347,7 @@ fn interrupted_publication(root: &std::path::Path) -> usize {
             .map(draft)
             .collect(),
         source_blobs: vec![mneme_store::SourceBlobDraft {
+            file: None,
             bytes: source.clone(),
             media_type: mneme_core::Symbol::from("text/asciidoc"),
         }],

@@ -883,6 +883,7 @@ fn cross_scope(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
         key: "cross-scope".to_owned(),
         records: pinned_fixture_batch(),
         sources: vec![mneme_store::SourceBlobDraft {
+            file: None,
             bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
             media_type: "text/asciidoc".into(),
         }],
@@ -962,6 +963,7 @@ fn idempotency(_root: &std::path::Path, case: &crate::cases::Case) -> Result<(),
     let base = harness.revision()?;
     let command_scope = scope()?;
     let sources = vec![mneme_store::SourceBlobDraft {
+        file: None,
         bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
         media_type: "text/asciidoc".into(),
     }];

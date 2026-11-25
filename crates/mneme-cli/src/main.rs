@@ -739,6 +739,22 @@ pub(crate) enum DocumentCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Import many working files as one atomic workspace revision.
+    ///
+    /// Each argument is a path relative to `<ROOT>/working/` or a glob with
+    /// `*`, `?` and `**`. Every member is validated; one invalid member refuses
+    /// the whole batch. A repeated idempotency key replays the committed result.
+    ImportBatch {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        scope: String,
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        idempotency_key: String,
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<String>,
+    },
     /// Move a document to another logical path.
     Move {
         root: std::path::PathBuf,

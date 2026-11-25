@@ -39,6 +39,7 @@ fn export(
             .map(super::draft)
             .collect(),
         vec![mneme_store::SourceBlobDraft {
+            file: None,
             bytes: mneme_core::fixtures::SOURCE_TEXT.as_bytes().to_vec(),
             media_type: mneme_core::Symbol::from("text/asciidoc"),
         }],

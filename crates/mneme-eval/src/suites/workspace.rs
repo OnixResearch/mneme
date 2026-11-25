@@ -122,6 +122,7 @@ fn source_blobs(
         .iter()
         .map(|file| {
             Ok(mneme_store::SourceBlobDraft {
+                file: None,
                 bytes: crate::suites::load_fixture_bytes(root, file)?,
                 media_type: mneme_core::Symbol::from("text/asciidoc"),
             })
@@ -869,6 +870,7 @@ fn assert_changed_fingerprint_conflicts(
     let other = request_fingerprint("retry-key", records, blobs, &[]);
     let mut changed = blobs.to_vec();
     changed.push(mneme_store::SourceBlobDraft {
+        file: None,
         bytes: b"different".to_vec(),
         media_type: mneme_core::Symbol::from("text/asciidoc"),
     });
@@ -911,6 +913,7 @@ fn changed_payload_conflicts(
     let changed = request_fingerprint("conflict-key", &drafts, &blobs, &[]);
     let mut different = blobs.clone();
     different.push(mneme_store::SourceBlobDraft {
+        file: None,
         bytes: b"changed content".to_vec(),
         media_type: mneme_core::Symbol::from("text/asciidoc"),
     });

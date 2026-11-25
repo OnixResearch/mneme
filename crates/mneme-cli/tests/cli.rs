@@ -1466,3 +1466,210 @@ fn research_cli_and_native_library_agree_on_revision_scope_and_retained_passage(
             .expect("proposal JSON");
     assert_eq!(preserved.proposal.interpretation, "Keep my proposed text");
 }
+
+#[test]
+fn document_import_batch_commits_500_files_in_one_revision_and_replays_idempotently() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+
+    for i in 0..500_usize {
+        let dir = root.join(format!("working/notes/bucket-{:02}", i % 10));
+        std::fs::create_dir_all(&dir).expect("note dir");
+        std::fs::write(
+            dir.join(format!("note-{i:03}.adoc")),
+            format!("= Note {i}\n\n[[anchor-{i}]]\nBody for note {i}.\n"),
+        )
+        .expect("write note");
+    }
+
+    let imported = run(&[
+        "document",
+        "import-batch",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "batch-author",
+        "--idempotency-key",
+        "batch-500",
+        "notes/**/*.adoc",
+    ]);
+    assert!(imported.status.success(), "{}", stderr(&imported));
+    let outcome: serde_json::Value =
+        serde_json::from_str(&stdout(&imported)).expect("batch import JSON");
+    assert_eq!(outcome["count"], 500);
+    let revision = outcome["workspaceRevision"]
+        .as_str()
+        .expect("workspaceRevision")
+        .to_owned();
+    assert_eq!(outcome["documents"].as_array().map(Vec::len), Some(500));
+
+    let status = run(&["workspace", "status", root_text]);
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status: serde_json::Value = serde_json::from_str(&stdout(&status)).expect("status JSON");
+    assert_eq!(status["sequence"], 1);
+
+    // Repeating with the same idempotency key replays without creating a second revision.
+    let replayed = run(&[
+        "document",
+        "import-batch",
+        root_text,
+        "--scope",
+        "project:cedar",
+        "--actor",
+        "batch-author",
+        "--idempotency-key",
+        "batch-500",
+        "notes/**/*.adoc",
+    ]);
+    assert!(replayed.status.success(), "{}", stderr(&replayed));
+    let replayed: serde_json::Value =
+        serde_json::from_str(&stdout(&replayed)).expect("replayed JSON");
+    assert_eq!(replayed["count"], 500);
+    assert_eq!(replayed["workspaceRevision"], revision);
+
+    let status_after = run(&["workspace", "status", root_text]);
+    assert!(status_after.status.success(), "{}", stderr(&status_after));
+    let status_after: serde_json::Value =
+        serde_json::from_str(&stdout(&status_after)).expect("status after JSON");
+    assert_eq!(status_after["sequence"], 1);
+}
+
+#[test]
+fn workspace_commit_streams_large_file_path_blob_and_refuses_ambiguous_blob() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("workspace");
+    let root_text = root.to_str().expect("utf8");
+    let init = run(&["workspace", "init", root_text]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    let initialized: serde_json::Value = serde_json::from_str(&stdout(&init)).expect("init JSON");
+    let genesis = initialized["revision"]
+        .as_str()
+        .expect("revision")
+        .to_owned();
+
+    // 21 MiB payload written to disk and referenced via `filePath`.
+    let bytes: Vec<u8> = (0_u32..21 * 1024 * 1024)
+        .map(|index| (index.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let blob_file = temp.path().join("large.pdf");
+    std::fs::write(&blob_file, &bytes).expect("write large blob");
+    let digest = mneme_core::ContentDigest::of_source_bytes(&bytes);
+    let retained = mneme_core::RetainedSource::new(digest, bytes.len() as u64, "application/pdf")
+        .expect("retained source");
+    let scope = mneme_core::ScopeId::new(mneme_core::ScopeClass::Project, "cedar").expect("scope");
+    let record = mneme_core::RecordEnvelope {
+        schema_version: 1,
+        kind: mneme_core::RecordKind::SourceRevision,
+        record_id: mneme_core::RecordId::from_bytes([0xa1; 16]),
+        revision_id: mneme_core::RevisionId::from_bytes([0xa2; 16]),
+        predecessor: None,
+        recorded: mneme_core::fixtures::fixture_batch()[0].recorded,
+        scope,
+        payload: mneme_core::Payload::new(vec![
+            (
+                mneme_core::Symbol::from("content"),
+                mneme_core::SourceContent::Retained(retained).to_value(),
+            ),
+            (
+                mneme_core::Symbol::from("acquisition"),
+                mneme_core::Value::symbol("authored"),
+            ),
+        ]),
+    };
+
+    // Mutual-exclusion refusal: both `bytes` and `filePath`.
+    let both_path = temp.path().join("both.json");
+    std::fs::write(
+        &both_path,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.workspace-command",
+            "version": 1,
+            "baseRevision": genesis,
+            "actor": "cli-author",
+            "scope": { "class": "project", "local": "cedar" },
+            "idempotencyKey": "both-refused",
+            "records": [],
+            "sourceBlobs": [{
+                "bytes": "YQ==",
+                "filePath": blob_file,
+                "mediaType": "application/pdf"
+            }]
+        }))
+        .expect("both JSON"),
+    )
+    .expect("write both");
+    let refused_both = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        both_path.to_str().expect("utf8"),
+    ]);
+    assert!(!refused_both.status.success());
+    assert!(stderr(&refused_both).contains("mutually exclusive"));
+
+    // Mutual-exclusion refusal: neither `bytes` nor `filePath`.
+    let neither_path = temp.path().join("neither.json");
+    std::fs::write(
+        &neither_path,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.workspace-command",
+            "version": 1,
+            "baseRevision": genesis,
+            "actor": "cli-author",
+            "scope": { "class": "project", "local": "cedar" },
+            "idempotencyKey": "neither-refused",
+            "records": [],
+            "sourceBlobs": [{
+                "mediaType": "application/pdf"
+            }]
+        }))
+        .expect("neither JSON"),
+    )
+    .expect("write neither");
+    let refused_neither = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        neither_path.to_str().expect("utf8"),
+    ]);
+    assert!(!refused_neither.status.success());
+    assert!(stderr(&refused_neither).contains("required"));
+
+    // Valid `filePath` commit.
+    let command_path = temp.path().join("stream-command.json");
+    std::fs::write(
+        &command_path,
+        serde_json::to_string(&serde_json::json!({
+            "format": "mneme.workspace-command",
+            "version": 1,
+            "baseRevision": genesis,
+            "actor": "cli-author",
+            "scope": { "class": "project", "local": "cedar" },
+            "idempotencyKey": "stream-21mb",
+            "records": [mneme_core::encode_value(&record.to_value())],
+            "sourceBlobs": [{
+                "filePath": blob_file,
+                "mediaType": "application/pdf"
+            }]
+        }))
+        .expect("command JSON"),
+    )
+    .expect("write command");
+    let committed = run(&[
+        "workspace",
+        "commit",
+        root_text,
+        command_path.to_str().expect("utf8"),
+    ]);
+    assert!(committed.status.success(), "{}", stderr(&committed));
+    let outcome: serde_json::Value =
+        serde_json::from_str(&stdout(&committed)).expect("commit JSON");
+    assert_eq!(outcome["sequence"], 1);
+
+    let stored = mneme_store::payload::blob_path(&root, digest);
+    assert_eq!(std::fs::read(stored).expect("stored blob"), bytes);
+}
