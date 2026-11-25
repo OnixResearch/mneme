@@ -61,7 +61,7 @@ pub(super) fn call(
 }
 
 /// Preserve the original argument text so duplicate JSON members are refused.
-fn raw_arguments(raw: &str) -> Option<&str> {
+pub(super) fn raw_arguments(raw: &str) -> Option<&str> {
     let bytes = raw.as_bytes();
     let params = super::member_value_range(bytes, 0, "params")?;
     let arguments = super::member_value_range(bytes, params.start, "arguments")?;
@@ -821,7 +821,7 @@ impl<'a> Object<'a> {
 }
 
 /// One JSON value parser which refuses duplicate object members at every depth.
-struct UniqueJson(serde_json::Value);
+pub(super) struct UniqueJson(pub(super) serde_json::Value);
 
 impl<'de> serde::Deserialize<'de> for UniqueJson {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
