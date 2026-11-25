@@ -126,3 +126,24 @@ Lion's reviewed cases were mapped as follows:
   could generate values.
 - Aggregates require complete positive inputs. Recursion through aggregates or
   negation is rejected by stratification/completeness diagnostics.
+
+## Join planning and indexed evaluation
+
+Measured 2026-11-25 on `mneme-core` (`ed0f382`) for `add-datalog-join-planning`:
+
+`mneme-datalog` now pairs greedy deterministic body ordering (`plan_rule_body`)
+with `BTreeMap`-backed column indexes (`FactColumnIndex` on `FactStore`) and
+direct `O(log N)` ground probes for fully bound positive/negative literals.
+Every index build row, probe, and visited candidate row is charged against
+`Budget`, and final surviving bindings are sorted back into written-positive
+order whenever positive atoms are reordered so `FactData.supports` order and
+truncation remain identical to naive written-order evaluation.
+
+| Fixture | Naive scan work (status) | Planned + indexed work (status) |
+| --- | --- | --- |
+| 5-atom unfactored bridge query (194 records, default 100k limit) | `Timeout` at `100,000` (`165,894` under raised limit) | `10,064` (`Complete`, `exhaustive: true`) |
+| 2-atom indexed join (`left(k, 0), right(k, s)`, 200 rows) | `4,562` (`Complete`) | `684` (`Complete`) |
+
+See `mneme-datalog::engine::tests` and `crates/mneme-datalog/tests/datalog.rs`
+in `mneme-core` for the equivalence, cyclic-triangle, permutation, and
+unfactored 5-atom regression tests.

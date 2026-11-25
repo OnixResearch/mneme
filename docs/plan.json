@@ -998,6 +998,14 @@
       "phase": 20,
       "dependencies": ["add-memory-evaluation", "evaluate-hidden-answer-models", "add-recognized-text-review", "add-voice-notes", "add-media-exchange", "add-handwriting-pages", "add-native-ink", "add-live-dictation"],
       "status": "in_progress"
+    },
+    {
+      "id": "add-datalog-join-planning",
+      "capability": "datalog-join-planning",
+      "kind": "tooling",
+      "phase": 20,
+      "dependencies": ["add-datalog-views", "extract-headless-engine"],
+      "status": "in_progress"
     }
   ]
 }
