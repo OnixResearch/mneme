@@ -23,6 +23,16 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-19-add-inet-result-admission"
+    },
+    {
+      "id": "add-workspace-verify",
+      "capability": "workspace-verify",
+      "dependencies": [
+        "add-canonical-workspace",
+        "add-retention-and-retraction"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-workspace-verify"
     }
   ]
 }
