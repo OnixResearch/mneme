@@ -28,6 +28,7 @@ mod implementationcmd;
 mod inetcmd;
 mod inkcmd;
 mod memorycmd;
+mod minercmd;
 mod modelconfig;
 mod pagescmd;
 mod prologcmd;
@@ -123,6 +124,11 @@ enum Command {
     Agent {
         #[command(subcommand)]
         command: AgentCmd,
+    },
+    /// External miner contract runner (`mneme.miner-proposal.v1`).
+    Miner {
+        #[command(subcommand)]
+        command: minercmd::Command,
     },
     /// Versioned OpenSpec work and independently executed verification observations.
     Implementation {
@@ -920,6 +926,7 @@ fn run(cli: Cli) -> Result<std::process::ExitCode, CliError> {
         Command::Image { command } => imagecmd::run(command),
         Command::Exchange { command } => exchangecmd::run(command),
         Command::Agent { command } => agentcmd::run(command),
+        Command::Miner { command } => minercmd::run(command),
         Command::Implementation { command } => implementationcmd::run(command),
     }
 }
