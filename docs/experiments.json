@@ -23,6 +23,15 @@
       ],
       "status": "implemented",
       "archivePath": "openspec/changes/archive/2026-11-19-add-inet-result-admission"
+    },
+    {
+      "id": "add-zstd-text-blob-compression",
+      "capability": "zstd-text-blob-compression",
+      "dependencies": [
+        "add-canonical-workspace"
+      ],
+      "status": "implemented",
+      "archivePath": "openspec/changes/archive/2026-11-25-add-zstd-text-blob-compression"
     }
   ]
 }
