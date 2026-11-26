@@ -439,17 +439,26 @@ fn decode_base64(text: &str, label: &str) -> Result<Vec<u8>, crate::CliError> {
         .map_err(|message| crate::CliError::Message(format!("{label}: {message}")))
 }
 fn parse_raw_digest(text: &str) -> Result<mneme_core::ContentDigest, crate::CliError> {
-    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    let (algorithm, hex) = match text.split_once(':') {
+        Some((prefix, rest)) => {
+            let algorithm = mneme_core::HashAlgorithm::parse(prefix).ok_or_else(|| {
+                crate::CliError::Message(format!("unsupported digest algorithm '{prefix}'"))
+            })?;
+            (algorithm, rest)
+        }
+        None => (mneme_core::HashAlgorithm::default(), text),
+    };
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(crate::CliError::Message(
-            "expected-previous digest must be 64 hexadecimal digits".to_owned(),
+            "expected-previous digest must be 64 hexadecimal digits (optionally prefixed with sha256: or blake3:)".to_owned(),
         ));
     }
     let mut bytes = [0_u8; 32];
-    for (index, chunk) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+    for (index, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         bytes[index] = (nibble(chunk[0])? << 4) | nibble(chunk[1])?;
     }
     mneme_core::ContentDigest::from_parts(
-        mneme_core::HashAlgorithm::default(),
+        algorithm,
         mneme_core::EncodingProfile::RawBytesV1,
         mneme_core::ValueBoundary::SourceBytes,
         bytes,
@@ -523,4 +532,29 @@ fn publication_json(outcome: &mneme_store::PublicationOutcome) -> serde_json::Va
 fn print_json(value: &serde_json::Value) -> Result<std::process::ExitCode, crate::CliError> {
     crate::print_json(value)?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_raw_digest;
+
+    #[test]
+    fn parse_raw_digest_accepts_optional_algorithm_prefix() -> Result<(), crate::CliError> {
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        let bare = parse_raw_digest(hex)?;
+        assert_eq!(bare.algorithm(), mneme_core::HashAlgorithm::Blake3);
+        assert_eq!(bare.to_hex(), hex);
+
+        let blake3 = parse_raw_digest(&format!("blake3:{hex}"))?;
+        assert_eq!(blake3.algorithm(), mneme_core::HashAlgorithm::Blake3);
+        assert_eq!(blake3.to_hex(), hex);
+
+        let sha256 = parse_raw_digest(&format!("sha256:{hex}"))?;
+        assert_eq!(sha256.algorithm(), mneme_core::HashAlgorithm::Sha256);
+        assert_eq!(sha256.to_hex(), hex);
+
+        assert!(parse_raw_digest(&format!("md5:{hex}")).is_err());
+        Ok(())
+    }
 }
