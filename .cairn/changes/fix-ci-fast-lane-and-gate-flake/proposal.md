@@ -1,0 +1,13 @@
+# Why
+
+Post-merge methodology audit of `mneme@73a3e41` and `mneme-core@f3b2653` identified two P0 CI/tooling gaps that allow lint regressions onto `main` and cause recurring false-negative CI flakes:
+
+1. **`mneme` PR CI runs zero Rust, Octet, or Pin checks (`M1`):** `.github/workflows/verification.yml:25-75` runs only `npm run check` (`specifications`) on PRs because the 10-gate controller runs only on `main` pushes and requires unconfigured `MNEME_RATS_DEPLOY_KEY`. As a direct consequence, `crates/mneme-cli/src/globalworkspace/query.rs:361` (`usize::try_from(request.max_items).unwrap_or(usize::MAX)`) violates `dylint.toml:104` (`fallible_int_fallback = "deny"`) and breaks every strict `cargo-octet -p mneme-cli` run (plus 3 test-only sites in `crates/mneme-eval/src/reader/experiment/runner.rs:2764,2778,3145`). Meanwhile `mneme-core/.github/workflows/verify.yml` omits `just proofs`, and `mneme-sync/tests/patchbay.rs:727-746` silently exits `0` when `nft`/`tc`/userns are missing in Nix/CI.
+2. **Deterministic root cause of the recurring `scripts/test-candidate-gates.mjs:76-88` `ESRCH` flake (`M2`):** `scripts/gate-process.mjs:81-85,119-136` sends `SIGTERM` in `stopTree()` and resolves before child `sleep 30` is reaped; `child.once('close')` fires while `backgroundPid` is still in `EXIT_ZOMBIE`, where `process.kill(zombiePid, 0)` returns `0` instead of throwing `ESRCH`. Under CI load, `timeoutMs: 500` can also expire before `sh` flushes `echo $!`. Additionally, `flake.nix:373` (`checks.loop-control`) omits `test-candidate-gates.mjs`, hiding the flake from `nix flake check`.
+
+# What Changes
+
+- Fix `crates/mneme-cli/src/globalworkspace/query.rs:361` (and test sites in `mneme-eval/src/reader/experiment/runner.rs:2764,2778,3145`) so `cargo-octet -p mneme-cli -p mneme-eval` exits 0 cleanly.
+- Fix `scripts/gate-process.mjs` and `scripts/test-candidate-gates.mjs:76-88` to wait for PID emission before arming the deadline and poll briefly for `ESRCH` or `/proc/<pid>/stat` state `Z` (zombie), and add `test-candidate-gates.mjs` to `flake.nix` `checks.loop-control`.
+- Add a **Rats-free headless PR CI lane** in `mneme/.github/workflows/verification.yml` running `cargo fmt --check`, `clippy -D warnings`, `cargo test`, strict `cargo-octet`, and `verify-core-dependency.mjs` on `-p mneme-notes -p mneme-cli -p mneme-eval` (none of which depend on private `vendor/rats`).
+- Add a `just proofs` Lean CI job (cached `.lake`) and an explicit `MNEME_REQUIRE_PATCHBAY=1` Linux lane in `mneme-core/.github/workflows/verify.yml` where missing `nft`/`tc`/userns fails instead of silently skipping.

@@ -1,0 +1,6 @@
+{
+  "depends_on": [
+    "standardize-openspec-pinning-and-sharded-octet",
+    "wire-ingest-pages-and-code-seams"
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "depends_on": [
+    "fix-datalog-prolog-epistemic-soundness",
+    "harden-sync-federation-and-miner-security"
+  ]
+}
